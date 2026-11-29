@@ -13,6 +13,7 @@
  *   when one login matches", "Suggest every login in Safari's AutoFill list"), in a Keychain item both sides
  *   write (`autofill_settings_*` commands; `desktop/macos/AutoFill/DesktopSettings.swift`); the last change counts,
  *   and the extension takes it on its next request.
+ * - automatic updates: the daily update check and its background download (updater.tsx); off = only when asked.
  * The sync interval is per install (localStorage `desktop.app`), never sent to the server.
  */
 import { invoke } from "@tauri-apps/api/core";
@@ -22,6 +23,7 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { toast } from "@web/components/ui";
 import type { DesktopAppHook, DesktopAppSettings } from "@web/lib/platform";
 import { getState, onVaultChange, resync } from "@web/lib/vault";
+import { autoUpdateEnabled, setAutoUpdate } from "./updater";
 
 const SETTINGS_KEY = "desktop.app";
 const DEFAULT_SYNC = 120;
@@ -54,7 +56,7 @@ const platform: DesktopAppHook["platform"] = navigator.platform.startsWith("Mac"
     ? "windows"
     : "linux";
 
-let settings: DesktopAppSettings = { startAtLogin: false, keepDock: false, backgroundSyncMinutes: loadInterval() };
+let settings: DesktopAppSettings = { startAtLogin: false, keepDock: false, backgroundSyncMinutes: loadInterval(), autoUpdate: autoUpdateEnabled() };
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((fn) => fn());
 
@@ -164,6 +166,10 @@ export async function appHook(): Promise<DesktopAppHook> {
         } catch {
           toast("Couldn't save the AutoFill setting.");
         }
+      }
+      if (patch.autoUpdate !== undefined && patch.autoUpdate !== settings.autoUpdate) {
+        setAutoUpdate(patch.autoUpdate);
+        settings = { ...settings, autoUpdate: patch.autoUpdate };
       }
       if (patch.backgroundSyncMinutes !== undefined && SYNC_OPTIONS.some(([v]) => v === patch.backgroundSyncMinutes)) {
         settings = { ...settings, backgroundSyncMinutes: patch.backgroundSyncMinutes };

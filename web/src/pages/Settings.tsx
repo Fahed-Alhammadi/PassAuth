@@ -701,6 +701,15 @@ function DesktopAppCard({ hook }: { hook: DesktopAppHook }) {
           Closing the window leaves PassAuth running in the menu bar. When this is off, the Dock icon goes away until you open the window again.
         </Setting>
       )}
+      {s.autoUpdate !== undefined && (
+        <Setting
+          as="label"
+          title="Update PassAuth automatically"
+          control={<input type="checkbox" role="switch" className="switch" checked={s.autoUpdate} onChange={(e) => void hook.set({ autoUpdate: e.target.checked })} />}
+        >
+          Once a day PassAuth looks for a new version, downloads it and offers to restart. When this is off, it looks only when you choose Check for Updates.
+        </Setting>
+      )}
       <Setting
         as="label"
         title="Background sync"

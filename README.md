@@ -63,7 +63,7 @@ The desktop app is the web vault in its own window. It remembers your server's a
 - Lives in the menu bar (macOS) or system tray (Windows, Linux), can start at login and keeps running when you close the window. On macOS the Dock icon is optional.
 - Syncs in the background every 2 hours by default; change it in Settings → Account → "This app".
 - Opens `otpauth://` links ("Set Up Codes In" on macOS) to add a verification code to a login.
-- Checks for updates once a day, downloads a new version in the background and offers "Restart to update".
+- Checks for updates once a day, downloads a new version in the background and offers "Restart to update" (a switch in Settings turns the daily check off).
 
 **AutoFill on macOS.** The app includes an AutoFill extension for Safari and apps (macOS 14 or later): turn on PassAuth in System Settings → General → AutoFill & Passwords. It fills passwords, passkeys and one-time codes, and unlocks with your master password or Touch ID for the time you choose. It reuses the desktop app's server address, email and Secret Key, so you only type the master password once. Its settings include "Default URI match detection" (base domain, host, starts with, exact, regular expression or never). It doesn't clear the clipboard on macOS.
 

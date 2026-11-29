@@ -11,6 +11,8 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { Modal, SheetActions } from "@web/components/ui";
 
 const LAST_CHECK_KEY = "desktop.updateCheckedAt";
+/** "off" when the user switched the daily check off (Settings → Account → "This app"); absent = on. */
+const AUTO_KEY = "desktop.autoUpdate";
 const AUTO_CHECK_DELAY_MS = 10_000;
 const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -40,7 +42,16 @@ function setPhase(p: Phase) {
 
 const detailOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** Is the daily check (with its background download) on? A check the user starts always runs. */
+export const autoUpdateEnabled = () => localStorage.getItem(AUTO_KEY) !== "off";
+
+export function setAutoUpdate(on: boolean) {
+  if (on) localStorage.removeItem(AUTO_KEY);
+  else localStorage.setItem(AUTO_KEY, "off");
+}
+
 export function scheduleUpdateCheck() {
+  if (!autoUpdateEnabled()) return;
   if (Date.now() - (Number(localStorage.getItem(LAST_CHECK_KEY)) || 0) < AUTO_CHECK_INTERVAL_MS) return;
   setTimeout(() => runCheck("silent").catch(() => {}), AUTO_CHECK_DELAY_MS);
 }
