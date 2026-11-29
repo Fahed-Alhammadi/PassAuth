@@ -65,6 +65,8 @@ The desktop app is the web vault in its own window. It remembers your server's a
 - Opens `otpauth://` links ("Set Up Codes In" on macOS) to add a verification code to a login.
 - Checks for updates once a day, downloads a new version in the background and offers "Restart to update" (a switch in Settings turns the daily check off).
 
+<p align="center"><img src="screenshots/desktop/settings-this-app.png" alt="The PassAuth desktop app: Settings, Preferences, with the This app card for start at login, the Dock icon, automatic updates and background sync." width="760"></p>
+
 **AutoFill on macOS.** The app includes an AutoFill extension for Safari and apps (macOS 14 or later): turn on PassAuth in System Settings → General → AutoFill & Passwords. It fills passwords, passkeys and one-time codes, and unlocks with your master password or Touch ID for the time you choose. It reuses the desktop app's server address, email and Secret Key, so you only type the master password once. Its settings include "Default URI match detection" (base domain, host, starts with, exact, regular expression or never). It doesn't clear the clipboard on macOS.
 
 **Safari extension on macOS.** The app also brings the PassAuth browser extension to Safari: open Safari → Settings → Extensions and turn on PassAuth. It adds the menu under login fields, the right-click menu and keyboard shortcuts (fill: Shift+Command+P), saves new logins and adds a site to a login you already have. Your server, email and Secret Key come from the desktop app, so you only type the master password. Passkeys stay with AutoFill.

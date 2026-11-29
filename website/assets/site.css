@@ -120,6 +120,7 @@ section .lead { color: var(--ink-2); font-size: var(--t-lg); line-height: 1.55; 
 /* features */
 .screen { margin: 0 auto 72px; max-width: 920px; }
 .screen img { border-radius: var(--r-lg); border: 1px solid var(--line); box-shadow: 0 24px 60px rgb(8 32 82 / 0.12); }
+.screen.app-settings { margin: 64px auto 0; max-width: 760px; }
 .screen figcaption { margin: 16px auto 0; color: var(--ink-3); font-size: var(--t-sm); max-width: 62ch; text-align: center; }
 .features { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 44px 48px; }
 .features svg { width: 26px; height: 26px; color: var(--blue); margin-bottom: 14px; }
