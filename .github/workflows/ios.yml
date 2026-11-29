@@ -2,7 +2,8 @@
 # - Push to main / pull request: simulator build (unsigned), when the iOS app or the core changes.
 #   Unit and UI tests run locally (see ARCHITECTURE.md).
 # - Push a tag ios-X.Y.Z (scripts/release.sh ios X.Y.Z; version in ios/VERSION): archives the
-#   signed app and uploads it to App Store Connect (TestFlight).
+#   signed app and uploads it to App Store Connect (TestFlight, internal testers). External
+#   testers (the public link) are done by hand in App Store Connect.
 # - "Run workflow" (manual): archives only; tick "upload" to also send it to TestFlight.
 # Signing is automatic with the App Store Connect API key in
 # APP_STORE_CONNECT_API_KEY_ID / _ISSUER_ID / _KEY_P8 (an Admin key: Xcode manages the
@@ -163,9 +164,9 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
       # TestFlight "What to Test" from ios/whatsnew/en-US.txt (waits for App Store Connect to list
-      # the build), then the export compliance answer once the build is processed, then the external
-      # group "Testing" (public link) + Beta App Review. A failure here leaves the upload in place:
-      # finish the missing step in App Store Connect.
+      # the build), then the export compliance answer once the build is processed. Internal testers
+      # only: the external group "Testing" (public link) is done by hand. A failure here leaves the
+      # upload in place: finish the missing step in App Store Connect.
       - name: TestFlight notes (What to Test)
         if: startsWith(github.ref, 'refs/tags/') || inputs.upload
         continue-on-error: true
@@ -180,7 +181,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/notes-venv"
           "$RUNNER_TEMP/notes-venv/bin/pip" install --quiet "pyjwt[crypto]==2.10.1"
           "$RUNNER_TEMP/notes-venv/bin/python" scripts/testflight-notes.py "$version" "$build" ios/whatsnew/en-US.txt \
-            || { echo "::warning::TestFlight notes, export compliance or external testing not done; check the build in App Store Connect"; exit 1; }
+            || { echo "::warning::TestFlight notes or export compliance not done; check the build in App Store Connect"; exit 1; }
 
       - name: Remove the API key and keychain
         if: always()
