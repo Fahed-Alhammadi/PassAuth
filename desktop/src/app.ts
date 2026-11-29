@@ -1,5 +1,5 @@
 /**
- * Desktop shell settings, shown in Settings → Account → "This app":
+ * Desktop shell settings, shown in Settings → Preferences → "This app":
  * - start at login: an OS login item through the autostart plugin; the app is launched with `--hidden`, so it
  *   starts in the tray without opening the window;
  * - keep the Dock icon while the window is closed (macOS): kept by the shell in its own settings file, because
@@ -103,7 +103,9 @@ export async function appHook(): Promise<DesktopAppHook> {
   ]);
   // The login item stores this executable's path. Rewrite it once per launch so it follows the app when it was
   // moved (Downloads → Applications) or a new AppImage was downloaded by hand; `isEnabled` only checks existence.
-  if (startAtLogin) enable().catch(() => {});
+  // Not from a development run (`tauri dev`): the login item is found by the app's name, so the rewrite would
+  // point the installed app's login item at the development build.
+  if (startAtLogin && !import.meta.env.DEV) enable().catch(() => {});
   settings = { ...settings, startAtLogin, keepDock: shell.keepDock, ...autofill };
   return {
     platform,
@@ -131,11 +133,16 @@ export async function appHook(): Promise<DesktopAppHook> {
     },
     async set(patch) {
       if (patch.startAtLogin !== undefined && patch.startAtLogin !== settings.startAtLogin) {
-        try {
-          await (patch.startAtLogin ? enable() : disable());
-          settings = { ...settings, startAtLogin: await isEnabled() };
-        } catch {
-          toast("Couldn't change the login item.");
+        // A development run leaves the login item alone: it belongs to the installed app (see appHook).
+        if (import.meta.env.DEV) {
+          toast("The login item can't be changed from a development build.");
+        } else {
+          try {
+            await (patch.startAtLogin ? enable() : disable());
+            settings = { ...settings, startAtLogin: await isEnabled() };
+          } catch {
+            toast("Couldn't change the login item.");
+          }
         }
       }
       if (patch.keepDock !== undefined && patch.keepDock !== settings.keepDock) {
