@@ -11,7 +11,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { Modal, SheetActions } from "@web/components/ui";
 
 const LAST_CHECK_KEY = "desktop.updateCheckedAt";
-/** "off" when the user switched the daily check off (Settings → Account → "This app"); absent = on. */
+/** "off" when the user switched the daily check off (Settings → Preferences → "This app"); absent = on. */
 const AUTO_KEY = "desktop.autoUpdate";
 const AUTO_CHECK_DELAY_MS = 10_000;
 const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;

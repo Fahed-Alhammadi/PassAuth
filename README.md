@@ -61,7 +61,7 @@ The Android app is on [Google Play](https://play.google.com/store/apps/details?i
 The desktop app is the web vault in its own window. It remembers your server's address, your email and your Secret Key on the machine, never your master password. The vault locks after the time you choose; if you choose "Never", the key material is kept in the system keychain (Windows: Credential Manager) so the vault opens without the master password.
 
 - Lives in the menu bar (macOS) or system tray (Windows, Linux), can start at login and keeps running when you close the window. On macOS the Dock icon is optional.
-- Syncs in the background every 2 hours by default; change it in Settings → Account → "This app".
+- Syncs in the background every 2 hours by default; change it in Settings → Preferences → "This app".
 - Opens `otpauth://` links ("Set Up Codes In" on macOS) to add a verification code to a login.
 - Checks for updates once a day, downloads a new version in the background and offers "Restart to update" (a switch in Settings turns the daily check off).
 
