@@ -62,6 +62,8 @@ export interface DesktopAppSettings {
   keepDock: boolean;
   /** Minutes between background checks of the server's revision while unlocked; 0 = off. */
   backgroundSyncMinutes: number;
+  /** Look for a new app version once a day and download it; off = only when the user asks. Absent: no switch. */
+  autoUpdate?: boolean;
   /**
    * macOS: the AutoFill extension's "Default URI match detection" (`domain`, `host`, …), shared with it through the
    * Keychain; the last change on either side counts. Absent on other platforms.
