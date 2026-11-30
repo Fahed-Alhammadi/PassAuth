@@ -10,7 +10,7 @@
 # Base images are pinned by digest (Dependabot keeps them current).
 
 # ------------------------------------------------- core crypto → WebAssembly
-FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm@sha256:7c7d4eb4d05b7781187a327809466cfddf29753f6defdc3d19a0e291951b7a37 AS wasm
+FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS wasm
 RUN rustup target add wasm32-unknown-unknown
 WORKDIR /src
 COPY Cargo.lock ./
@@ -42,7 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends brotli && rm -r
       -exec gzip -9 -k {} + -exec brotli -q 11 -k {} +
 
 # ------------------------------------------------------------------- server
-FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm@sha256:7c7d4eb4d05b7781187a327809466cfddf29753f6defdc3d19a0e291951b7a37 AS builder
+FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS builder
 ARG TARGETARCH
 ARG BUILDARCH
 RUN set -eux; \
