@@ -1,2 +1,2 @@
-• Password health now catches common passwords: password123, P@ssw0rd! or Summer2024! count as weak, even with numbers and symbols. Random and generated passwords are rated as before. The strength meter for a new master password uses the same check.
-Please test: save a login with password123 and open Settings → Password health: it is listed as weak.
+• Security and maintenance update: the encryption library behind signing and sharing is updated, with other library updates. Nothing changes in how the app looks or works.
+Please test: sign in, unlock, sync and autofill a login as before; open a shared vault if you have one.
