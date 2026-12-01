@@ -6,6 +6,19 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 <!-- scripts/release.sh server X.Y.Z adds each new version below this line. -->
 
+## 0.19.4 (2026-12-01)
+
+- Rust deps: Bump the rust-minor group across 1 directory with 3 updates (#76) (1c7bbf9)
+- Rust deps: Bump uniffi from 0.32.2 to 0.33.0 (#70) (bcc0cd3)
+- Image: Bump node from `5df7998` to `0042e17` (#64) (7c97052)
+- Image: Bump rust from `7c7d4eb` to `bb875b0` (#63) (a8c1578)
+- Web deps: Bump the web-minor group in /web with 4 updates (#67) (306fbc3)
+- Core: curve25519-dalek 5.1.0 (RUSTSEC-2026-0620) (33e36d5)
+- Desktop: download updates in the background, then offer the restart (#61) (b34a486)
+- macOS AutoFill: no Safari suggestions for base domains with logins on several hosts (94713a3)
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.19.3...server-0.19.4)
+
 ## 0.19.3 (2026-11-25)
 
 - Core: pattern-aware password strength estimate (8a9563c)
