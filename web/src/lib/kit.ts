@@ -43,7 +43,7 @@ export function emergencyKitHtml({ email, secretKey, server: origin = server.ori
   dl { margin: 0; border: 1px solid #8494ad; border-radius: 10px; }
   dl > div { padding: 14px 16px; border-bottom: 1px solid #d6dfec; }
   dl > div:last-child { border-bottom: 0; }
-  dt { font-size: .8rem; color: #5a6a85; text-transform: uppercase; letter-spacing: .04em; }
+  dt { font-size: .8rem; color: #646c7c; }
   dd { margin: 4px 0 0; font-size: 1.05rem; overflow-wrap: anywhere; }
   .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .04em; }
   .write { height: 40px; border-bottom: 1px solid #0b1a3a; }

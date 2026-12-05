@@ -16,7 +16,7 @@
   width: 44px; height: 44px; border-radius: var(--radius-m); display: grid; place-items: center;
   background: var(--surface-2); color: var(--ink-2);
 }
-.dropzone strong { color: var(--ink); font-weight: 600; }
+.dropzone strong { color: var(--ink); font-weight: 500; }
 
 .privacy-note { display: flex; gap: var(--space-3); align-items: flex-start; color: var(--ink-2); }
 .privacy-note svg { flex: none; margin-top: 2px; color: var(--ok); }
@@ -30,10 +30,10 @@
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: var(--space-3); }
 .stat { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-m); padding: var(--space-3) var(--space-4); display: flex; flex-direction: column; gap: 2px; }
 .card .stat { background: var(--surface-2); border-color: transparent; border-radius: var(--radius-s); }
-.stat .num { font-size: var(--text-page); font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat .num { font-family: var(--mono); font-size: 24px; font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .stat .lbl { font-size: var(--text-caption); color: var(--ink-3); }
 
-.tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-list { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .warn-list { margin: var(--space-1) 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: var(--space-1); }
 
 .progress { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
@@ -48,7 +48,7 @@
 }
 .segmented button:hover { color: var(--ink); }
 /* Selected: raised chip and heavier label. */
-.segmented button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.segmented button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 500; box-shadow: inset 0 0 0 1px var(--line-strong); }
 
 .gen-output {
   font-family: var(--mono); font-variant-ligatures: none; font-size: 1.45rem; line-height: 1.45;
