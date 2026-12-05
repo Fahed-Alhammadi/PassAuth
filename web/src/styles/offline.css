@@ -23,7 +23,7 @@
 }
 .offline-compare-row + .offline-compare-row { border-top: 1px solid var(--line); }
 .offline-compare-row > span { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; color: var(--ink); }
-.offline-compare-head > span { font-weight: 600; color: var(--ink-2); }
+.offline-compare-head > span { font-weight: 500; color: var(--ink-2); }
 .offline-compare-label { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink-3) !important; }
 .offline-compare-row.differs { background: var(--warn-soft); }
 .offline-compare-row.differs > span:not(.offline-compare-label) { font-weight: 500; }

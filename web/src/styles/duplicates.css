@@ -6,7 +6,7 @@
 .dup-row + .dup-row::before { content: ""; position: absolute; top: 0; right: 0; left: 64px; border-top: 1px solid var(--line); }
 .dup-row > .avatar { flex: none; align-self: flex-start; }
 .dup-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.dup-row-site { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup-row-site { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dup-row-user, .dup-row-names { font-size: var(--text-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dup-row-user { color: var(--ink-2); }
 .dup-row-names { color: var(--ink-3); }
@@ -15,7 +15,7 @@
 
 /* Value chips: what combining gains; the amber one marks a choice to make. */
 .dup-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
-.dup-chip { display: inline-block; padding: 1px var(--space-2); border-radius: 999px; font-size: var(--text-caption); font-weight: 500; line-height: 1.5; background: var(--accent-soft); color: var(--accent-ink, var(--accent)); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup-chip { display: inline-block; padding: 1px var(--space-2); border-radius: 6px; font-size: var(--text-caption); font-weight: 500; line-height: 1.5; background: var(--accent-soft); color: var(--accent-ink, var(--accent)); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dup-chip-attn { background: var(--warn-soft); color: var(--warn); }
 
 .dup-kept { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
@@ -41,7 +41,7 @@ dialog.modal:has(.dup-preview) { max-width: 520px; }
 /* Source markers: a letter per login, in distinct token colours. */
 .dup-marker {
   flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 999px;
-  font-size: 11px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+  font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
 }
 .dup-m0 { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .dup-m1 { background: var(--ok-soft); color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); }
@@ -56,7 +56,7 @@ dialog.modal:has(.dup-preview) { max-width: 520px; }
 .dup-source-url { font-size: var(--text-caption); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .dup-result { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-4); border-radius: var(--radius-m); background: var(--surface-2); }
-.dup-result-title { font-size: var(--text-body); font-weight: 600; }
+.dup-result-title { font-size: var(--text-body); font-weight: 500; }
 .dup-field { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .dup-label { padding: 0; font-size: var(--text-caption); font-weight: 500; color: var(--ink-2); }
 .dup-result .choices { background: var(--surface); }

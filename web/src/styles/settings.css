@@ -15,7 +15,7 @@
 .totp-setup .qr img { display: block; width: 200px; height: 200px; }
 .steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--space-4); }
 .steps > li { padding-left: var(--space-1); }
-.steps > li::marker { font-weight: 600; }
+.steps > li::marker { font-family: var(--mono); color: var(--ink-3); }
 .steps > li > * + * { margin-top: var(--space-1); }
 .code-input { max-width: 180px; font-size: var(--text-title); letter-spacing: 0.08em; }
 
