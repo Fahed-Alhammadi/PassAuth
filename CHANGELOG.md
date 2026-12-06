@@ -6,6 +6,12 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 <!-- scripts/release.sh server X.Y.Z adds each new version below this line. -->
 
+## 0.20.1 (2026-12-06)
+
+- Maintenance release.
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.20.0...server-0.20.1)
+
 ## 0.20.0 (2026-12-05)
 
 - Web vault: calmer design: neutral grey colours in light and dark mode (dark was navy), a grey sidebar instead of solid navy, lighter highlighting of the open item and section, steadier spacing and type (#78) (2ea3208)
