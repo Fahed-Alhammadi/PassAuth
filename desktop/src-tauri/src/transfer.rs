@@ -911,6 +911,7 @@ mod tests {
             assert!(api_url(&base, bad).is_err(), "{bad}");
         }
         // As `run()` does before building a client.
+        #[allow(deprecated)] // ring has no post-quantum support; see crates/server/src/icons.rs
         let _ = rustls::crypto::ring::default_provider().install_default();
         let server = Server {
             base: Mutex::new(None),
