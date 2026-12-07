@@ -8,6 +8,7 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.20.2 (2026-12-07)
 
+- Security: the JSON library is updated to serde_json 1.0.157, which fixes a crash from deeply nested JSON sent to the server (RUSTSEC-2026-0650) and a validation gap (RUSTSEC-2026-0649).
 - Security: the RSA library used to check security keys is updated to 0.10.0, which fixes a timing weakness (RUSTSEC-2023-0071). The server never held an RSA private key, so nothing could be recovered.
 - Updated libraries for email (lettre), TLS (rustls), hashing (sha2), the import reader (keepass 0.18.5) and the web vault.
 - Docker image rebuilt on fresh Rust and Node base images.
