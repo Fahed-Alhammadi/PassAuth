@@ -823,6 +823,7 @@ fn handle_menu(app: &AppHandle, id: &str) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // reqwest is built without a TLS provider (like the updater); ring serves both.
+    #[allow(deprecated)] // ring has no post-quantum support; see crates/server/src/icons.rs
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -997,6 +998,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn test_client() -> reqwest::Client {
+        #[allow(deprecated)] // ring has no post-quantum support; see crates/server/src/icons.rs
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
