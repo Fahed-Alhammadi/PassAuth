@@ -14,7 +14,7 @@
 		"typecheck": "cf workers types && vp check --no-fmt --no-lint"
 	},
 	"devDependencies": {
-		"@cloudflare/vite-plugin": "2.0.0-rc.6",
+		"@cloudflare/vite-plugin": "2.0.0-rc.9",
 		"@cloudflare/vitest-plugin": "1.10.3",
 		"cf": "1.0.0-rc.7",
 		"typescript": "7.0.2",
