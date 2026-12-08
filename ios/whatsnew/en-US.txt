@@ -1,7 +1,10 @@
-New in 0.15.15
-• Security and maintenance update: the encryption library behind signing and sharing is updated to its fixed version, together with other library updates. Nothing changes in how the app looks or works.
+New in 0.15.16
+• Easier to tap: the small buttons next to a field (copy, show or hide, open website, generate password, remove) now have a larger touch area. They look the same.
+• Reduce Motion: short messages at the bottom of the screen fade in instead of sliding when Reduce Motion is on.
+• Delete account now says that deletion happens right away, and that backups your server's admin made earlier may keep a copy until they're removed.
 
 Please test:
-1. Sign in, unlock and sync: your logins appear as before.
-2. AutoFill a login in Safari and in an app.
-3. Open a shared vault (if you have one): its items are readable and you can save changes.
+1. Open a login and tap copy, show and open website, also slightly beside each icon: each works on the first tap.
+2. Edit a login: the remove buttons next to websites and custom fields, and the dice next to the password, respond as before.
+3. With Settings → Accessibility → Motion → Reduce Motion on, copy something: the "Copied" message appears without sliding.
+4. Settings → Account → Delete account: read the text (no need to delete).
