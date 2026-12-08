@@ -285,10 +285,9 @@ private struct TotpRow: View {
                 Spacer()
                 if let c {
                     TotpRing(remaining: Int(c.remaining), period: Int(c.period))
-                    Button { model.copy(c.code, "Verification code") } label: { Image(systemName: "doc.on.doc") }
+                    Button { model.copy(c.code, "Verification code") } label: { Image(systemName: "doc.on.doc").iconTarget() }
                         .buttonStyle(.borderless)
                         .accessibilityLabel("Copy verification code")
-                        .padding(.leading, 8)
                 }
             }
         }
@@ -323,21 +322,24 @@ struct FieldRow: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
-            if secret {
-                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye") }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel(reveal ? "Hide \(label.lowercased())" : "Show \(label.lowercased())")
-            }
-            if let extra {
-                Button(action: extra) { Image(systemName: "arrow.up.forward.square") }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Open website")
-            }
-            if copyable {
-                Button { model.copy(value, copyLabel ?? label) } label: { Image(systemName: "doc.on.doc") }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Copy \((copyLabel ?? label).lowercased())")
-                    .accessibilityIdentifier("copy:\(label)")
+            // No spacing: each button's 44 pt hit area already keeps the glyphs apart.
+            HStack(spacing: 0) {
+                if secret {
+                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").iconTarget() }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(reveal ? "Hide \(label.lowercased())" : "Show \(label.lowercased())")
+                }
+                if let extra {
+                    Button(action: extra) { Image(systemName: "arrow.up.forward.square").iconTarget() }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Open website")
+                }
+                if copyable {
+                    Button { model.copy(value, copyLabel ?? label) } label: { Image(systemName: "doc.on.doc").iconTarget() }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Copy \((copyLabel ?? label).lowercased())")
+                        .accessibilityIdentifier("copy:\(label)")
+                }
             }
         }
         .padding(.vertical, 2)
@@ -399,12 +401,14 @@ private struct HistoryRow: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("history\(n)")
             Spacer(minLength: 0)
-            Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye") }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(reveal ? "Hide password \(n)" : "Show password \(n)")
-            Button { model.copy(change.password, "Previous password") } label: { Image(systemName: "doc.on.doc") }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Copy password \(n)")
+            HStack(spacing: 0) {
+                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").iconTarget() }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(reveal ? "Hide password \(n)" : "Show password \(n)")
+                Button { model.copy(change.password, "Previous password") } label: { Image(systemName: "doc.on.doc").iconTarget() }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Copy password \(n)")
+            }
         }
         .padding(.vertical, 2)
         .paRow()

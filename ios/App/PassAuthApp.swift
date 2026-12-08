@@ -144,6 +144,7 @@ struct PrivacyCover: View {
 /// Short notices at the bottom (copy confirmations, errors of quick actions).
 struct NoticeView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if let text = model.notice {
@@ -156,7 +157,7 @@ struct NoticeView: View {
                 .background(Color(white: 0.12).opacity(0.94), in: Capsule())
                 .padding(.horizontal, 24)
                 .padding(.bottom, 64)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 .accessibilityIdentifier("notice")
                 .allowsHitTesting(false)
         }

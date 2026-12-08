@@ -567,7 +567,7 @@ private struct AutofillPage: View {
                     Spacer()
                     Button {
                         update(model) { $0.neverSave.removeAll { $0 == site } }
-                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Color.paMuted) }
+                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Color.paMuted).iconTarget() }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Remove \(site)")
                 }
@@ -841,7 +841,7 @@ private struct DeleteAccountPage: View {
         PromptScaffold(error: error) {
             Section {
                 VStack(alignment: .leading, spacing: PA.Space.m) {
-                    Text("This permanently deletes \(s.email) from your PassAuth server, with every vault you own and every item in them. People you shared those vaults with lose access too. Vaults others shared with you are not deleted.")
+                    Text("This permanently deletes \(s.email) from your PassAuth server, with every vault you own and every item in them. People you shared those vaults with lose access too. Vaults others shared with you are not deleted. Deletion happens right away; backups your server's admin made earlier may keep a copy until they're removed.")
                         .foregroundStyle(Color.paInk)
                     Notice(text: "This can't be undone. Export your vault first if you want to keep a copy.", kind: .error)
                     if let lost = OfflineText.lost(model.repo.offlineCount()) {

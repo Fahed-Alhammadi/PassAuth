@@ -172,7 +172,7 @@ struct EditView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .bottom) {
                         LabeledInput(label: n == 0 ? "Website" : "Website \(n + 1)", text: url(n), prompt: "https://example.com", keyboard: .URL, content: .URL, autocap: .never, identifier: "edit.url\(n)")
-                        Button(role: .destructive) { item.login?.urls.remove(at: n) } label: { Image(systemName: "minus.circle.fill") }
+                        Button(role: .destructive) { item.login?.urls.remove(at: n) } label: { Image(systemName: "minus.circle.fill").iconTarget() }
                             .buttonStyle(.borderless).foregroundStyle(Color.paDanger)
                             .accessibilityLabel("Remove website")
                             .padding(.bottom, 6)
@@ -204,7 +204,7 @@ struct EditView: View {
                     }
                     Spacer()
                     Button(role: .destructive) { item.login?.passkeys.removeAll { $0.credentialId == p.credentialId } } label: {
-                        Image(systemName: "minus.circle.fill")
+                        Image(systemName: "minus.circle.fill").iconTarget()
                     }
                     .buttonStyle(.borderless).foregroundStyle(Color.paDanger)
                     .accessibilityLabel("Remove passkey for \(p.rpId)")
@@ -270,7 +270,7 @@ struct EditView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .bottom) {
                         LabeledInput(label: "Field name", text: field(n, \.name, ""))
-                        Button(role: .destructive) { item.fields.remove(at: n) } label: { Image(systemName: "minus.circle.fill") }
+                        Button(role: .destructive) { item.fields.remove(at: n) } label: { Image(systemName: "minus.circle.fill").iconTarget() }
                             .buttonStyle(.borderless).foregroundStyle(Color.paDanger)
                             .accessibilityLabel("Remove field")
                             .padding(.bottom, 6)

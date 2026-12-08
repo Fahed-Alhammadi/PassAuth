@@ -390,13 +390,13 @@ struct FileRow: View {
             if busy {
                 ProgressView().accessibilityLabel("Downloading \(file.name)")
             } else if !missing {
-                Button(action: download) { Image(systemName: "square.and.arrow.down") }
+                Button(action: download) { Image(systemName: "square.and.arrow.down").iconTarget() }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Download \(file.name)")
                     .accessibilityIdentifier("attachments.download")
             }
             if let remove {
-                Button(action: remove) { Image(systemName: "trash") }
+                Button(action: remove) { Image(systemName: "trash").iconTarget() }
                     .buttonStyle(.borderless)
                     .foregroundStyle(Color.paDanger)
                     .accessibilityLabel("Remove \(file.name)")
@@ -434,7 +434,7 @@ private struct UploadRow: View {
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if upload.phase != .saving {
-                Button { cancel(upload.id) } label: { Image(systemName: "xmark.circle") }
+                Button { cancel(upload.id) } label: { Image(systemName: "xmark.circle").iconTarget() }
                     .buttonStyle(.borderless)
                     .accessibilityLabel({ if case .failed = upload.phase { return "Dismiss" } else { return "Cancel upload of \(upload.name)" } }())
             }

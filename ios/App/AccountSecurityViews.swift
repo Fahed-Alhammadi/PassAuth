@@ -532,7 +532,7 @@ struct TwoStepPage: View {
                     }
                     Spacer()
                     Button(role: .destructive) { reauth = .removeKey(k) } label: {
-                        Image(systemName: "trash")
+                        Image(systemName: "trash").iconTarget()
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(Color.paDanger)

@@ -350,7 +350,7 @@ private struct NoticeRow: View {
             Spacer(minLength: 0)
             Button(action: dismiss) {
                 Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Color.paMuted)
-                    .frame(minWidth: 32, minHeight: 32)
+                    .iconTarget()
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Dismiss")

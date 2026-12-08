@@ -12,7 +12,9 @@ export default defineConfig({
 		domains: ["passauth-push.uaealhammadi.com"],
 		workersDev: false,
 		previewUrls: false,
-		observability: { enabled: true },
+		// Off: Workers Logs would keep each request (with the server's IP address) for days, and the
+		// relay must store nothing (privacy policy, App Store privacy answers).
+		observability: { enabled: false },
 		env: {
 			APNS_KEY_P8: bindings.secret(),
 			APNS_KEY_ID: bindings.text("W7Q88F4698"),

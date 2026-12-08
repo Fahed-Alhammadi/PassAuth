@@ -123,6 +123,12 @@ extension View {
     func paRow() -> some View {
         listRowBackground(Color.paSurface).textCase(nil)
     }
+
+    /// The label of an icon-only button: a 44 × 44 pt hit area (Human Interface Guidelines)
+    /// around the glyph, which keeps its size.
+    func iconTarget() -> some View {
+        frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }
 }
 
 // MARK: Logo
@@ -447,7 +453,8 @@ struct SecretInput: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption).foregroundStyle(Color.paMuted)
-            HStack(spacing: 10) {
+            // Small spacing: the icon buttons' 44 pt hit areas already keep them apart.
+            HStack(spacing: 4) {
                 Group {
                     if reveal {
                         TextField("", text: $text).font(mono ? .body.monospaced() : .body)
@@ -464,12 +471,12 @@ struct SecretInput: View {
                 .accessibilityLabel(label)
                 .accessibilityIdentifier(identifier ?? label)
                 Button { reveal.toggle() } label: {
-                    Image(systemName: reveal ? "eye.slash" : "eye")
+                    Image(systemName: reveal ? "eye.slash" : "eye").iconTarget()
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(reveal ? "Hide \(label.lowercased())" : "Show \(label.lowercased())")
                 if let onGenerate {
-                    Button(action: onGenerate) { Image(systemName: "dice") }
+                    Button(action: onGenerate) { Image(systemName: "dice").iconTarget() }
                         .buttonStyle(.borderless)
                         .accessibilityLabel("Generate password")
                 }
@@ -512,7 +519,7 @@ struct AuthField: View {
                 .accessibilityLabel(label)
                 .accessibilityIdentifier(label)
                 if secure {
-                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(Color.paMuted) }
+                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(Color.paMuted).iconTarget() }
                         .accessibilityLabel(reveal ? "Hide \(label.lowercased())" : "Show \(label.lowercased())")
                 }
             }
