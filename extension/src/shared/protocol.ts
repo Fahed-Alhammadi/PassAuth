@@ -307,12 +307,16 @@ export interface CardFillCommand {
   card: CardFill;
   origin: string;
   focused: boolean;
+  /** Ask this first in the browser's own dialog (inline menu fills: the page can't cover or hide it); fill only on OK. */
+  ask?: string;
 }
 
 export interface IdentityFillCommand {
   identity: IdentityFill;
   origin: string;
   focused: boolean;
+  /** As `CardFillCommand.ask`. */
+  ask?: string;
 }
 
 export interface ContentCommandApi {
@@ -322,8 +326,9 @@ export interface ContentCommandApi {
    * page:fillClaim, and the background checks the claiming frame.
    */
   "fill:offer": Rpc<{ token: string; kind?: "card" | "identity" }, void>;
-  "fill:card": Rpc<CardFillCommand, { filled: boolean }>;
-  "fill:identity": Rpc<IdentityFillCommand, { filled: boolean }>;
+  /** `declined`: the user said no in the `ask` dialog; `blocked`: the page doesn't allow dialogs (nothing was filled). */
+  "fill:card": Rpc<CardFillCommand, { filled: boolean; declined?: boolean; blocked?: boolean }>;
+  "fill:identity": Rpc<IdentityFillCommand, { filled: boolean; declined?: boolean; blocked?: boolean }>;
   /**
    * "Use a strong password": into the new-password field the inline menu was opened on and its confirmation; with
    * `field: "context"` ("Fill a strong password", right-click menu) into the password field that was right-clicked.

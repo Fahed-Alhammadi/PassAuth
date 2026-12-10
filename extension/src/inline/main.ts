@@ -6,11 +6,11 @@
  * The frame takes the focus only when the content script asks with this menu's nonce (the user pressed ↓ in the
  * field); it never does by itself.
  *
- * Clickjacking: every action counts only once the frame has been fully visible (not covered or made transparent
- * by the page around it) for half a second and, for a click, the pointer has rested inside it for half a second
- * since it last moved (content/guard.ts); a touch or pen tap needs a confirm tap on the same control. A click that
- * comes too early gets "Click again" ("Tap again", "Press Enter again") instead of nothing. Keys count only after
- * the content script gave this frame the focus with its nonce, or after a click here that passed those checks.
+ * Clickjacking: an action counts only while the frame is fully visible (not covered or made transparent by the page
+ * around it) and, for a click, the pointer got inside by moving (content/guard.ts); there is no waiting time. A card
+ * or identity is filled only after the browser's own dialog asked (content/fill.ts). A click before the frame was
+ * seen gets "Click again" ("Tap again", "Press Enter again") instead of nothing. Keys count only after the content
+ * script gave this frame the focus with its nonce, or after a click here that passed those checks.
  *
  * This frame never posts to the page around it (that would hand the page a handle on this window): "return" and
  * "touch" go to the worker with the nonce, which tells the content script that placed the frame.
@@ -38,14 +38,13 @@ let refreshing = false;
 let hintTimer: ReturnType<typeof setTimeout> | undefined;
 
 const menu = document.getElementById("menu")!;
-// Clicks count only once this frame has been fully visible (not covered or made transparent by the page around it)
-// for half a second, and the pointer has been inside it for half a second since it last moved.
+// Clicks count only while this frame is fully visible (not covered or made transparent by the page around it).
 const gate = clickGate(document.documentElement);
 onMoved(gate.moved);
 /** A finger or pen touched the frame before the nonce arrived: said once it has. */
 let touchPending = false;
 const sendTouch = () => void callInline("inline:touch", { nonce }).catch(() => {});
-// A finger or pen: the content script then checks this frame in every animation frame (confirm taps).
+// A finger or pen: the content script then checks this frame in every animation frame.
 reportTouch(() => {
   if (nonce) sendTouch();
   else touchPending = true;
@@ -91,7 +90,7 @@ const hint = el("p", { className: "hint" });
 hint.setAttribute("role", "status");
 menu.append(head, body, foot, popover, hint);
 
-/** "Click again" ("Tap again", "Press Enter again") for a moment, over the footer. */
+/** "Click again" ("Tap again", "Press Enter again") for a moment, over the footer (the frame wasn't seen yet). */
 function showHint(text: string) {
   hint.textContent = text;
   hint.classList.add("show");
@@ -100,8 +99,7 @@ function showHint(text: string) {
 }
 
 /**
- * `fn` for real clicks and key presses on a frame the user can see, with the pointer resting on it (a touch: a confirm
- * tap). A key press while the keyboard isn't armed (the frame got the focus some other way than from PassAuth) does
+ * `fn` for real clicks, taps and key presses on a frame the user can see. A key press while the keyboard isn't armed (the frame got the focus some other way than from PassAuth) does
  * nothing, and says nothing: pressing again wouldn't help.
  */
 function guarded(fn: () => void) {

@@ -239,7 +239,8 @@ export async function fillFromMenu(sender: Sender, nonce: string, id: string) {
   await touch();
   await closeMenu(m);
   try {
-    await fill(id, m.tabId, { ...fieldFrame(m), ...(m.kind === "otp" ? { otp: true } : {}) });
+    // ask: a card or identity is filled only after the browser's own dialog asked (the menu is inside the page).
+    await fill(id, m.tabId, { ...fieldFrame(m), ask: true, ...(m.kind === "otp" ? { otp: true } : {}) });
   } catch (e) {
     // The menu has closed: say so in the page (always the same words, so the page learns nothing), the reason stays in PassAuth.
     await noteFillProblem(m.tabId, e).catch(logged("Keeping the fill problem"));

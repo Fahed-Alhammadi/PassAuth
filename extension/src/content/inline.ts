@@ -12,8 +12,7 @@
  * it — never on a focus() call from the page, even right after an unrelated click — closes when the page restyles it
  * or moves it away from where PassAuth put it (checked every 250 ms — once touched with a finger or pen, in every
  * animation frame — and on every scroll, resize and size change) and when its frame loads a second document, and the
- * menu frame ignores clicks until it has been fully visible, with the pointer inside it, for a moment (a touch: a
- * confirm tap). The host is a plain <div> (a page can't predefine it as a custom element) whose styles are pinned
+ * menu frame ignores clicks while it isn't fully visible. The host is a plain <div> (a page can't predefine it as a custom element) whose styles are pinned
  * (guard.ts `HOST_CSS`), and the nonce reaches the frame by postMessage, never in its URL.
  *
  * The frame never posts anything to this window (the page would get a handle on the frame's window from the message:
@@ -311,8 +310,8 @@ export function returnFocus(nonce: string) {
 }
 
 /**
- * inline:touch (from the worker): the user touched the open menu `nonce` with a finger or pen, so its gate waits for
- * a confirm tap: it is checked in every animation frame from now on.
+ * inline:touch (from the worker): the user touched the open menu `nonce` with a finger or pen: it is checked in every
+ * animation frame from now on.
  */
 export function menuTouched(nonce: string) {
   if (menu?.nonce === nonce) watchMenu();

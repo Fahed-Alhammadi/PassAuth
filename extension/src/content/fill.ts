@@ -121,30 +121,60 @@ function fillParts(scan: Scan, scope: HTMLFormElement | null, valueFor: (f: Fiel
   return filled;
 }
 
-/** fill:card: only on https pages, only into fields that ask for a card part (the security code only into a security-code field). */
-export function fillCard(cmd: CardFillCommand): boolean {
-  if (!atOrigin(cmd.origin, true)) return false;
+/** What an inline-menu fill of a card or identity came to after asking (`askFirst`). */
+export type AskedFill = { filled: boolean; declined?: boolean; blocked?: boolean };
+
+/**
+ * `question` in the browser's own dialog (window.confirm from this isolated world: the page can't cover, hide, read or
+ * answer it, and the browser names the site above it). "blocked": the browser didn't show it (a sandboxed frame, or
+ * the user turned this page's dialogs off), which answers at once.
+ */
+export function askFirst(question: string): "yes" | "no" | "blocked" {
+  const started = performance.now();
+  if (window.confirm(question)) return "yes";
+  return performance.now() - started < 40 ? "blocked" : "no";
+}
+
+/** Fill the fields `valueFor` has values for, in the scope of the focused field or the best form; with `ask`, only after the dialog said yes. */
+function fillAsked(cmd: { focused: boolean; ask?: string }, wanted: (scan: Scan, f: Field) => boolean, valueFor: (scan: Scan, f: Field) => string | null): AskedFill {
   const scan = new Scan();
   const focused = cmd.focused ? targetField() : null;
-  const scope = focused?.isConnected ? scopeOf(focused) : bestScope(scan, (f) => !!scan.cardPart(f));
+  const scope = focused?.isConnected ? scopeOf(focused) : bestScope(scan, (f) => wanted(scan, f));
+  // Nothing to fill here: no question either.
+  if (!scan.in(scope).some((f) => scan.usable(f) && valueFor(scan, f) !== null)) return { filled: false };
+  if (cmd.ask) {
+    const answer = askFirst(cmd.ask);
+    if (answer === "no") return { filled: false, declined: true };
+    if (answer === "blocked") return { filled: false, blocked: true };
+  }
   suppressInlineMenu();
-  return fillParts(scan, scope, (f) => {
-    const part = scan.cardPart(f);
-    return part ? cardValue(part, cmd.card, f, scan.hint(f)) : null;
-  });
+  return { filled: fillParts(scan, scope, (f) => valueFor(scan, f)) };
+}
+
+/** fill:card: only on https pages, only into fields that ask for a card part (the security code only into a security-code field). */
+export function fillCard(cmd: CardFillCommand): AskedFill {
+  if (!atOrigin(cmd.origin, true)) return { filled: false };
+  return fillAsked(
+    cmd,
+    (scan, f) => !!scan.cardPart(f),
+    (scan, f) => {
+      const part = scan.cardPart(f);
+      return part ? cardValue(part, cmd.card, f, scan.hint(f)) : null;
+    },
+  );
 }
 
 /** fill:identity: name, contact and address fields. */
-export function fillIdentity(cmd: IdentityFillCommand): boolean {
-  if (!atOrigin(cmd.origin)) return false;
-  const scan = new Scan();
-  const focused = cmd.focused ? targetField() : null;
-  const scope = focused?.isConnected ? scopeOf(focused) : bestScope(scan, (f) => !!scan.identityPart(f));
-  suppressInlineMenu();
-  return fillParts(scan, scope, (f) => {
-    const part = scan.identityPart(f);
-    return part ? identityValue(part, cmd.identity, f) : null;
-  });
+export function fillIdentity(cmd: IdentityFillCommand): AskedFill {
+  if (!atOrigin(cmd.origin)) return { filled: false };
+  return fillAsked(
+    cmd,
+    (scan, f) => !!scan.identityPart(f),
+    (scan, f) => {
+      const part = scan.identityPart(f);
+      return part ? identityValue(part, cmd.identity, f) : null;
+    },
+  );
 }
 
 /**

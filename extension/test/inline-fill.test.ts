@@ -253,6 +253,41 @@ describe("the inline menu's rows and actions", () => {
     expect(cmd?.message).toMatchObject({ username: "", password: "", totp: "123456", focused: true });
   });
 
+  test("a card or identity from the menu asks in the browser's dialog first; no is quiet; a blocked dialog says why", async () => {
+    v.data.entries = [card(), identity()];
+    frames();
+    let nonce = await openMenu({ kind: "card" });
+    await fake.deliver({ type: "inline:items", nonce }, menuFrame);
+    expect((await fake.deliver({ type: "inline:fill", nonce, id: "c1" }, menuFrame)).ok).toBe(true);
+    expect(sent("fill:card")[0]?.message.ask).toBe('PassAuth: fill your card "Personal card" (Visa ending in 4242) on this page?');
+
+    nonce = await openMenu({ kind: "identity" });
+    await fake.deliver({ type: "inline:items", nonce }, { ...menuFrame, documentId: "doc-menu-2" });
+    // The user said no: nothing filled, no error, no note in the page, not counted as used.
+    fake.setTabResponder((s: SentToTab) => (s.message.type === "fill:identity" ? { filled: false, declined: true } : null));
+    expect((await fake.deliver({ type: "inline:fill", nonce, id: "i1" }, { ...menuFrame, documentId: "doc-menu-2" })).ok).toBe(true);
+    expect(sent("fill:identity")[0]?.message.ask).toBe('PassAuth: fill your identity "Home" on this page?');
+    expect(toasts()).toStrictEqual([]);
+    expect(Object.keys((fake.local.data.get("lastUsed:a1") ?? {}) as object)).toStrictEqual(["c1"]);
+
+    nonce = await openMenu({ kind: "card" });
+    await fake.deliver({ type: "inline:items", nonce }, { ...menuFrame, documentId: "doc-menu-3" });
+    fake.setTabResponder((s: SentToTab) => (s.message.type === "fill:card" ? { filled: false, blocked: true } : null));
+    const r = await fake.deliver({ type: "inline:fill", nonce, id: "c1" }, { ...menuFrame, documentId: "doc-menu-3" });
+    expect(r).toMatchObject({ ok: false, code: "cant_fill" });
+  });
+
+  test("logins from the menu and fills from the right-click menu don't ask", async () => {
+    v.data.entries = [login("a"), card()];
+    frames();
+    const nonce = await openMenu();
+    await fake.deliver({ type: "inline:items", nonce }, menuFrame);
+    await fake.deliver({ type: "inline:fill", nonce, id: "a" }, menuFrame);
+    expect(sent("fill")[0]?.message).not.toHaveProperty("ask");
+    await fillItem("c1", TAB.id);
+    expect(sent("fill:card")[0]?.message).not.toHaveProperty("ask");
+  });
+
   test("a failed fill from the menu says so in the page, always in the same words", async () => {
     v.data.entries = [login("a")];
     frames([], false);

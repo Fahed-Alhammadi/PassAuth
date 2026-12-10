@@ -7,38 +7,7 @@
 
 type VisibleEntry = IntersectionObserverEntry & { isVisible?: boolean };
 
-/** A touch or pen tap as the gate keeps it: when (performance.now()), where the frame was on the screen, and on what. */
-export interface Tap {
-  at: number;
-  /** Screen minus client point: the frame's offset on the screen (the same for every point of an unmoved frame). */
-  dx: number;
-  dy: number;
-  /** The control tapped (`controlOf`): a confirm tap counts only on the same one. */
-  control?: unknown;
-}
-
-/** A confirm tap comes at least this long after the first (two taps in a row are a double tap, not a decision)… */
-export const CONFIRM_MIN_MS = 500;
-/** …and at most this long after it. */
-export const CONFIRM_MAX_MS = 5000;
-/** How far the frame's offset on the screen may differ between the taps (rounding of fractional touch points). */
-export const CONFIRM_SLOP_PX = 3;
-
-/**
- * Whether `tap` confirms the `first` one: on the same control, 0.5–5 s after it, with the frame at the same place on
- * the screen (offsets within a few pixels), and the frame fully visible without a break since before the first tap
- * (`visibleSince`, 0 while it isn't). The gate forgets the first tap whenever the frame moves or is resized, so a
- * page can't line up PassAuth's frame under a tap meant for something else; and a first tap on one control ("New
- * card", "Unlock") never confirms a tap on another (a card row). Pure.
- */
-export function confirmsTap(first: Tap | null, tap: Tap, visibleSince: number, min = CONFIRM_MIN_MS): boolean {
-  if (!first || !visibleSince || visibleSince > first.at) return false;
-  if ((first.control ?? null) !== (tap.control ?? null)) return false;
-  const gap = tap.at - first.at;
-  return gap >= min && gap <= CONFIRM_MAX_MS && Math.abs(tap.dx - first.dx) <= CONFIRM_SLOP_PX && Math.abs(tap.dy - first.dy) <= CONFIRM_SLOP_PX;
-}
-
-/** What kind of input activated a control: a key, a mouse, or a touch screen or pen (the gate's hint names it). */
+/** What kind of input activated a control: a key, a mouse, or a touch screen or pen. */
 export function inputKind(e: Event): "key" | "mouse" | "touch" {
   if (e instanceof KeyboardEvent) return "key";
   const type = e instanceof MouseEvent ? ((e as PointerEvent).pointerType ?? "") : "";
@@ -46,72 +15,44 @@ export function inputKind(e: Event): "key" | "mouse" | "touch" {
   return e instanceof MouseEvent && (e.detail > 0 || type !== "") ? "mouse" : "key";
 }
 
-/**
- * The control an event activated, as confirm taps compare it: a row by its item id (`data-id`: rows are drawn again
- * when their codes refresh), else the element whose listener asks (`currentTarget`).
- */
-export function controlOf(e: Event): unknown {
-  const t = e.currentTarget;
-  if (t instanceof HTMLElement && t.dataset.id) return `id:${t.dataset.id}`;
-  return t ?? null;
-}
-
-/** The hint for an action that didn't count yet: "Press Enter again", "Tap again" or "Click again". */
+/** The hint for an action that didn't count (the frame wasn't seen yet): "Press Enter again", "Tap again" or "Click again". */
 export const againHint = (e: Event): string => ({ key: "Press Enter again", touch: "Tap again", mouse: "Click again" })[inputKind(e)];
 
 /**
- * In PassAuth's framed pages: a click counts only once
- * - the frame has been fully visible — not covered, transparent, filtered or
- *   transformed, in any parent frame (IntersectionObserver v2) — for `ms`;
- *   where the browser can't tell (no IntersectionObserver v2: Safari, Firefox), shown fully on the screen for
- *   `ms` — the content script's tamper check (every 250 ms, every animation frame while scrolling or after a
- *   touch) then also closes the frame when something of the page takes hit-testing over it (`covered` in
+ * In PassAuth's framed pages: one click (or tap) counts at once — there is no waiting time — when
+ * - the frame is fully visible — not covered, transparent, filtered or transformed, in any parent frame
+ *   (IntersectionObserver v2); where the browser can't tell (no IntersectionObserver v2: Safari, Firefox), shown
+ *   fully on the screen — the content script's tamper check (every 250 ms, every animation frame while scrolling or
+ *   after a touch) then also closes the frame when something of the page takes hit-testing over it (`covered` in
  *   `tampered`); a layer with `pointer-events: none`, opaque or not, can't be seen there;
- * - and, for a mouse click, the pointer has been inside the frame for `ms`
- *   since it came in or the frame last moved or changed size (`moved`, sent
- *   by the content script that placed it, or seen here: a pointer event at the
- *   same screen point as the last one but elsewhere in the frame means the
- *   page moved the frame under the pointer);
- * - for a touch or pen tap, which has no resting pointer (Chrome sends
- *   `pointerleave` before the tap's `click`): a confirm tap, a second tap
- *   0.5–5 s after the first with the frame at the same place on the screen and
- *   no move, resize or loss of visibility in between (`confirmsTap`; the first
- *   tap gets "Tap again"). A pen resting over the frame for `ms` counts like a
- *   mouse. The content script checks the frame for tampering every animation
- *   frame while it is open, and closes it at once if the page touches it.
- * Keyboard activation of a focused control has no pointer: besides the
- * visibility rule it counts only while the keyboard is armed — after the
- * content script asked for the focus with the frame's nonce (`armKeys`), or
- * after a click or tap in the frame that passed the checks above — and the
- * frame losing the focus disarms it. So a page that got the frame focused some
- * other way can't have a key press it asked for (Enter) choose something.
+ * - and, for a mouse click, the pointer came into the frame by moving, not by the page moving the frame under a
+ *   resting pointer (a pointer event at the same screen point as the last one but elsewhere in the frame): after
+ *   such a move the pointer has to move again before a click counts.
+ * Cards and identities are offered on any site, so the inline menu's fill of one also asks in a dialog drawn by the
+ * browser (content/fill.ts `askFirst`), which the page can't cover or hide.
+ * Keyboard activation of a focused control has no pointer: besides the visibility rule it counts only while the
+ * keyboard is armed — after the content script asked for the focus with the frame's nonce (`armKeys`), or after a
+ * click or tap in the frame that passed the checks above — and the frame losing the focus disarms it. So a page that
+ * got the frame focused some other way can't have a key press it asked for (Enter) choose something.
  */
-export function clickGate(target: Element, ms = 500) {
+export function clickGate(target: Element) {
   const now = () => performance.now();
-  let visibleSince = 0;
-  let pointerSince = 0;
+  let visible = false;
+  /** The pointer is inside the frame, having got there by moving. */
+  let pointerIn = false;
   /** Keyboard activation is accepted (see above). */
   let keys = false;
   /** When PassAuth asked for the focus before it had arrived (the two travel separately): the focus that follows arms. */
   let armAsked = 0;
   /** The last trusted pointer event in this frame: where it was on the screen and in the frame. */
   let last: { sx: number; sy: number; cx: number; cy: number } | null = null;
-  /** Touch and pen: the tap that asked for a confirm tap, while it can still be confirmed. */
-  let firstTap: Tap | null = null;
   let io: IntersectionObserver | null = null;
   try {
     io = new IntersectionObserver(
       (entries) => {
         for (const e of entries as VisibleEntry[]) {
-          if (e.isVisible === undefined) {
-            // No visibility check in this browser: shown, fully on the screen, is what counts here (see above).
-            const shown = e.isIntersecting && e.intersectionRatio >= 0.99;
-            visibleSince = shown ? visibleSince || now() : 0;
-            if (!shown) firstTap = null;
-            continue;
-          }
-          visibleSince = e.isVisible ? visibleSince || now() : 0;
-          if (!e.isVisible) firstTap = null;
+          // No visibility check in this browser: shown, fully on the screen, is what counts here (see above).
+          visible = e.isVisible === undefined ? e.isIntersecting && e.intersectionRatio >= 0.99 : e.isVisible;
         }
       },
       { trackVisibility: true, delay: 100, threshold: [0, 0.99, 1] } as IntersectionObserverInit,
@@ -120,38 +61,34 @@ export function clickGate(target: Element, ms = 500) {
   } catch {
     // No IntersectionObserver at all in a browser without the visibility check: shown from now on. Where the browser
     // has the check (Chrome), a failure to start it means "can't tell": never.
-    if (!hasVisibilityCheck()) visibleSince = now();
+    if (!hasVisibilityCheck()) visible = true;
   }
-  const restart = () => {
-    if (pointerSince) pointerSince = now();
-    // A tap before the frame moved (or was resized) confirms nothing after it.
-    firstTap = null;
-  };
-  const visibleLongEnough = () => visibleSince > 0 && now() - visibleSince >= ms;
-  const rested = () => pointerSince > 0 && now() - pointerSince >= ms;
   /**
-   * The pointer stayed at the same place on the screen but not in this frame: the frame moved under a resting
-   * pointer. The page did that (PassAuth's own moves send `moved`), e.g. with a transform on an ancestor, which the
-   * content script's tamper check sees only at its next run; the click that follows must not count, so the
-   * pointer's time inside starts again.
+   * Whether this pointer event shows the frame moved under a resting pointer: the same place on the screen, another
+   * place in the frame. The page did that (PassAuth's own moves don't need a pointer), e.g. with a transform on an
+   * ancestor, which the content script's tamper check sees only at its next run.
    */
-  const track = (e: PointerEvent) => {
-    if (!e.isTrusted) return;
+  const track = (e: PointerEvent): boolean => {
     const at = { sx: e.screenX, sy: e.screenY, cx: e.clientX, cy: e.clientY };
-    if (last && at.sx === last.sx && at.sy === last.sy && (at.cx !== last.cx || at.cy !== last.cy)) restart();
+    const shifted = !!last && at.sx === last.sx && at.sy === last.sy && (at.cx !== last.cx || at.cy !== last.cy);
     last = at;
+    if (shifted) pointerIn = false;
+    return shifted;
   };
   const enter = (e: PointerEvent) => {
-    track(e);
-    if (e.isTrusted && !pointerSince) pointerSince = now();
+    if (!e.isTrusted) return;
+    if (!track(e)) pointerIn = true;
+  };
+  const press = (e: PointerEvent) => {
+    if (e.isTrusted) track(e);
   };
   const leave = () => {
-    pointerSince = 0;
+    pointerIn = false;
     last = null;
   };
   /** A mouse click anywhere in the frame that would pass the checks (also on controls that aren't guarded, "⋯") arms the keyboard. */
   const noteClick = (e: MouseEvent) => {
-    if (e.isTrusted && inputKind(e) === "mouse" && visibleLongEnough() && rested()) keys = true;
+    if (e.isTrusted && inputKind(e) === "mouse" && visible && pointerIn) keys = true;
   };
   const disarm = () => {
     keys = false;
@@ -163,34 +100,23 @@ export function clickGate(target: Element, ms = 500) {
   };
   window.addEventListener("pointerover", enter, true);
   window.addEventListener("pointermove", enter, true);
-  window.addEventListener("pointerdown", track, true);
-  window.addEventListener("pointerup", track, true);
+  window.addEventListener("pointerdown", press, true);
+  window.addEventListener("pointerup", press, true);
   window.addEventListener("click", noteClick, true);
   document.documentElement.addEventListener("pointerleave", leave);
-  window.addEventListener("resize", restart);
   window.addEventListener("blur", disarm);
   window.addEventListener("focus", focused);
   return {
     ok(e?: Event): boolean {
       const kind = e ? inputKind(e) : "key";
-      if (kind === "touch" && e instanceof MouseEvent) {
-        const tap: Tap = { at: now(), dx: e.screenX - e.clientX, dy: e.screenY - e.clientY, control: controlOf(e) };
-        if (visibleLongEnough() && (rested() || confirmsTap(firstTap, tap, visibleSince, ms))) {
-          firstTap = null;
-          keys = true;
-          return true;
-        }
-        // Not yet: this tap asks for a confirm tap (only while the frame can be seen).
-        firstTap = visibleSince > 0 ? tap : null;
-        return false;
-      }
-      if (kind === "key" && !keys) return false;
-      if (!visibleLongEnough()) return false;
-      if (kind === "mouse" && !rested()) return false;
-      if (kind === "mouse") keys = true;
+      if (!visible) return false;
+      if (kind === "key") return keys;
+      // A touch or pen tap has no resting pointer (Chrome sends pointerleave before the tap's click).
+      if (kind === "mouse" && !pointerIn) return false;
+      keys = true;
       return true;
     },
-    /** Whether a key press may activate a control now (`ok` also needs the frame visible long enough). */
+    /** Whether a key press may activate a control now (`ok` also needs the frame visible). */
     keysArmed: () => keys,
     /**
      * The content script gave this frame the focus, asking with its nonce (frame-channel.ts `onFocusRequest`): keys
@@ -201,17 +127,16 @@ export function clickGate(target: Element, ms = 500) {
       if (document.hasFocus()) keys = true;
       else armAsked = now();
     },
-    /** The frame was moved or resized: the pointer's time inside starts again. */
-    moved: restart,
+    /** PassAuth moved or resized the frame: nothing to wait for (kept for the frame channel). */
+    moved() {},
     stop() {
       io?.disconnect();
       window.removeEventListener("pointerover", enter, true);
       window.removeEventListener("pointermove", enter, true);
-      window.removeEventListener("pointerdown", track, true);
-      window.removeEventListener("pointerup", track, true);
+      window.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", press, true);
       window.removeEventListener("click", noteClick, true);
       document.documentElement.removeEventListener("pointerleave", leave);
-      window.removeEventListener("resize", restart);
       window.removeEventListener("blur", disarm);
       window.removeEventListener("focus", focused);
     },

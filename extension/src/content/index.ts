@@ -37,8 +37,8 @@ const commands: { [K in keyof ContentCommandApi]: (cmd: Message<ContentCommandAp
     if (!url || (cmd.kind === "card" && !url.startsWith("https:"))) return;
     if (hasFields(new Scan(), cmd.kind ?? "login")) callContent("page:fillClaim", { token: cmd.token }).catch(ignore);
   },
-  "fill:card": (cmd) => ({ filled: fillCard(cmd) }),
-  "fill:identity": (cmd) => ({ filled: fillIdentity(cmd) }),
+  "fill:card": (cmd) => fillCard(cmd),
+  "fill:identity": (cmd) => fillIdentity(cmd),
   "fill:generated": (cmd) => fillGenerated(cmd.password, cmd.origin, cmd.field === "context" ? "context" : "menu"),
   "context:field": () => contextFieldInfo(),
   showSave: (cmd) => showSavePrompt(cmd),

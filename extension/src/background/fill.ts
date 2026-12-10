@@ -29,7 +29,8 @@ import { notifyTab } from "./toast";
 import * as vault from "./vault";
 
 /** A frame a fill goes to: the inline menu's (with its document and the address it had then) or one the caller names. `otp`: only the code. */
-export type FillTarget = FrameTarget & { url: string; otp?: boolean };
+/** `ask`: the fill came from the inline menu, inside the page: a card or identity is filled only after the browser's own dialog asked. */
+export type FillTarget = FrameTarget & { url: string; otp?: boolean; ask?: boolean };
 
 /** A document a fill may go to: the frame (with its document when known) and the web origin that was checked there. */
 interface Checked {
@@ -42,10 +43,20 @@ type Command = (origin: string) => ContentCommand;
 
 const describe = (u: LoginUrl) => (u.match === "regex" ? u.url : (parse(u.url)?.host ?? u.url));
 
+/** What a fill came to: filled, or the user said no in the browser's dialog (`ask`); nothing filled is `false`. */
+type Filled = boolean | "declined";
+
+/** The page doesn't let PassAuth ask (dialogs blocked: a sandboxed frame, or the user turned this page's dialogs off). */
+const askBlocked = () => new AppError(CANT_FILL, "This page doesn't let PassAuth ask before filling. Fill it from the PassAuth popup instead.", true);
+
 /** Send a fill command to one document only (by its id when known); true if it filled something, null if nothing answered. */
-const send = (tabId: number, target: FrameTarget, cmd: ContentCommand) =>
+const send = (tabId: number, target: FrameTarget, cmd: ContentCommand): Promise<Filled | null> =>
   toTab(tabId, cmd, target).then(
-    (r) => !!(r as { filled?: boolean } | null | undefined)?.filled,
+    (r) => {
+      const a = r as { filled?: boolean; declined?: boolean; blocked?: boolean } | null | undefined;
+      if (a?.blocked) throw askBlocked();
+      return a?.declined ? "declined" : !!a?.filled;
+    },
     () => null, // no content script in that frame (yet): the caller decides what that means
   );
 
@@ -88,7 +99,7 @@ export function claimFill(token: string, sender: chrome.runtime.MessageSender) {
  * other frame only through a claim, which gives its real origin. No target: the top frame, then a frame that claims.
  * `top`: the tab's origin (checked by the caller), for the top frame.
  */
-async function deliver(tabId: number, command: Command, fits: (sender: SenderInfo) => boolean, target: FillTarget | undefined, top: string, kind?: "card" | "identity"): Promise<boolean> {
+async function deliver(tabId: number, command: Command, fits: (sender: SenderInfo) => boolean, target: FillTarget | undefined, top: string, kind?: "card" | "identity"): Promise<Filled> {
   if (target?.documentId !== undefined) {
     const frame = webFrame({ origin: parse(target.url)?.origin, url: target.url });
     if (target.frameId !== 0 && !fits(frame)) throw new AppError(NOT_FOR_SITE, "This item isn't saved for this frame.");
@@ -99,7 +110,7 @@ async function deliver(tabId: number, command: Command, fits: (sender: SenderInf
   }
   const viaClaim = async (opts: { frameId?: number; kind?: "card" | "identity" }) => {
     const claimed = await claimFrame(tabId, fits, opts);
-    return claimed !== undefined && !!(await send(tabId, claimed.frame, command(claimed.origin)));
+    return claimed !== undefined && ((await send(tabId, claimed.frame, command(claimed.origin))) ?? false);
   };
   if (target && target.frameId !== 0) return viaClaim({ frameId: target.frameId, ...(kind ? { kind } : {}) });
   const first = await send(tabId, TOP_FRAME, command(top));
@@ -140,7 +151,7 @@ async function fillLogin(entry: vault.Entry, tabId: number, target: FillTarget |
     origin: at,
     focused: target !== undefined,
   });
-  let filled: boolean;
+  let filled: Filled;
   try {
     filled = await deliver(tabId, command, fits, target, origin);
   } catch (e) {
@@ -179,24 +190,44 @@ export function cardBrand(number: string): string {
   return "";
 }
 
-async function fillCard(card: Card, tabId: number, target: FillTarget | undefined) {
+/**
+ * The question the browser's dialog asks before an inline-menu fill of a card or identity (any site can show those
+ * fields, so a click the page tricked out of the user must not be enough). Only the user sees it: the page can't
+ * read a dialog. The browser names the site above it.
+ */
+export function askText(kind: "card" | "identity", name: string, card?: Card): string {
+  const title = name.trim() || "Untitled";
+  if (kind === "identity") return `PassAuth: fill your identity "${title}" on this page?`;
+  const digits = (card?.number ?? "").replace(/\D/g, "");
+  const brand = card ? card.brand.trim() || cardBrand(card.number) : "";
+  const ending = digits.length >= 4 ? ` (${brand ? `${brand} ` : ""}ending in ${digits.slice(-4)})` : "";
+  return `PassAuth: fill your card "${title}"${ending} on this page?`;
+}
+
+async function fillCard(card: Card, name: string, tabId: number, target: FillTarget | undefined): Promise<boolean> {
   const { page, origin, site } = await tabPage(tabId);
   if (page.protocol !== "https:") throw new AppError(CANT_FILL, "PassAuth fills cards only on secure (https) pages.", true);
   const { defaultMatch } = await getSettings();
   // A frame on the tab's site (no websites: frameMayFill's same-site rule), with an https address.
   const fits = (sender: SenderInfo) => senderUrl(sender)?.protocol === "https:" && frameMayFill(sender, [], defaultMatch, site, false);
-  const command: Command = (at) => ({ type: "fill:card", card: cardFill(card), origin: at, focused: target !== undefined });
+  const ask = target?.ask ? { ask: askText("card", name, card) } : {};
+  const command: Command = (at) => ({ type: "fill:card", card: cardFill(card), origin: at, focused: target !== undefined, ...ask });
   const filled = await deliver(tabId, command, fits, target, origin, "card");
+  if (filled === "declined") return false;
   if (!filled) throw new AppError(CANT_FILL, "PassAuth couldn't find card fields on this page.", true);
+  return true;
 }
 
-async function fillIdentity(identity: Identity, tabId: number, target: FillTarget | undefined) {
+async function fillIdentity(identity: Identity, name: string, tabId: number, target: FillTarget | undefined): Promise<boolean> {
   const { origin, site } = await tabPage(tabId);
   const { defaultMatch } = await getSettings();
   const fits = (sender: SenderInfo) => frameMayFill(sender, [], defaultMatch, site, false);
-  const command: Command = (at) => ({ type: "fill:identity", identity: identityFill(identity), origin: at, focused: target !== undefined });
+  const ask = target?.ask ? { ask: askText("identity", name) } : {};
+  const command: Command = (at) => ({ type: "fill:identity", identity: identityFill(identity), origin: at, focused: target !== undefined, ...ask });
   const filled = await deliver(tabId, command, fits, target, origin, "identity");
+  if (filled === "declined") return false;
   if (!filled) throw new AppError(CANT_FILL, "PassAuth couldn't find name or address fields on this page.", true);
+  return true;
 }
 
 /**
@@ -211,9 +242,12 @@ export async function fill(id: string, tabId: number, target?: FillTarget) {
   const { item } = entry;
   if (item.login) await fillLogin(entry, tabId, target);
   else if (target?.otp) throw new AppError(NOT_FOUND, "This login has no verification code.", true);
-  else if (item.card) await fillCard(item.card, tabId, target);
-  else if (item.identity) await fillIdentity(item.identity, tabId, target);
-  else throw new AppError(NOT_FOUND, "PassAuth fills logins, cards and identities only.", true);
+  // The user said no in the browser's dialog: nothing was filled, nothing to report.
+  else if (item.card) {
+    if (!(await fillCard(item.card, item.name, tabId, target))) return;
+  } else if (item.identity) {
+    if (!(await fillIdentity(item.identity, item.name, tabId, target))) return;
+  } else throw new AppError(NOT_FOUND, "PassAuth fills logins, cards and identities only.", true);
   await markUsed(vault.owner().id, id).catch(logged("Noting when an item was used"));
   // It worked: an earlier fill problem on this page is no longer the story.
   await forgetFillProblem(tabId).catch(logged("Forgetting a fill problem"));

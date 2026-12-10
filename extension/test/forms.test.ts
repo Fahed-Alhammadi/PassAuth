@@ -4,7 +4,7 @@
 // field choice (never a new-password field; split one-time-code boxes), "Use a strong password" (D1) and fill focus
 // (D8: input and change events, the focus stays in the last field filled).
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { fillCard, fillGenerated, fillIdentity, fillLogin } from "../src/content/fill";
 import { cardValue, identityValue, monthNumber } from "../src/content/forms";
 import type { CardFill, FillCommand, IdentityFill } from "../src/shared/protocol";
@@ -106,7 +106,7 @@ describe("fill commands in the page", () => {
     const events: string[] = [];
     f.num.addEventListener("input", () => events.push("input"));
     f.num.addEventListener("change", () => events.push("change"));
-    expect(fillCard({ card: CARD, origin: "https://shop.example", focused: false })).toBe(true);
+    expect(fillCard({ card: CARD, origin: "https://shop.example", focused: false }).filled).toBe(true);
     expect([f.name.value, f.num.value, f.mm.value, f.yy.value, f.promo.value, f.cvc.value]).toStrictEqual(["Alex Morgan", "4242424242424242", "09", "2028", "", "123"]);
     expect(events).toStrictEqual(["input", "change"]);
     expect(document.activeElement).toBe(f.cvc);
@@ -115,11 +115,44 @@ describe("fill commands in the page", () => {
   test("fill:card goes only to the origin the background checked, and only over https (checked again in the page)", () => {
     page(`<input autocomplete="cc-number">`);
     // Another origin of the same site (the frame navigated after the check): nothing.
-    expect(fillCard({ card: CARD, origin: "https://pay.shop.example", focused: false })).toBe(false);
-    expect(fillCard({ card: CARD, origin: "http://shop.example", focused: false })).toBe(false);
-    expect(fillCard({ card: CARD, origin: 42 as unknown as string, focused: false })).toBe(false);
+    expect(fillCard({ card: CARD, origin: "https://pay.shop.example", focused: false }).filled).toBe(false);
+    expect(fillCard({ card: CARD, origin: "http://shop.example", focused: false }).filled).toBe(false);
+    expect(fillCard({ card: CARD, origin: 42 as unknown as string, focused: false }).filled).toBe(false);
     Object.defineProperty(globalThis, "origin", { value: "http://shop.example", configurable: true, writable: true });
-    expect(fillCard({ card: CARD, origin: "http://shop.example", focused: false })).toBe(false);
+    expect(fillCard({ card: CARD, origin: "http://shop.example", focused: false }).filled).toBe(false);
+  });
+
+  test("ask (inline menu): the card is filled only after the browser's dialog said yes; no, or a blocked dialog, fills nothing", () => {
+    const f = page(`<form><input id="num" autocomplete="cc-number"></form>`, "num");
+    const questions: string[] = [];
+    let answer = false;
+    let wait = 0;
+    vi.stubGlobal("confirm", (q: string) => {
+      questions.push(q);
+      vi.advanceTimersByTime(wait);
+      return answer;
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      const cmd = { card: CARD, origin: "https://shop.example", focused: false, ask: "PassAuth: fill your card?" };
+      wait = 900;
+      expect(fillCard(cmd)).toStrictEqual({ filled: false, declined: true });
+      expect(f.num.value).toBe("");
+      // The browser didn't show the dialog (sandboxed frame, dialogs turned off): it answers at once.
+      wait = 0;
+      expect(fillCard(cmd)).toStrictEqual({ filled: false, blocked: true });
+      answer = true;
+      expect(fillCard(cmd)).toStrictEqual({ filled: true });
+      expect(f.num.value).toBe("4242424242424242");
+      expect(questions).toStrictEqual(["PassAuth: fill your card?", "PassAuth: fill your card?", "PassAuth: fill your card?"]);
+      // No card fields: no question at all.
+      page(`<input id="q" name="search">`, "q");
+      expect(fillCard(cmd)).toStrictEqual({ filled: false });
+      expect(questions).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   test("fill:identity fills the address form and never ID numbers (they aren't in the command)", () => {
@@ -135,7 +168,7 @@ describe("fill commands in the page", () => {
       "zip",
       "country",
     );
-    expect(fillIdentity({ identity: IDENTITY, origin: "https://shop.example", focused: false })).toBe(true);
+    expect(fillIdentity({ identity: IDENTITY, origin: "https://shop.example", focused: false }).filled).toBe(true);
     expect(Object.values(f).map((x) => x.value)).toStrictEqual(["Alex", "Morgan", "alex@example.com", "1 Main St", "Springfield", "94000", "DE"]);
   });
 

@@ -5,9 +5,8 @@
  * the content script that placed the frame only knows its nonce and height.
  *
  * Clickjacking: buttons and choices only react to real (trusted) events, and
- * only once the frame has been fully visible — not covered, transparent or
- * filtered by the page around it — for half a second (content/guard.ts; a tap
- * needs a confirm tap on the same button). Keys count only after the content
+ * only while the frame is fully visible — not covered, transparent or
+ * filtered by the page around it (content/guard.ts). Keys count only after the content
  * script gave this frame the focus with its nonce, or after a click here that
  * passed those checks. This frame never posts to the page around it: "touch"
  * goes to the worker with the nonce.
@@ -42,7 +41,7 @@ onMoved(gate.moved);
 /** A finger or pen touched the frame before the nonce arrived: said once it has. */
 let touchPending = false;
 const sendTouch = () => void callSave("save:touch", { nonce }).catch(() => {});
-// A finger or pen: the content script then checks this frame in every animation frame (confirm taps).
+// A finger or pen: the content script then checks this frame in every animation frame.
 reportTouch(() => {
   if (nonce) sendTouch();
   else touchPending = true;
@@ -74,8 +73,8 @@ function tile(content: string, svg = false) {
 }
 
 /**
- * "Click again", "Tap again" or "Press Enter again" for a moment, over the bottom of the prompt: it never changes
- * the prompt's height (a new size would make the frame wait again, and a touch user's confirm tap would never count).
+ * "Click again", "Tap again" or "Press Enter again" for a moment (the prompt wasn't seen yet), over the bottom of the
+ * prompt: it never changes the prompt's height.
  */
 const hint = el("p", "hint");
 hint.setAttribute("role", "status");
@@ -92,7 +91,7 @@ function button(className: string, text: string, onClick: () => void) {
   const b = el("button", className, text);
   b.type = "button";
   b.addEventListener("click", (e) => {
-    // Only real clicks (or key presses) on a prompt the user can see, with the pointer resting on it (a touch: a confirm tap).
+    // Only real clicks, taps or key presses on a prompt the user can see.
     if (!e.isTrusted || busy) return;
     if (!gate.ok(e)) {
       // A key press while the keyboard isn't armed (the frame got the focus some other way) does nothing, silently.
@@ -222,8 +221,7 @@ function renderEdit(offer: SaveOffer, login: SaveDetails, error?: string) {
   group.append(pass.input, reveal);
   if (name) form.append(name.wrap);
   form.append(user.wrap, pass.wrap);
-  // Its room is kept while it's hidden: typing must never change the frame's height (a new size restarts the
-  // clickjacking wait, and the next click would only say "Click again").
+  // Its room is kept while it's hidden: typing must never change the frame's height (the prompt would jump).
   const empty = el("p", "field-hint", "Enter a password to save this login.");
 
   const values = (): SaveEdits => ({ name: name ? name.input.value : "", username: user.input.value, password: pass.input.value });

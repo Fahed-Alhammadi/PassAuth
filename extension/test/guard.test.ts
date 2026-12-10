@@ -1,11 +1,10 @@
 // @vitest-environment happy-dom
-// The click gate in PassAuth's framed pages (content/guard.ts clickGate): a click counts once the frame has been
-// visible and the pointer has rested inside it for 500 ms, and the wait starts again when the frame moves under a
-// resting pointer (found in a real browser: a page that moved the open inline menu with a translate on <body> got a
-// row filled by the next click, before the content script's 250 ms tamper check closed the menu).
+// The click gate in PassAuth's framed pages (content/guard.ts clickGate): one click counts at once while the frame
+// is visible and the pointer came in by moving; a frame moved under a resting pointer (found in a real browser: a
+// page that moved the open inline menu with a translate on <body>) counts only after the pointer moves.
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { againHint, CONFIRM_MAX_MS, clickGate, confirmsTap, covered, HOST_CSS, placeHost, tampered } from "../src/content/guard";
+import { againHint, clickGate, covered, HOST_CSS, placeHost, tampered } from "../src/content/guard";
 
 /** IntersectionObserver v2 that reports the target fully visible at once; `seen(false)` hides it (covered by the page). */
 let seen: (visible: boolean) => void = () => {};
@@ -44,58 +43,45 @@ const click = () => {
   return e;
 };
 
-test("a click counts once the pointer has rested inside the frame for 500 ms", () => {
+test("one click counts at once when the frame is visible and the pointer came in by moving", () => {
   pointer("pointerover", [400, 300], [120, 80]);
-  vi.advanceTimersByTime(300);
-  expect(gate.ok(click())).toBe(false);
-  vi.advanceTimersByTime(250);
   pointer("pointerdown", [400, 300], [120, 80]);
   expect(gate.ok(click())).toBe(true);
 });
 
-test("the frame moved under a resting pointer: the next click doesn't count", () => {
+test("a click doesn't count while the frame isn't visible (covered or transparent)", () => {
   pointer("pointermove", [400, 300], [120, 80]);
-  vi.advanceTimersByTime(700);
+  seen(false);
+  expect(gate.ok(click())).toBe(false);
+  seen(true);
+  expect(gate.ok(click())).toBe(true);
+});
+
+test("the frame moved under a resting pointer: no click counts until the pointer moves", () => {
+  pointer("pointermove", [400, 300], [120, 80]);
   expect(gate.ok(click())).toBe(true);
   // The page moved the frame 40 px right and 20 px up: the same screen point is elsewhere in the frame.
   pointer("pointerdown", [400, 300], [80, 100]);
   pointer("pointerup", [400, 300], [80, 100]);
   expect(gate.ok(click())).toBe(false);
-  vi.advanceTimersByTime(500);
-  expect(gate.ok(click())).toBe(true);
-});
-
-test("moving the pointer inside the frame doesn't restart the wait", () => {
-  pointer("pointermove", [400, 300], [120, 80]);
-  vi.advanceTimersByTime(600);
-  pointer("pointermove", [430, 310], [150, 90]);
-  pointer("pointerdown", [430, 310], [150, 90]);
-  expect(gate.ok(click())).toBe(true);
-});
-
-test("PassAuth's own move (moved) and a pointer that left start the wait again", () => {
-  pointer("pointermove", [400, 300], [120, 80]);
-  vi.advanceTimersByTime(600);
-  gate.moved();
+  // A pointermove at that same screen point is still the frame moving, not the user.
+  pointer("pointermove", [400, 300], [70, 100]);
   expect(gate.ok(click())).toBe(false);
-  vi.advanceTimersByTime(500);
+  pointer("pointermove", [410, 305], [80, 105]);
   expect(gate.ok(click())).toBe(true);
+});
+
+test("a pointer that left, and untrusted pointer events, don't count", () => {
+  pointer("pointermove", [400, 300], [120, 80]);
   document.documentElement.dispatchEvent(new PointerEvent("pointerleave"));
   expect(gate.ok(click())).toBe(false);
-});
-
-test("untrusted pointer events are ignored", () => {
   window.dispatchEvent(new PointerEvent("pointermove", { screenX: 1, screenY: 1, clientX: 1, clientY: 1 }));
-  vi.advanceTimersByTime(600);
   expect(gate.ok(click())).toBe(false);
 });
-
-// ------------------------------------------------------------------ touch and pen: a confirm tap
 
 /**
  * A trusted tap as Chrome sends it on a touch screen: pointerover, pointerdown, pointerup, pointerout and
- * pointerleave, then the click (a PointerEvent with pointerType "touch"). `screen`/`client`: where it lands on the
- * screen and in the frame.
+ * pointerleave, then the click (a PointerEvent with pointerType "touch").
  */
 function tap(screen: [number, number], client: [number, number], pointerType = "touch") {
   for (const type of ["pointerover", "pointerdown", "pointerup", "pointerout"]) {
@@ -109,134 +95,22 @@ function tap(screen: [number, number], client: [number, number], pointerType = "
   return gate.ok(click);
 }
 
-describe("touch and pen taps: a second tap at the same place confirms the first", () => {
-  test("the first tap asks for a confirm tap; one 0.5–5 s later on the unmoved frame counts", () => {
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(800);
-    // Not the same point of the frame (another row), but the frame is where it was: the offset is the same.
-    expect(tap([420, 340], [140, 120])).toBe(true);
-    // Used up: the next action asks again.
-    expect(tap([420, 340], [140, 120])).toBe(false);
-  });
-
-  test("a double tap is no decision: the second must come at least half a second later", () => {
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(200);
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(600);
-    expect(tap([400, 300], [120, 80])).toBe(true);
-  });
-
-  test("too late: a tap after 5 s starts over", () => {
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(CONFIRM_MAX_MS + 100);
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(700);
-    expect(tap([400, 300], [120, 80])).toBe(true);
-  });
-
-  test("the page moved the frame between the taps: the second tap doesn't count", () => {
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(800);
-    // The same point of the frame, 60 px further down the screen.
-    expect(tap([400, 360], [120, 80])).toBe(false);
-    // That tap asks again, at the frame's new place.
-    vi.advanceTimersByTime(800);
-    expect(tap([400, 360], [120, 80])).toBe(true);
-  });
-
-  test("PassAuth moved or resized the frame between the taps (moved, resize): start over", () => {
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(300);
-    gate.moved();
-    vi.advanceTimersByTime(500);
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(600);
-    expect(tap([400, 300], [120, 80])).toBe(true);
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(300);
-    window.dispatchEvent(new Event("resize"));
-    vi.advanceTimersByTime(500);
-    expect(tap([400, 300], [120, 80])).toBe(false);
-  });
-
-  test("the frame was covered between the taps: no confirm until it has been seen for half a second again", () => {
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    vi.advanceTimersByTime(300);
-    seen(false);
-    vi.advanceTimersByTime(100);
-    seen(true);
-    vi.advanceTimersByTime(400);
-    expect(tap([400, 300], [120, 80])).toBe(false);
-    // That tap asked again; the frame has now been visible long enough.
-    vi.advanceTimersByTime(600);
-    expect(tap([400, 300], [120, 80])).toBe(true);
-  });
-
-  test("a pen works the same way; a mouse click still needs the pointer to rest (unchanged)", () => {
-    expect(tap([400, 300], [120, 80], "pen")).toBe(false);
-    vi.advanceTimersByTime(800);
-    expect(tap([400, 300], [120, 80], "pen")).toBe(true);
-    // A mouse "tap" sequence (in, out, click) never counts: the pointer left before the click.
-    expect(tap([400, 300], [120, 80], "mouse")).toBe(false);
-    vi.advanceTimersByTime(800);
-    expect(tap([400, 300], [120, 80], "mouse")).toBe(false);
-  });
-
-  test("the hint names the input: Tap again, Click again, Press Enter again", () => {
-    expect(againHint(new PointerEvent("click", { pointerType: "touch", detail: 1 }))).toBe("Tap again");
-    expect(againHint(new PointerEvent("click", { pointerType: "pen", detail: 1 }))).toBe("Tap again");
-    expect(againHint(new MouseEvent("click", { detail: 1 }))).toBe("Click again");
-    expect(againHint(new KeyboardEvent("keydown", { key: "Enter" }))).toBe("Press Enter again");
-    // Enter or Space on a focused button: a click without a pointer.
-    expect(againHint(new MouseEvent("click", { detail: 0 }))).toBe("Press Enter again");
-  });
+test("a touch or pen tap counts at once on a visible frame; a mouse needs the pointer inside", () => {
+  expect(tap([400, 300], [120, 80])).toBe(true);
+  expect(tap([400, 300], [120, 80], "pen")).toBe(true);
+  // A mouse "tap" sequence (in, out, click): the pointer left before the click.
+  expect(tap([400, 300], [120, 80], "mouse")).toBe(false);
+  seen(false);
+  expect(tap([400, 300], [120, 80])).toBe(false);
 });
 
-test("confirmsTap: the rule on its own", () => {
-  const first = { at: 10_000, dx: 280, dy: 220 };
-  const visible = 9_000;
-  expect(confirmsTap(first, { at: 10_600, dx: 280, dy: 220 }, visible)).toBe(true);
-  expect(confirmsTap(first, { at: 10_600, dx: 282.5, dy: 218 }, visible), "rounding of fractional touch points").toBe(true);
-  expect(confirmsTap(first, { at: 10_600, dx: 290, dy: 220 }, visible), "the frame moved").toBe(false);
-  expect(confirmsTap(first, { at: 10_400, dx: 280, dy: 220 }, visible), "too soon").toBe(false);
-  expect(confirmsTap(first, { at: 15_100, dx: 280, dy: 220 }, visible), "too late").toBe(false);
-  expect(confirmsTap(first, { at: 10_600, dx: 280, dy: 220 }, 10_200), "seen again only after the first tap").toBe(false);
-  expect(confirmsTap(first, { at: 10_600, dx: 280, dy: 220 }, 0), "not visible").toBe(false);
-  expect(confirmsTap(null, { at: 10_600, dx: 280, dy: 220 }, visible), "no first tap").toBe(false);
-});
-
-// ------------------------------------------------------------------ L-4: the confirm tap is on the same control
-
-/** A trusted touch tap on `el`, whose click listener asks the gate (as the framed pages' buttons and rows do). */
-function tapOn(el: HTMLElement, screen: [number, number], client: [number, number]): boolean {
-  let counted = false;
-  const listener = (e: Event) => {
-    counted = gate.ok(e);
-  };
-  el.addEventListener("click", listener);
-  const click = new PointerEvent("click", { bubbles: true, pointerType: "touch", detail: 1, screenX: screen[0], screenY: screen[1], clientX: client[0], clientY: client[1] });
-  Object.defineProperty(click, "isTrusted", { value: true });
-  el.dispatchEvent(click);
-  el.removeEventListener("click", listener);
-  return counted;
-}
-
-test('L-4: a first tap on one control never confirms a tap on another ("New card", then a card row)', () => {
-  document.body.innerHTML = `<button id="add">New card</button><div id="row" data-id="card-1"></div><div id="row-again" data-id="card-1"></div>`;
-  const add = document.getElementById("add")!;
-  const row = document.getElementById("row")!;
-  expect(tapOn(add, [400, 300], [120, 80])).toBe(false);
-  vi.advanceTimersByTime(800);
-  // The row: a first tap of its own, not the confirm of "New card".
-  expect(tapOn(row, [400, 340], [120, 120])).toBe(false);
-  vi.advanceTimersByTime(800);
-  expect(tapOn(row, [400, 340], [120, 120])).toBe(true);
-  // A row is the same control when it was drawn again (codes refresh): by its item id.
-  expect(tapOn(row, [400, 340], [120, 120])).toBe(false);
-  vi.advanceTimersByTime(800);
-  expect(tapOn(document.getElementById("row-again")!, [400, 340], [120, 120])).toBe(true);
-  expect(confirmsTap({ at: 1000, dx: 0, dy: 0, control: "id:a" }, { at: 1600, dx: 0, dy: 0, control: "id:b" }, 500)).toBe(false);
+test("the hint names the input: Tap again, Click again, Press Enter again", () => {
+  expect(againHint(new PointerEvent("click", { pointerType: "touch", detail: 1 }))).toBe("Tap again");
+  expect(againHint(new PointerEvent("click", { pointerType: "pen", detail: 1 }))).toBe("Tap again");
+  expect(againHint(new MouseEvent("click", { detail: 1 }))).toBe("Click again");
+  expect(againHint(new KeyboardEvent("keydown", { key: "Enter" }))).toBe("Press Enter again");
+  // Enter or Space on a focused button: a click without a pointer.
+  expect(againHint(new MouseEvent("click", { detail: 0 }))).toBe("Press Enter again");
 });
 
 // ------------------------------------------------------------------ M-1: keys count only once armed
@@ -249,8 +123,7 @@ const key = () => {
 
 test("M-1: a key press counts only after PassAuth gave the frame the focus (or a click passed), until the frame loses it", () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  vi.advanceTimersByTime(600);
-  // Visible long enough, but the focus came some other way (a page with a handle on this window): nothing.
+  // Visible, but the focus came some other way (a page with a handle on this window): nothing.
   expect(gate.keysArmed()).toBe(false);
   expect(gate.ok(key())).toBe(false);
   // The content script's focus request (with the nonce): keys count.
@@ -261,7 +134,6 @@ test("M-1: a key press counts only after PassAuth gave the frame the focus (or a
   expect(gate.ok(key())).toBe(false);
   // A mouse click that passed the checks arms it again.
   pointer("pointermove", [400, 300], [120, 80]);
-  vi.advanceTimersByTime(600);
   expect(gate.ok(click())).toBe(true);
   expect(gate.ok(key())).toBe(true);
   window.dispatchEvent(new Event("blur"));
@@ -390,19 +262,17 @@ describe("browsers without the visibility check (Safari, Firefox)", () => {
   });
   afterEach(() => plain.stop());
 
-  test("a click counts once the frame was shown and the pointer rested inside it for 500 ms", () => {
-    pointer("pointerover", [500, 300], [20, 10]);
+  test("a click counts at once once the frame is shown and the pointer is inside", () => {
     expect(plain.ok(click())).toBe(false);
-    vi.advanceTimersByTime(500);
+    pointer("pointerover", [500, 300], [20, 10]);
     expect(plain.ok(click())).toBe(true);
   });
 
-  test("the keyboard counts after PassAuth gave the frame the focus, once it was shown for 500 ms", () => {
+  test("the keyboard counts after PassAuth gave the frame the focus", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    plain.armKeys();
     const enter = new KeyboardEvent("keydown", { key: "Enter" });
     expect(plain.ok(enter)).toBe(false);
-    vi.advanceTimersByTime(500);
+    plain.armKeys();
     expect(plain.ok(enter)).toBe(true);
   });
 

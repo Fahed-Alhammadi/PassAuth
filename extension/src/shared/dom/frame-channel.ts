@@ -66,8 +66,7 @@ export function onFocusRequest(current: () => string, fn: () => void) {
 
 /**
  * Framed page side: the first trusted press of a finger or pen in this frame calls `report` once (it sends "touch"
- * through the worker), so the content script checks the frame in every animation frame from then on (content/guard.ts:
- * confirm taps). Mouse users never send it: a page producing frames for that check delays the browser's own
+ * through the worker), so the content script checks the frame in every animation frame from then on (content/guard.ts). Mouse users never send it: a page producing frames for that check delays the browser's own
  * visibility reports (IntersectionObserver v2) that the gate relies on against a page covering the frame — found in
  * a real browser.
  */
