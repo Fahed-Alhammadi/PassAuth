@@ -165,6 +165,15 @@ struct SettingsTab: View {
                         }
                     }
                     .accessibilityIdentifier("settings.emergency")
+                    NavigationLink { TrashPage() } label: {
+                        let trashed = model.repo.vault?.trash.count ?? 0
+                        TileLabel(title: "Trash", symbol: "trash.fill", tint: Color.Tile.gray) {
+                            if trashed > 0 { Text("\(trashed)").foregroundStyle(Color.paMuted) }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(trashed == 1 ? "Trash, 1 item" : "Trash, \(trashed) items")
+                    }
+                    .accessibilityIdentifier("settings.trash")
                     pageLink(.vault)
                 }
                 .paRow()

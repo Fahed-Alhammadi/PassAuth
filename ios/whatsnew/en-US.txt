@@ -1,10 +1,8 @@
-New in 0.15.16
-• Easier to tap: the small buttons next to a field (copy, show or hide, open website, generate password, remove) now have a larger touch area. They look the same.
-• Reduce Motion: short messages at the bottom of the screen fade in instead of sliding when Reduce Motion is on.
-• Delete account now says that deletion happens right away, and that backups your server's admin made earlier may keep a copy until they're removed.
+New in 0.16.0
+• Trash in Settings: Settings → Trash lists the items you moved to the trash, with when you moved them. Swipe an item to restore it or delete it forever, or open it for the same buttons. (The vault's filter menu still has Trash too.)
 
 Please test:
-1. Open a login and tap copy, show and open website, also slightly beside each icon: each works on the first tap.
-2. Edit a login: the remove buttons next to websites and custom fields, and the dice next to the password, respond as before.
-3. With Settings → Accessibility → Motion → Reduce Motion on, copy something: the "Copied" message appears without sliding.
-4. Settings → Account → Delete account: read the text (no need to delete).
+1. Move a login to the trash, then open Settings: the Trash row shows the number of items.
+2. Open Settings → Trash: the item is listed with "Moved to trash just now".
+3. Swipe the item left and tap Restore: it leaves the trash and is back in your vault.
+4. Move it to the trash again, open it from Settings → Trash and tap Delete forever, then confirm: the trash is empty.
