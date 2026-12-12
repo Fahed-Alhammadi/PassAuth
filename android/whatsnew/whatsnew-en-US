@@ -1,2 +1,2 @@
-• Security and maintenance update: a security fix in a data library the app uses, plus newer versions of the libraries for fingerprint and face unlock, the interface and the build tools. Nothing changes in how the app looks or works.
-Please test: unlock with your fingerprint or face, sign in, sync and autofill a login as before.
+• New: Trash. Open Settings → Trash to see the items you moved to the trash. Tap one to restore it to your vault or delete it forever.
+• The app now keeps the items in your trash in its offline copy too, so the first sync after this update can take a little longer.

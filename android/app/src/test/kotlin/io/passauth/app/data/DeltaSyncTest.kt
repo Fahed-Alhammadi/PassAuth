@@ -289,6 +289,28 @@ class DeltaSyncTest {
     }
 
     @Test
+    fun aCopyWithSummaryTrashRowsIsFetchedWholeOnce(): Unit = runBlocking {
+        // Kept by an app version that asked for `trash=summary`: a trashed row without key and data.
+        val summary = item("2", "A", deletedAt = 5).copy(itemKey = null, data = null, dataSha256 = "h")
+        val old = snapshot(listOf(vault("A", 3)), listOf(item("1", "A"), summary))
+        assertTrue(DeltaSync.needsWholeTrash(old, trashSummary = false))
+        assertFalse("an app that asks for summaries keeps them", DeltaSync.needsWholeTrash(old, trashSummary = true))
+        val whole = snapshot(listOf(vault("A", 3)), listOf(item("1", "A"), item("2", "A", deletedAt = 5)))
+        assertFalse(DeltaSync.needsWholeTrash(whole, trashSummary = false))
+
+        val server = ScriptedServer()
+        server.answer("/sync", """{"revision":11,"cursor":"c2",$bundleJson,"vaults":[${vaultJson("A", 3)}],"items":[{"id":"2","vault_id":"A","item_key":"k","data":"d","revision":2,"deleted_at":5}]}""")
+        val next = DeltaSync.fetch(old, delta = true, trashSummary = false) { server.get(it) }
+        assertEquals("no cursor: everything, trashed rows whole", listOf("/sync"), server.paths)
+        assertEquals("d", next.items.single().data)
+
+        // A locked refresh skips the revision shortcut too.
+        server.answer("/sync", """{"revision":11,"cursor":"c2",$bundleJson,"vaults":[],"items":[]}""")
+        assertTrue(DeltaSync.refresh(old, delta = true, trashSummary = false) { server.get(it) } is DeltaSync.CacheRefresh.Write)
+        assertEquals("/sync", server.paths.last())
+    }
+
+    @Test
     fun cacheRefreshAsksForChangesOnly(): Unit = runBlocking {
         val cached = snapshot(listOf(vault("A", 3)), listOf(item("1", "A")))
         val server = ScriptedServer()

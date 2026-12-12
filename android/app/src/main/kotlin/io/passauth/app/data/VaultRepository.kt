@@ -102,6 +102,8 @@ data class Entry(
     val vaultId: String,
     val revision: Long,
     val enc: EncryptedItem,
+    /** Moved to the trash at (unix seconds): only entries of [VaultData.trash] have it. */
+    val deletedAt: Long? = null,
 )
 
 enum class Role { Owner, Admin, Write, Read }
@@ -238,6 +240,8 @@ data class VaultData(
     val memoryUnreadable: Boolean = false,
     /** Offline changes waiting on this phone ([OfflineChanges]); [entries] already show them. */
     val changes: OfflineList = OfflineList(),
+    /** Items in the trash that open on this phone, most recently trashed first (restore or delete forever). */
+    val trash: List<Entry> = emptyList(),
 ) {
     /** The waiting change of item [id], if any (its marker, "Discard this change", the conflict sheet). */
     fun change(id: String): OfflineChange? = changes.of(id)
@@ -256,6 +260,7 @@ data class VaultData(
 
     val folders: List<String> get() = entries.mapNotNull { it.item.folder?.takeIf(String::isNotEmpty) }.distinct().sorted()
     fun get(id: String) = entries.firstOrNull { it.id == id }
+    fun trashed(id: String) = trash.firstOrNull { it.id == id }
     fun vaultName(id: String) = vaults.firstOrNull { it.id == id }?.name ?: "Vault"
     fun canWrite(e: Entry) = vaults.firstOrNull { it.id == e.vaultId }?.role != Role.Read
 
@@ -2348,8 +2353,9 @@ class VaultRepository(
             val trust = (check as? VaultCheck.Ok)?.trust ?: VaultTrust.Unchecked
             vaults += VaultInfo(v.id, shown, role, v.keyKind.ifEmpty { VaultInfo.KEY_KIND_ACCOUNT }, v.keyEpoch, v.rotationPending == 1L, trust)
         }
-        val before = previous?.data?.entries.orEmpty().associateBy { it.id }
+        val before = previous?.data?.let { it.entries + it.trash }.orEmpty().associateBy { it.id }
         val entries = mutableListOf<Entry>()
+        val trash = mutableListOf<Entry>()
         val revUpdates = mutableMapOf<String, Long>()
         val keptRows = mutableMapOf<String, SyncItem>()
         val rolledBack = mutableSetOf<String>()
@@ -2374,13 +2380,20 @@ class VaultRepository(
         for (served in snap.items) {
             val key = keys[served.vaultId] ?: continue
             if (served.deletedAt != null) {
-                // A trashed row is only looked at when the copy has its key and data (never in `trash=summary`
-                // answers, so this app usually can't tell): one that doesn't decrypt is listed like a live one.
+                // A trashed row is listed in the trash when it opens; one that doesn't decrypt is listed like a live one.
+                // A row kept without key and data (a copy from before the app showed the trash) is skipped:
+                // the next sync fetches everything once ([DeltaSync.fetch]).
                 if (served.itemKey != null && served.data != null) {
-                    val o = ItemOpening.open(served, known(served.id), key::decryptItem)
-                    if (o is ItemOpening.Result.Unopenable) {
-                        unopenable += served
-                        unopenableNames[served.id] = o.name
+                    when (val o = ItemOpening.open(served, known(served.id), key::decryptItem)) {
+                        is ItemOpening.Result.Opened -> {
+                            val r = if (o.keptKey) o.row.also { keptRows[it.id] = it } else served
+                            trash += Entry(r.id, o.item, r.vaultId, r.revision ?: 0, EncryptedItem(r.id, r.vaultId, r.itemKey!!, r.data!!), served.deletedAt)
+                        }
+                        ItemOpening.Result.Newer -> Unit
+                        is ItemOpening.Result.Unopenable -> {
+                            unopenable += served
+                            unopenableNames[served.id] = o.name
+                        }
                     }
                 }
                 continue
@@ -2452,6 +2465,7 @@ class VaultRepository(
             entries += Entry(enc.id, item, enc.vaultId, row.revision ?: 0, enc)
         }
         entries.sortWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.item.name })
+        trash.sortWith(compareByDescending<Entry> { it.deletedAt ?: 0 }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.item.name })
         // Invitations: each sealed key is opened only to read the vault's name, then destroyed.
         val names = mutableMapOf<String, String?>()
         val invitations = Invitations.open(snap.invitations) { inv ->
@@ -2465,6 +2479,7 @@ class VaultRepository(
                 entries, vaults, snap.revision, invitations = invitations, rolledBack = rolledBack, keptNewer = keptNewer,
                 unopenable = unopenable.map { UnopenableItem(it.id, it.vaultId, unopenableNames[it.id], it.deletedAt != null) },
                 newer = newer.map { NewerItem(it.id, it.vaultId) },
+                trash = trash,
             ),
             keys, headers, fresh, names, revUpdates, keptRows, unopenable, newer, rollbacks,
         )
@@ -3032,6 +3047,49 @@ class VaultRepository(
             val change = ItemWrites.revision(answer)?.let { LocalChange.Trash(done.id, at, it, TRASH_SUMMARY, hash) }
             afterWrite(done.vaultId, answer, change, manifest)
         }
+    }
+
+    /** Restore [entry] from the trash. Needs a connection; an item with an offline change waiting takes none. */
+    suspend fun restoreItem(entry: Entry) = changeTrashed(entry, restore = true)
+
+    /** Delete [entry], an item in the trash, for good. Needs a connection; an item with an offline change waiting takes none. */
+    suspend fun purgeItem(entry: Entry) = changeTrashed(entry, restore = false)
+
+    /**
+     * Restore ([restore]) or delete for good an item in the trash: `POST /items/{id}/restore` or
+     * `DELETE /items/{id}/permanent`. In a vault with a manifest the row leaves as trashed and comes
+     * back live (restore) or not at all (delete), and the item's revision is named; a write that
+     * crossed another device's is built again from a fresh sync ([ItemWrites.place]).
+     */
+    private suspend fun changeTrashed(entry: Entry, restore: Boolean) = mutex.withLock {
+        val v = requireVault()
+        requireOnline(v)
+        if (pendingChange(entry.id) != null) throw UserException(OfflineChanges.HAS_WAITING_CHANGE)
+        if (knownOffline(v)) throw UserException(OfflineChanges.NEEDS_CONNECTION)
+        if (!v.canWrite(entry)) throw UserException("You can only view items in this vault.")
+        var current: Entry? = entry
+        var answer: JsonElement? = null
+        var manifest: ManifestEntry? = null
+        ItemWrites.place(
+            send = {
+                val now = requireVault()
+                requireOnline(now)
+                // Restored or deleted meanwhile (here or on another device): done.
+                val e = current ?: return@place
+                val row = rowForWrite(e.id, e.vaultId)
+                val m = if (row == null) null else manifestEntry(e.vaultId, listOf(row), if (restore) listOf(row.copy(deletedAt = null)) else emptyList())
+                val path = if (restore) "/items/${e.id}/restore" else "/items/${e.id}/permanent"
+                answer = api.call(activeId(), path + Manifests.query(m, row?.revision ?: e.revision), method = if (restore) "POST" else "DELETE")
+                manifest = m
+            },
+            resync = {
+                syncLocked()
+                current = _vault.value?.trashed(entry.id)
+            },
+        )
+        val done = current ?: return@withLock
+        val change = if (restore) ItemWrites.revision(answer)?.let { LocalChange.Restore(done.id, it) } else LocalChange.Purge(done.id)
+        afterWrite(done.vaultId, answer, change, manifest)
     }
 
     // ------------------------------------------------------- offline changes
@@ -4286,8 +4344,8 @@ class VaultRepository(
     companion object {
         const val SECRET_KEY_REQUIRED = "secret_key_required"
 
-        /** The app never shows the trash: `/sync` sends trashed items without key and data. */
-        private const val TRASH_SUMMARY = true
+        /** The app shows the trash (restore, delete forever): `/sync` sends trashed items whole, not as a `trash=summary`. */
+        private const val TRASH_SUMMARY = false
 
         /** How long the server's `/api/config` features are trusted before asking again. */
         private const val FEATURES_MAX_AGE_MS = 6 * 60 * 60 * 1000L

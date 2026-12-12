@@ -276,8 +276,8 @@ class ItemOpeningTest {
 
     /**
      * A trashed row that doesn't decrypt blocks a first manifest when this phone can tell: only when
-     * the copy has the row's key and data. The app syncs with `trash=summary`, where trashed rows
-     * come with a hash only, so there it can't tell (and doesn't claim to).
+     * the copy has the row's key and data. A copy kept with `trash=summary` (app versions before the
+     * Trash screen) has trashed rows with a hash only, so there it can't tell (and doesn't claim to).
      */
     @Test
     fun aTrashedRowThatCannotBeOpenedBlocksAFirstManifestWhenItCanBeTold() {

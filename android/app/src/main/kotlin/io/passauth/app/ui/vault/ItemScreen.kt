@@ -126,13 +126,13 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
                     confirmDelete = false
                     ctx.launch {
                         ctx.repo.trashItem(entry)
-                        ctx.notify(if (ctx.repo.vault.value?.change(entry.id) != null) "Moved to trash on this device. It's sent when PassAuth reaches your server." else "Moved to trash. You can restore it from the web vault.")
+                        ctx.notify(if (ctx.repo.vault.value?.change(entry.id) != null) "Moved to trash on this device. It's sent when PassAuth reaches your server." else "Moved to trash. You can restore it from Settings → Trash.")
                         back()
                     }
                 }, danger = true)
                 QuietActions { QuietButton("Cancel", { confirmDelete = false }) }
             },
-        ) { PromptText("It stays in the trash until you restore or delete it in the web vault.") }
+        ) { PromptText("It stays in the trash until you restore it or delete it forever in Settings → Trash.") }
     }
 
     if (moving) {

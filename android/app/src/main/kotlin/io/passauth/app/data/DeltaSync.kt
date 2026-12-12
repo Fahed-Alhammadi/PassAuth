@@ -415,10 +415,18 @@ object DeltaSync {
      * stored here, so a failed or interrupted sync leaves the previous copy and cursor.
      */
     suspend fun fetch(base: SyncSnapshot?, delta: Boolean, trashSummary: Boolean, get: suspend (String) -> String): SyncSnapshot {
-        val since = if (delta) base?.cursor else null
+        val since = if (delta && !needsWholeTrash(base, trashSummary)) base?.cursor else null
         val answer = parse(get(path(since, trashSummary))) ?: throw unreadable()
         return SyncMerge.apply(answer, if (since == null) null else base) ?: throw unreadable()
     }
+
+    /**
+     * Whole trashed rows are asked for, but [copy] still holds some without key and data (kept by an
+     * app version that asked for `trash=summary`): a delta never sends unchanged rows again, so
+     * everything is fetched once.
+     */
+    fun needsWholeTrash(copy: SyncSnapshot?, trashSummary: Boolean): Boolean =
+        !trashSummary && copy != null && copy.items.any { it.deletedAt != null && (it.itemKey == null || it.data == null) }
 
     sealed interface CacheRefresh {
         /** The copy is current (`/sync/revision` matched it): nothing to fetch or write. */
@@ -437,7 +445,7 @@ object DeltaSync {
      * account bundle (the next unlock needs it).
      */
     suspend fun refresh(cached: SyncSnapshot?, delta: Boolean, trashSummary: Boolean, get: suspend (String) -> String): CacheRefresh {
-        if (delta && cached?.cursor != null) {
+        if (delta && cached?.cursor != null && !needsWholeTrash(cached, trashSummary)) {
             // Network and session errors end the refresh; an unreadable answer just means "fetch".
             val text = get("/sync/revision")
             val poll = try {

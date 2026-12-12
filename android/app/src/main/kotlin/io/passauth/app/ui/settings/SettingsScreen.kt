@@ -10,6 +10,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.ContactEmergency
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.HealthAndSafety
@@ -142,6 +143,8 @@ import io.passauth.app.ui.theme.Brand
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Space
 import io.passauth.app.ui.vault.HealthScreen
+import io.passauth.app.ui.vault.TRASH
+import io.passauth.app.ui.vault.TrashScreen
 import kotlinx.coroutines.launch
 
 private val MATCHES = listOf(
@@ -197,6 +200,7 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
     if (section == "two-step") return TwoStepScreen(ctx)
     if (section == "sessions") return SessionsScreen(ctx)
     if (section == HEALTH) return HealthScreen(ctx)
+    if (section == TRASH) return TrashScreen(ctx)
     if (section == "sends") return SendsScreen(ctx)
     if (section == "emergency") return EmergencyScreen(ctx)
     if (section == "sharing") return SharingScreen(ctx)
@@ -224,6 +228,11 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
                     TileRow("Shared vaults and keys", Icons.Filled.Group, TileColors.Indigo, { ctx.go(Route.Settings("sharing")) })
                     TileDivider()
                     TileRow("Emergency access", Icons.Filled.ContactEmergency, TileColors.Red, { ctx.go(Route.Settings("emergency")) })
+                    TileDivider()
+                    val trashed = vault?.trash.orEmpty().size
+                    TileRow("Trash", Icons.Filled.Delete, TileColors.Gray, { ctx.go(Route.Settings(TRASH)) }, if (trashed == 1) "Trash, 1 item" else "Trash, $trashed items") {
+                        if (trashed > 0) Text("$trashed", style = MaterialTheme.typography.bodyLarge, color = PassAuthTheme.colors.muted)
+                    }
                     TileDivider()
                     PageRow(ctx, section("vault"))
                 }
