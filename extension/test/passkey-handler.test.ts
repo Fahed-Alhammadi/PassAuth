@@ -353,8 +353,14 @@ test("sign-in lists every passkey for the site, the one used last first and mark
   const work = (await pendingRequest(first.id!))!.candidates[2]!.credentialId;
   await decide(first.id!, true, work);
   expect("result" in (await first.reply)).toBe(true);
-  await new Promise((r) => setTimeout(r, 5));
-  const used = (await chrome.storage.local.get("lastUsed:a1"))["lastUsed:a1"] as Record<string, number>;
+  // The handler notes the use in the background (the site's reply doesn't wait for it): wait for both writes, not a
+  // fixed time, which was too short on a busy machine.
+  const used = await vi.waitFor(async () => {
+    const map = (await chrome.storage.local.get("lastUsed:a1"))["lastUsed:a1"] as Record<string, number>;
+    expect(map[`passkey:${work}`]).toBeTypeOf("number");
+    expect(map["e-alex"]).toBeTypeOf("number");
+    return map;
+  });
   expect(used[`passkey:${work}`]).toBeGreaterThan(used["e-sam"]!);
   expect(used["e-alex"]).toBe(used[`passkey:${work}`]);
 
