@@ -114,6 +114,14 @@ android {
 androidComponents {
     beforeVariants { v -> v.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = true }
     onVariants { v ->
+        // Settings → About: the license, third-party notices and release notes, bundled from their single
+        // copies in the repository (offline, never a hand copy that can drift).
+        val aboutTexts = tasks.register<AboutTextsTask>("${v.name}AboutTexts") {
+            license.set(rootProject.layout.projectDirectory.file("../LICENSE"))
+            notices.set(rootProject.layout.projectDirectory.file("../THIRD_PARTY_NOTICES.txt"))
+            whatsNew.set(rootProject.layout.projectDirectory.file("whatsnew/whatsnew-en-US"))
+        }
+        v.sources.assets?.addGeneratedSourceDirectory(aboutTexts, AboutTextsTask::outputDir)
         val firebase = v.applicationId.map { id -> googleServices.orNull?.let { FirebaseClientConfig.parse(it, id) } ?: FirebaseClientConfig("", "", "", "") }
         fun field(name: String, value: (FirebaseClientConfig) -> String) = v.buildConfigFields?.put(
             name,
@@ -123,6 +131,24 @@ androidComponents {
         field("FIREBASE_API_KEY") { it.apiKey }
         field("FIREBASE_PROJECT_ID") { it.projectId }
         field("FIREBASE_SENDER_ID") { it.senderId }
+    }
+}
+
+/** Copies the About texts into a generated assets folder (assets/about/…) under build/. */
+abstract class AboutTextsTask : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val license: RegularFileProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val notices: RegularFileProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val whatsNew: RegularFileProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val dir = outputDir.get().asFile.resolve("about")
+        dir.deleteRecursively()
+        dir.mkdirs()
+        license.get().asFile.copyTo(dir.resolve("LICENSE.txt"))
+        notices.get().asFile.copyTo(dir.resolve("THIRD_PARTY_NOTICES.txt"))
+        whatsNew.get().asFile.copyTo(dir.resolve("whatsnew.txt"))
     }
 }
 

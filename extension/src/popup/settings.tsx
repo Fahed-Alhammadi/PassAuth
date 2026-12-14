@@ -1,6 +1,6 @@
 /** Settings tab: a list of categories, each opening its own page. */
 
-import { LogoMark } from "@web/components/Logo";
+import { About, AboutTextView } from "@web/components/About";
 import { ActionRow, ErrorText, Icon, type IconName, Modal, SheetActions } from "@web/components/ui";
 import { minutesLabel, timeoutOptions } from "@web/lib/policies";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
@@ -11,6 +11,13 @@ import { avatarJpeg, bytesToBase64 } from "./avatar-image";
 import { type Ctx, msg, seconds } from "./ctx";
 import { Account, AccountPicture, isPopOut, openPopOut, Page, PopOut } from "./shell";
 import { applyTheme } from "./theme";
+
+/** The store page where people rate PassAuth, where a listing is live: none for Safari (it ships inside the desktop app). */
+function rateUrl(): string | undefined {
+  if (isSafari()) return undefined;
+  if (isFirefox()) return "https://addons.mozilla.org/firefox/addon/passauth/";
+  return "https://chromewebstore.google.com/detail/pnofinkalfnjjgofaikljeikjaoogaan/reviews";
+}
 
 /** The keyboard commands in the order Settings and the welcome page list them, with PassAuth's wording. */
 const COMMANDS: [name: string, label: string, help?: string][] = [
@@ -653,13 +660,32 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
   const loweredFrom =
     limit && lowered !== undefined && settings.vaultTimeout === limit ? (TIMEOUTS.find(([v]) => v === lowered)?.[1] ?? (typeof lowered === "number" ? minutesLabel(lowered) : undefined)) : undefined;
 
-  const sections: { key: string; title: string; icon: IconName; body: ReactNode /** The body brings its own cards. */; plain?: boolean }[] = [
+  const sections: {
+    key: string;
+    title: string;
+    icon: IconName;
+    body: ReactNode;
+    /** The body brings its own cards. */
+    plain?: boolean;
+    /** Not listed in Settings: opened from another page (`back`). */
+    hidden?: boolean;
+    back?: string;
+  }[] = [
     {
       key: "security",
       title: "Account security",
       icon: "lock",
       body: (
         <>
+          <div>
+            <Field label="Signed in as">{state.email}</Field>
+            <Field label="Server">{state.server}</Field>
+          </div>
+          <p className="small muted">To use another PassAuth server, sign out and choose "Change server" on the sign-in screen.</p>
+          <button type="button" className="btn btn-danger" onClick={ctx.signOut}>
+            <Icon name="logout" /> Sign out…
+          </button>
+          <hr />
           {state.avatarEditable && <ProfilePicture state={state} notify={notify} reload={ctx.reload} />}
           <label className="field">
             <span>Vault timeout</span>
@@ -887,36 +913,29 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
     },
     {
       key: "about",
-      title: "About",
+      title: "About PassAuth",
       icon: "info",
+      plain: true,
       body: (
-        <>
-          <div className="about-brand">
-            <LogoMark size={40} />
-            <div>
-              <span className="name">PassAuth</span>
-              <span className="sub">Version {chrome.runtime.getManifest().version}</span>
-              <span className="sub">© Fahed Alhammadi</span>
-            </div>
-          </div>
-          <hr />
-          <div>
-            <Field label="Signed in as">{state.email}</Field>
-            <Field label="Server">{state.server}</Field>
-          </div>
-          <p className="small muted">To use another PassAuth server, sign out and choose "Change server" on the sign-in screen.</p>
-          <button type="button" className="btn btn-danger" onClick={ctx.signOut}>
-            <Icon name="logout" /> Sign out…
-          </button>
-        </>
+        <About
+          version={chrome.runtime.getManifest().version}
+          rateUrl={rateUrl()}
+          openUrl={(url) => void chrome.tabs.create({ url })}
+          notify={notify}
+          onOpenText={(t) => ctx.go({ tab: "settings", section: `about-${t}` })}
+        />
       ),
     },
+    // Opened from About (no row of their own): the bundled license texts.
+    { key: "about-license", title: "Software license", icon: "info", plain: true, hidden: true, back: "about", body: <AboutTextView text="license" /> },
+    { key: "about-notices", title: "Third-party licenses", icon: "info", plain: true, hidden: true, back: "about", body: <AboutTextView text="notices" /> },
   ];
   const open = sections.find((x) => x.key === section);
   const toList = () => ctx.go({ tab: "settings" });
   if (open) {
+    const back = open.back;
     return (
-      <Page title={open.title} onBack={toList} actions={<PopOut />}>
+      <Page title={open.title} onBack={back ? () => ctx.go({ tab: "settings", section: back }) : toList} actions={<PopOut />}>
         {open.plain ? open.body : <div className="card-box settings-body">{open.body}</div>}
       </Page>
     );
@@ -932,10 +951,18 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
         </>
       }
     >
-      <nav className="choices" aria-label="Settings">
-        {sections.map((x) => (
-          <ActionRow key={x.key} icon={x.icon} title={x.title} onClick={() => ctx.go({ tab: "settings", section: x.key })} />
-        ))}
+      <nav className="settings-groups" aria-label="Settings">
+        <div className="choices">
+          {sections
+            .filter((x) => !x.hidden && x.key !== "about")
+            .map((x) => (
+              <ActionRow key={x.key} icon={x.icon} title={x.title} onClick={() => ctx.go({ tab: "settings", section: x.key })} />
+            ))}
+        </div>
+        {/* About is the last row, in its own group. */}
+        <div className="choices">
+          <ActionRow icon="info" title="About PassAuth" onClick={() => ctx.go({ tab: "settings", section: "about" })} />
+        </div>
       </nav>
     </Page>
   );

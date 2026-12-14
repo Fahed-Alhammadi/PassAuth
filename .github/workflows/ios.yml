@@ -18,6 +18,8 @@ on:
     branches: [main]
     tags: ["ios-[0-9]*.*.*"]
     paths:
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.txt"
       - "ios/**"
       - "testdata/**"
       - "crates/**"
@@ -28,6 +30,8 @@ on:
       - ".github/workflows/ios.yml"
   pull_request:
     paths:
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.txt"
       - "ios/**"
       - "testdata/**"
       - "crates/**"

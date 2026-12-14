@@ -224,9 +224,8 @@ dialog.modal .input, dialog.modal .select { min-height: var(--control-h); }
 .plain-list li { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h); }
 .plain-list li + li { border-top: 1px solid var(--line); }
 .plain-list .btn-icon { width: 32px; height: 32px; }
-.about-brand { display: flex; align-items: center; gap: var(--space-3); }
-.about-brand .name { font-size: var(--text-title); font-weight: 600; }
-.about-brand .sub { display: block; font-size: var(--text-caption); color: var(--ink-3); }
+/* Settings list: the categories, then About PassAuth as the last group. */
+.settings-groups { display: flex; flex-direction: column; gap: var(--space-4); }
 .shortcuts kbd { flex: none; white-space: nowrap; }
 .shortcuts li { padding: var(--space-2) 0; }
 .pin-input { letter-spacing: 0.3em; }

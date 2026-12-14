@@ -241,6 +241,7 @@ private struct AccountCard: View {
 struct SettingsPageView: View {
     @Environment(AppModel.self) private var model
     let page: SettingsPage
+    @State private var width: CGFloat = 0
 
     var body: some View {
         Form {
@@ -255,6 +256,9 @@ struct SettingsPageView: View {
             }
         }
         .paList()
+        // About keeps its content at a readable width on iPad and wide windows.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .modifier(ReadableWidth(margin: page == .about && width > 720 ? (width - 640) / 2 : nil))
         .navigationTitle(page.title)
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
@@ -729,32 +733,75 @@ private enum AboutLinks {
     static let website = URL(string: "https://fahed-alhammadi.github.io/PassAuth/")!
     static let help = URL(string: "https://fahed-alhammadi.github.io/PassAuth/support.html")!
     static let feedback = URL(string: "https://github.com/Fahed-Alhammadi/PassAuth/issues")!
+    static let source = URL(string: "https://github.com/Fahed-Alhammadi/PassAuth")!
     static let privacy = URL(string: "https://fahed-alhammadi.github.io/PassAuth/privacy.html")!
-    /// The App Store's review sheet (6829616391 = the App Store Connect id of io.passauth.app).
-    static let rate = URL(string: "https://apps.apple.com/app/id6829616391?action=write-review")!
 }
 
-/// Settings → About PassAuth (same layout as the Cloudy app's About): one bold element, the brand panel with the
-/// app icon, name, copyright line and version; below it what you do (help, feedback, rating), then what you read
-/// (website, privacy policy).
+/// Horizontal margins that centre a list at about 640 pt; nil keeps the list's own margins.
+private struct ReadableWidth: ViewModifier {
+    let margin: CGFloat?
+
+    func body(content: Content) -> some View {
+        if let margin { content.contentMargins(.horizontal, margin, for: .scrollContent) } else { content }
+    }
+}
+
+/// Texts bundled with the app (copied from the repository by project.yml), readable offline.
+private enum AboutTexts {
+    static func load(_ name: String, _ ext: String?) -> String {
+        guard let url = Bundle.main.url(forResource: name, withExtension: ext),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    static var license: String { load("LICENSE", nil) }
+    static var thirdParty: String { load("THIRD_PARTY_NOTICES", "txt") }
+    /// The release notes without the "Please test:" steps meant for TestFlight testers (same file).
+    static var whatsNew: String {
+        let text = load("en-US", "txt")
+        guard let r = text.range(of: "\nPlease test:") else { return text }
+        return text[..<r.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Settings → About PassAuth: the brand panel (icon, name, version, developer), then Support, Project and Legal,
+/// and the copyright line. Nothing about the account lives here.
 private struct AboutPage: View {
     var body: some View {
+        let version = AppVersion.current.name
         Section {
             BrandPanel()
                 .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.Brand.navy)
+                .listRowBackground(Color.clear)
         }
         Section {
-            Link(destination: AboutLinks.help) { AboutRow(title: "Help", detail: nil, icon: "questionmark.circle") }
-            Link(destination: AboutLinks.feedback) { AboutRow(title: "Send feedback", detail: nil, icon: "bubble.left") }
-            Link(destination: AboutLinks.rate) { AboutRow(title: "Rate PassAuth", detail: nil, icon: "star") }
-        }
+            Link(destination: AboutLinks.help) { AboutRow(title: "Help and documentation", icon: "questionmark.circle") }
+            Link(destination: AboutLinks.feedback) { AboutRow(title: "Send feedback", icon: "bubble.left") }
+        } header: { Text("Support") }
         .paRow()
         Section {
-            Link(destination: AboutLinks.website) { AboutRow(title: "Website", detail: "fahed-alhammadi.github.io/PassAuth", icon: "globe") }
-            Link(destination: AboutLinks.privacy) { AboutRow(title: "Privacy policy", detail: nil, icon: "hand.raised") }
-        } footer: {
-            Text("Open source under the MIT License.")
+            Link(destination: AboutLinks.website) { AboutRow(title: "Official website", icon: "globe") }
+            Link(destination: AboutLinks.source) { AboutRow(title: "Source code", icon: "chevron.left.forwardslash.chevron.right") }
+            NavigationLink {
+                AboutTextPage(title: version.isEmpty ? "What's new" : "What's new in \(version)",
+                              text: AboutTexts.whatsNew, monospaced: false)
+            } label: { AboutRow(title: "What's new", icon: "sparkles", opensBrowser: false) }
+            .accessibilityIdentifier("about.whatsNew")
+        } header: { Text("Project") }
+        .paRow()
+        Section {
+            Link(destination: AboutLinks.privacy) { AboutRow(title: "Privacy policy", icon: "hand.raised") }
+            NavigationLink {
+                AboutTextPage(title: "Software license", text: AboutTexts.license, monospaced: true)
+            } label: { AboutRow(title: "Software license", detail: "MIT", icon: "doc.text", opensBrowser: false) }
+            .accessibilityIdentifier("about.license")
+            NavigationLink {
+                AboutTextPage(title: "Third-party licenses", text: AboutTexts.thirdParty, monospaced: true)
+            } label: { AboutRow(title: "Third-party licenses", icon: "doc.on.doc", opensBrowser: false) }
+            .accessibilityIdentifier("about.thirdParty")
+        } header: { Text("Legal") } footer: {
+            Text(verbatim: "© 2026 Fahed Alhammadi")
+                .font(.footnote)
+                .foregroundStyle(Color.paMuted)
                 .frame(maxWidth: .infinity)
                 .multilineTextAlignment(.center)
                 .padding(.top, PA.Space.l)
@@ -763,36 +810,48 @@ private struct AboutPage: View {
     }
 }
 
-/// The brand panel: navy into the brand blue (the shield's own gradient), a large faint shield behind, and the app
-/// icon (shield on its pale tile), "PassAuth", the copyright line (the README's footer) and the version.
+/// The brand panel: navy into the brand blue (the shield's own gradient), a large faint shield behind, the app icon
+/// on its pale tile, "PassAuth", the version (tap to copy) and the developer. Its height follows the content.
 private struct BrandPanel: View {
+    @Environment(AppModel.self) private var model
+
     var body: some View {
-        let v = AppVersion.current
+        let version = AppVersion.current.name
         VStack(spacing: 0) {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(LinearGradient(colors: [.white, Color(red: 0xDC / 255, green: 0xE7 / 255, blue: 0xFD / 255)], startPoint: .top, endPoint: .bottom))
-                .frame(width: 88, height: 88)
-                .overlay(LogoMark(height: 56))
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.25), lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
+                .frame(width: 72, height: 72)
+                .overlay(LogoMark(height: 46))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(.white.opacity(0.25), lineWidth: 1))
+                .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
                 .accessibilityHidden(true)
             Text(verbatim: "PassAuth")
                 .font(.largeTitle.bold()).foregroundStyle(.white)
-                .padding(.top, 18)
-            Text(verbatim: "© 2026 Fahed Alhammadi. All rights reserved.")
-                .font(.subheadline).foregroundStyle(.white.opacity(0.8))
-                .multilineTextAlignment(.center)
-                .padding(.top, 4)
-            Text("Version \(v.name) (\(v.build))")
-                .font(.footnote.weight(.medium).monospacedDigit())
-                .foregroundStyle(Color.Brand.cyan)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(Capsule().fill(.white.opacity(0.1)))
-                .padding(.top, 16)
+                .padding(.top, 12)
+            if !version.isEmpty {
+                Button {
+                    UIPasteboard.general.string = version
+                    model.notify("Version copied")
+                } label: {
+                    Text("Version \(version)")
+                        .font(.footnote.weight(.medium).monospacedDigit())
+                        .foregroundStyle(Color.Brand.cyan)
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(Capsule().fill(.white.opacity(0.1)))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Copies the version")
                 .accessibilityIdentifier("version")
+                .padding(.top, 4)
+            }
+            Text(verbatim: "Developed by Fahed Alhammadi")
+                .font(.footnote).foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.center)
         }
         .padding(.horizontal, PA.Space.xl)
-        .padding(.top, 36).padding(.bottom, 30)
+        .padding(.top, 24).padding(.bottom, 22)
         .frame(maxWidth: .infinity)
         .background {
             ZStack {
@@ -807,30 +866,56 @@ private struct BrandPanel: View {
             .clipped()
             .accessibilityHidden(true)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 }
 
-/// A link row: icon in the accent colour, the name, an optional address under it, and the "leaves the app" arrow.
+/// An About row: symbol in the accent colour, the title, an optional grey detail on the right, and ↗ for a link that
+/// leaves the app (in-app pages get the list's own chevron).
 private struct AboutRow: View {
     let title: String
-    let detail: String?
+    var detail: String? = nil
     let icon: String
+    var opensBrowser = true
 
     var body: some View {
         HStack(spacing: 14) {
             Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(Color.paAccent).frame(width: 24)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).foregroundStyle(Color.paInk)
-                if let detail { Text(verbatim: detail).font(.footnote).foregroundStyle(Color.paMuted) }
-            }
+            Text(title).foregroundStyle(Color.paInk)
             Spacer(minLength: 8)
-            Image(systemName: "arrow.up.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.paMuted)
-                .accessibilityHidden(true)
+            if let detail { Text(verbatim: detail).foregroundStyle(Color.paMuted) }
+            if opensBrowser {
+                Image(systemName: "arrow.up.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.paMuted)
+                    .accessibilityHidden(true)
+            }
         }
-        .padding(.vertical, 2)
-        .accessibilityHint("Opens in the browser")
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(opensBrowser ? "Opens in the browser" : "")
+    }
+}
+
+/// A bundled text (release notes, license), scrollable and selectable.
+private struct AboutTextPage: View {
+    let title: String
+    let text: String
+    let monospaced: Bool
+
+    var body: some View {
+        ScrollView {
+            Text(verbatim: text.isEmpty ? "This text isn't available." : text)
+                .font(monospaced ? .system(.footnote, design: .monospaced) : .body)
+                .foregroundStyle(Color.paInk)
+                .textSelection(.enabled)
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(PA.Space.l)
+                .frame(maxWidth: .infinity)
+        }
+        .background(Color.paBackground)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .paNavBar()
     }
 }
 

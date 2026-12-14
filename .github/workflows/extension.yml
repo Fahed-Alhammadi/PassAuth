@@ -20,6 +20,8 @@ on:
     branches: [main]
     tags: ["extension-[0-9]*.*.*"]
     paths:
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.txt"
       - "web/**"
       - "extension/**"
       - "crates/**"
@@ -31,6 +33,8 @@ on:
       - ".github/workflows/extension.yml"
   pull_request:
     paths:
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.txt"
       - "web/**"
       - "extension/**"
       - "crates/**"

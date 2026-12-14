@@ -4,11 +4,8 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.ContactEmergency
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Group
@@ -25,14 +22,8 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.PanTool
 import androidx.compose.material.icons.outlined.PersonAdd
-import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
@@ -133,13 +124,11 @@ import io.passauth.app.ui.components.Alert
 import io.passauth.app.ui.components.AlertKind
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.KeyValue
-import io.passauth.app.ui.components.LogoMark
 import io.passauth.app.ui.components.PageBar
 import io.passauth.app.ui.components.SelectField
 import io.passauth.app.ui.components.ToggleRow
 import io.passauth.app.ui.components.ValueText
 import io.passauth.app.ui.errorMessage
-import io.passauth.app.ui.theme.Brand
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Space
 import io.passauth.app.ui.vault.HealthScreen
@@ -204,6 +193,8 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
     if (section == "sends") return SendsScreen(ctx)
     if (section == "emergency") return EmergencyScreen(ctx)
     if (section == "sharing") return SharingScreen(ctx)
+    if (section == "about") return AboutScreen(ctx)
+    if (section == ABOUT_LICENSE || section == ABOUT_NOTICES || section == ABOUT_WHATS_NEW) return AboutTextScreen(ctx, section)
     val open = SECTIONS.firstOrNull { it.key == section }
     if (open == null) {
         Scaffold(topBar = { PageBar("Settings", brand = true) }) { padding ->
@@ -261,7 +252,6 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
         ) {
             when (open.key) {
                 "account" -> Account(ctx)
-                "about" -> About(ctx)
                 else -> CardSection(null) {
                     Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         when (open.key) {
@@ -780,98 +770,6 @@ private fun ColumnScope.Appearance(ctx: UiCtx) {
             // On, but the server's icon service is off: say why there are only letters.
             if (s.showIcons && !ctx.state.showSiteIcons) " Your server doesn't offer website icons right now." else "",
     )
-}
-
-private object AboutLinks {
-    const val WEBSITE = "https://fahed-alhammadi.github.io/PassAuth/"
-    const val HELP = "https://fahed-alhammadi.github.io/PassAuth/support.html"
-    const val FEEDBACK = "https://github.com/Fahed-Alhammadi/PassAuth/issues"
-    const val PRIVACY = "https://fahed-alhammadi.github.io/PassAuth/privacy.html"
-    const val RATE = "https://play.google.com/store/apps/details?id=io.passauth.app"
-}
-
-/**
- * Settings → About PassAuth (the same layout as the iOS app): one bold element, the brand panel with the app icon,
- * name, copyright line and version; below it what you do (help, feedback, rating), then what you read (website,
- * privacy policy).
- */
-@Composable
-private fun ColumnScope.About(ctx: UiCtx) {
-    BrandPanel()
-    CardSection(null) {
-        LinkRow("Help", null, Icons.AutoMirrored.Outlined.HelpOutline) { ctx.openUrl(AboutLinks.HELP) }
-        LinkDivider()
-        LinkRow("Send feedback", null, Icons.AutoMirrored.Outlined.Chat) { ctx.openUrl(AboutLinks.FEEDBACK) }
-        LinkDivider()
-        LinkRow("Rate PassAuth", null, Icons.Outlined.StarOutline) { ctx.openUrl(AboutLinks.RATE) }
-    }
-    CardSection(null) {
-        LinkRow("Website", "fahed-alhammadi.github.io/PassAuth", Icons.Outlined.Language) { ctx.openUrl(AboutLinks.WEBSITE) }
-        LinkDivider()
-        LinkRow("Privacy policy", null, Icons.Outlined.PanTool) { ctx.openUrl(AboutLinks.PRIVACY) }
-    }
-    Text(
-        "Open source under the MIT License.",
-        style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted,
-        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = Space.s),
-    )
-}
-
-/** Navy into the brand blue (the shield's own gradient), a large faint shield behind, the app icon, name, © and version. */
-@Composable
-private fun BrandPanel() {
-    val shape = RoundedCornerShape(20.dp)
-    Box(
-        Modifier.fillMaxWidth().clip(shape)
-            .background(Brush.linearGradient(listOf(Brand.Navy, Color(0xFF0A3FA8))))
-            .semantics(mergeDescendants = true) {},
-    ) {
-        LogoMark(260.dp, Modifier.align(Alignment.BottomEnd).offset(x = 70.dp, y = 50.dp).alpha(0.04f))
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = Space.xl).padding(top = 36.dp, bottom = 30.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                Modifier.size(88.dp).shadow(14.dp, RoundedCornerShape(20.dp))
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Brush.verticalGradient(listOf(Color.White, Color(0xFFDCE7FD)))),
-                contentAlignment = Alignment.Center,
-            ) { LogoMark(56.dp) }
-            Text("PassAuth", color = Color.White, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp))
-            Text(
-                "© 2026 Fahed Alhammadi. All rights reserved.",
-                color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp),
-            )
-            Text(
-                "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                color = Brand.Cyan, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(top = 16.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.1f))
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun LinkDivider() = HorizontalDivider(Modifier.padding(start = 24.dp + 14.dp), color = PassAuthTheme.colors.line)
-
-/** A link row: icon in the accent colour, the name, an optional address under it, and the "opens outside the app" arrow. */
-@Composable
-private fun LinkRow(title: String, detail: String?, icon: ImageVector, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button, onClickLabel = "Open in the browser", onClick = onClick)
-            .padding(vertical = Space.s),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
-        }
-        Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, tint = PassAuthTheme.colors.muted, modifier = Modifier.size(18.dp))
-    }
 }
 
 private fun hostOf(server: String) = io.passauth.app.data.UrlMatcher.parse(server)?.host ?: server

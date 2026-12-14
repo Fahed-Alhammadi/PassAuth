@@ -25,6 +25,8 @@ on:
     branches: [main]
     tags: ["v[0-9]*.*.*"]
     paths:
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.txt"
       - "desktop/**"
       - "testdata/**"
       - "web/**"
@@ -42,6 +44,8 @@ on:
       - ".github/workflows/desktop.yml"
   pull_request:
     paths:
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.txt"
       - "desktop/**"
       - "testdata/**"
       - "web/**"

@@ -1,8 +1,9 @@
-New in 0.16.0
-• Trash in Settings: Settings → Trash lists the items you moved to the trash, with when you moved them. Swipe an item to restore it or delete it forever, or open it for the same buttons. (The vault's filter menu still has Trash too.)
+New in 0.17.0
+• New About page: Settings → About PassAuth has a cleaner layout. The version is shown on its own; tap it to copy it. Help, feedback, the website, the source code, these release notes, the privacy policy and the license are grouped under Support, Project and Legal.
+• The MIT license and the third-party notices now open inside the app and work offline.
 
 Please test:
-1. Move a login to the trash, then open Settings: the Trash row shows the number of items.
-2. Open Settings → Trash: the item is listed with "Moved to trash just now".
-3. Swipe the item left and tap Restore: it leaves the trash and is back in your vault.
-4. Move it to the trash again, open it from Settings → Trash and tap Delete forever, then confirm: the trash is empty.
+1. Open Settings → About PassAuth in light and dark mode: the panel shows the app icon, "PassAuth", the version and "Developed by Fahed Alhammadi".
+2. Tap the version: it's copied and the app confirms it.
+3. Open What's new, Software license and Third-party licenses: each opens a page in the app, also in Airplane Mode.
+4. Try a large text size: nothing is cut off.

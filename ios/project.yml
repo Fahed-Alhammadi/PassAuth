@@ -73,6 +73,13 @@ targets:
       - path: App
       # Theme and form components shared with the AutoFill extension.
       - path: UI
+      # About → Software license, Third-party licenses and What's new (offline; single source in the repo).
+      - path: ../LICENSE
+        buildPhase: resources
+      - path: ../THIRD_PARTY_NOTICES.txt
+        buildPhase: resources
+      - path: whatsnew/en-US.txt
+        buildPhase: resources
     dependencies:
       - target: PassAuthKit
       - target: PassAuthCore

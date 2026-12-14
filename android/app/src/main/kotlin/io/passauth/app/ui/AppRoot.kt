@@ -268,6 +268,8 @@ private fun Main(ctx: UiCtx, route: Route, go: (Route) -> Unit) {
                     null -> Route.Vault
                     "export" -> Route.Settings("vault")
                     "password", "two-step", "sessions" -> Route.Settings("security")
+                    io.passauth.app.ui.settings.ABOUT_LICENSE, io.passauth.app.ui.settings.ABOUT_NOTICES,
+                    io.passauth.app.ui.settings.ABOUT_WHATS_NEW -> Route.Settings("about")
                     else -> Route.Settings()
                 }
                 is Route.Invitations -> if (route.fromVault) Route.Vault else Route.Settings()

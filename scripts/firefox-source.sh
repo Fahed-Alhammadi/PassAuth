@@ -11,7 +11,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
 git ls-files -co --exclude-standard -- \
-  Cargo.toml Cargo.lock .cargo crates scripts/build-wasm.sh testdata LICENSE web extension \
+  Cargo.toml Cargo.lock .cargo crates scripts/build-wasm.sh testdata LICENSE THIRD_PARTY_NOTICES.txt web extension \
   | grep -v -E '(^|/)\.DS_Store$' \
   | while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done > "$stage/files"
 rsync -a --files-from="$stage/files" . "$stage/src/"

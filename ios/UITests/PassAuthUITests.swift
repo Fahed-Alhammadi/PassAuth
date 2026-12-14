@@ -238,7 +238,7 @@ final class PassAuthUITests: UITestBase {
         shot("13-autofill")
         back()
         app.buttons["settings.about"].tap()
-        wait(app.staticTexts["version"])
+        wait(app.buttons["version"])
         shot("14-about")
         back()
         app.buttons["settings.appearance"].tap()

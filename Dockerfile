@@ -27,7 +27,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 # ---------------------------------------------------------------- web vault
 FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS web
-WORKDIR /web
+# web/ sits in a folder of its own: About imports the repo-root LICENSE and THIRD_PARTY_NOTICES.txt as ../../../<file>.
+WORKDIR /repo/web
+COPY LICENSE THIRD_PARTY_NOTICES.txt /repo/
 COPY web/package.json web/pnpm-lock.yaml ./
 # Node 25+ no longer ships corepack, so install pnpm with npm (same major as CI).
 RUN npm install -g pnpm@10.34.9 && pnpm install --frozen-lockfile
@@ -89,7 +91,7 @@ LABEL org.opencontainers.image.title="PassAuth" \
 
 COPY --from=builder --chown=1000:1000 /rootfs/ /
 COPY --from=builder /passauth-server /usr/local/bin/passauth-server
-COPY --from=web /web/dist /web-vault
+COPY --from=web /repo/web/dist /web-vault
 
 ENV BIND=0.0.0.0:8080 \
     DATABASE_URL=sqlite:///data/passauth.db?mode=rwc \

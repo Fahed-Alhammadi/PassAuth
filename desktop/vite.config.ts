@@ -10,10 +10,10 @@ export default defineConfig({
   clearScreen: false,
   resolve: { alias: { "@web": at("../web/src") }, dedupe: ["react", "react-dom"] },
   build: { target: "es2022", sourcemap: false, assetsInlineLimit: 0 },
-  // The dev server may serve only the two source trees; never anything under Keys/ or a key file.
+  // The dev server may serve only the two source trees (and the two license texts About bundles); never anything under Keys/ or a key file.
   server: {
     port: 1420,
     strictPort: true,
-    fs: { allow: [at("../web/src"), at("../web/public"), at(".")], deny: ["**/Keys/**", "**/*.{p12,jks,p8,key,pem}"] },
+    fs: { allow: [at("../web/src"), at("../web/public"), at("."), at("../LICENSE"), at("../THIRD_PARTY_NOTICES.txt")], deny: ["**/Keys/**", "**/*.{p12,jks,p8,key,pem}"] },
   },
 });

@@ -1,0 +1,59 @@
+/*
+ * About PassAuth (components/About.tsx), shared by the web vault, the desktop app and the extension popup.
+ * One bold element: the brand panel in the shield's navy, the same in light and dark. Everything else uses the
+ * shared tokens of app.css.
+ */
+.about { width: 100%; max-width: 600px; margin-inline: auto; display: flex; flex-direction: column; gap: var(--space-5); }
+
+/* Brand panel: navy into the brand blue, a faint large shield behind, clipped. Its height follows the text. */
+.about-panel {
+  position: relative; overflow: hidden; isolation: isolate;
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  padding: 24px var(--space-5) 22px; border-radius: 24px;
+  background: linear-gradient(135deg, #082052, #0a3fa8); color: #ffffff;
+}
+.about-motif { position: absolute; z-index: -1; top: 4%; inset-inline-end: -12%; height: 115%; opacity: 0.05; pointer-events: none; }
+.about-motif svg { display: block; height: 100%; width: auto; aspect-ratio: 128 / 144; }
+.about-tile {
+  display: grid; place-items: center; width: 72px; height: 72px; border-radius: 16px;
+  background: linear-gradient(#ffffff, #dce7fd); border: 1px solid rgb(255 255 255 / 0.25);
+  box-shadow: 0 6px 12px rgb(0 0 0 / 0.35);
+}
+.about-name { margin: 12px 0 0; font-size: var(--text-auth); font-weight: 700; line-height: 1.2; color: #ffffff; }
+/* The capsule sits in a 44 px target; a click copies the version. */
+.about-version {
+  all: unset; box-sizing: border-box; min-height: 44px; display: inline-flex; align-items: center; justify-content: center;
+  margin-top: var(--space-1); cursor: pointer; border-radius: 999px;
+}
+.about-version > span:first-child {
+  padding: 5px 12px; border-radius: 999px; background: rgb(255 255 255 / 0.1); color: #23d5f4;
+  font-size: var(--text-caption); font-weight: 500; font-variant-numeric: tabular-nums;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.about-version:hover > span:first-child { background: rgb(255 255 255 / 0.16); }
+.about-version:active > span:first-child { transform: scale(0.98); }
+.about-version:focus-visible { outline: 2px solid #ffffff; outline-offset: -4px; }
+.about-dev { margin: 0; font-size: var(--text-caption); color: rgb(255 255 255 / 0.75); }
+
+/* Support, Project, Legal: a heading over a grouped card of rows. */
+.about-section { display: flex; flex-direction: column; gap: var(--space-2); }
+.about-section-title { margin: 0; padding-inline: var(--space-4); font-size: var(--text-caption); font-weight: 500; color: var(--ink-3); }
+.about-rows { overflow: hidden; }
+.about-rows .about-row { min-height: 48px; text-align: start; }
+.about-rows .about-row + .about-row::before { left: auto; right: auto; inset-inline-start: 48px; inset-inline-end: 0; }
+.about-icon { flex: none; display: inline-flex; width: 20px; justify-content: center; color: var(--accent); }
+.about-row .choice-trail { gap: var(--space-2); }
+.about-chevron svg, .about-out svg, .about-back svg { display: block; }
+/* Right to left: the chevrons and arrows point the other way. (Not :dir(), which the CSS build turns into a language list.) */
+[dir="rtl"] .about-chevron svg, [dir="rtl"] .about-out svg, [dir="rtl"] .about-back svg { transform: scaleX(-1); }
+
+.about-footer { margin: 0; text-align: center; font-size: var(--text-caption); color: var(--ink-3); }
+
+/* A bundled license text, in full. */
+.about-back { align-self: flex-start; }
+.about-text { display: flex; flex-direction: column; gap: var(--space-3); }
+.about-text-title { margin: 0; font-size: var(--text-title); font-weight: 500; }
+.about-text pre {
+  margin: 0; padding: var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-m);
+  font-family: var(--mono); font-size: 12px; line-height: 1.6; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere;
+}

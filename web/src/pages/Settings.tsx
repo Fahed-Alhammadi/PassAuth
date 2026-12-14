@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Ch
 import { setShowIcons, setTheme, useShowIcons, useTheme, type Theme } from "../lib/prefs";
 import { Link, Navigate, useParams } from "react-router";
 import QRCode from "qrcode";
+import { About, ABOUT_LINKS } from "../components/About";
 import { SignInRequestsCard } from "../components/DeviceSignIn";
 import { KitActions } from "../components/KitActions";
 import { PersonTrust, PinBadge, ReviewDialog, SignerTrust, SigningNotices, TrustBadge, VerifyDialog, conflictText, personLabel, signerText } from "../components/SignedSharing";
@@ -149,8 +150,12 @@ const TABS = [
   { key: "vaults", group: "Sharing", label: "Vaults", intro: "Your vaults, the people you share them with, and invitations." },
   // Listed only when the server has emergency access (`emergency_access`); its emails link here either way.
   { key: "emergency", group: "Sharing", label: "Emergency access", intro: "People who can ask for access to your vaults if something happens to you." },
+  // The last row, in its own group (no visible group title).
+  { key: "about", group: "About", label: "About PassAuth", intro: "Help, the project and its licenses." },
 ] as const;
-const GROUPS = ["You", "Security", "Sharing"] as const;
+const GROUPS = ["You", "Security", "Sharing", "About"] as const;
+/** Groups listed without a visible title (the row says what it is). */
+const UNTITLED_GROUPS: readonly string[] = ["About"];
 type TabKey = (typeof TABS)[number]["key"];
 
 const ROLE_LABEL: Record<Role, string> = { owner: "Owner", admin: "Admin", write: "Can edit", read: "Can view" };
@@ -233,8 +238,18 @@ export function SettingsPage() {
   else if (current === "emergency") body = <EmergencyTab />;
   else if (current === "security") body = <SecurityTab />;
   else if (current === "preferences") body = <PreferencesTab />;
+  else if (current === "about") body = <AboutTab />;
   else if (account) body = current === "account" ? <AccountTab account={account} reload={reload} /> : <TwoStepTab account={account} reload={reload} />;
   else if (loadError) body = <ErrorText error={loadError} />;
+  // Desktop: the server this app uses, and the way to another one, even when the account can't be loaded.
+  const desktop = getDesktop();
+  if (current === "account" && desktop)
+    body = (
+      <>
+        {body}
+        <ServerCard desktop={desktop} />
+      </>
+    );
 
   const shown = TABS.filter((t) => (t.key !== "activity" || activityLog || current === t.key) && (t.key !== "emergency" || emergency || current === t.key));
   /** What the rail says next to a section, at a glance. */
@@ -269,7 +284,7 @@ export function SettingsPage() {
             const items = shown.filter((t) => t.group === g);
             return (
               <div key={g} className="rail-group" role="group" aria-labelledby={`rail-${g}`}>
-                <h2 id={`rail-${g}`} className="rail-group-title">
+                <h2 id={`rail-${g}`} className={UNTITLED_GROUPS.includes(g) ? "rail-group-title sr-only" : "rail-group-title"}>
                   {g}
                 </h2>
                 <ul>
@@ -532,9 +547,7 @@ function PreferencesTab() {
       </section>
 
       {desktop?.vaultTimeout && <VaultTimeoutCard hook={desktop.vaultTimeout} />}
-      {desktop?.app && <DesktopAppCard hook={desktop.app} />}
-
-      {desktop && <AboutDesktop desktop={desktop} />}
+      {desktop && <DesktopAppCard desktop={desktop} hook={desktop.app} />}
     </>
   );
 }
@@ -676,15 +689,25 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
 }
 
 /** Desktop app only: login item, Dock icon (macOS) and background sync. */
-function DesktopAppCard({ hook }: { hook: DesktopAppHook }) {
+/** The desktop app's own settings and its update check. */
+function DesktopAppCard({ desktop, hook }: { desktop: DesktopHooks; hook?: DesktopAppHook }) {
+  return (
+    <section className="card" aria-labelledby="app-title">
+      <h2 id="app-title">This app</h2>
+      <UpdateCheck desktop={desktop} />
+      {hook && <DesktopAppSettingsRows hook={hook} />}
+    </section>
+  );
+}
+
+function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
   const s = useSyncExternalStore(hook.subscribe, hook.get);
   // The AutoFill extension may have changed its setting since the app started.
   useEffect(() => {
     void hook.refresh?.();
   }, [hook]);
   return (
-    <section className="card" aria-labelledby="app-title">
-      <h2 id="app-title">This app</h2>
+    <>
       <Setting
         as="label"
         title="Start PassAuth when you sign in to this computer"
@@ -776,15 +799,12 @@ function DesktopAppCard({ hook }: { hook: DesktopAppHook }) {
           )}
         </>
       )}
-    </section>
+    </>
   );
 }
 
-/** Desktop app only: app and server versions, update check, change server. */
-const LICENSE_URL = "https://github.com/Fahed-Alhammadi/PassAuth/blob/main/LICENSE";
-
-function AboutDesktop({ desktop }: { desktop: DesktopHooks }) {
-  const config = usePublicConfig();
+/** Desktop app only: the app's version and the update check ("This app"). */
+function UpdateCheck({ desktop }: { desktop: DesktopHooks }) {
   const [check, setCheck] = useState<{ busy?: boolean; version?: string | null; failed?: boolean }>({});
 
   async function checkNow() {
@@ -797,27 +817,34 @@ function AboutDesktop({ desktop }: { desktop: DesktopHooks }) {
   }
 
   return (
-    <section className="card" aria-labelledby="about-title">
-      <h2 id="about-title">About</h2>
-      <Setting
-        title={`PassAuth for desktop ${desktop.version}`}
-        control={
-          <button type="button" className="btn" disabled={check.busy} onClick={checkNow}>
-            {check.busy ? "Checking…" : "Check for updates"}
+    <Setting
+      title={`PassAuth for desktop ${desktop.version}`}
+      control={
+        <button type="button" className="btn" disabled={check.busy} onClick={checkNow}>
+          {check.busy ? "Checking…" : "Check for updates"}
+        </button>
+      }
+    >
+      {check.failed && "Couldn't check for updates. Try again later."}
+      {check.version === null && "Up to date. Checked just now."}
+      {check.version && (
+        <>
+          {check.version} is available.{" "}
+          <button type="button" className="link" onClick={() => desktop.installUpdate()}>
+            Install and restart
           </button>
-        }
-      >
-        {check.failed && "Couldn't check for updates. Try again later."}
-        {check.version === null && "Up to date. Checked just now."}
-        {check.version && (
-          <>
-            {check.version} is available.{" "}
-            <button type="button" className="link" onClick={() => desktop.installUpdate()}>
-              Install and restart
-            </button>
-          </>
-        )}
-      </Setting>
+        </>
+      )}
+    </Setting>
+  );
+}
+
+/** Desktop app only, under Account: the server this app uses and the way to another one. */
+function ServerCard({ desktop }: { desktop: DesktopHooks }) {
+  const config = usePublicConfig();
+  return (
+    <section className="card" aria-labelledby="server-title">
+      <h2 id="server-title">Server</h2>
       <Setting
         title={server.host()}
         control={
@@ -828,14 +855,23 @@ function AboutDesktop({ desktop }: { desktop: DesktopHooks }) {
       >
         {config?.version ? `Your server, running PassAuth server ${config.version}` : "Your server"}
       </Setting>
-      <p className="small muted">
-        © Fahed Alhammadi.{" "}
-        <button type="button" className="link" onClick={() => desktop.openUrl(LICENSE_URL)}>
-          MIT License
-        </button>
-      </p>
     </section>
   );
+}
+
+// ---------------------------------------------------------------- about
+
+/**
+ * About PassAuth. Desktop: the app's version, its release notes, links opened in the browser. Web vault: the server's
+ * version (it serves this web vault), the changelog, links in a new tab.
+ */
+function AboutTab() {
+  const desktop = getDesktop();
+  const config = usePublicConfig();
+  if (desktop) {
+    return <About version={desktop.version || null} whatsNewUrl={ABOUT_LINKS.desktopRelease(desktop.version)} openUrl={(url) => void desktop.openUrl(url)} />;
+  }
+  return <About version={typeof config?.version === "string" && config.version ? config.version : null} whatsNewUrl={ABOUT_LINKS.changelog} />;
 }
 
 // --------------------------------------------------------------- security

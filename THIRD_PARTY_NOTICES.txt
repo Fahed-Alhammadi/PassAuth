@@ -1,0 +1,28 @@
+PassAuth includes work by others. Each part keeps its own license.
+
+EFF Large Wordlist
+  Used for passphrases in the password generator.
+  By the Electronic Frontier Foundation (https://www.eff.org/dice).
+  Licensed under the Creative Commons Attribution 3.0 United States
+  License (CC BY 3.0 US): https://creativecommons.org/licenses/by/3.0/us/
+
+Public Suffix List
+  Used to tell which part of a web address belongs to one site.
+  Maintained by Mozilla and contributors (https://publicsuffix.org/).
+  Licensed under the Mozilla Public License 2.0:
+  https://mozilla.org/MPL/2.0/
+
+  The list is included unchanged. Its source is in the PassAuth
+  repository at crates/core/src/site/public_suffix_list.dat.
+
+IBM Plex
+  The typeface of the web vault, the desktop app and the browser
+  extension. Copyright IBM Corp. (https://github.com/IBM/plex).
+  Licensed under the SIL Open Font License 1.1:
+  https://openfontlicense.org
+
+Open source libraries
+  PassAuth is built with open source Rust, JavaScript, Swift and Kotlin
+  libraries, mostly under the MIT or Apache 2.0 licenses. The full list
+  is in the lockfiles of the source code:
+  https://github.com/Fahed-Alhammadi/PassAuth
