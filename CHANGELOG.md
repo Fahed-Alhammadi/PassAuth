@@ -6,6 +6,12 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 <!-- scripts/release.sh server X.Y.Z adds each new version below this line. -->
 
+## 0.21.0 (2026-12-14)
+
+- About screen: new layout in every app (1e97d66)
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.20.2...server-0.21.0)
+
 ## 0.20.2 (2026-12-07)
 
 - Security: the JSON library is updated to serde_json 1.0.157, which fixes a crash from deeply nested JSON sent to the server (RUSTSEC-2026-0650) and a validation gap (RUSTSEC-2026-0649).
