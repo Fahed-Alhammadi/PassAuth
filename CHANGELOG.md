@@ -8,7 +8,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.21.0 (2026-12-14)
 
-- About screen: new layout in every app (1e97d66)
+- Web vault: new About page under Settings (version you can copy, help, feedback, website, source code, changelog, privacy policy). The MIT license and the third-party notices open inside the vault.
+- Docker image: the web vault build now includes the license texts.
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.20.2...server-0.21.0)
 
