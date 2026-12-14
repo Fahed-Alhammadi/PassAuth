@@ -10,6 +10,7 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 - Web vault: new About page under Settings (version you can copy, help, feedback, website, source code, changelog, privacy policy). The MIT license and the third-party notices open inside the vault.
 - Docker image: the web vault build now includes the license texts.
+- Security: the email library is updated to lettre 0.11.26, which fixes SMTP command and header injection through line breaks, a slow line-ending conversion and other issues (RUSTSEC-2026-0665 to 0669). The P-521 library used by security-key checks is updated to 0.14.1 (RUSTSEC-2026-0662); the server never signs with it.
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.20.2...server-0.21.0)
 
