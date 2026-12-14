@@ -25,7 +25,7 @@ work = "2.12.0"
 browser = "1.10.0"
 # Sign-in request notifications (FCM). firebase-messaging alone (no BoM, no analytics): 26.0.2 is the
 # newest release; its AARs and androidx dependencies still build against compileSdk 36.
-firebaseMessaging = "26.0.2"
+firebaseMessaging = "26.0.3"
 # GoogleApiAvailability (phones without Google Play services hide the offer); the version messaging 26.0.2 uses.
 playServicesBase = "18.11.1"
 junit = "4.13.2"
