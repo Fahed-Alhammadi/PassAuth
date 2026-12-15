@@ -6,6 +6,14 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 <!-- scripts/release.sh server X.Y.Z adds each new version below this line. -->
 
+## 0.21.1 (2026-12-15)
+
+- Sign-in: when saving the device's "last seen" time fails after a session renewal, the app still gets its new tokens. Before, the app kept its old token, and its next try ended the whole session.
+- Desktop app's web vault: Settings → Preferences → "This app" says when the computer has no keychain service and secrets are kept in memory only.
+- Updates: the Node base image, web dependencies and Rust dependencies (minor versions).
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.21.0...server-0.21.1)
+
 ## 0.21.0 (2026-12-14)
 
 - Web vault: new About page under Settings (version you can copy, help, feedback, website, source code, changelog, privacy policy). The MIT license and the third-party notices open inside the vault.
