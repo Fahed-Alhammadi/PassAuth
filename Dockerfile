@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     scripts/build-wasm.sh /wasm-out
 
 # ---------------------------------------------------------------- web vault
-FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS web
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS web
 # web/ sits in a folder of its own: About imports the repo-root LICENSE and THIRD_PARTY_NOTICES.txt as ../../../<file>.
 WORKDIR /repo/web
 COPY LICENSE THIRD_PARTY_NOTICES.txt /repo/
