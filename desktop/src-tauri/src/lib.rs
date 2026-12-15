@@ -9,7 +9,7 @@ mod transfer;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -35,6 +35,9 @@ const WEBSITE: &str = "https://fahed-alhammadi.github.io/PassAuth/";
 const ISSUES: &str = "https://github.com/Fahed-Alhammadi/PassAuth/issues";
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
+/// Counts `copy_secret` calls: a clear timer acts only for the newest copy, so copying the same password twice keeps
+/// the second copy for its full 30 s (comparing the text alone let the first timer clear it early).
+static CLIPBOARD_COPY: AtomicU64 = AtomicU64::new(0);
 
 /// Menu item ids (app menu and tray). The ones the webview acts on are emitted as events of the same name.
 const SHOW: &str = "show";
@@ -569,12 +572,17 @@ fn watch_system_lock(app: AppHandle) {
     }
 }
 
-/// Copy a secret, kept out of clipboard history, and clear it after 30 s if it's still there.
+/// Copy a secret, kept out of clipboard history, and clear it after 30 s if it's still there and no later copy
+/// replaced it. A clipboard that can't be opened or written is reported, so the app never says "Copied" for nothing.
 #[tauri::command]
 fn copy_secret(value: String) -> Result<(), String> {
+    let copy = CLIPBOARD_COPY.fetch_add(1, Ordering::SeqCst) + 1;
     write_clipboard(value.clone())?;
     std::thread::spawn(move || {
         std::thread::sleep(CLIPBOARD_CLEAR);
+        if !newest_copy(copy) {
+            return;
+        }
         if let Ok(mut clipboard) = arboard::Clipboard::new()
             && clipboard.get().text().is_ok_and(|text| text == value)
         {
@@ -582,6 +590,11 @@ fn copy_secret(value: String) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+/// Whether copy number `copy` is still the newest `copy_secret`.
+fn newest_copy(copy: u64) -> bool {
+    CLIPBOARD_COPY.load(Ordering::SeqCst) == copy
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -595,16 +608,25 @@ fn write_clipboard(value: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// X11/Wayland hand the data over on request, so a thread keeps offering it until something else is copied.
+/// X11/Wayland hand the data over on request, so a thread keeps offering it until something else is copied. The
+/// caller learns whether the clipboard could be opened and written: an error comes back at once; a thread still
+/// offering the text after a short wait means the copy worked.
 #[cfg(target_os = "linux")]
 fn write_clipboard(value: String) -> Result<(), String> {
     use arboard::SetExtLinux;
+    use std::sync::mpsc;
+    let (done, outcome) = mpsc::channel();
     std::thread::spawn(move || {
-        if let Ok(mut clipboard) = arboard::Clipboard::new() {
-            let _ = clipboard.set().wait().text(value);
-        }
+        let result =
+            arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set().wait().text(value));
+        let _ = done.send(result.map_err(|e| e.to_string()));
     });
-    Ok(())
+    match outcome.recv_timeout(Duration::from_millis(300)) {
+        // Offered and already replaced by another copy: it was on the clipboard.
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("The clipboard isn't available.".into()),
+    }
 }
 
 /// Save text through the system save dialog, suggesting a cleaned `filename` (`files::safe_file_name`). `false` when
@@ -792,11 +814,9 @@ fn build_tray(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<()>
         // Receives every menu event (app menu included), so this is the one menu handler.
         .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()));
     #[cfg(target_os = "macos")]
-    let tray = tray
-        .icon(tauri::image::Image::from_bytes(include_bytes!(
-            "../icons/tray-template.png"
-        ))?)
-        .icon_as_template(true);
+    let tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+        "../icons/tray-template.png"
+    ))?);
     #[cfg(not(target_os = "macos"))]
     let tray = tray.icon(app.default_window_icon().cloned().expect("bundle icon"));
     tray.build(app)?;
@@ -960,6 +980,18 @@ pub fn run() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_newest_copy_clears_the_clipboard() {
+        let first = CLIPBOARD_COPY.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(newest_copy(first));
+        let second = CLIPBOARD_COPY.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(
+            !newest_copy(first),
+            "the first timer leaves the second copy alone"
+        );
+        assert!(newest_copy(second));
+    }
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
     use std::io::{Read, Write};
 

@@ -205,3 +205,25 @@ test("a refresh without tokens is not remembered: a later sign-in in the same wo
   await renewAccess("a1");
   expect((fake.local.data.get("accounts") as Record<string, { tokens: unknown }>).a1?.tokens).toStrictEqual({ access: "access-2", refresh: "refresh-2" });
 });
+
+test("requests with a token never follow a redirect; the config check doesn't either, and a forwarding address is named at setup", async () => {
+  const seen: { path: string; redirect: RequestRedirect | undefined }[] = [];
+  vi.stubGlobal("fetch", (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    seen.push({ path: new URL(url).pathname, redirect: init.redirect });
+    return server.fetch(input, init);
+  });
+  server.handlers["GET /account"] = (req) =>
+    req.headers.authorization === "Bearer access-2" ? { body: { ok: true } } : { status: 401, body: { error: "unauthorized", message: "authentication required" } };
+  server.handlers["POST /auth/refresh"] = () => ({ body: { access_token: "access-2", refresh_token: "refresh-2" } });
+  await api("/account");
+  await logoutRemote(server.base, { access: "access-2" });
+  for (const r of seen) expect(r.redirect, r.path).toBe(r.path === "/api/config" ? "manual" : "error");
+  expect(seen.map((r) => r.path)).toContain("/api/auth/refresh");
+
+  const { serverRedirects } = await import("../src/background/api");
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 308, headers: { location: "https://elsewhere.test/api/config" } }));
+  expect(await serverRedirects("https://forwards.test")).toBe(true);
+  vi.stubGlobal("fetch", server.fetch);
+  expect(await serverRedirects(server.base)).toBe(false);
+});

@@ -694,6 +694,11 @@ function DesktopAppCard({ desktop, hook }: { desktop: DesktopHooks; hook?: Deskt
   return (
     <section className="card" aria-labelledby="app-title">
       <h2 id="app-title">This app</h2>
+      {desktop.secrets.persistent?.() === false && (
+        <p className="muted">
+          This computer has no keychain service, so PassAuth keeps your session and Secret Key in memory only. You sign in again each time the app starts.
+        </p>
+      )}
       <UpdateCheck desktop={desktop} />
       {hook && <DesktopAppSettingsRows hook={hook} />}
     </section>

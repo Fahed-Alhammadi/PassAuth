@@ -1,9 +1,8 @@
-New in 0.17.0
-• New About page: Settings → About PassAuth has a cleaner layout. The version is shown on its own; tap it to copy it. Help, feedback, the website, the source code, these release notes, the privacy policy and the license are grouped under Support, Project and Legal.
-• The MIT license and the third-party notices now open inside the app and work offline.
+New in 0.17.1
+• Sign-in stays put: if your server sends an incomplete answer while renewing your session, PassAuth now keeps you signed in and tries again later, instead of signing you out.
+• Attachments: a failed download no longer loads a large error page from a misconfigured server into memory.
 
 Please test:
-1. Open Settings → About PassAuth in light and dark mode: the panel shows the app icon, "PassAuth", the version and "Developed by Fahed Alhammadi".
-2. Tap the version: it's copied and the app confirms it.
-3. Open What's new, Software license and Third-party licenses: each opens a page in the app, also in Airplane Mode.
-4. Try a large text size: nothing is cut off.
+1. Use the app for more than 15 minutes (so the session is renewed in the background): you stay signed in and the vault syncs.
+2. Open an item with a file and download it: it opens as before.
+3. Lock and unlock, then pull to refresh: everything loads as before.

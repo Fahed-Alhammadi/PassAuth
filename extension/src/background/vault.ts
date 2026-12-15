@@ -43,7 +43,21 @@ import type {
   VaultSigner,
 } from "../shared/types";
 import * as core from "../wasm/passauth_core";
-import { ApiError, api, forgetServerFeatures, iconsShown, logoutRemote, outdatedServer, refreshServerInfo, refuseOutdated, serverConfig, serverInfo, serverOutdated } from "./api";
+import {
+  ApiError,
+  api,
+  forgetServerFeatures,
+  iconsShown,
+  logoutRemote,
+  outdatedServer,
+  REDIRECT_TEXT,
+  refreshServerInfo,
+  refuseOutdated,
+  serverConfig,
+  serverInfo,
+  serverOutdated,
+  serverRedirects,
+} from "./api";
 import { AVATAR_FEATURE, avatarSeqOf, avatars, deleteAvatar, refreshAvatar, showKeptAvatar, uploadAvatar } from "./avatar";
 import { initCore } from "./core";
 import { type DeviceMemory, mergedDeviceMemory, readDeviceMemory } from "./device-memory";
@@ -512,7 +526,10 @@ export async function setServer(url: string) {
   }
   const origin = u.origin + u.pathname.replace(/\/+$/, "");
   const cfg = await serverConfig(origin);
-  if (cfg?.name !== "PassAuth") throw new Error("No PassAuth server answered at that address.");
+  if (cfg?.name !== "PassAuth") {
+    if (!cfg && (await serverRedirects(origin))) throw new Error(REDIRECT_TEXT);
+    throw new Error("No PassAuth server answered at that address.");
+  }
   forgetServerFeatures(origin);
   // A server from before signed sharing (or one that doesn't list it) is refused before any sign-in (asked again: an upgraded server passes).
   await refuseOutdated(origin);

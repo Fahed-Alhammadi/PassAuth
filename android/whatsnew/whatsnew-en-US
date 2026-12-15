@@ -1,2 +1,3 @@
-• New About page in Settings: tap the version to copy it; help, feedback, website, source code, release notes, privacy policy and licenses are grouped under Support, Project and Legal.
-• The MIT license and third-party notices now open inside the app and work offline.
+• You stay signed in when your server sends an incomplete answer while renewing your session; PassAuth tries again later.
+• Signing out while switching accounts now always signs out the account you chose.
+• Clipboard: switching the clear delay to "Never" no longer lets an earlier timer clear a new copy.

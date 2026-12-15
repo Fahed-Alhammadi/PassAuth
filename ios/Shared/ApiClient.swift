@@ -227,11 +227,34 @@ public final class ApiClient {
             try FileManager.default.moveItem(at: url, to: target)
             return (target, res.statusCode)
         }
-        let body = (try? Data(contentsOf: url)) ?? Data()
-        try? FileManager.default.removeItem(at: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        // A status alone says it: nothing is read.
         if res.statusCode == 404 { return (nil, 404) }
-        _ = try check(body.count > 64 * 1024 ? Data() : body, res)
+        let body = Self.errorBody(url)
+        _ = try check(body, res)
         return (nil, res.statusCode)
+    }
+
+    /// Largest error answer read from a failed download; a longer one (a proxy's page, say) is not read at all.
+    nonisolated static let errorBodyLimit = 64 * 1024
+
+    /// The error answer in `file`, at most `errorBodyLimit` bytes: only that many plus one are ever read, so a huge
+    /// answer costs no memory. A longer answer counts as empty (its status still reports the failure).
+    nonisolated static func errorBody(_ file: URL) -> Data {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return Data() }
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: errorBodyLimit + 1)) ?? Data()
+        return head.count > errorBodyLimit ? Data() : head
+    }
+
+    /// The token pair of a successful refresh answer, or nil when it isn't two non-empty strings. Such an answer
+    /// replaces nothing and signs no one out: it isn't the server refusing the session, so the refresh is retried.
+    nonisolated static func refreshedTokens(_ data: Data) -> Tokens? {
+        guard let j = try? JSON.parse(data),
+              case let .string(access)? = j["access_token"], !access.isEmpty,
+              case let .string(refresh)? = j["refresh_token"], !refresh.isEmpty
+        else { return nil }
+        return Tokens(access: access, refresh: refresh)
     }
 
     /// A request to a server URL directly (server setup check).
@@ -260,13 +283,12 @@ public final class ApiClient {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = (["refresh_token": .string(tokens.refresh)] as JSON).data
             guard let (data, res) = try? await execute(req) else { return .unavailable }
-            guard res.statusCode == 200, let j = try? JSON.parse(data) else {
+            guard res.statusCode == 200 else {
                 return res.statusCode == 401 || res.statusCode == 400 || res.statusCode == 403 ? .rejected : .unavailable
             }
-            let access = j.str("access_token")
-            let refresh = j.str("refresh_token")
-            guard !access.isEmpty, !refresh.isEmpty else { return .rejected }
-            store.update { $0.secrets.tokens[accountId] = Tokens(access: access, refresh: refresh) }
+            // A malformed success isn't a refusal: keep the session and try again later.
+            guard let tokens = Self.refreshedTokens(data) else { return .unavailable }
+            store.update { $0.secrets.tokens[accountId] = tokens }
             return .refreshed
         }
         refreshing[accountId] = task

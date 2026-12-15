@@ -10,9 +10,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -94,6 +94,16 @@ fun refreshOutcome(status: Int): RefreshResult = when {
     status in 200..299 -> RefreshResult.Refreshed
     status == 400 || status == 401 || status == 403 -> RefreshResult.Rejected
     else -> RefreshResult.Unavailable
+}
+
+/**
+ * The token pair of a successful refresh answer, or null when it isn't two non-empty strings. A malformed answer
+ * replaces nothing and signs no one out: the refresh counts as unavailable and is tried again later.
+ */
+fun refreshedTokens(body: JsonElement?): Tokens? {
+    val o = body as? JsonObject ?: return null
+    fun token(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+    return Tokens(token("access_token") ?: return null, token("refresh_token") ?: return null)
 }
 
 /**
@@ -255,11 +265,13 @@ class ApiClient(private val store: SecureStore) {
                 )
                 when (val outcome = refreshOutcome(res.code)) {
                     RefreshResult.Refreshed -> {
-                        val j = parse(res).jsonObject
-                        store.updateAccount(accountId) {
-                            it.copy(tokens = Tokens(j.str("access_token"), j.str("refresh_token")))
+                        val tokens = refreshedTokens(runCatching { parse(res) }.getOrNull())
+                        if (tokens == null) {
+                            RefreshResult.Unavailable
+                        } else {
+                            store.updateAccount(accountId) { it.copy(tokens = tokens) }
+                            outcome
                         }
-                        outcome
                     }
                     else -> {
                         res.close()

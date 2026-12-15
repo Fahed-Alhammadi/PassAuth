@@ -25,6 +25,13 @@ export class ApiError extends AppError {
 }
 
 export const UNREACHABLE_TEXT = "Can't reach your PassAuth server. Check the server address and your connection.";
+export const REDIRECT_TEXT = "That address forwards to another one. Enter the address your PassAuth server ends at.";
+
+/**
+ * Requests that carry a token or a password step never follow a redirect: a 307/308 resends the body (a refresh token,
+ * say) to wherever it points, possibly another origin. A redirect fails the request instead.
+ */
+const NO_REDIRECT = { redirect: "error" } as const;
 const unreachable = () => new AppError(UNREACHABLE, UNREACHABLE_TEXT, true);
 
 /** Sent with every API request (API contract v2): which client and version is talking. */
@@ -138,6 +145,7 @@ async function refresh(accountId: string): Promise<RefreshResult> {
       const { server, tokens } = (await local.account(accountId)).data ?? {};
       if (!server || !tokens) return "rejected";
       const r = await fetch(`${server}/api/auth/refresh`, {
+        ...NO_REDIRECT,
         method: "POST",
         headers: { "content-type": "application/json", ...clientHeaders() },
         body: JSON.stringify({ refresh_token: tokens.refresh }),
@@ -201,6 +209,7 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
     const { server, tokens } = (await local.account(accountId)).data ?? { server: "", tokens: null };
     if (!server) throw new AppError(NO_SERVER, "Set your PassAuth server address first.", true);
     return fetch(`${server}/api${path}`, {
+      ...NO_REDIRECT,
       method,
       headers: {
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
@@ -257,7 +266,7 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
 export async function logoutRemote(server: string, tokens: { access: string } | null) {
   if (!server || !tokens) return;
   // Best effort: the account is signed out here either way; the server ends the session when the token expires.
-  await fetch(`${server}/api/auth/logout`, { method: "POST", headers: { authorization: `Bearer ${tokens.access}`, ...clientHeaders() }, signal: timeoutSignal() }).catch(() => {});
+  await fetch(`${server}/api/auth/logout`, { ...NO_REDIRECT, method: "POST", headers: { authorization: `Bearer ${tokens.access}`, ...clientHeaders() }, signal: timeoutSignal() }).catch(() => {});
 }
 
 /** `GET /api/config` as far as the extension reads it. */
@@ -273,8 +282,15 @@ export interface ServerConfig {
 /** `GET /api/config` of a server (unauthenticated), or null when no PassAuth server answers. */
 export async function serverConfig(server: string): Promise<ServerConfig | null> {
   // Unreachable, or not JSON: no PassAuth server answered (null).
-  const r = await fetch(`${server}/api/config`, { headers: clientHeaders(), signal: timeoutSignal() }).catch(() => null);
+  // Not followed either: an address that forwards elsewhere is reported at setup (`serverRedirects`), not used.
+  const r = await fetch(`${server}/api/config`, { redirect: "manual", headers: clientHeaders(), signal: timeoutSignal() }).catch(() => null);
   return r?.ok ? ((await r.json().catch(() => null)) as ServerConfig | null) : null;
+}
+
+/** Whether `server`'s `/api/config` answers with a redirect (the setup screen then asks for the address it ends at). */
+export async function serverRedirects(server: string): Promise<boolean> {
+  const r = await fetch(`${server}/api/config`, { redirect: "manual", headers: clientHeaders(), signal: timeoutSignal() }).catch(() => null);
+  return r !== null && (r.type === "opaqueredirect" || (r.status >= 300 && r.status < 400));
 }
 
 /**

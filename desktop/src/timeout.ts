@@ -7,7 +7,7 @@
  * - "never": the unlocked account keys are kept in the OS keychain (`pa.keys`, scoped to the server like
  *   the other secrets) and the vault opens by itself at launch. They are removed on every lock, sign-out,
  *   server change and when the setting leaves "never"; a server that can't be reached keeps them, so the
- *   vault still opens offline later. Without a keychain (WebView-storage fallback) "Never" isn't offered
+ *   vault still opens offline later. Without a keychain (secrets in memory only) "Never" isn't offered
  *   and nothing is persisted.
  * The setting is per install (localStorage `desktop.vaultTimeout`), never sent to the server.
  *
@@ -81,7 +81,7 @@ function load(): TimeoutSettings {
   }
 }
 
-/** "Never" needs the keychain: with keys in WebView storage anyone with the files could open the vault. */
+/** "Never" needs the keychain: without one the keys could only stay in memory, gone at quit. */
 const neverAllowed = () => keychainAvailable();
 
 // ------------------------------------------------------------ server limit

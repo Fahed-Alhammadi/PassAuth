@@ -40,6 +40,8 @@ class ClipboardHelper(
         val stamp = runCatching { cm.primaryClipDescription?.timestamp }.getOrNull() ?: 0L
         clearJob?.cancel()
         val after = clearAfterSeconds()
+        // An alarm from an earlier copy must not clear this one, above all when this one is kept (delay 0).
+        cancelAlarm(context)
         if (after > 0) {
             schedule(context, after * 1000L, stamp)
             clearJob = scope.launch {
@@ -62,18 +64,33 @@ class ClipboardHelper(
         private const val EXTRA_OURS = "io.passauth.clip"
         private const val EXTRA_STAMP = "stamp"
 
-        /** True when the current clip is the one PassAuth set at [stamp] (or can't be read, e.g. in the background). */
-        internal fun isOurs(desc: ClipDescription?, stamp: Long): Boolean {
-            desc ?: return true
-            val marked = desc.extras?.getBoolean(EXTRA_OURS) == true
-            return marked && (stamp == 0L || desc.timestamp == stamp)
+        /** Who set the current clip, as far as PassAuth can tell. */
+        internal enum class Owner { Ours, Other, Unknown }
+
+        /**
+         * [desc] null: the clip can't be read (Android lets only the app in front read it), so its owner is unknown.
+         * Otherwise PassAuth's own copy made at [stamp] (0: any of PassAuth's copies) is [Owner.Ours].
+         */
+        internal fun owner(desc: ClipDescription?, stamp: Long): Owner {
+            desc ?: return Owner.Unknown
+            return owner(desc.extras?.getBoolean(EXTRA_OURS) == true, desc.timestamp, stamp)
         }
+
+        internal fun owner(marked: Boolean, clipStamp: Long, stamp: Long): Owner =
+            if (marked && (stamp == 0L || clipStamp == stamp)) Owner.Ours else Owner.Other
+
+        /**
+         * Our copy is cleared and another app's left alone. An unknown owner (PassAuth in the background) is cleared
+         * too: leaving a password on the clipboard is worse than clearing a clip copied in another app since, and
+         * the timer of an earlier PassAuth copy never reaches here (each copy cancels it). Clearing is still best
+         * effort: the system may refuse it.
+         */
+        internal fun shouldClear(owner: Owner) = owner != Owner.Other
 
         private fun clearIfOurs(context: Context, stamp: Long) {
             val cm = context.getSystemService(ClipboardManager::class.java) ?: return
-            // Apps in the background can't read the clipboard; then clear, as before.
             val desc = runCatching { cm.primaryClipDescription }.getOrNull()
-            if (isOurs(desc, stamp)) runCatching { cm.clearPrimaryClip() }
+            if (shouldClear(owner(desc, stamp))) runCatching { cm.clearPrimaryClip() }
         }
 
         private fun pending(context: Context, stamp: Long = 0L): PendingIntent = PendingIntent.getBroadcast(
