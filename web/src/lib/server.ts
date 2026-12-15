@@ -49,3 +49,14 @@ export function configureServer(config: { base: string; fetch: Fetch; transfers?
   server.fetch = config.fetch;
   server.transfers = config.transfers ?? null;
 }
+
+/**
+ * What a native client (the desktop app) sends for `url`: the path after the connected server's `/api`, with the query.
+ * The URL is parsed, so a host name that itself contains "api" (`https://api.example.com/api/config`) is no problem.
+ * Throws for an address that isn't the connected server's API.
+ */
+export function apiPathOf(url: string): string {
+  const u = new URL(url, server.origin());
+  if (u.origin !== server.origin() || !u.pathname.startsWith("/api/")) throw new Error("Not an address of the connected server's API.");
+  return u.pathname.slice("/api".length) + u.search;
+}

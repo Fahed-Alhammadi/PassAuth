@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { SERVER_UPDATE_NEEDED, serverTooOld, type PublicConfig } from "@web/lib/api";
 import { clientId } from "@web/lib/platform";
-import { configureServer } from "@web/lib/server";
+import { apiPathOf, configureServer } from "@web/lib/server";
 import { transfers } from "./transfers";
 
 const KEY = "desktop.server";
@@ -31,7 +31,7 @@ const NULL_BODY = new Set([101, 103, 204, 205, 304]);
  */
 const nativeFetch: typeof fetch = async (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  const path = url.slice(url.indexOf("/api") + 4);
+  const path = apiPathOf(url);
   const headers = Object.fromEntries(new Headers(init?.headers).entries());
   const body = typeof init?.body === "string" ? init.body : undefined;
   const res = await invoke<{ status: number; headers?: Record<string, string>; body: string }>("api_fetch", {

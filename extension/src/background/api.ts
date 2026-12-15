@@ -133,9 +133,10 @@ async function refresh(accountId: string): Promise<RefreshResult> {
   const running = refreshing.get(accountId);
   if (running !== undefined) return running;
   const p = (async (): Promise<RefreshResult> => {
-    const { server, tokens } = (await local.account(accountId)).data ?? {};
-    if (!server || !tokens) return "rejected";
     try {
+      // Inside the try: every outcome, this one too, must leave `refreshing`, or a later sign-in would get it.
+      const { server, tokens } = (await local.account(accountId)).data ?? {};
+      if (!server || !tokens) return "rejected";
       const r = await fetch(`${server}/api/auth/refresh`, {
         method: "POST",
         headers: { "content-type": "application/json", ...clientHeaders() },

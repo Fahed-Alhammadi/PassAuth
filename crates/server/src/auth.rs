@@ -1523,7 +1523,10 @@ async fn refresh(
     }
     // The device was seen (at most one write an hour): the admin page's "last
     // seen", and the sweeper forgets devices unseen for 90 days without a session.
-    sqlx::query(
+    // Best effort: the rotation above is committed, so the client must get the new
+    // tokens. An error here would leave it with the old refresh token, whose next
+    // use counts as reuse and revokes the session.
+    if let Err(e) = sqlx::query(
         "UPDATE devices SET last_seen = $1 WHERE user_id = $2 AND id = $3 AND last_seen < $4",
     )
     .bind(t)
@@ -1531,7 +1534,10 @@ async fn refresh(
     .bind(&device_id)
     .bind(t - 3600)
     .execute(&state.db)
-    .await?;
+    .await
+    {
+        tracing::warn!(user = %user_id, error = %e, "refresh: device last-seen not recorded");
+    }
     Ok(Json(
         json!({ "access_token": access, "refresh_token": refresh, "expires_in": ACCESS_TTL.min(end - t) }),
     ))

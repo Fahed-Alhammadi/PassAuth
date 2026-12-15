@@ -158,3 +158,37 @@ test("C18: owner() / stillOwner() see a lock or an account switch", async () => 
   // Same account again, but loaded anew: a request from before still doesn't count.
   expect(vault.stillOwner(o)).toBe(false);
 });
+
+test("logout: switching accounts while the server answers signs out only the account it started on", async () => {
+  const { offlineChanges } = await import("../src/background/storage");
+  const server = fakeServer();
+  await fake.local.set({
+    accounts: { a1: accountRecord(), b1: { ...accountRecord(server.base, "sam@example.com"), tokens: { access: "access-b", refresh: "refresh-b" } } },
+    active: "a1",
+    secretKeys: { [`${server.base}|sam@example.com`]: "sk-b" },
+  });
+  await offlineChanges.update("b1", () => ({ sealed: "b-edit", count: 1 }));
+  const reached = deferred();
+  const answer = deferred();
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith("/api/auth/logout")) {
+      reached.resolve();
+      await answer.promise;
+    }
+    return server.fetch(input, init);
+  });
+  const done = vault.logout();
+  await reached.promise;
+  await fake.local.set({ active: "b1" }); // the user switched to B while A's sign-out waits for the server
+  answer.resolve();
+  await done;
+  const logoutCall = server.requests.find((r) => r.path === "/auth/logout");
+  expect(logoutCall?.headers.authorization, "the server is told about A").toBe("Bearer access-1");
+  const accounts = fake.local.data.get("accounts") as Record<string, { tokens: unknown }>;
+  expect(Object.keys(accounts)).toStrictEqual(["b1"]);
+  expect(accounts.b1?.tokens).toStrictEqual({ access: "access-b", refresh: "refresh-b" });
+  expect(fake.local.data.get("active")).toBe("b1");
+  expect(await offlineChanges.get("b1"), "B's unsent edit stays").toStrictEqual({ sealed: "b-edit", count: 1 });
+  expect((fake.local.data.get("secretKeys") as Record<string, string>)[`${server.base}|sam@example.com`]).toBe("sk-b");
+});

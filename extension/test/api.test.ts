@@ -194,3 +194,14 @@ test("servers this app refuses: a config that doesn't list signed_sharing (API 2
   await expectReject(api("/sync/revision"), (e) => codeOf(e) === "unreachable");
   expect(await knownFeatures.get("https://other.test")).toBe(null);
 });
+
+test("a refresh without tokens is not remembered: a later sign-in in the same worker refreshes normally", async () => {
+  const { renewAccess } = await import("../src/background/api");
+  await fake.local.set({ accounts: { a1: { ...accountRecord(), tokens: null } }, active: "a1" });
+  expect(codeOf(await renewAccess("a1").catch((e) => e))).toBe(SIGNED_OUT);
+  // Signed in again: the next refresh asks the server.
+  await fake.local.set({ accounts: { a1: accountRecord() }, active: "a1" });
+  server.handlers["POST /auth/refresh"] = () => ({ body: { access_token: "access-2", refresh_token: "refresh-2" } });
+  await renewAccess("a1");
+  expect((fake.local.data.get("accounts") as Record<string, { tokens: unknown }>).a1?.tokens).toStrictEqual({ access: "access-2", refresh: "refresh-2" });
+});

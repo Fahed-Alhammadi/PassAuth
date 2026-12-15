@@ -387,6 +387,69 @@ async fn refresh_rotation_detects_reuse() {
     assert_eq!(s, StatusCode::UNAUTHORIZED, "session revoked after reuse");
 }
 
+/// A failed "last seen" write after the rotation is committed must not lose the
+/// new tokens: the client would retry with the old refresh token, which counts
+/// as reuse and revokes the session.
+#[tokio::test]
+async fn refresh_survives_a_failed_last_seen_write() {
+    let (app, state) = app_with_state().await;
+    register(&app, "dora@example.com", "pw-dora-1").await;
+    let (_, l) = login(&app, "dora@example.com", "pw-dora-1", "d").await;
+    // Old enough for the hourly write, and every write to `devices` fails.
+    sqlx::query("UPDATE devices SET last_seen = 0")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    if std::env::var("PASSAUTH_TEST_DATABASE_URL").is_ok() {
+        sqlx::query(
+            "CREATE FUNCTION fail_devices() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$ LANGUAGE plpgsql",
+        )
+        .execute(&state.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_devices BEFORE UPDATE ON devices FOR EACH ROW EXECUTE FUNCTION fail_devices()",
+        )
+        .execute(&state.db)
+        .await
+        .unwrap();
+    } else {
+        sqlx::query(
+            "CREATE TRIGGER fail_devices BEFORE UPDATE ON devices BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        )
+        .execute(&state.db)
+        .await
+        .unwrap();
+    }
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        None,
+        json!({ "refresh_token": l["refresh_token"] }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, _) = call(
+        &app,
+        Method::GET,
+        "/api/sync",
+        r["access_token"].as_str(),
+        json!(null),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "the new access token works");
+    let (s, _) = call(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        None,
+        json!({ "refresh_token": r["refresh_token"] }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "the session is still usable");
+}
+
 #[tokio::test]
 async fn totp_two_factor() {
     let app = app().await;

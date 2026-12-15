@@ -1176,12 +1176,16 @@ export async function lock() {
 
 /** Sign out of the active account. With other accounts present it's removed from the list and the next one becomes active. */
 export async function logout() {
+  // The account is pinned now: switching accounts while the server answers must not sign out the other one.
+  const { id, data } = await local.account();
+  if (!id) return;
+  const { server, email } = data ?? {};
   try {
-    await api("/auth/logout", { method: "POST" });
+    await api("/auth/logout", { method: "POST", accountId: id });
   } catch {
     /* already signed out, or the server is unreachable: signed out here either way */
   }
-  const { activeId: id, accounts, server, email } = await local.get();
+  const { accounts } = await local.get();
   await clearUnlocked(id);
   await syncCache.clear(id);
   // Offline changes that weren't sent go with the account's copy (the popup warned first).

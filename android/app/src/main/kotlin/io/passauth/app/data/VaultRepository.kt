@@ -1245,14 +1245,17 @@ class VaultRepository(
 
     /** Log out of the active account and remove it from this device; the next one becomes active. */
     suspend fun logout() {
-        runCatching { beforeSignOut(listOf(activeId())) }
-        mutex.withLock { logoutLocked() }
+        // Fixed now: an account switch while push is unregistered must not sign out the account switched to.
+        val id = activeId()
+        if (id.isEmpty()) return
+        runCatching { beforeSignOut(listOf(id)) }
+        mutex.withLock { logoutLocked(id) }
     }
 
-    private suspend fun logoutLocked() {
-        val s = store.get()
-        s.active?.let { api.logoutRemote(it.server, it.tokens) }
-        signOutLocally(s.activeId)
+    private suspend fun logoutLocked(id: String) {
+        val a = store.get().accounts[id] ?: return
+        api.logoutRemote(a.server, a.tokens)
+        signOutLocally(id)
     }
 
     /**
