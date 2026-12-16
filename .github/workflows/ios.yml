@@ -95,7 +95,15 @@ jobs:
           udid=$(xcrun simctl create "PassAuth CI" "$device" "$runtime")
           xcodebuild test -project PassAuth.xcodeproj -scheme PassAuth -destination "id=$udid" \
             -only-testing:PassAuthTests -parallel-testing-enabled NO \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= -quiet
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= -quiet \
+            -resultBundlePath "$RUNNER_TEMP/tests.xcresult"
+      # -quiet hides why a test failed: print each failure's message from the result bundle.
+      - name: Show test failures
+        if: failure()
+        run: |
+          [ -d "$RUNNER_TEMP/tests.xcresult" ] || exit 0
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/tests.xcresult" \
+            | jq -r '.testFailures[]? | "::error title=\(.testIdentifierString // .testName)::\(.failureText)"'
 
   archive:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')

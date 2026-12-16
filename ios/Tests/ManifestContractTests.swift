@@ -471,11 +471,20 @@ final class ManifestContractTests: XCTestCase {
         return repo
     }
 
-    /// The sync a cache-first unlock starts in the background has run (it queues behind the lock).
+    /// The sync a cache-first unlock starts in the background has run (it queues behind the lock),
+    /// and so has the work that sync starts in turn (manifest upkeep, offline send, policies).
+    /// One yield wasn't always enough on a slow CI runner: a late sync then ran into the next
+    /// steps (or the next loop round). So: wait on the lock until several rounds in a row send
+    /// nothing new to the server.
     private func settled(_ repo: VaultRepository) async {
-        await repo.lock.run {}
-        await Task.yield()
-        await repo.lock.run {}
+        var seen = ScriptedServer.recorded().count
+        var quiet = 0
+        for _ in 0..<200 where quiet < 5 {
+            await repo.lock.run {}
+            await Task.yield()
+            let now = ScriptedServer.recorded().count
+            if now == seen { quiet += 1 } else { quiet = 0; seen = now }
+        }
     }
 
     // MARK: Reading what was sent
@@ -1857,6 +1866,7 @@ final class ManifestContractTests: XCTestCase {
             try v.add("Second")
             w.liveSync = true
             let repo = try await repo(w, app: true)
+            await settled(repo)
             XCTAssertEqual(remembered(v)?.version, 9, role)
             // The backup: the vault at manifest 6 with one item.
             v.rows.removeLast()

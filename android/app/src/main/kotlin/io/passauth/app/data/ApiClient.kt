@@ -107,6 +107,33 @@ fun refreshedTokens(body: JsonElement?): Tokens? {
 }
 
 /**
+ * Runs one [block] per key at a time: callers that arrive while it runs wait for and share its result.
+ * An exception from [block] gives [onError]; if the running caller is cancelled, its waiters get
+ * [onCancel] and the cancellation goes on to that caller.
+ */
+internal class SingleFlight<K : Any, V>(private val onCancel: V, private val onError: V) {
+    private val running = ConcurrentHashMap<K, CompletableDeferred<V>>()
+
+    suspend fun run(key: K, block: suspend () -> V): V {
+        val mine = CompletableDeferred<V>()
+        running.putIfAbsent(key, mine)?.let { return it.await() }
+        val result = try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            running.remove(key)
+            mine.complete(onCancel)
+            throw e
+        } catch (_: Exception) {
+            onError
+        } finally {
+            running.remove(key)
+        }
+        mine.complete(result)
+        return result
+    }
+}
+
+/**
  * HTTP client for PassAuth servers: bearer auth, refresh-token rotation on 401
  * and per-account pinning (a request always uses the server and tokens of the
  * account it was started for, even if the user switches accounts meanwhile).
@@ -121,7 +148,12 @@ class ApiClient(private val store: SecureStore) {
     /** Called when an account's session can't be refreshed (it is signed out). */
     var onSessionLost: suspend (accountId: String) -> Unit = {}
 
-    private val refreshing = ConcurrentHashMap<String, CompletableDeferred<RefreshResult>>()
+    /** One refresh per account at a time: every caller waiting meanwhile gets the same result. A cancelled
+     * caller signs no one out (its waiters get Unavailable and retry later); an error counts as Unavailable. */
+    private val refreshing = SingleFlight<String, RefreshResult>(
+        onCancel = RefreshResult.Unavailable,
+        onError = RefreshResult.Unavailable,
+    )
     private val jsonType = "application/json".toMediaType()
 
     suspend fun call(
@@ -248,49 +280,33 @@ class ApiClient(private val store: SecureStore) {
     /** Request against a server URL directly (server setup check). */
     suspend fun get(url: String): Response = execute(serverRequest(url).build())
 
-    private suspend fun refresh(accountId: String): RefreshResult {
-        val mine = CompletableDeferred<RefreshResult>()
-        val running = refreshing.putIfAbsent(accountId, mine)
-        if (running != null) return running.await()
-        val result = try {
-            val a = store.get().accounts[accountId]
-            val tokens = a?.tokens
-            if (a == null || tokens == null) {
-                RefreshResult.Rejected
-            } else {
-                val body = buildJsonObject { put("refresh_token", tokens.refresh) }
-                val res = execute(
-                    serverRequest("${a.server}/api/auth/refresh")
-                        .post(body.toString().toRequestBody(jsonType)).build(),
-                )
-                when (val outcome = refreshOutcome(res.code)) {
-                    RefreshResult.Refreshed -> {
-                        val tokens = refreshedTokens(runCatching { parse(res) }.getOrNull())
-                        if (tokens == null) {
-                            RefreshResult.Unavailable
-                        } else {
-                            store.updateAccount(accountId) { it.copy(tokens = tokens) }
-                            outcome
-                        }
-                    }
-                    else -> {
-                        res.close()
+    private suspend fun refresh(accountId: String): RefreshResult = refreshing.run(accountId) {
+        val a = store.get().accounts[accountId]
+        val tokens = a?.tokens
+        if (a == null || tokens == null) {
+            RefreshResult.Rejected
+        } else {
+            val body = buildJsonObject { put("refresh_token", tokens.refresh) }
+            val res = execute(
+                serverRequest("${a.server}/api/auth/refresh")
+                    .post(body.toString().toRequestBody(jsonType)).build(),
+            )
+            when (val outcome = refreshOutcome(res.code)) {
+                RefreshResult.Refreshed -> {
+                    val tokens = refreshedTokens(runCatching { parse(res) }.getOrNull())
+                    if (tokens == null) {
+                        RefreshResult.Unavailable
+                    } else {
+                        store.updateAccount(accountId) { it.copy(tokens = tokens) }
                         outcome
                     }
                 }
+                else -> {
+                    res.close()
+                    outcome
+                }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            // Don't sign anyone out because this caller was cancelled; waiters retry later.
-            refreshing.remove(accountId)
-            mine.complete(RefreshResult.Unavailable)
-            throw e
-        } catch (_: Exception) {
-            RefreshResult.Unavailable
-        } finally {
-            refreshing.remove(accountId)
         }
-        mine.complete(result)
-        return result
     }
 
     /** Best-effort sign-out with an account's own server and token. */
