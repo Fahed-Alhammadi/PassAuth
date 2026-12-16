@@ -443,3 +443,35 @@ test("a list that doesn't decrypt for this account is dropped with a notice; one
   await expectReject(vault.createItem(login("Refused")), (e) => e.message === "Changes waiting on this device can't be read.");
   expect(await stored()).toEqual(unread);
 });
+
+// Product review 2026-12-15, "persistence under interruption": the browser quits with changes waiting (a new worker,
+// session storage gone, so the vault is locked). The changes stay in storage.local and are sent after the next unlock.
+test("a browser restart with changes waiting: kept while locked, sent after the next unlock, owned by the same account", async () => {
+  const bank = await signedIn();
+  down();
+  const id = await vault.createItem(login("Shop"));
+  await vault.updateItem(bank, { ...bank.item, login: { ...bank.item.login!, password: "new" } });
+  expect((await stored())?.count).toBe(2);
+
+  // The browser quits: the worker's memory and storage.session are gone; storage.local stays.
+  await fake.session.clear();
+  vi.resetModules();
+  const fresh = await import("../src/background/vault");
+  (await import("../src/background/api")).forgetServerFeatures();
+  expect(await fresh.ensureUnlocked(), "locked after the restart").toBe(false);
+  expect((await fresh.state()).offlineChanges).toBe(2);
+  expect((await stored())?.count).toBe(2);
+
+  // Unlocked again (the user types the master password), back online: both are sent.
+  await fake.session.set({ "unlocked:a1": sessionKeys() });
+  expect(await fresh.ensureUnlocked()).toBe(true);
+  up();
+  await fresh.sync();
+  await fresh.sendOfflineChanges();
+  expect(fresh.offlineSummary()).toBeNull();
+  expect(await stored()).toBeUndefined();
+  const shop = server.items.find((i) => i.id === id);
+  expect(JSON.parse(shop!.data).name).toBe("Shop");
+  expect(shop!.vault_id, "in the account's own vault").toBe(server.items.find((i) => i.id === bank.id)!.vault_id);
+  expect(JSON.parse(server.items.find((i) => i.id === bank.id)!.data).login.password).toBe("new");
+});

@@ -305,6 +305,31 @@ final class OfflineQueueRepoTests: XCTestCase {
         XCTAssertEqual(repo.offlineCount("acc"), 0)
     }
 
+    /// Product review 2026-12-15, "persistence under interruption": the app is killed with changes waiting. A new
+    /// process (new store and repository on the same files) keeps them, shows them after unlock and sends them, in
+    /// the account's own vault.
+    func testChangesWaitingSurviveTheAppBeingKilled() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        var first: VaultRepository? = try await repo(f)
+        first?.networkAvailable = false
+        let id = try await first!.createItem(Item(name: "Written before the crash"), vaultId: nil)
+        XCTAssertEqual(first?.offlineCount(), 1)
+        first = nil // the process dies: nothing in memory is kept
+
+        let second = try await repo(f)
+        XCTAssertEqual(second.offlineCount(), 1)
+        XCTAssertEqual(second.offlineChanges.map { $0.decodedItem?.name }, ["Written before the crash"])
+        XCTAssertEqual(second.vault?.get(id)?.item.name, "Written before the crash")
+        try await second.sync()
+        try await until("sent") { second.offlineChanges.isEmpty }
+        let post = try XCTUnwrap(writes("POST").last)
+        XCTAssertEqual(post.body["id"] as? String, id)
+        XCTAssertEqual(post.body["vault_id"] as? String, f.vaultId, "the account's own vault")
+        XCTAssertEqual(try decrypt(f, post).name, "Written before the crash")
+        XCTAssertEqual(second.store.readOfflineChanges("acc"), .missing)
+    }
+
     /// The AutoFill extension (not the app) adds to the list but never sends it.
     func testAutoFillAddsButDoesntSend() async throws {
         let f = try fixture()

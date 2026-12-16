@@ -1,6 +1,6 @@
 # iOS app + AutoFill extension with the Rust core (UniFFI).
-# - Push to main / pull request: simulator build (unsigned), when the iOS app or the core changes.
-#   Unit and UI tests run locally (see ARCHITECTURE.md).
+# - Push to main / pull request: unit tests on a simulator (signed ad hoc), when the iOS app or the core
+#   changes. UI tests run locally (see ARCHITECTURE.md).
 # - Push a tag ios-X.Y.Z (scripts/release.sh ios X.Y.Z; version in ios/VERSION): archives the
 #   signed app and uploads it to App Store Connect (TestFlight, internal testers). External
 #   testers (the public link) are done by hand in App Store Connect.
@@ -65,6 +65,7 @@ jobs:
     # Apple requires the iOS 27 SDK (Xcode 27) for uploads from April 2027 (ITMS-90725); GitHub's macOS 26
     # images only have Xcode 26, so both jobs use the xcode-27 image.
     runs-on: xcode-27
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -79,12 +80,20 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install XcodeGen
         run: brew install xcodegen
-      - name: Build (simulator, unsigned)
+      # Unit tests on a simulator, signed ad hoc ("-", no certificate): the Keychain needs the app's entitlements,
+      # which an unsigned build drops. UI tests need a test server and stay local.
+      - name: Unit tests (simulator)
         run: |
           scripts/build-ios-core.sh
           cd ios && xcodegen generate
-          xcodebuild -project PassAuth.xcodeproj -scheme PassAuth -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO build -quiet
+          runtime=$(xcrun simctl list runtimes available -j | jq -r '[.runtimes[] | select(.platform == "iOS")] | last | .identifier')
+          device=$(xcrun simctl list runtimes available -j | jq -r --arg r "$runtime" \
+            '.runtimes[] | select(.identifier == $r) | [.supportedDeviceTypes[] | select(.productFamily == "iPhone") | .identifier]
+             | (map(select(endswith("iPhone-17-Pro"))) | first) // last')
+          udid=$(xcrun simctl create "PassAuth CI" "$device" "$runtime")
+          xcodebuild test -project PassAuth.xcodeproj -scheme PassAuth -destination "id=$udid" \
+            -only-testing:PassAuthTests -parallel-testing-enabled NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= -quiet
 
   archive:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')

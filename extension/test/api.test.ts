@@ -227,3 +227,61 @@ test("requests with a token never follow a redirect; the config check doesn't ei
   vi.stubGlobal("fetch", server.fetch);
   expect(await serverRedirects(server.base)).toBe(false);
 });
+
+// Product review 2026-12-15, "share a refresh contract": the same cases as iOS RefreshContractTests and Android
+// ReviewFixesTest. Tokens are replaced only by a valid pair; only an explicit refusal signs the account out.
+test("refresh contract: rotation, temporary failure, malformed success, revocation, concurrent requests", async () => {
+  const { renewAccess } = await import("../src/background/api");
+  const tokens = () => (fake.local.data.get("accounts") as Record<string, { tokens: unknown }>).a1?.tokens;
+  const signedIn = async () => fake.local.set({ accounts: { a1: accountRecord() }, active: "a1" });
+  const before = tokens();
+  expect(before).toBeTruthy();
+
+  // Temporary failures and malformed answers keep the session: "can't reach", the tokens unchanged.
+  const kept: [string, () => { status?: number; body: unknown }][] = [
+    ["500", () => ({ status: 500, body: { error: "internal" } })],
+    ["503", () => ({ status: 503, body: {} })],
+    ["429", () => ({ status: 429, body: { error: "rate_limited" } })],
+    ["missing access", () => ({ body: { refresh_token: "refresh-2" } })],
+    ["missing refresh", () => ({ body: { access_token: "access-2" } })],
+    ["empty access", () => ({ body: { access_token: "", refresh_token: "refresh-2" } })],
+    ["empty refresh", () => ({ body: { access_token: "access-2", refresh_token: "" } })],
+    ["number", () => ({ body: { access_token: 7, refresh_token: "refresh-2" } })],
+    ["null", () => ({ body: { access_token: "access-2", refresh_token: null } })],
+    ["array", () => ({ body: [] })],
+  ];
+  for (const [name, answer] of kept) {
+    await signedIn();
+    server.handlers["POST /auth/refresh"] = answer;
+    expect(codeOf(await renewAccess("a1").catch((e) => e)), name).toBe("unreachable");
+    expect(tokens(), name).toStrictEqual(before);
+  }
+  await signedIn();
+  server.dropReply.add("POST /auth/refresh");
+  expect(codeOf(await renewAccess("a1").catch((e) => e)), "no answer").toBe("unreachable");
+  expect(tokens()).toStrictEqual(before);
+
+  // Normal rotation: the new pair replaces the old one.
+  server.handlers["POST /auth/refresh"] = () => ({ body: { access_token: "access-2", refresh_token: "refresh-2" } });
+  await renewAccess("a1");
+  expect(tokens()).toStrictEqual({ access: "access-2", refresh: "refresh-2" });
+
+  // Concurrent requests for one account: one rotation.
+  await signedIn();
+  let calls = 0;
+  server.handlers["POST /auth/refresh"] = () => {
+    calls++;
+    return { body: { access_token: "access-3", refresh_token: "refresh-3" } };
+  };
+  await Promise.all([renewAccess("a1"), renewAccess("a1"), renewAccess("a1")]);
+  expect(calls).toBe(1);
+  expect(tokens()).toStrictEqual({ access: "access-3", refresh: "refresh-3" });
+
+  // Explicit refusal (400/401/403): signed out.
+  for (const status of [400, 401, 403]) {
+    await signedIn();
+    server.handlers["POST /auth/refresh"] = () => ({ status, body: { error: "unauthorized" } });
+    expect(codeOf(await renewAccess("a1").catch((e) => e)), String(status)).toBe(SIGNED_OUT);
+    expect(tokens(), String(status)).toBe(null);
+  }
+});

@@ -354,6 +354,21 @@ private class Session(val accountId: String, val account: Account) {
 }
 
 /**
+ * One account's sign-out ([VaultRepository.logout]): the account is read once, before [beforeSignOut] waits for its
+ * server, so an account switch meanwhile can't make the rest sign out the account switched to.
+ */
+internal suspend fun signOutAccount(
+    activeId: suspend () -> String,
+    beforeSignOut: suspend (accountIds: List<String>) -> Unit,
+    signOut: suspend (id: String) -> Unit,
+) {
+    val id = activeId()
+    if (id.isEmpty()) return
+    runCatching { beforeSignOut(listOf(id)) }
+    signOut(id)
+}
+
+/**
  * The app's single source of truth for accounts, unlock state and the
  * decrypted vault. Mirrors the extension's background `vault.ts`.
  *
@@ -1244,13 +1259,7 @@ class VaultRepository(
     }
 
     /** Log out of the active account and remove it from this device; the next one becomes active. */
-    suspend fun logout() {
-        // Fixed now: an account switch while push is unregistered must not sign out the account switched to.
-        val id = activeId()
-        if (id.isEmpty()) return
-        runCatching { beforeSignOut(listOf(id)) }
-        mutex.withLock { logoutLocked(id) }
-    }
+    suspend fun logout() = signOutAccount(::activeId, beforeSignOut) { id -> mutex.withLock { logoutLocked(id) } }
 
     private suspend fun logoutLocked(id: String) {
         val a = store.get().accounts[id] ?: return
