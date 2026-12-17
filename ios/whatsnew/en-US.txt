@@ -1,8 +1,7 @@
-New in 0.17.1
-• Sign-in stays put: if your server sends an incomplete answer while renewing your session, PassAuth now keeps you signed in and tries again later, instead of signing you out.
-• Attachments: a failed download no longer loads a large error page from a misconfigured server into memory.
+New in 0.17.2
+• Passkeys: signing in with a passkey from the system's "Use Passkey" sheet no longer gets stuck on a spinning wheel. If Face ID or your passcode can't confirm it's you, PassAuth now asks once more and then says so, instead of loading forever.
 
 Please test:
-1. Use the app for more than 15 minutes (so the session is renewed in the background): you stay signed in and the vault syncs.
-2. Open an item with a file and download it: it opens as before.
-3. Lock and unlock, then pull to refresh: everything loads as before.
+1. In Safari, open a site where you saved a passkey in PassAuth (for example your Google account) and tap "Use Passkey": Face ID appears and you are signed in.
+2. Do it again and cancel Face ID: PassAuth shows "Couldn't confirm it's you" with a Close button, not a spinner.
+3. Try it with the vault timeout set to "Never" and to a shorter timeout.

@@ -607,11 +607,28 @@ final class AutofillModel {
             // No passcode on the device: the explicit tap in PassAuth's sheet is the consent.
             return true
         }
-        return (try? await c.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+        do {
+            return try await c.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+        } catch LAError.notInteractive {
+            // Asked before the sheet was on screen (the vault opened at once, timeout "Never"):
+            // try once more when it is.
+            try? await Task.sleep(for: .milliseconds(500))
+            return (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+        } catch {
+            Self.log.notice("verifyUser: \((error as NSError).code, privacy: .public)")
+            return false
+        }
     }
 
     private func assertPasskey(_ e: Entry, _ p: Passkey, rpId: String, clientDataHash: Data) async {
-        guard await verifyUser("Sign in with your passkey") else { return }
+        guard await verifyUser("Sign in with your passkey") else {
+            // Picked from the list: stay there. Straight from the system's passkey sheet the
+            // spinner is still up: never leave it spinning.
+            if screen == .loading {
+                message("Couldn't confirm it's you", "Close this and choose the passkey again.")
+            }
+            return
+        }
         guard let key = PasskeyLogic.b64urlDecode(p.privateKey), let cid = PasskeyLogic.b64urlDecode(p.credentialId) else {
             return message("Can't use this passkey", "The saved passkey is damaged. Sign in another way, then save a new passkey for this site.")
         }
