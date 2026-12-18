@@ -88,6 +88,9 @@ public enum SharedConfig {
     /// with the Mac app needs them whole (the app shows the trash); a private extension copy doesn't.
     public static func macTrashSummary(sharedState: Bool) -> Bool { !sharedState }
 
+    /// The same for a process: the Mac app itself always fetches the trash whole (it shows it).
+    public static func macTrashSummary(sharedState: Bool, isApp: Bool) -> Bool { !isApp && macTrashSummary(sharedState: sharedState) }
+
     /// The directory for PassAuth's files: the App Group container when the entitlement is
     /// present, else Application Support. Excluded from backups.
     public static func dataDirectory() -> URL {
@@ -195,6 +198,22 @@ public enum Keychain {
         return out as? Data
     }
 
+    /// The Mac app writes the hand-off (`MacHandoff` in desktop/macos/App) for its Safari and
+    /// AutoFill extensions, as the desktop app did.
+    @discardableResult
+    public static func writeDesktopHandoff(_ data: Data) -> Bool {
+        let q = base(desktopHandoffService, "handoff")
+        var status = SecItemUpdate(q as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = q
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            add[kSecAttrLabel as String] = "PassAuth AutoFill"
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
+        return status == errSecSuccess
+    }
+
     /// AutoFill settings shared with the desktop app (`DesktopSettings`; `autofill_settings_*` in
     /// desktop/src-tauri): `{"defaultMatch":…,"changedAt":<unix ms>}`, written by both sides.
     static let desktopSettingsService = "io.passauth.desktop.autofill-settings"
@@ -242,7 +261,11 @@ public enum Keychain {
     public static func storeBiometric(_ account: String, _ data: Data) throws {
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .biometryCurrentSet, &error) else {
+            #if os(macOS)
+            throw UserError("Touch ID unlock isn't available on this Mac.")
+            #else
             throw UserError("Face ID unlock isn't available on this device.")
+            #endif
         }
         let q = base(biometricService, account)
         SecItemDelete(q as CFDictionary)

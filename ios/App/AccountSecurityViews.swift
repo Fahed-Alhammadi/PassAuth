@@ -245,6 +245,7 @@ struct NewSecretKeySheet: View {
             .paInlineTitle()
             .paNavBar()
         }
+        .paSheetSize()
         .interactiveDismissDisabled(!saved)
         .onAppear {
             model.showsSecret = true
@@ -393,6 +394,7 @@ struct TwoStepPage: View {
                 .paInlineTitle()
                 .paNavBar()
             }
+            .paSheetSize()
             .interactiveDismissDisabled(!emailCodes.canClose)
         }
         .onChange(of: emailPassword) { emailHold.token = nil }
@@ -710,6 +712,7 @@ private struct TotpSetupSheet: View {
                 }
             }
         }
+        .paSheetSize()
         // A typed code isn't thrown away by a stray swipe (Cancel still closes).
         .interactiveDismissDisabled(busy || !code.isEmpty || !password.isEmpty || !codes.value.isEmpty)
         .task { await start() }
@@ -954,6 +957,7 @@ private struct ReauthSheet: View {
                 }
             }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy || !password.isEmpty || !codes.value.isEmpty)
         .onDisappear {
             password = ""

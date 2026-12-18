@@ -164,6 +164,7 @@ struct TrustNewKeySheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy)
     }
 
@@ -382,5 +383,6 @@ struct MemberReviewSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
+        .paSheetSize()
     }
 }

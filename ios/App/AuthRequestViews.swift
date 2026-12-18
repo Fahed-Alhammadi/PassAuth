@@ -40,6 +40,7 @@ struct AuthRequestSheet: View {
             case .closed(let message): closed(message)
             }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(true)
         .onAppear { latest = model.authRequests.shown.flatMap { $0.id == initial.id ? $0 : nil } }
         .onChange(of: model.authRequests.shown) { _, v in

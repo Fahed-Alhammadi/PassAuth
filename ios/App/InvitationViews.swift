@@ -218,6 +218,7 @@ private struct InvitationSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy)
         // The entry changed after it was shown (another key, signer or member list, or gone):
         // this sheet's decision no longer applies, so it closes; the list shows the new state.
@@ -382,5 +383,6 @@ struct VaultNoticeSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+        .paSheetSize()
     }
 }

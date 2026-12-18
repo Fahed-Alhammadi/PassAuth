@@ -258,6 +258,7 @@ private struct SendEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy || !text.isEmpty)
         .task { await open() }
         .onDisappear {
@@ -483,6 +484,7 @@ private struct SendCreatedSheet: View {
             .paInlineTitle()
             .paNavBar()
         }
+        .paSheetSize()
     }
 }
 
@@ -525,6 +527,7 @@ private struct DeleteSendSheet: View {
             .paNavBar()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) } }
         }
+        .paSheetSize()
         .presentationDetents([.medium, .large])
     }
 }

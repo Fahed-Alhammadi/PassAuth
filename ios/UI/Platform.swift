@@ -24,6 +24,15 @@ extension Image {
 }
 
 enum Platform {
+    /// True in the Mac app (screens shared with iOS pick their wording with it).
+    static var isMac: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     /// Opens a web address in the default browser.
     @available(iOSApplicationExtension, unavailable)
     @MainActor static func open(_ url: URL) {
@@ -148,6 +157,15 @@ extension View {
         pickerStyle(.navigationLink)
         #else
         pickerStyle(.menu)
+        #endif
+    }
+
+    /// A sheet's size: iOS sizes sheets itself; a macOS sheet would shrink to its content.
+    func paSheetSize() -> some View {
+        #if os(iOS)
+        self
+        #else
+        frame(minWidth: 480, idealWidth: 540, minHeight: 420, idealHeight: 580)
         #endif
     }
 

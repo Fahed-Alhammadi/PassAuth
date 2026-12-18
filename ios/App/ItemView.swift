@@ -459,6 +459,7 @@ private struct MoveSheet: View {
             .interactiveDismissDisabled(busy)
             .onAppear { if selected.isEmpty { selected = targets.first?.id ?? "" } }
         }
+        .paSheetSize()
     }
 
     private func move(_ target: VaultInfo?) {

@@ -30,6 +30,7 @@ struct MacRootView: View {
             }
         }
         .overlay(alignment: .bottom) { NoticeView() }
+        .onOpenURL { model.open($0) }
         .task { await model.repo.start() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -48,5 +49,10 @@ struct MacRootView: View {
             }
         }
         .onChange(of: state.settings.vaultTimeout) { _, _ in model.lockManager.settingsChanged() }
+        .onChange(of: state.settings.theme, initial: true) { _, t in MacTheme.apply(t) }
+        // The Safari and AutoFill extensions' sign-in hint (server, email, Secret Key; never tokens).
+        .onChange(of: "\(state.loaded)|\(state.activeId)|\(state.status)|\(state.secretKeyStored)|\(state.accounts.map { "\($0.id):\($0.status)" })", initial: true) { _, _ in
+            MacHandoff.update(model.repo)
+        }
     }
 }

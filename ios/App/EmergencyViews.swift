@@ -428,6 +428,7 @@ private struct EmergencySheet: View {
             .paNavBar()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) } }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy || !password.isEmpty)
         .task {
             if case .wait(let g) = ask { days = g.waitDays }
