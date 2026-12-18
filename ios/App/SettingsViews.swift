@@ -694,18 +694,20 @@ private struct VaultOptionsPage: View {
             Text("Last sync: \(lastSyncText(model.state.lastSync))" + (model.repo.offlineUnreadable ? ". " + OfflineText.cantOpen : OfflineText.status(model.repo.offlineChanges).map { ". " + $0 + "." } ?? ""))
         }
         .paRow()
-        #if os(iOS)
-        // The Mac app syncs in the background itself (later phase).
         Section {
             Picker("Background sync", selection: Binding(get: { model.state.settings.backgroundSyncMinutes }, set: { v in update(model) { $0.backgroundSyncMinutes = v } })) {
                 ForEach([0, 30, 60, 120, 360, 720], id: \.self) { Text(backgroundSyncLabel($0)).tag($0) }
             }
             .accessibilityIdentifier("backgroundSync")
         } footer: {
+            #if os(iOS)
             Text("Keeps your offline copy up to date while the app is in the background. iOS decides when it runs.")
+            #else
+            // The Mac app (App/MacShell.swift): while PassAuth runs, also in the menu bar.
+            Text("While PassAuth runs with your vault unlocked, it checks for changes and reconnects live updates at this interval and after your Mac wakes.")
+            #endif
         }
         .paRow()
-        #endif
         if PolicyRules.exportAllowed(model.state.policies) {
             Section {
                 NavigationLink(value: SettingsPage.export) {
