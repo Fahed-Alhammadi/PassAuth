@@ -39,6 +39,7 @@ on:
       - "ios/Shared/**"
       - "ios/AutoFill/**"
       - "ios/UI/**"
+      - "ios/App/**"
       - "ios/Tests/**"
       - "extension/**"
       - ".github/workflows/desktop.yml"
@@ -58,6 +59,7 @@ on:
       - "ios/Shared/**"
       - "ios/AutoFill/**"
       - "ios/UI/**"
+      - "ios/App/**"
       - "ios/Tests/**"
       - "extension/**"
       - ".github/workflows/desktop.yml"
@@ -142,6 +144,7 @@ jobs:
     name: macOS extensions
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
     runs-on: xcode-27
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -173,6 +176,13 @@ jobs:
           cd desktop/macos && xcodegen generate
           xcodebuild -project PassAuthAutoFill.xcodeproj -scheme PassAuthAutoFill -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO test -quiet
+      # The native Mac app (Phase 1: built and unit-tested only; releases still ship the Tauri app).
+      # Signed ad hoc: its tests run inside the sandboxed app, which needs a signature.
+      - name: Mac app (build and tests)
+        run: |
+          cd desktop/macos
+          xcodebuild -project PassAuthAutoFill.xcodeproj -scheme PassAuthMac -destination 'platform=macOS' \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test -quiet
       # The Safari extension: the browser extension's Safari build inside a macOS app extension.
       - name: Safari extension (build)
         run: |
