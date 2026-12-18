@@ -58,6 +58,7 @@ struct MainWindow: View {
         // A new device asks to sign in to this account: one request at a time (see the iOS MainView).
         .sheet(item: Binding(get: { model.authRequests.shown }, set: { _ in })) { shown in
             AuthRequestSheet(initial: shown)
+                .frame(minWidth: 480, idealWidth: 520, minHeight: 480, idealHeight: 560)
         }
         .onChange(of: selection) { _, _ in itemId = nil }
         // A tool that is no longer listed (the last invitation answered): back to all items.

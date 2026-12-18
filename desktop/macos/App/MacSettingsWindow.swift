@@ -39,6 +39,10 @@ struct MacSettingsWindow: View {
             .id("\(shown.rawValue)|\(s.activeId)")
         }
         .frame(minWidth: 720, idealWidth: 780, minHeight: 520, idealHeight: 620)
+        // Locked meanwhile: highlight the pane that is shown.
+        .onChange(of: unlocked, initial: true) { _, now in
+            if let p = pane, !MacSettingsPane.available(unlocked: now).contains(p) { pane = MacSettingsPane.available(unlocked: now).first }
+        }
         .overlay(alignment: .bottom) { NoticeView() }
     }
 
