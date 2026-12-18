@@ -42,7 +42,7 @@ export interface DesktopHooks {
   };
   /** Vault timeout setting (the extension's options). Settings shows the card only when present. */
   vaultTimeout?: VaultTimeoutHook;
-  /** Desktop shell settings (start at login, Dock, background sync). Settings shows the card only when present. */
+  /** Desktop shell settings (start at login, background sync, updates). Settings shows the card only when present. */
   app?: DesktopAppHook;
   /**
    * Offline changes (ARCHITECTURE "Offline changes"): where the app keeps each account's change list, sealed with the
@@ -60,30 +60,16 @@ export interface OfflineChangeStore {
 export interface DesktopAppSettings {
   /** OS login item; the app then starts in the tray. */
   startAtLogin: boolean;
-  /** macOS: keep the Dock icon while the window is closed (the app is always in the menu bar). */
-  keepDock: boolean;
   /** Minutes between background checks of the server's revision while unlocked; 0 = off. */
   backgroundSyncMinutes: number;
   /** Look for a new app version once a day and download it; off = only when the user asks. Absent: no switch. */
   autoUpdate?: boolean;
-  /**
-   * macOS: the AutoFill extension's "Default URI match detection" (`domain`, `host`, …), shared with it through the
-   * Keychain; the last change on either side counts. Absent on other platforms.
-   */
-  autofillDefaultMatch?: string;
-  /** macOS: AutoFill's "Fill at once when one login matches" (shared like `autofillDefaultMatch`). */
-  autofillFillSingleMatch?: boolean;
-  /** macOS: AutoFill's "Suggest every login in Safari's AutoFill list" (shared like `autofillDefaultMatch`). */
-  autofillSuggestAll?: boolean;
 }
 export interface DesktopAppHook {
-  platform: "macos" | "windows" | "linux";
+  /** The Tauri app runs on Windows and Linux; macOS has the native app (desktop/macos). */
+  platform: "windows" | "linux";
   /** Background-sync intervals in minutes (0 = off), in display order, with their labels. */
   syncOptions: [number, string][];
-  /** macOS: the AutoFill default match options, in display order, with their labels; absent elsewhere. */
-  autofillMatchOptions?: [string, string][];
-  /** Re-read what can change outside the app (the AutoFill extension's setting). */
-  refresh?(): Promise<void>;
   get(): DesktopAppSettings;
   /** Applies what it can and reports failures itself (toast). */
   set(patch: Partial<DesktopAppSettings>): Promise<void>;

@@ -3,7 +3,7 @@ import Security
 
 /// Server, email and Secret Key the desktop app left for this extension's sign-in: the hand-off item it
 /// writes for its AutoFill extension (`io.passauth.desktop.handoff` in the AutoFill extension's Keychain
-/// group, `autofill_handoff` in desktop/src-tauri). JSON; never tokens or keys.
+/// group, written by desktop/macos/App/MacHandoff.swift). JSON; never tokens or keys.
 enum Handoff {
     static let service = "io.passauth.desktop.handoff"
 

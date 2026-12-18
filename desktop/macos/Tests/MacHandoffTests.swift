@@ -3,7 +3,7 @@ import PassAuthKit
 import XCTest
 
 /// The hand-off the Mac app leaves for the Safari and AutoFill extensions (server, email, Secret Key;
-/// never tokens), in the same JSON the desktop app wrote (`autofill_handoff`, desktop/src/handoff.ts).
+/// never tokens), in the same JSON the Tauri app wrote before the native Mac app replaced it.
 final class MacHandoffTests: XCTestCase {
     private func object(_ d: Data) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: d) as? [String: Any])
