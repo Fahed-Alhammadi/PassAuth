@@ -261,7 +261,11 @@ public enum Keychain {
     public static func storeBiometric(_ account: String, _ data: Data) throws {
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .biometryCurrentSet, &error) else {
+            #if os(macOS)
+            throw UserError("Touch ID unlock isn't available on this Mac.")
+            #else
             throw UserError("Face ID unlock isn't available on this device.")
+            #endif
         }
         let q = base(biometricService, account)
         SecItemDelete(q as CFDictionary)

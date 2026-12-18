@@ -24,6 +24,15 @@ extension Image {
 }
 
 enum Platform {
+    /// True in the Mac app (screens shared with iOS pick their wording with it).
+    static var isMac: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     /// Opens a web address in the default browser.
     @available(iOSApplicationExtension, unavailable)
     @MainActor static func open(_ url: URL) {

@@ -89,7 +89,7 @@ struct OfflineStatusSection: View {
                 Button {
                     if let first = conflicts.first { deciding = first }
                 } label: {
-                    Notice(text: text + (conflicts.isEmpty ? "." : ". Tap to decide."), kind: conflicts.isEmpty ? .info : .error)
+                    Notice(text: text + (conflicts.isEmpty ? "." : Platform.isMac ? ". Click to decide." : ". Tap to decide."), kind: conflicts.isEmpty ? .info : .error)
                 }
                 .buttonStyle(.plain)
                 .disabled(conflicts.isEmpty)

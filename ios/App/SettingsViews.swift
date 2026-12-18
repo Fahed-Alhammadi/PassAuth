@@ -2,11 +2,11 @@ import AuthenticationServices
 import PassAuthKit
 import SwiftUI
 
-private let defaultMatches: [(UrlMatch, String)] = [
+let defaultMatches: [(UrlMatch, String)] = [
     (.domain, "Base domain"), (.host, "Host"), (.startsWith, "Starts with"), (.regex, "Regular expression"), (.exact, "Exact"), (.never, "Never"),
 ]
 
-private func matchHelp(_ m: UrlMatch) -> String {
+func matchHelp(_ m: UrlMatch) -> String {
     switch m {
     case .host: "Same host name and port only: login.example.com doesn't match www.example.com."
     case .startsWith: "The page address must start with the saved website address."
@@ -39,7 +39,11 @@ enum SettingsPage: String, Hashable, CaseIterable {
         switch self {
         case .account: "Account"
         case .security: "Account security"
+        #if os(macOS)
+        case .autofill: "AutoFill on this Mac"
+        #else
         case .autofill: "AutoFill"
+        #endif
         case .vault: "Vault options"
         case .appearance: "Appearance"
         case .about: "About PassAuth"
@@ -248,7 +252,11 @@ struct SettingsPageView: View {
             switch page {
             case .account: AccountPage()
             case .security: SecurityPage()
+            #if os(macOS)
+            case .autofill: MacAutofillPage()
+            #else
             case .autofill: AutofillPage()
+            #endif
             case .vault: VaultOptionsPage()
             case .appearance: AppearancePage()
             case .about: AboutPage()
@@ -256,6 +264,9 @@ struct SettingsPageView: View {
             }
         }
         .paList()
+        #if os(macOS)
+        .formStyle(.grouped)
+        #endif
         // About keeps its content at a readable width on iPad and wide windows.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .modifier(ReadableWidth(margin: page == .about && width > 720 ? (width - 640) / 2 : nil))
@@ -326,7 +337,7 @@ private struct AccountPage: View {
         } header: {
             Text("Accounts on this device")
         } footer: {
-            Text("Up to \(maxAccounts) accounts, on the same or different PassAuth servers. Tap one to switch.")
+            Text("Up to \(maxAccounts) accounts, on the same or different PassAuth servers. \(Platform.isMac ? "Click" : "Tap") one to switch.")
         }
         .paRow()
         Section {
@@ -433,7 +444,7 @@ private struct SecurityPage: View {
         .paRow()
         Section {
             Toggle(isOn: Binding(get: { model.state.biometricEnabled }, set: { on in toggleBiometric(on, bio) })) {
-                Label("Unlock with \(bio.available ? bio.name : "Face ID")", systemImage: bio.available ? bio.symbol : "faceid")
+                Label("Unlock with \(bio.available ? bio.name : BiometryText.fallbackName)", systemImage: bio.available ? bio.symbol : BiometryText.fallbackSymbol)
             }
             .disabled(!bio.available && !model.state.biometricEnabled)
             .accessibilityIdentifier("biometricToggle")
@@ -442,7 +453,7 @@ private struct SecurityPage: View {
         } footer: {
             Text(bio.available
                  ? "Unlock this account with \(bio.name). It turns off by itself if the \(bio.name) set-up on this device changes."
-                 : "Set up Face ID or Touch ID in the Settings app to use this.")
+                 : BiometryText.setUpHint)
         }
         .paRow()
         #if os(iOS)
@@ -476,7 +487,7 @@ private struct SecurityPage: View {
             return
         }
         guard bio.available else {
-            model.notify("Set up Face ID or Touch ID in the Settings app first.")
+            model.notify(BiometryText.setUpFirst)
             return
         }
         model.run {
@@ -485,6 +496,21 @@ private struct SecurityPage: View {
             model.notify("\(bio.name) unlock is on.")
         }
     }
+}
+
+/// Biometric wording where no biometrics are set up: Face ID on iPhone, Touch ID on the Mac.
+private enum BiometryText {
+    #if os(macOS)
+    static let fallbackName = "Touch ID"
+    static let fallbackSymbol = "touchid"
+    static let setUpHint = "Set up Touch ID in System Settings to use this."
+    static let setUpFirst = "Set up Touch ID in System Settings first."
+    #else
+    static let fallbackName = "Face ID"
+    static let fallbackSymbol = "faceid"
+    static let setUpHint = "Set up Face ID or Touch ID in the Settings app to use this."
+    static let setUpFirst = "Set up Face ID or Touch ID in the Settings app first."
+    #endif
 }
 
 /// A settings row that opens a page: icon, title and a line of help.
@@ -528,6 +554,8 @@ private struct WebLink: View {
 
 // MARK: AutoFill
 
+#if os(iOS)
+// The Mac app has its own page (desktop/macos/App/MacAutofillPage.swift).
 private struct AutofillPage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -636,6 +664,7 @@ extension AutofillPage {
         enabled = on
     }
 }
+#endif
 
 // MARK: Vault options
 
@@ -665,6 +694,8 @@ private struct VaultOptionsPage: View {
             Text("Last sync: \(lastSyncText(model.state.lastSync))" + (model.repo.offlineUnreadable ? ". " + OfflineText.cantOpen : OfflineText.status(model.repo.offlineChanges).map { ". " + $0 + "." } ?? ""))
         }
         .paRow()
+        #if os(iOS)
+        // The Mac app syncs in the background itself (later phase).
         Section {
             Picker("Background sync", selection: Binding(get: { model.state.settings.backgroundSyncMinutes }, set: { v in update(model) { $0.backgroundSyncMinutes = v } })) {
                 ForEach([0, 30, 60, 120, 360, 720], id: \.self) { Text(backgroundSyncLabel($0)).tag($0) }
@@ -674,6 +705,7 @@ private struct VaultOptionsPage: View {
             Text("Keeps your offline copy up to date while the app is in the background. iOS decides when it runs.")
         }
         .paRow()
+        #endif
         if PolicyRules.exportAllowed(model.state.policies) {
             Section {
                 NavigationLink(value: SettingsPage.export) {
@@ -738,6 +770,7 @@ private enum AboutLinks {
     static let feedback = URL(string: "https://github.com/Fahed-Alhammadi/PassAuth/issues")!
     static let source = URL(string: "https://github.com/Fahed-Alhammadi/PassAuth")!
     static let privacy = URL(string: "https://fahed-alhammadi.github.io/PassAuth/privacy.html")!
+    static let releases = URL(string: "https://github.com/Fahed-Alhammadi/PassAuth/releases/latest")!
 }
 
 /// Horizontal margins that centre a list at about 640 pt; nil keeps the list's own margins.
@@ -784,11 +817,17 @@ private struct AboutPage: View {
         Section {
             Link(destination: AboutLinks.website) { AboutRow(title: "Official website", icon: "globe") }
             Link(destination: AboutLinks.source) { AboutRow(title: "Source code", icon: "chevron.left.forwardslash.chevron.right") }
+            #if os(macOS)
+            // The desktop app's release notes are its GitHub releases.
+            Link(destination: AboutLinks.releases) { AboutRow(title: "What's new", icon: "sparkles") }
+                .accessibilityIdentifier("about.whatsNew")
+            #else
             NavigationLink {
                 AboutTextPage(title: version.isEmpty ? "What's new" : "What's new in \(version)",
                               text: AboutTexts.whatsNew, monospaced: false)
             } label: { AboutRow(title: "What's new", icon: "sparkles", opensBrowser: false) }
             .accessibilityIdentifier("about.whatsNew")
+            #endif
         } header: { Text("Project") }
         .paRow()
         Section {

@@ -14,5 +14,12 @@ struct PassAuthMacApp: App {
                 .frame(minWidth: 800, minHeight: 520)
         }
         .defaultSize(width: 1100, height: 720)
+
+        // ⌘, (PassAuth → Settings…). `SwiftUI.` because PassAuthKit has its own `Settings`.
+        SwiftUI.Settings {
+            MacSettingsWindow()
+                .environment(model)
+                .tint(Color.paAccent)
+        }
     }
 }

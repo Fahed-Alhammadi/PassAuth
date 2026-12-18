@@ -192,6 +192,16 @@ targets:
           - Assets.xcassets
           - "*.entitlements"
           - PrivacyInfo.xcprivacy
+      # AutoFill settings shared with the AutoFill extension (Settings → AutoFill on this Mac).
+      - path: AutoFill/DesktopSettings.swift
+        group: App
+      # About → Software license and Third-party licenses, readable offline.
+      - path: ../../LICENSE
+        group: Resources
+        buildPhase: resources
+      - path: ../../THIRD_PARTY_NOTICES.txt
+        group: Resources
+        buildPhase: resources
     dependencies:
       - target: PassAuthKit
       - target: PassAuthCore
@@ -272,6 +282,8 @@ targets:
       - path: AutoFill/DesktopSettings.swift
       - path: App/MacHandoff.swift
       - path: App/MacTools.swift
+      - path: App/MacSettingsPane.swift
+      - path: App/MacTheme.swift
       - path: ../../ios/Tests/UrlMatcherTests.swift
         group: Tests/Shared
       - path: ../../ios/Tests/ItemJsonTests.swift
