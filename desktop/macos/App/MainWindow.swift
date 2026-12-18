@@ -63,6 +63,10 @@ struct MainWindow: View {
         .sheet(item: Binding(get: { model.authRequests.shown }, set: { _ in })) { shown in
             AuthRequestSheet(initial: shown)
         }
+        // File → New Item (App/MacCommands.swift), also from a closed window.
+        .onChange(of: MacShell.shared.newItemRequest, initial: true) { _, kind in
+            if let kind { editing = .new(kind); MacShell.shared.newItemRequest = nil }
+        }
         .onChange(of: selection) { _, _ in itemId = nil }
         // A tool that is no longer listed (the last invitation answered): back to all items.
         .onChange(of: tools) { _, now in

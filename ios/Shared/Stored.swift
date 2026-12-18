@@ -3,8 +3,20 @@ import Foundation
 public let maxAccounts = 5
 
 /// Vault timeout, like the extension's (minutes of inactivity, or a special trigger).
+/// "On system lock" (screen lock, sleep, switching user) is the Mac app's, as the desktop app's
+/// "system-lock": only offered on macOS (`offered`).
 public enum VaultTimeout: String, Codable, CaseIterable, Sendable {
-    case immediately, min1 = "1", min5 = "5", min15 = "15", min30 = "30", hour1 = "60", hour4 = "240", restart, never
+    case immediately, min1 = "1", min5 = "5", min15 = "15", min30 = "30", hour1 = "60", hour4 = "240"
+    case systemLock = "system-lock", restart, never
+
+    /// The choices this platform offers, short to long.
+    public static var offered: [VaultTimeout] {
+        #if os(macOS)
+        allCases
+        #else
+        allCases.filter { $0 != .systemLock }
+        #endif
+    }
 
     public var label: String {
         switch self {
@@ -15,6 +27,7 @@ public enum VaultTimeout: String, Codable, CaseIterable, Sendable {
         case .min30: "30 minutes"
         case .hour1: "1 hour"
         case .hour4: "4 hours"
+        case .systemLock: "On system lock"
         case .restart: "On app restart"
         case .never: "Never"
         }
@@ -24,7 +37,7 @@ public enum VaultTimeout: String, Codable, CaseIterable, Sendable {
     public var minutes: Int? {
         switch self {
         case .immediately: 0
-        case .restart, .never: nil
+        case .systemLock, .restart, .never: nil
         default: Int(rawValue)
         }
     }

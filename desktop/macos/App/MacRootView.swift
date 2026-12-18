@@ -31,7 +31,6 @@ struct MacRootView: View {
         }
         .overlay(alignment: .bottom) { NoticeView() }
         .onOpenURL { model.open($0) }
-        .task { await model.repo.start() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 // The AutoFill extension may have rotated tokens or saved a passkey meanwhile.
@@ -39,20 +38,13 @@ struct MacRootView: View {
                 Task { await model.repo.refreshIfStale() }
             }
         }
-        // Live sync and sign-in requests from new devices: only with the active account unlocked.
+        // Sign-in requests from new devices, listed when the window comes back. Live sync, the vault
+        // timeout, the theme and the extensions' hand-off follow the state with or without a window
+        // (App/MacShell.swift: PassAuth keeps running in the menu bar).
         .onChange(of: "\(scenePhase == .active)|\(state.activeId)|\(state.status)|\(state.twoStepRequired)", initial: true) { _, _ in
-            model.liveSync.update(foreground: scenePhase == .active)
-            if state.status == .unlocked && !state.twoStepRequired {
-                if scenePhase == .active { Task { await model.authRequests.refresh() } }
-            } else {
-                model.authRequests.clear()
+            if state.status == .unlocked && !state.twoStepRequired && scenePhase == .active {
+                Task { await model.authRequests.refresh() }
             }
-        }
-        .onChange(of: state.settings.vaultTimeout) { _, _ in model.lockManager.settingsChanged() }
-        .onChange(of: state.settings.theme, initial: true) { _, t in MacTheme.apply(t) }
-        // The Safari and AutoFill extensions' sign-in hint (server, email, Secret Key; never tokens).
-        .onChange(of: "\(state.loaded)|\(state.activeId)|\(state.status)|\(state.secretKeyStored)|\(state.accounts.map { "\($0.id):\($0.status)" })", initial: true) { _, _ in
-            MacHandoff.update(model.repo)
         }
     }
 }

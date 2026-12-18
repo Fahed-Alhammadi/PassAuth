@@ -272,6 +272,10 @@ final class LockManager {
         }
     }
 
+    /// Lock (or log out, by the timeout action) every account now: the Mac's system triggers
+    /// ("On system lock": screen lock, sleep, switching user).
+    func lockNow() { fire() }
+
     /// Settings changed: start over with the new timeout.
     func settingsChanged() {
         lastActivity = Self.now()

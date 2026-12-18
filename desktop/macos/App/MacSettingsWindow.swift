@@ -32,7 +32,10 @@ struct MacSettingsWindow: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 260)
         } detail: {
             NavigationStack {
-                if shown == .updates {
+                if shown == .thisMac {
+                    // Start at login, the Dock icon (App/ThisMacSettings.swift): locked or signed out too.
+                    ThisMacSettings()
+                } else if shown == .updates {
                     // Sparkle (App/Updater.swift): works locked or signed out too.
                     Form { UpdateSettingsSection() }
                         .formStyle(.grouped)
@@ -60,7 +63,7 @@ struct MacSettingsWindow: View {
         case .autofill: .autofill
         case .vault: .vault
         case .appearance: .appearance
-        case .about, .updates: .about
+        case .about, .updates, .thisMac: .about
         }
     }
 }

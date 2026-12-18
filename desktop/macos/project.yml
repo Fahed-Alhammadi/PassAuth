@@ -190,8 +190,8 @@ targets:
         excludes:
           # The iOS app's entry point and bundle files.
           - PassAuthApp.swift
-          # iOS-only for now; the Mac versions come in later phases (push and background
-          # refresh: the Mac app runs in the background; permissions: App/MacPermissions.swift).
+          # iOS-only: push comes in a later phase; background refresh is the Mac shell's own timer
+          # (App/MacShell.swift); permissions: App/MacPermissions.swift.
           - PushNotifications.swift
           - PushViews.swift
           - BackgroundRefresh.swift
@@ -310,6 +310,8 @@ targets:
       - path: App/MacTools.swift
       - path: App/MacSettingsPane.swift
       - path: App/MacTheme.swift
+      # The Mac shell's decisions: Dock icon, login item, vault timeout, background sync, menu bar search.
+      - path: App/MacShellPolicy.swift
       - path: ../../ios/Tests/UrlMatcherTests.swift
         group: Tests/Shared
       - path: ../../ios/Tests/ItemJsonTests.swift
