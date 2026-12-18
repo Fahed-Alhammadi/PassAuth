@@ -49,11 +49,18 @@ public enum ImportPlan {
         "PassAuth could not read this file: \(sentence(message)) Check that it is an unmodified export from Bitwarden, Vaultwarden, 1Password, Passbolt, KeePass, LastPass or a browser, then try again."
     }
 
-    /// The core's import result (`{format, items, warnings}`) as items this app saves.
+    /// The core's import result (`{format, items, warnings}`) as items this app saves. An item
+    /// this app can't read is left out with a warning; the others are still imported.
     public static func read(_ json: String) throws -> ImportPreview {
         let j = try JSON.parse(json)
-        let items = try (j["items"]?.array ?? []).map { try ItemCodec.decode($0.text) }
-        return ImportPreview(format: j["format"]?.string ?? "", items: items, warnings: (j["warnings"]?.array ?? []).compactMap(\.string).map(sentence))
+        let raw = j["items"]?.array ?? []
+        let items = raw.compactMap { try? ItemCodec.decode($0.text) }
+        var warnings = (j["warnings"]?.array ?? []).compactMap(\.string).map(sentence)
+        let skipped = raw.count - items.count
+        if skipped > 0 {
+            warnings.append(skipped == 1 ? "1 item couldn't be read and was skipped." : "\(skipped) items couldn't be read and were skipped.")
+        }
+        return ImportPreview(format: j["format"]?.string ?? "", items: items, warnings: warnings)
     }
 
     /// Counts per kind (in the editor's order) and the folders, for the preview.

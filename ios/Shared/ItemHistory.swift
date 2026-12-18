@@ -97,19 +97,22 @@ public enum ItemHistory {
 
     /// The content to save when restoring `version` over `current`: the version as it was, with
     /// the item's creation time, and the password history of both (newest first, each password
-    /// once), so no earlier password is forgotten. The update then adds the password being
-    /// replaced, as any edit does. Attached files of both are listed (the item's own first), so
-    /// none of its files is left without an item.
-    public static func restoredItem(_ version: Item, over current: Item) -> Item {
+    /// once), so no earlier password is forgotten. The password being replaced goes first (at
+    /// `now`) when it differs from the restored one: the update adds it only to an unchanged
+    /// history, and neither history may have it (A→B→A). Attached files of both are listed (the
+    /// item's own first), so none of its files is left without an item.
+    public static func restoredItem(_ version: Item, over current: Item, now: Int64) -> Item {
         var restored = version
         restored.createdAt = current.createdAt != 0 ? current.createdAt : version.createdAt
         let files = mergeAttachments(current.attachments, version.attachments)
         restored.attachments = files.isEmpty ? nil : files
         var seen = Set<String>()
-        restored.passwordHistory = (current.passwordHistory + version.passwordHistory)
+        let replaced = current.login?.password ?? ""
+        let first = !replaced.isEmpty && replaced != (version.login?.password ?? "") ? [PasswordChange(password: replaced, changedAt: now)] : []
+        restored.passwordHistory = (first + (current.passwordHistory + version.passwordHistory)
             .enumerated()
             .sorted { $0.element.changedAt != $1.element.changedAt ? $0.element.changedAt > $1.element.changedAt : $0.offset < $1.offset }
-            .map(\.element)
+            .map(\.element))
             .filter { seen.insert($0.password).inserted }
             .prefix(historyMax)
             .map { $0 }
@@ -154,6 +157,6 @@ extension VaultRepository {
     /// Restore an earlier version: an ordinary edit with its content (key epoch, revision check,
     /// manifests as any save), so what the item holds now becomes a version in turn.
     public func restoreItemVersion(_ entry: Entry, _ version: Item) async throws {
-        try await updateItem(entry, ItemHistory.restoredItem(version, over: entry.item))
+        try await updateItem(entry, ItemHistory.restoredItem(version, over: entry.item, now: now))
     }
 }
