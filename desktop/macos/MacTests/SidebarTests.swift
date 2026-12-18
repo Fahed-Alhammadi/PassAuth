@@ -50,4 +50,11 @@ final class SidebarTests: XCTestCase {
     func testFoldersListed() {
         XCTAssertEqual(SidebarModel.folders(in: vault), ["Work"])
     }
+
+    /// A tool shows its own page, not items.
+    func testToolsListNoItems() {
+        XCTAssertTrue(SidebarModel.entries(for: .tool(.generator), in: vault, query: "").isEmpty)
+        XCTAssertTrue(SidebarSelection.tool(.send).isTool)
+        XCTAssertFalse(SidebarSelection.trash.isTool)
+    }
 }

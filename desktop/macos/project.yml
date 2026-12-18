@@ -215,8 +215,18 @@ targets:
           NSAllowsLocalNetworking: true
         PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
         PAAppGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX)
+        # Authenticator links (QR codes, "Set Up Codes In", links in Safari) → Add verification code.
+        # Development builds register their own placeholder schemes, so they never take these
+        # links from the installed app.
+        CFBundleURLTypes:
+          - CFBundleURLName: io.passauth.desktop.otpauth
+            CFBundleURLSchemes: [$(PA_OTP_SCHEME), $(PA_APPLE_OTP_SCHEME)]
     settings:
       base:
+        PA_OTP_SCHEME: otpauth
+        PA_APPLE_OTP_SCHEME: apple-otpauth
+        PA_OTP_SCHEME[config=Debug]: io.passauth.desktop.dev.otpauth
+        PA_APPLE_OTP_SCHEME[config=Debug]: io.passauth.desktop.dev.apple-otpauth
         PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX)
         PRODUCT_NAME: PassAuth
         PRODUCT_MODULE_NAME: PassAuthMac
@@ -261,6 +271,7 @@ targets:
       - path: AutoFill/TimedUnlockPolicy.swift
       - path: AutoFill/DesktopSettings.swift
       - path: App/MacHandoff.swift
+      - path: App/MacTools.swift
       - path: ../../ios/Tests/UrlMatcherTests.swift
         group: Tests/Shared
       - path: ../../ios/Tests/ItemJsonTests.swift

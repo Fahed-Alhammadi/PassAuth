@@ -1,9 +1,14 @@
 import PassAuthKit
 
-/// What the window's sidebar shows: every live item, favourites, one type, one folder, one vault
-/// or the trash.
+/// What the window's sidebar shows: every live item, favourites, one type, one folder, one vault,
+/// the trash, or one of the tools (generator, Send, password health…).
 enum SidebarSelection: Hashable {
-    case all, favorites, kind(ItemKind), folder(String), vault(String), trash
+    case all, favorites, kind(ItemKind), folder(String), vault(String), trash, tool(MacTool)
+
+    var isTool: Bool {
+        if case .tool = self { return true }
+        return false
+    }
 }
 
 /// The list column's items for a sidebar choice and search, as the iOS vault list filters them.
@@ -19,6 +24,7 @@ enum SidebarModel {
             case .kind(let k): e.item.kind == k
             case .folder(let f): (e.item.folder ?? "") == f
             case .vault(let id): e.vaultId == id
+            case .tool: false
             }
         }
         let sorted = chosen.sorted { $0.item.name.localizedCaseInsensitiveCompare($1.item.name) == .orderedAscending }

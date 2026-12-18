@@ -30,6 +30,7 @@ struct MacRootView: View {
             }
         }
         .overlay(alignment: .bottom) { NoticeView() }
+        .onOpenURL { model.open($0) }
         .task { await model.repo.start() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
