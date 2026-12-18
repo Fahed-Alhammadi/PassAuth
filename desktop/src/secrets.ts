@@ -1,7 +1,7 @@
 /**
  * Keychain entries for the web vault's secrets, one namespace per server so two servers never share a session.
  * Calls are serialised per entry name: the `secret_*` commands run on a blocking thread pool with no ordering,
- * so a delete issued right after a set must not overtake it (unlock → ⌘L would otherwise leave live keys behind).
+ * so a delete issued right after a set must not overtake it (unlock → Ctrl+L would otherwise leave live keys behind).
  */
 import { invoke } from "@tauri-apps/api/core";
 import type { DesktopHooks } from "@web/lib/platform";

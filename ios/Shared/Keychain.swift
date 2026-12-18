@@ -186,7 +186,7 @@ public enum Keychain {
 
     #if os(macOS)
     /// What the desktop app on this Mac left for the AutoFill extension's own sign-in (server, email,
-    /// Secret Key as JSON; `autofill_handoff` in desktop/src-tauri). Its own service, so a fresh
+    /// Secret Key as JSON; desktop/macos/App/MacHandoff.swift). Its own service, so a fresh
     /// install's `deleteAll` keeps it.
     static let desktopHandoffService = "io.passauth.desktop.handoff"
     public static func readDesktopHandoff() -> Data? {
@@ -214,8 +214,7 @@ public enum Keychain {
         return status == errSecSuccess
     }
 
-    /// AutoFill settings shared with the desktop app (`DesktopSettings`; `autofill_settings_*` in
-    /// desktop/src-tauri): `{"defaultMatch":…,"changedAt":<unix ms>}`, written by both sides.
+    /// AutoFill settings shared with the desktop app (`DesktopSettings`; desktop/macos/App/MacAutofillPage.swift): `{"defaultMatch":…,"changedAt":<unix ms>}`, written by both sides.
     static let desktopSettingsService = "io.passauth.desktop.autofill-settings"
     public static func readDesktopSettings() -> Data? {
         var q = base(desktopSettingsService, "settings")

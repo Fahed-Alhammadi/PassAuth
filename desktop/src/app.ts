@@ -2,22 +2,15 @@
  * Desktop shell settings, shown in Settings → Preferences → "This app":
  * - start at login: an OS login item through the autostart plugin; the app is launched with `--hidden`, so it
  *   starts in the tray without opening the window;
- * - keep the Dock icon while the window is closed (macOS): kept by the shell in its own settings file, because
- *   the shell applies it before the webview loads (`shell_settings_*` commands);
  * - background sync: while the vault is unlocked the live connection pushes changes, but it can die silently
  *   after sleep or a network change. Every `backgroundSyncMinutes` (default 2 hours), when the computer wakes,
  *   and when the window comes back after a while, the app asks the server for its revision, reconnects the
  *   live connection and syncs if anything changed (`resync`). Nothing runs while the vault is locked: there is
  *   no offline copy on desktop, so there is nothing to refresh.
- * - AutoFill on this Mac: the AutoFill extension's "Default URI match detection" and its two switches ("Fill at once
- *   when one login matches", "Suggest every login in Safari's AutoFill list"), in a Keychain item both sides
- *   write (`autofill_settings_*` commands; `desktop/macos/AutoFill/DesktopSettings.swift`); the last change counts,
- *   and the extension takes it on its next request.
  * - automatic updates: the daily update check and its background download (updater.tsx); off = only when asked.
  * The sync interval is per install (localStorage `desktop.app`), never sent to the server.
+ * This Tauri app runs on Windows and Linux; macOS has the native app (`desktop/macos`).
  */
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { toast } from "@web/components/ui";
@@ -35,28 +28,15 @@ const SYNC_OPTIONS: [number, string][] = [
   [360, "Every 6 hours"],
   [720, "Every 12 hours"],
 ];
-/** The macOS AutoFill extension's picker (`defaultMatches` in desktop/macos/AutoFill/MacViews.swift); its default first. */
-const AUTOFILL_MATCHES: [string, string][] = [
-  ["domain", "Base domain"],
-  ["host", "Host"],
-  ["starts_with", "Starts with"],
-  ["regex", "Regular expression"],
-  ["exact", "Exact"],
-  ["never", "Never"],
-];
 /** The timer checks once a minute; a tick this late means the computer slept. */
 const TICK_MS = 60_000;
 const SLEPT_MS = 5 * 60_000;
 /** The window coming back triggers a check only if the last one is older than this. */
 const FOCUS_MIN_MS = 5 * 60_000;
 
-const platform: DesktopAppHook["platform"] = navigator.platform.startsWith("Mac")
-  ? "macos"
-  : navigator.platform.startsWith("Win")
-    ? "windows"
-    : "linux";
+const platform: DesktopAppHook["platform"] = navigator.platform.startsWith("Win") ? "windows" : "linux";
 
-let settings: DesktopAppSettings = { startAtLogin: false, keepDock: false, backgroundSyncMinutes: loadInterval(), autoUpdate: autoUpdateEnabled() };
+let settings: DesktopAppSettings = { startAtLogin: false, backgroundSyncMinutes: loadInterval(), autoUpdate: autoUpdateEnabled() };
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((fn) => fn());
 
@@ -78,52 +58,18 @@ function saveInterval(minutes: number) {
   }
 }
 
-type AutofillShared = { autofillDefaultMatch: string; autofillFillSingleMatch: boolean; autofillSuggestAll: boolean };
-
-/** The AutoFill extension's settings as last written by either side; its defaults for what wasn't written yet. */
-async function readAutofill(): Promise<AutofillShared> {
-  const item = await invoke<{ defaultMatch: string; fillSingleMatch?: boolean; suggestAllLogins?: boolean } | null>("autofill_settings_get").catch(
-    () => null,
-  );
-  const m = item?.defaultMatch;
-  return {
-    autofillDefaultMatch: m !== undefined && AUTOFILL_MATCHES.some(([v]) => v === m) ? m : AUTOFILL_MATCHES[0][0],
-    autofillFillSingleMatch: item?.fillSingleMatch ?? true,
-    autofillSuggestAll: item?.suggestAllLogins ?? true,
-  };
-}
-
-/** Read what the OS and the shell hold (login item, Dock setting). Call once before the hooks are registered. */
+/** Read what the OS holds (login item). Call once before the hooks are registered. */
 export async function appHook(): Promise<DesktopAppHook> {
-  const mac = platform === "macos";
-  const [startAtLogin, shell, autofill] = await Promise.all([
-    isEnabled().catch(() => false),
-    invoke<{ keepDock: boolean }>("shell_settings_get").catch(() => ({ keepDock: false })),
-    mac ? readAutofill() : Promise.resolve(undefined),
-  ]);
+  const startAtLogin = await isEnabled().catch(() => false);
   // The login item stores this executable's path. Rewrite it once per launch so it follows the app when it was
   // moved (Downloads → Applications) or a new AppImage was downloaded by hand; `isEnabled` only checks existence.
   // Not from a development run (`tauri dev`): the login item is found by the app's name, so the rewrite would
   // point the installed app's login item at the development build.
   if (startAtLogin && !import.meta.env.DEV) enable().catch(() => {});
-  settings = { ...settings, startAtLogin, keepDock: shell.keepDock, ...autofill };
+  settings = { ...settings, startAtLogin };
   return {
     platform,
     syncOptions: SYNC_OPTIONS,
-    ...(mac && {
-      autofillMatchOptions: AUTOFILL_MATCHES,
-      async refresh() {
-        const a = await readAutofill();
-        if (
-          a.autofillDefaultMatch === settings.autofillDefaultMatch &&
-          a.autofillFillSingleMatch === settings.autofillFillSingleMatch &&
-          a.autofillSuggestAll === settings.autofillSuggestAll
-        )
-          return;
-        settings = { ...settings, ...a };
-        notify();
-      },
-    }),
     get: () => settings,
     subscribe(fn) {
       listeners.add(fn);
@@ -143,35 +89,6 @@ export async function appHook(): Promise<DesktopAppHook> {
           } catch {
             toast("Couldn't change the login item.");
           }
-        }
-      }
-      if (patch.keepDock !== undefined && patch.keepDock !== settings.keepDock) {
-        try {
-          await invoke("shell_settings_set", { keepDock: patch.keepDock });
-          settings = { ...settings, keepDock: patch.keepDock };
-        } catch {
-          toast("Couldn't save the setting.");
-        }
-      }
-      if (
-        mac &&
-        (patch.autofillDefaultMatch !== undefined || patch.autofillFillSingleMatch !== undefined || patch.autofillSuggestAll !== undefined) &&
-        (patch.autofillDefaultMatch === undefined || AUTOFILL_MATCHES.some(([v]) => v === patch.autofillDefaultMatch))
-      ) {
-        const next: AutofillShared = {
-          autofillDefaultMatch: patch.autofillDefaultMatch ?? settings.autofillDefaultMatch ?? AUTOFILL_MATCHES[0][0],
-          autofillFillSingleMatch: patch.autofillFillSingleMatch ?? settings.autofillFillSingleMatch ?? true,
-          autofillSuggestAll: patch.autofillSuggestAll ?? settings.autofillSuggestAll ?? true,
-        };
-        try {
-          await invoke("autofill_settings_set", {
-            defaultMatch: next.autofillDefaultMatch,
-            fillSingleMatch: next.autofillFillSingleMatch,
-            suggestAllLogins: next.autofillSuggestAll,
-          });
-          settings = { ...settings, ...next };
-        } catch {
-          toast("Couldn't save the AutoFill setting.");
         }
       }
       if (patch.autoUpdate !== undefined && patch.autoUpdate !== settings.autoUpdate) {
@@ -223,7 +140,6 @@ export function installBackgroundSync() {
       ticker = undefined;
     }
   });
-  void listen("system-wake", () => check("wake"));
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && check("focus"));
   void getCurrentWindow().onFocusChanged(({ payload: focused }) => focused && check("focus"));
 }
