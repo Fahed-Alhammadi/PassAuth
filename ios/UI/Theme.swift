@@ -41,6 +41,17 @@ extension Color {
     static let paDangerFill = fixed(0xC4251B)
     static let paAccentInk = dyn(0x0553C9, 0x8EC2FF)
     static let paAccentSoft = dyn(0xE7F0FE, 0x1C2633)
+    #if PA_MAC_APP
+    // The Mac app follows the system's window, control and text colours (light, dark, high contrast,
+    // and the selected row's white text), not the iPhone's black page and cards.
+    static let paBackground = Color(nsColor: .windowBackgroundColor)
+    static let paSurface = Color(nsColor: .controlBackgroundColor)
+    static let paSurface2 = Color(nsColor: .quaternarySystemFill)
+    static let paIconTile = dyn(0xF0F0F5, 0xE5E5EA)
+    static let paInk = Color.primary
+    static let paMuted = Color.secondary
+    static let paLine = Color(nsColor: .separatorColor)
+    #else
     static let paBackground = dyn(0xF2F2F7, 0x000000)
     static let paSurface = dyn(0xFFFFFF, 0x1C1C1E)
     static let paSurface2 = dyn(0xEDEDF2, 0x2C2C2E)
@@ -48,6 +59,7 @@ extension Color {
     static let paInk = dyn(0x1C1C1E, 0xF2F2F7)
     static let paMuted = dyn(0x6C6C72, 0x9B9BA1)
     static let paLine = dyn(0xD8D8DE, 0x38383A)
+    #endif
     static let paOk = dyn(0x1F7A35, 0x4CD964)
     static let paWarn = dyn(0x965A00, 0xFFB340)
     static let paDanger = dyn(0xC4251B, 0xFF6B60)
@@ -116,21 +128,34 @@ extension View {
     func paNavBar() -> some View { self }
     #endif
 
-    /// Lists and forms on the brand background.
+    /// Lists and forms on the brand background. On the Mac: the system's grouped form (it scrolls,
+    /// and its sections and rows look like System Settings) on the window's own background.
     func paList() -> some View {
+        #if PA_MAC_APP
+        formStyle(.grouped)
+        #else
         scrollContentBackground(.hidden).background(Color.paBackground)
+        #endif
     }
 
     /// A row (or a section's rows) on a card. Section titles keep their sentence case on the
-    /// iOS versions that would capitalise them.
+    /// iOS versions that would capitalise them. The Mac keeps the system's row background.
     func paRow() -> some View {
+        #if PA_MAC_APP
+        textCase(nil)
+        #else
         listRowBackground(Color.paSurface).textCase(nil)
+        #endif
     }
 
     /// The label of an icon-only button: a 44 × 44 pt hit area (Human Interface Guidelines)
-    /// around the glyph, which keeps its size.
+    /// around the glyph, which keeps its size. A pointer needs less: 24 × 24 pt on the Mac.
     func iconTarget() -> some View {
+        #if PA_MAC_APP
+        frame(minWidth: 24, minHeight: 24).contentShape(Rectangle())
+        #else
         frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        #endif
     }
 }
 
@@ -403,6 +428,17 @@ struct StrengthMeter: View {
 // The macOS AutoFill extension has its own inputs (desktop/macos/AutoFill/MacViews.swift); the
 // Mac app (PA_MAC_APP) uses these.
 
+extension View {
+    /// A visible text box: in a grouped macOS form a bare text field has no border at all.
+    func paBoxedField() -> some View {
+        #if PA_MAC_APP
+        textFieldStyle(.roundedBorder).labelsHidden()
+        #else
+        self
+        #endif
+    }
+}
+
 /// A labelled text box: the label sits above the box, never inside it.
 struct LabeledInput: View {
     let label: String
@@ -430,6 +466,7 @@ struct LabeledInput: View {
             .font(mono ? .body.monospaced() : .body)
             .paInput(keyboard: keyboard, content: content, autocap: autocap)
             .autocorrectionDisabled(plain)
+            .paBoxedField()
             .accessibilityLabel(label)
             .accessibilityIdentifier(identifier ?? label)
         }
@@ -466,6 +503,7 @@ struct SecretInput: View {
                 }
                 .paInput(content: content, autocap: .never)
                 .autocorrectionDisabled()
+                .paBoxedField()
                 .focused(focus ?? $ownFocus)
                 .submitLabel(submit == nil ? .return : .go)
                 .onSubmit { submit?() }
@@ -513,12 +551,15 @@ struct AuthField: View {
                 }
                 .paInput(keyboard: keyboard, content: content, autocap: .never)
                 .autocorrectionDisabled()
+                // The box below is the field's border; a macOS field would draw a second one inside it.
+                .textFieldStyle(.plain)
                 .submitLabel(.go)
                 .onSubmit { submit?() }
                 .accessibilityLabel(label)
                 .accessibilityIdentifier(label)
                 if secure {
                     Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(Color.paMuted).iconTarget() }
+                        .buttonStyle(.borderless)
                         .accessibilityLabel(reveal ? "Hide \(label.lowercased())" : "Show \(label.lowercased())")
                 }
             }

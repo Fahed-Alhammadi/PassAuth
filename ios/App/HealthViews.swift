@@ -186,7 +186,7 @@ struct HealthView: View {
         let exposed = results == nil ? [] : report.logins.filter { seen($0) > 0 }.sorted { seen($0) != seen($1) ? seen($0) > seen($1) : byName($0, $1) }
         let unchecked = results.map { r in report.logins.filter { r.timesSeen(password($0)) == nil }.count } ?? 0
         let reusedLogins = report.reused.reduce(0) { $0 + $1.count }
-        List {
+        PAGroupedList {
             Section {
                 Text("Find the logins to fix first: passwords exposed in a data breach, used for more than one login, or easy to guess. Weak and reused passwords are found in this app, without sending anything.")
                     .font(.subheadline)

@@ -37,7 +37,7 @@ struct SendsPage: View {
     @State private var acting: OwnedSend?
 
     var body: some View {
-        List {
+        PAGroupedList {
             Section {
                 Text("Share a password or a note through a link that works for anyone, even without PassAuth. The text is encrypted on this device and the key is only in the link, so your server can't read it.")
                     .foregroundStyle(Color.paInk)

@@ -30,6 +30,8 @@ struct MacSettingsWindow: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 260)
+            // A settings window keeps its list of panes: no button to hide it.
+            .toolbar(removing: .sidebarToggle)
         } detail: {
             NavigationStack {
                 if shown == .thisMac {

@@ -137,8 +137,32 @@ struct MenuBarContent: View {
         Button(action: action) {
             Label(title, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .padding(.vertical, 3)
+        .buttonStyle(MenuRowStyle())
+    }
+}
+
+/// A row of the menu bar panel: highlighted under the pointer, like a menu item.
+private struct MenuRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        MenuRowBody(configuration: configuration)
+    }
+
+    private struct MenuRowBody: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            configuration.label
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+                .foregroundStyle(hovering && enabled ? Color.white : Color.primary)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(hovering && enabled ? Color.accentColor.opacity(configuration.isPressed ? 0.8 : 1) : .clear)
+                )
+                .onHover { hovering = $0 }
+        }
     }
 }
 

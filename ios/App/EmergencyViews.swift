@@ -79,7 +79,7 @@ struct EmergencyPage: View {
     private var enabled: Bool { config?.enabled ?? false }
 
     var body: some View {
-        List {
+        PAGroupedList {
             Section {
                 Text("Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You're told at once and have the waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.")
                     .foregroundStyle(Color.paInk)
@@ -737,7 +737,7 @@ private struct GrantorVaultPage: View {
 
     var body: some View {
         let who = Emergency.personName(grant.grantor)
-        List {
+        PAGroupedList {
             Section {
                 Text("View only. Nothing of it is saved on this device: it's gone when you leave this page or PassAuth locks.")
                     .font(.footnote).foregroundStyle(Color.paMuted)
@@ -830,7 +830,7 @@ private struct ReadOnlyItemPage: View {
 
     var body: some View {
         let i = entry.item
-        List {
+        PAGroupedList {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(i.name.isEmpty ? "Untitled" : i.name).font(.title3.weight(.semibold)).foregroundStyle(Color.paInk)

@@ -123,6 +123,20 @@ extension View {
     }
 }
 
+/// A grouped list of sections: a List on iOS (inset cards); in the Mac app a grouped Form, the
+/// macOS look for sections of rows (System Settings), since a macOS List has no grouped style.
+struct PAGroupedList<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        #if PA_MAC_APP
+        Form { content }.formStyle(.grouped)
+        #else
+        List { content }
+        #endif
+    }
+}
+
 extension View {
     /// Grouped list: inset cards on iOS, the inset list style on macOS.
     func paGroupedList() -> some View {
@@ -164,8 +178,29 @@ extension View {
     func paSheetSize() -> some View {
         #if os(iOS)
         self
+        #elseif PA_MAC_APP
+        frame(minWidth: 560, idealWidth: 620, minHeight: 460, idealHeight: 680)
         #else
         frame(minWidth: 480, idealWidth: 540, minHeight: 420, idealHeight: 580)
+        #endif
+    }
+
+    /// A page's navigation title, except in the Mac app's item pane, where it would replace the
+    /// window's title.
+    func paPageTitle(_ title: String) -> some View {
+        #if PA_MAC_APP
+        self
+        #else
+        navigationTitle(title)
+        #endif
+    }
+
+    /// ⌘S saves in the Mac app's editors.
+    func paSaveShortcut() -> some View {
+        #if PA_MAC_APP
+        keyboardShortcut("s", modifiers: .command)
+        #else
+        self
         #endif
     }
 

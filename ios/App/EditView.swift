@@ -123,7 +123,7 @@ struct EditView: View {
                     Button("Cancel") { if item != original { confirmDiscard = true } else { dismiss() } }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if busy { ProgressView().tint(Color.paAccent) } else { Button("Save", action: save).fontWeight(.semibold).accessibilityIdentifier("edit.save") }
+                    if busy { ProgressView().tint(Color.paAccent) } else { Button("Save", action: save).fontWeight(.semibold).accessibilityIdentifier("edit.save").paSaveShortcut() }
                 }
             }
             .interactiveDismissDisabled(item != original || busy)

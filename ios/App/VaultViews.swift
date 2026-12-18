@@ -88,8 +88,29 @@ struct EditSheet: View {
         case .edit(let id):
             if let e = model.repo.vault?.get(id) {
                 EditView(entry: e, kind: e.item.kind, onSaved: onSaved)
+            } else {
+                // Deleted, moved away or locked while the editor was open: say so instead of an
+                // empty sheet the user can't close.
+                ItemGoneSheet()
             }
         }
+    }
+}
+
+private struct ItemGoneSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: PA.Space.m) {
+            Image(systemName: "questionmark.folder").font(.largeTitle).foregroundStyle(Color.paMuted)
+            Text("This item isn't in your vault any more").font(.headline)
+            Text("It may have been deleted or moved on another device.")
+                .font(.subheadline).foregroundStyle(Color.paMuted).multilineTextAlignment(.center)
+            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        }
+        .padding(PA.Space.l)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .paSheetSize()
     }
 }
 

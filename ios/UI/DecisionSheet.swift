@@ -72,7 +72,7 @@ struct PromptScaffold<Content: View, Actions: View>: View {
     @ViewBuilder let actions: Actions
 
     var body: some View {
-        List { content }
+        PAGroupedList { content }
             .paGroupedList()
             .paCompactSections()
             .contentMargins(.top, PA.Space.s, for: .scrollContent)

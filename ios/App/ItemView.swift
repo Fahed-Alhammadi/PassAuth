@@ -29,7 +29,7 @@ struct ItemView: View {
         let i = entry.item
         let canWrite = v.canWrite(entry)
         let trashed = entry.deletedAt != nil
-        List {
+        PAGroupedList {
             Section {
                 // Large text: icon above the name, folder and vault on their own lines.
                 let big = typeSize.isAccessibilitySize
@@ -191,7 +191,8 @@ struct ItemView: View {
         }
         .paGroupedList()
         .paList()
-        .navigationTitle("View \(i.kind.label.lowercased())")
+        // The Mac window keeps its own title (the sidebar's choice), which this would replace.
+        .paPageTitle("View \(i.kind.label.lowercased())")
         .paInlineTitle()
         .paNavBar()
         .toolbar {
@@ -356,7 +357,7 @@ struct PasswordHistoryView: View {
     var body: some View {
         if let entry = model.repo.vault?.get(id) {
             let history = PasswordHistory.entries(entry.item.passwordHistory)
-            List {
+            PAGroupedList {
                 Section {
                     if history.isEmpty {
                         Text("This item has no previous passwords.").foregroundStyle(Color.paMuted).paRow()

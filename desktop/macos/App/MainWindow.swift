@@ -13,6 +13,8 @@ struct MainWindow: View {
     /// A page opened from a vault notice (invitations, what the server's policies ask for).
     @State private var noticeTarget: VaultNoticeTarget?
     @State private var toolSheet: ToolSheet?
+    /// The item the Delete key asked to move to the trash.
+    @State private var trashTarget: Entry?
 
     var body: some View {
         let vault = model.repo.vault ?? VaultData()
@@ -50,11 +52,10 @@ struct MainWindow: View {
                     itemId = saved
                 }
             }
-            .frame(minWidth: 520, idealWidth: 560, minHeight: 560, idealHeight: 640)
         }
         .sheet(item: $noticeTarget) { target in
             VaultNoticeSheet(target: target)
-                .frame(minWidth: 520, idealWidth: 560, minHeight: 480, idealHeight: 600)
+                .paSheetSize()
         }
         .sheet(item: Binding(get: { model.pendingOtp }, set: { model.pendingOtp = $0 })) { p in
             AddCodeSheet(key: p.key)
@@ -169,8 +170,31 @@ struct MainWindow: View {
                     ForEach(entries) { e in
                         MacItemRow(entry: e, onEdit: { editing = .edit(e.id) })
                             .tag(e.id)
+                            // Double-click edits, as in Finder and Mail.
+                            .simultaneousGesture(TapGesture(count: 2).onEnded { editSelected(e.id) })
                     }
                 }
+            }
+            // Return edits the selected item; Delete moves it to the trash (asks first).
+            .onKeyPress(.return) {
+                guard let itemId else { return .ignored }
+                editSelected(itemId)
+                return .handled
+            }
+            .onDeleteCommand {
+                if let itemId, let e = vault.get(itemId), e.deletedAt == nil, vault.canWrite(e) { trashTarget = e }
+            }
+            .confirmationDialog("Move to trash?", isPresented: Binding(get: { trashTarget != nil }, set: { if !$0 { trashTarget = nil } }),
+                                titleVisibility: .visible, presenting: trashTarget) { e in
+                Button("Move to trash", role: .destructive) {
+                    model.run {
+                        try await model.repo.trashItem(e)
+                        model.notify(model.repo.lastWriteQueued ? OfflineText.trashedWaiting : "Moved to trash.")
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { e in
+                Text("“\(ItemSummary(e).name)” can be restored from the trash.")
             }
             .overlay {
                 if entries.isEmpty {
@@ -208,6 +232,12 @@ struct MainWindow: View {
                 AccountMenu()
             }
         }
+    }
+
+    /// Opens the editor for an item the user may change (not in the trash, not read-only).
+    private func editSelected(_ id: String) {
+        guard let v = model.repo.vault, let e = v.get(id), e.deletedAt == nil, v.canWrite(e) else { return }
+        editing = .edit(id)
     }
 
     private func symbol(_ k: ItemKind) -> String {

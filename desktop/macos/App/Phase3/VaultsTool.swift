@@ -263,14 +263,14 @@ private struct VaultShareSheet: View {
             Spacer()
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Share") { share(reviewed: nil, confirmed: []) }
                     .disabled(busy || person == nil || person?.blocked == true)
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 460, height: 380)
+        .frame(minWidth: 460, idealWidth: 500, minHeight: 380)
     }
 
     private func find() {
@@ -349,13 +349,13 @@ private struct ChangeReviewSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 480, height: 420)
+        .frame(minWidth: 480, idealWidth: 540, minHeight: 420, idealHeight: 500)
     }
 
     private func buttons(_ title: String, _ action: @escaping () -> Void) -> some View {
         HStack {
             Spacer()
-            Button("Cancel") { onAnswer(nil) }
+            Button("Cancel") { onAnswer(nil) }.keyboardShortcut(.cancelAction)
             Button(title, action: action).keyboardShortcut(.defaultAction)
         }
     }
