@@ -3858,6 +3858,14 @@ public final class VaultRepository {
 /// unlocked keys (session bytes, as for the timeout "Never") in its own Keychain until the
 /// timeout passes (`desktop/macos/AutoFill/TimedUnlock.swift`).
 extension VaultRepository {
+    /// The Secret Key remembered on this device for the active account (the Mac app's hand-off
+    /// to its extensions), nil if none is kept.
+    public func activeRememberedSecretKey() -> String? {
+        let s = store.get()
+        guard let email = s.active?.email.lowercased() else { return nil }
+        return s.secrets.secretKeys[email]
+    }
+
     /// The active account's unlocked keys, nil while locked. Wipe the copy after use.
     public func activeSessionBytes() -> Data? {
         sessions[activeId]?.account.toSessionBytes()

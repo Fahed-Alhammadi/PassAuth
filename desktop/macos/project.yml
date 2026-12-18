@@ -260,6 +260,7 @@ targets:
       - path: Tests
       - path: AutoFill/TimedUnlockPolicy.swift
       - path: AutoFill/DesktopSettings.swift
+      - path: App/MacHandoff.swift
       - path: ../../ios/Tests/UrlMatcherTests.swift
         group: Tests/Shared
       - path: ../../ios/Tests/ItemJsonTests.swift

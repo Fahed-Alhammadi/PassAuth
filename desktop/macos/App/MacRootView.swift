@@ -48,5 +48,9 @@ struct MacRootView: View {
             }
         }
         .onChange(of: state.settings.vaultTimeout) { _, _ in model.lockManager.settingsChanged() }
+        // The Safari and AutoFill extensions' sign-in hint (server, email, Secret Key; never tokens).
+        .onChange(of: "\(state.loaded)|\(state.activeId)|\(state.status)|\(state.secretKeyStored)|\(state.accounts.map { "\($0.id):\($0.status)" })", initial: true) { _, _ in
+            MacHandoff.update(model.repo)
+        }
     }
 }

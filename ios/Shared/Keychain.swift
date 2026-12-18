@@ -198,6 +198,22 @@ public enum Keychain {
         return out as? Data
     }
 
+    /// The Mac app writes the hand-off (`MacHandoff` in desktop/macos/App) for its Safari and
+    /// AutoFill extensions, as the desktop app did.
+    @discardableResult
+    public static func writeDesktopHandoff(_ data: Data) -> Bool {
+        let q = base(desktopHandoffService, "handoff")
+        var status = SecItemUpdate(q as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = q
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            add[kSecAttrLabel as String] = "PassAuth AutoFill"
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
+        return status == errSecSuccess
+    }
+
     /// AutoFill settings shared with the desktop app (`DesktopSettings`; `autofill_settings_*` in
     /// desktop/src-tauri): `{"defaultMatch":…,"changedAt":<unix ms>}`, written by both sides.
     static let desktopSettingsService = "io.passauth.desktop.autofill-settings"
