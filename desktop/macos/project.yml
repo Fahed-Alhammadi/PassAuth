@@ -238,6 +238,11 @@ targets:
       - path: MacTests
     dependencies:
       - target: PassAuthMac
+      # Modules only: the app links them.
+      - target: PassAuthKit
+        link: false
+      - target: PassAuthCore
+        link: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop.dev.tests

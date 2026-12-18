@@ -4,10 +4,15 @@ import SwiftUI
 /// screens, and embeds the AutoFill and Safari extensions.
 @main
 struct PassAuthMacApp: App {
+    @State private var model = AppModel()
+
     var body: some Scene {
         WindowGroup {
-            Text("PassAuth")
+            MacRootView()
+                .environment(model)
+                .tint(Color.paAccent)
                 .frame(minWidth: 800, minHeight: 520)
         }
+        .defaultSize(width: 1100, height: 720)
     }
 }
