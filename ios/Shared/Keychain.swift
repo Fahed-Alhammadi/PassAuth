@@ -42,13 +42,27 @@ public enum SharedConfig {
         return g.hasSuffix(keychainGroupSuffix) ? g : nil
     }
 
+    /// macOS: the App Group the Mac app and its AutoFill extension share, from the Info.plist key
+    /// `PAAppGroup` (`$(DEVELOPMENT_TEAM).io.passauth.desktop`, or `….io.passauth.desktop.dev` for
+    /// development builds). Any other value is ignored.
+    public static func macAppGroup(info: [String: Any]) -> String? {
+        guard let g = info["PAAppGroup"] as? String else { return nil }
+        return g.hasSuffix(".io.passauth.desktop") || g.hasSuffix(".io.passauth.desktop.dev") ? g : nil
+    }
+
+    /// The App Group this process uses on macOS (nil: none, Application Support is used).
+    public static var macAppGroupIdentifier: String? { macAppGroup(info: Bundle.main.infoDictionary ?? [:]) }
+
     /// The directory for PassAuth's files: the App Group container when the entitlement is
     /// present, else Application Support. Excluded from backups.
     public static func dataDirectory() -> URL {
         let fm = FileManager.default
         #if os(macOS)
-        // Asking for a group container that isn't in the entitlements makes macOS warn the user.
-        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // The Mac app and its AutoFill extension share the App Group its Info.plist names
+        // (`PAAppGroup`). Asking for a group container that isn't in the entitlements makes macOS
+        // warn the user, so without the key: the process's own Application Support, as before.
+        let base = macAppGroupIdentifier.flatMap { fm.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+            ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         #else
         let base = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
             ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
