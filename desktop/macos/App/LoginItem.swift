@@ -20,6 +20,8 @@ final class LoginItem {
     }
 
     private(set) var status: LoginItemPolicy.Status = .notRegistered
+    /// The old desktop app's login item, when this app can see it (`LegacyLoginItem`).
+    private(set) var legacyNote: String?
     /// The last change that failed, in words.
     private(set) var problem: String?
 
@@ -27,6 +29,7 @@ final class LoginItem {
 
     /// Read what macOS has now (the user may have changed it in System Settings → Login Items).
     func refresh() {
+        legacyNote = LegacyLoginItem.note(exists: Self.legacyLoginItemExists())
         guard !Self.isDevelopment else { return }
         status = Self.map(SMAppService.mainApp.status)
     }
@@ -55,7 +58,15 @@ final class LoginItem {
         }
     }
 
-    /// Whether this launch came from a login item (checked while the app finishes launching).
+    /// Whether `~/Library/LaunchAgents/PassAuth.plist` exists. Only looked at, never changed; the sandbox may hide
+    /// it, and then nothing is shown. The real home folder, not the sandbox container's.
+    private static func legacyLoginItemExists() -> Bool {
+        guard let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir else { return false }
+        return FileManager.default.fileExists(atPath: LegacyLoginItem.path(home: String(cString: dir)))
+    }
+
+    /// Whether this launch came from a login item (checked in `applicationDidFinishLaunching`: the
+    /// open-application Apple event isn't current yet in `applicationWillFinishLaunching`).
     static func launchedAsLoginItem() -> Bool {
         guard let event = NSAppleEventManager.shared().currentAppleEvent,
               event.eventID == AEEventID(kAEOpenApplication)

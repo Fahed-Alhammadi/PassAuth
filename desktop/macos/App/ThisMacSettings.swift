@@ -25,6 +25,10 @@ struct ThisMacSettings: View {
                 if let problem = loginItem.problem {
                     Text(problem).font(.footnote).foregroundStyle(Color.paDanger)
                 }
+                if let legacy = loginItem.legacyNote {
+                    Text(legacy).font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("thisMac.legacyLoginItem")
+                }
             }
             Section {
                 Toggle("Keep Dock icon", isOn: $keepDock)

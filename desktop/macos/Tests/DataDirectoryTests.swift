@@ -27,6 +27,19 @@ final class DataDirectoryTests: XCTestCase {
         XCTAssertNil(SharedConfig.keychainGroup(named: nil))
     }
 
+    func testKeychainGroupUsedOnlyWhenEntitled() {
+        let g = "JEXQBK3SQ5.io.passauth.desktop.dev.autofill"
+        // Signed builds (sign-dev.sh, release) carry the group: use it.
+        XCTAssertEqual(SharedConfig.keychainGroup(named: g, entitled: [g]), g)
+        // Ad hoc runs (Xcode Run, CODE_SIGN_IDENTITY=-) carry none: naming it would fail every call.
+        XCTAssertNil(SharedConfig.keychainGroup(named: g, entitled: nil))
+        XCTAssertNil(SharedConfig.keychainGroup(named: g, entitled: []))
+        XCTAssertNil(SharedConfig.keychainGroup(named: g, entitled: ["JEXQBK3SQ5.io.passauth.desktop.autofill"]),
+                     "the release group doesn't entitle a development build")
+        XCTAssertNil(SharedConfig.keychainGroup(named: "JEXQBK3SQ5.io.passauth.shared", entitled: ["JEXQBK3SQ5.io.passauth.shared"]),
+                     "only PassAuth's desktop groups")
+    }
+
     func testDataDirectoryWithoutGroupIsApplicationSupport() {
         // The test bundle's host names no group: Application Support, as before.
         XCTAssertNil(SharedConfig.macAppGroupIdentifier)

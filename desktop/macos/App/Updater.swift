@@ -14,7 +14,8 @@ import SwiftUI
 ///   never confirmed is installed when the user quits PassAuth.
 /// - Off: no check unless the user chooses Check for Updates…. Sparkle's settings follow the switch at every start
 ///   and every change, and a background check that slips through is refused (`mayPerform`).
-/// - Debug builds and test runs never check by themselves; tests never start the updater.
+/// - Debug builds and test runs never check by themselves; tests never start the updater. Development builds have no
+///   updater at all (no Check for Updates…) unless started with a local feed (`UpdatePolicy.isAvailable`).
 @MainActor
 @Observable
 final class UpdaterController: NSObject {
@@ -31,6 +32,25 @@ final class UpdaterController: NSObject {
 
     static var isTestRun: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    /// A Debug build or a development bundle ID (io.passauth.desktop.dev…): it gets no updater unless a local
+    /// feed is given, or it could install the release app over itself (global rule §16).
+    static var isDevelopmentBuild: Bool {
+        #if DEBUG
+        LoginItemPolicy.isDevelopment(bundleId: Bundle.main.bundleIdentifier, debugBuild: true)
+        #else
+        LoginItemPolicy.isDevelopment(bundleId: Bundle.main.bundleIdentifier, debugBuild: false)
+        #endif
+    }
+
+    /// Debug builds only: a local feed for trying an update by hand (`-PAUpdateFeedURL <url>` at launch).
+    nonisolated static var debugFeedURL: String? {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "PAUpdateFeedURL")
+        #else
+        nil
+        #endif
     }
 
     /// False while a check runs, before the updater has started, and always without the feed keys.
@@ -54,7 +74,10 @@ final class UpdaterController: NSObject {
         self.defaults = defaults
         super.init()
         let info = Bundle.main.infoDictionary ?? [:]
-        guard info["SUFeedURL"] is String, info["SUPublicEDKey"] is String, !Self.isTestRun else { return }
+        guard UpdatePolicy.isAvailable(
+            hasFeedKeys: info["SUFeedURL"] is String && info["SUPublicEDKey"] is String, testRun: Self.isTestRun,
+            development: Self.isDevelopmentBuild, debugFeedURL: Self.debugFeedURL
+        ) else { return }
         controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
     }
 
@@ -114,8 +137,11 @@ final class UpdaterController: NSObject {
         alert.informativeText = "The update is downloaded. PassAuth closes and reopens to finish. If you choose Later, it's installed the next time you quit PassAuth."
         alert.addButton(withTitle: "Restart to Update")
         alert.addButton(withTitle: "Later")
-        NSApp.activate(ignoringOtherApps: false)
-        if alert.runModal() == .alertFirstButtonReturn { restartToUpdate() }
+        // In menu-bar-only mode the alert would open behind other apps: in front, with the Dock icon, while it shows.
+        MacShell.shared.bringToFront()
+        let restart = alert.runModal() == .alertFirstButtonReturn
+        MacShell.shared.alertClosed()
+        if restart { restartToUpdate() }
     }
 }
 
@@ -138,11 +164,7 @@ extension UpdaterController: SPUUpdaterDelegate {
     /// Debug builds only: a local feed for trying an update by hand (`-PAUpdateFeedURL <url>` at launch).
     /// Release builds always use `SUFeedURL`.
     nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
-        #if DEBUG
-        UserDefaults.standard.string(forKey: "PAUpdateFeedURL")
-        #else
-        nil
-        #endif
+        Self.debugFeedURL
     }
 
     /// The background download finished: PassAuth takes over offering the install ("Restart to update").

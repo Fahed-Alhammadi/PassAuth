@@ -23,6 +23,8 @@ struct PassAuthMacApp: App {
                 .environment(model)
                 .tint(Color.paAccent)
                 .frame(minWidth: 800, minHeight: 520)
+                // Authenticator links (otpauth://) go to the open window instead of opening another one.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .defaultSize(width: 1100, height: 720)
         .commands {

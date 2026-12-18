@@ -20,6 +20,30 @@ enum DockPolicy {
     static func activation(keepDock: Bool, windowsOpen: Bool) -> Activation {
         keepDock || windowsOpen ? .regular : .accessory
     }
+
+    /// What made the shell look at the Dock icon.
+    enum Event: Equatable {
+        /// The app finished launching (SwiftUI may not have listed its window yet).
+        case launch
+        /// A window closed or was minimised, or the app was hidden.
+        case windowGone
+        /// A window appeared, came back from the Dock or became key.
+        case windowShown
+        /// "Keep Dock icon" changed, or an alert went away.
+        case setting
+    }
+
+    /// The activation policy to switch to, nil to keep `current`. The icon is added whenever it is wanted, but
+    /// dropped only when a window went away (or the switch changed): never while launching (the window is not
+    /// listed yet, and the icon would flicker out) and never while the app is hidden with ⌘H (hidden windows
+    /// report themselves not visible, but the app is still in the Dock).
+    static func change(current: Activation, keepDock: Bool, windowsOpen: Bool, appHidden: Bool, event: Event) -> Activation? {
+        guard !appHidden else { return nil }
+        let wanted = activation(keepDock: keepDock, windowsOpen: windowsOpen)
+        guard wanted != current else { return nil }
+        if wanted == .regular { return .regular }
+        return event == .windowGone || event == .setting ? .accessory : nil
+    }
 }
 
 /// "Start at login" (`SMAppService.mainApp`): the app starts hidden, in the menu bar. Development builds
@@ -55,9 +79,41 @@ enum LoginItemPolicy {
         }
     }
 
-    /// Started by the login item: no window. `showOnce`: an update restart asked for the window.
-    static func startHidden(launchedAsLoginItem: Bool, showOnce: Bool) -> Bool {
-        launchedAsLoginItem && !showOnce
+    /// The argument of the old desktop app's login item (`~/Library/LaunchAgents/PassAuth.plist` runs
+    /// `PassAuth --hidden`): after the switch it starts this app at every login, so it means a hidden start too.
+    static let hiddenArgument = "--hidden"
+
+    static func hasHiddenArgument(_ arguments: [String]) -> Bool {
+        arguments.dropFirst().contains(hiddenArgument)
+    }
+
+    /// Started by a login item (ours, or the old app's `--hidden` one): no window. `showOnce`: an update
+    /// restart asked for the window.
+    static func startHidden(launchedAsLoginItem: Bool, hiddenArgument: Bool, showOnce: Bool) -> Bool {
+        (launchedAsLoginItem || hiddenArgument) && !showOnce
+    }
+
+    /// How long after a hidden start main windows that appear are closed again (SwiftUI opens one at launch and
+    /// may restore saved ones later).
+    static let launchWindowSeconds: TimeInterval = 2
+
+    static func closesLaunchWindow(hiddenStart: Bool, sinceLaunch: TimeInterval, userAskedForWindow: Bool) -> Bool {
+        hiddenStart && !userAskedForWindow && sinceLaunch < launchWindowSeconds
+    }
+}
+
+/// The old (Tauri) desktop app's login item: a LaunchAgent found by the app's name that runs
+/// `/Applications/PassAuth.app/Contents/MacOS/PassAuth --hidden`. The sandboxed app may not change it (and
+/// never tries); Settings → This Mac tells the user how to remove it when it can see the file.
+enum LegacyLoginItem {
+    static func path(home: String) -> String {
+        (home as NSString).appendingPathComponent("Library/LaunchAgents/PassAuth.plist")
+    }
+
+    static func note(exists: Bool) -> String? {
+        guard exists else { return nil }
+        return "The previous PassAuth app left a login item that also starts PassAuth. To remove it, turn off the old "
+            + "\"PassAuth\" entry in System Settings → General → Login Items, or delete ~/Library/LaunchAgents/PassAuth.plist."
     }
 }
 
@@ -110,7 +166,8 @@ enum BackgroundSyncPolicy {
         case .wake: return true
         case .focus: return sinceLastCheck >= focusMinSeconds
         case .tick:
-            if sinceLastTick > sleptSeconds { return true }
+            // The Mac slept; the wake notification usually checked a moment ago already.
+            if sinceLastTick > sleptSeconds { return sinceLastCheck >= tickSeconds }
             return minutes > 0 && sinceLastCheck >= TimeInterval(minutes) * 60
         }
     }

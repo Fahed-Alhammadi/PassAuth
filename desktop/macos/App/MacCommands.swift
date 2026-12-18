@@ -1,9 +1,10 @@
 import PassAuthKit
 import SwiftUI
 
-/// The app's menus: File → New Item (by type, ⌘N = a login), Lock PassAuth (⌘L), Sync Now (⌘R), and
-/// Edit → Find (⌘F, the vault's search field). Settings (⌘,) is SwiftUI's; Edit and Window keep their
-/// standard items.
+/// The app's menus: File → New Item (by type, ⌘N = a login), Lock PassAuth (⌘L), Sync Now (⌘R). Settings (⌘,) is
+/// SwiftUI's. Edit and Window keep their standard items (Find Next, Spelling and Grammar, Substitutions…): Edit →
+/// Find → Find… (⌘F) reaches the vault's search field through the app delegate when no text view takes it
+/// (`MacAppDelegate.performTextFinderAction`, App/MacShell.swift).
 struct MacCommands: Commands {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
@@ -29,12 +30,6 @@ struct MacCommands: Commands {
                 .disabled(!unlocked)
             Button("Sync Now") { MacShell.shared.syncNow() }
                 .keyboardShortcut("r")
-                .disabled(!unlocked)
-        }
-        // Find in the vault (the toolbar's search field) in place of the text Find panel.
-        CommandGroup(replacing: .textEditing) {
-            Button("Find…") { MacShell.shared.focusSearch() }
-                .keyboardShortcut("f")
                 .disabled(!unlocked)
         }
     }

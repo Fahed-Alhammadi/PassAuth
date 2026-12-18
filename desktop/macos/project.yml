@@ -46,6 +46,10 @@ settings:
     # (io.passauth.desktop.dev…), so they never touch the installed app's data. Release: none.
     PA_BUNDLE_SUFFIX: ""
     PA_BUNDLE_SUFFIX[config=Debug]: .dev
+    # The name the app and both extensions show (Safari → Settings → Extensions, System Settings → AutoFill):
+    # development builds say "PassAuth Dev", so they can't be mistaken for the installed app.
+    PA_DISPLAY_NAME: PassAuth
+    PA_DISPLAY_NAME[config=Debug]: PassAuth Dev
 targets:
   # UniFFI bindings of the Rust core (scripts/build-macos-core.sh), as a static library.
   PassAuthCore:
@@ -101,7 +105,7 @@ targets:
     info:
       path: AutoFill/Info.plist
       properties:
-        CFBundleDisplayName: PassAuth
+        CFBundleDisplayName: $(PA_DISPLAY_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
@@ -112,7 +116,7 @@ targets:
         # The extension's own Keychain group (entitlements; Shared/Keychain.swift).
         PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
         # The App Group shared with the Mac app (Shared/Keychain.swift dataDirectory); used only
-        # when the signature carries it (dev entitlements now; release from the switch release).
+        # when the signature carries it: the release and dev entitlements both do, ad hoc builds don't.
         PAAppGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
@@ -151,7 +155,7 @@ targets:
     info:
       path: Safari/Info.plist
       properties:
-        CFBundleDisplayName: PassAuth
+        CFBundleDisplayName: $(PA_DISPLAY_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
@@ -264,8 +268,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX)
         PRODUCT_NAME: PassAuth
         PRODUCT_MODULE_NAME: PassAuthMac
-        PA_DISPLAY_NAME: PassAuth
-        PA_DISPLAY_NAME[config=Debug]: PassAuth Dev
         # Shared iOS screens: parts the AutoFill extension leaves out (ios/UI inputs, prompts).
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) PA_MAC_APP
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks
