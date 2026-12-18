@@ -12,6 +12,7 @@ struct MainWindow: View {
     @State private var editing: EditTarget?
     /// A page opened from a vault notice (invitations, what the server's policies ask for).
     @State private var noticeTarget: VaultNoticeTarget?
+    @State private var toolSheet: ToolSheet?
 
     var body: some View {
         let vault = model.repo.vault ?? VaultData()
@@ -37,7 +38,11 @@ struct MainWindow: View {
                 .help("Lock PassAuth")
                 .accessibilityIdentifier("vault.lock")
             }
+            ToolbarItem(placement: .primaryAction) {
+                VaultToolsMenu(itemId: itemId, sheet: $toolSheet)
+            }
         }
+        .sheet(item: $toolSheet) { ToolSheetView(sheet: $0) }
         .sheet(item: $editing) { target in
             EditSheet(target: target) { saved in
                 if let saved {

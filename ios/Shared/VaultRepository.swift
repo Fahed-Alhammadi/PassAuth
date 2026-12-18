@@ -3380,12 +3380,14 @@ public final class VaultRepository {
     /// How often a key replacement is tried again when an item changed meanwhile (`revision_conflict`).
     nonisolated static let rotationAttempts = 3
 
-    private func rotateLocked(_ vid: String, confirmed: Set<String>, reviewed: String?, personalOnly: Bool) async throws -> RotationOutcome {
+    /// `removing`: a member removed in the same request (`POST /vaults/{id}/members/{user}/remove`):
+    /// the new key goes to everyone else, and the signed list no longer names them.
+    func rotateLocked(_ vid: String, confirmed: Set<String>, reviewed: String?, personalOnly: Bool, removing: String? = nil) async throws -> RotationOutcome {
         var attempt = 1
         var membersRetried = false
         while true {
             do {
-                return try await rotateOnce(vid, confirmed: confirmed, reviewed: reviewed, personalOnly: personalOnly)
+                return try await rotateOnce(vid, confirmed: confirmed, reviewed: reviewed, personalOnly: personalOnly, removing: removing)
             } catch let e as ApiError where (e.status == 409 && e.hasCode("revision_conflict")) || VaultManifest.retry(e) {
                 // An item of the vault was saved after the sync the replacement was built from
                 // (or, with a manifest, anything in the vault changed): nothing was changed.
@@ -3403,7 +3405,7 @@ public final class VaultRepository {
         }
     }
 
-    private func rotateOnce(_ vid: String, confirmed: Set<String>, reviewed: String?, personalOnly: Bool) async throws -> RotationOutcome {
+    private func rotateOnce(_ vid: String, confirmed: Set<String>, reviewed: String?, personalOnly: Bool, removing: String? = nil) async throws -> RotationOutcome {
         let id = activeId
         guard let session = sessions[id], let v = try? requireVault(), let info = v.vaults.first(where: { $0.id == vid }),
               info.role == .owner || info.role == .admin, let oldKey = vaultKeys[vid], let c = copy, c.account == id else { return .skipped }
@@ -3415,19 +3417,27 @@ public final class VaultRepository {
         let rows = c.snapshot.items.filter { $0.vaultId == vid }
         // One members answer decides everything below (personal or not, who gets the key).
         let answer = try await api.call(id, "/vaults/\(Self.pathPart(vid))/members")
-        guard let members = Self.memberRows(answer), EmergencyClient.readMembers(answer) != nil else {
+        guard let listed = Self.memberRows(answer), EmergencyClient.readMembers(answer) != nil else {
             throw UserError("The server sent an unexpected response. Try again.")
         }
+        // A member removed with this replacement: they must be listed now (else they are gone
+        // already), and never this account itself (leaving is `DELETE`, an admin then replaces the key).
+        if let removing {
+            guard removing != me else { throw UserError("To leave a vault, use Leave vault.") }
+            guard listed.contains(where: { $0.userId == removing }) else { throw UserError("This person isn't a member of the vault any more.") }
+        }
+        let members = listed.filter { $0.userId != removing }
         // Locked or switched meanwhile: nothing is sent for another session.
         guard activeId == id, sessions[id] === session else { return .skipped }
         let row = c.snapshot.vaults.first { $0.id == vid }
         if signedSharingOn(id, c.snapshot) {
             return try await rotateSigned(id, session, info, row: row, oldKey: oldKey, rows: rows,
-                                          answer: answer, members: members, confirmed: confirmed, reviewed: reviewed, personalOnly: personalOnly)
+                                          answer: answer, members: members, confirmed: confirmed, reviewed: reviewed, personalOnly: personalOnly,
+                                          removing: removing)
         }
         if members.map(\.userId) != [me] { return .shared(info.name) }
         if personalOnly && (info.keyKind != VaultInfo.accountKeyKind || info.role != .owner) { return .shared(info.name) }
-        return try await rotatePlain(id, session, info, oldKey: oldKey, rows: rows, row: row)
+        return try await rotatePlain(id, session, info, oldKey: oldKey, rows: rows, row: row, removing: removing)
     }
 
     /// A vault whose members are this account alone: a new key wrapped for it only (no roster,
@@ -3437,7 +3447,8 @@ public final class VaultRepository {
     /// the vault's next one, made new with the new key for the next epoch over the re-encrypted
     /// items (the key that seals and sums it changes with the vault key), naming the row's
     /// manifest as the one it replaces (`VaultManifest.rotation`).
-    func rotatePlain(_ id: String, _ session: Session, _ info: VaultInfo, oldKey: VaultKey, rows: [SyncItem], row: SyncVault?) async throws -> RotationOutcome {
+    func rotatePlain(_ id: String, _ session: Session, _ info: VaultInfo, oldKey: VaultKey, rows: [SyncItem], row: SyncVault?,
+                     removing: String? = nil) async throws -> RotationOutcome {
         let vid = info.id
         let me = session.meId
         let account = session.account
@@ -3459,18 +3470,20 @@ public final class VaultRepository {
         ]
         if let e = info.keyEpoch { body["key_epoch"] = .int(e) }
         if let m = made.manifest { body["manifests"] = [m.json] }
-        try await postRotation(id, vid, body)
+        try await postRotation(id, vid, body, removing: removing)
         // The key this device gave the vault (round 5; no roster: neither version nor hash).
         if let pin = made.epochPin { await recordOwnRotation(id, session, vaultId: vid, epochPin: pin, roster: nil) }
         try await syncLocked()
         return .rotated
     }
 
-    /// `POST /vaults/{id}/rotate`; another device's key replacement in between (409
-    /// `vault_key_changed`, nothing changed) is said in the app's words.
-    func postRotation(_ id: String, _ vid: String, _ body: [String: JSON]) async throws {
+    /// `POST /vaults/{id}/rotate` (with `removing`: `POST /vaults/{id}/members/{user}/remove`,
+    /// the removal and the new key in one request); another device's key replacement in between
+    /// (409 `vault_key_changed`, nothing changed) is said in the app's words.
+    func postRotation(_ id: String, _ vid: String, _ body: [String: JSON], removing: String? = nil) async throws {
+        let path = removing.map { "/vaults/\(Self.pathPart(vid))/members/\(Self.pathPart($0))/remove" } ?? "/vaults/\(Self.pathPart(vid))/rotate"
         do {
-            _ = try await api.call(id, "/vaults/\(Self.pathPart(vid))/rotate", body: .object(body))
+            _ = try await api.call(id, path, body: .object(body))
         } catch let e as ApiError where e.status == 409 && e.hasCode("vault_key_changed") {
             try? await syncLocked()
             throw UserError("Someone else replaced this vault's key just now. If the vault still asks for a new key, replace it again.")

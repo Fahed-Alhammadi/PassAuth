@@ -906,7 +906,8 @@ extension VaultRepository {
     /// for this account, sealed and signed for everyone else at the next epoch, every item
     /// re-encrypted with its revision, and the next roster signed over the reviewed list.
     func rotateSigned(_ id: String, _ session: Session, _ info: VaultInfo, row: SyncVault?, oldKey: VaultKey, rows: [SyncItem], answer: JSON,
-                      members: [MemberRow], confirmed: Set<String>, reviewed: String?, personalOnly: Bool) async throws -> RotationOutcome {
+                      members: [MemberRow], confirmed: Set<String>, reviewed: String?, personalOnly: Bool,
+                      removing: String? = nil) async throws -> RotationOutcome {
         let vid = info.id
         let me = session.meId
         let unverified = UserError("PassAuth couldn't verify this vault's signed member list, so it didn't change the key. Ask its owner, or your server's admin.")
@@ -930,7 +931,7 @@ extension VaultRepository {
                 && !memory.signed.contains(vid) && !KeyPinsReader.signedSince(pins, vid)
             guard personal else { return .shared(info.name) }
         }
-        if trusted == nil && onlyMe { return try await rotatePlain(id, session, info, oldKey: oldKey, rows: rows, row: row) }
+        if trusted == nil && onlyMe { return try await rotatePlain(id, session, info, oldKey: oldKey, rows: rows, row: row, removing: removing) }
         guard let signing = session.signing else { throw UserError(session.signingPaused ? SharingText.paused : SharingText.needsIdentity) }
         let myPub = try signing.publicIdentityJson()
         let inputs = members.compactMap { SharingIdentity.memberJson($0.identity, role: $0.role, email: $0.email) }
@@ -965,7 +966,9 @@ extension VaultRepository {
         } else {
             let changed = review.changed
             if !changed.isEmpty { throw UserError(SharingText.membersDiffer(changed.map(\.shownEmail))) }
-            if !Set(review.missing.map(\.userId)).isSubset(of: confirmed) { return .confirm(info.name, review.missing) }
+            // The member being removed is the one the user chose to leave out: no question about them.
+            let missing = review.missing.filter { $0.userId != removing }
+            if !Set(missing.map(\.userId)).isSubset(of: confirmed) { return .confirm(info.name, missing) }
         }
         guard review.version == UInt64(seq + 1) else { throw moved }
         guard activeId == id, sessions[id] === session else { return .skipped }
@@ -1012,7 +1015,7 @@ extension VaultRepository {
                 ?? SharingText.unknownMember
         }
         do {
-            try await postRotation(id, vid, body)
+            try await postRotation(id, vid, body, removing: removing)
         } catch let e as ApiError where e.status == 409 && e.hasCode("members_changed") {
             let f = e.fields
             let ids = ["unknown", "identity_changed", "role_changed", "missing"].flatMap { f?[$0]?.array.compactMap(\.string) ?? [] }
