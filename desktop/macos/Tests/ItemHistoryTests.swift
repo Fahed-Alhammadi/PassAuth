@@ -45,7 +45,7 @@ final class ItemHistoryTests: XCTestCase {
         version.createdAt = 90
         version.passwordHistory = [PasswordChange(password: "a", changedAt: 5), PasswordChange(password: "c", changedAt: 15)]
         version.attachments = [["id": "f1", "name": "one again"], ["id": "f2", "name": "two"]]
-        let r = ItemHistory.restoredItem(version, over: current)
+        let r = ItemHistory.restoredItem(version, over: current, now: 1_000)
         XCTAssertEqual(r.name, "Then")
         XCTAssertEqual(r.createdAt, 100)
         XCTAssertEqual(r.passwordHistory.map(\.password), ["b", "c", "a"])
@@ -64,5 +64,33 @@ final class ItemHistoryTests: XCTestCase {
         version.login = Login()
         version.login?.passkeys = [p1]
         XCTAssertEqual(ItemHistory.passkeysMissing(from: version, current: current).map(\.credentialId), ["c2"])
+    }
+
+    /// A→B→A: restoring the version with password "a" over the item with "b" keeps "b" in the
+    /// history (the merged history may not have it: the version's history doesn't, and the
+    /// update adds the replaced password only when the history is unchanged).
+    func testRestoreKeepsThePasswordItReplaces() {
+        var current = Item()
+        current.login = Login()
+        current.login?.password = "b"
+        current.passwordHistory = [PasswordChange(password: "a", changedAt: 10)]
+        var version = Item()
+        version.login = Login()
+        version.login?.password = "a"
+        version.passwordHistory = [PasswordChange(password: "b", changedAt: 5), PasswordChange(password: "z", changedAt: 3)]
+        let r = ItemHistory.restoredItem(version, over: current, now: 1_000)
+        XCTAssertEqual(r.login?.password, "a")
+        XCTAssertEqual(r.passwordHistory.first, PasswordChange(password: "b", changedAt: 1_000), "the replaced password, newest")
+        XCTAssertEqual(r.passwordHistory.map(\.password), ["b", "a", "z"], "each password once")
+
+        // Same password in both: nothing is added.
+        current.login?.password = "a"
+        let same = ItemHistory.restoredItem(version, over: current, now: 1_000)
+        XCTAssertEqual(same.passwordHistory.map(\.password), ["a", "b", "z"])
+        XCTAssertFalse(same.passwordHistory.contains { $0.changedAt == 1_000 })
+
+        // No password now: nothing is added.
+        current.login?.password = ""
+        XCTAssertFalse(ItemHistory.restoredItem(version, over: current, now: 1_000).passwordHistory.contains { $0.changedAt == 1_000 })
     }
 }

@@ -816,8 +816,12 @@ struct MacSettings: View {
     /// Shown from the gear button: back to the request. Nil on the configuration screen.
     let onBack: (() -> Void)?
     @State private var confirmSignOut = false
+    /// Changes the Mac app has waiting, read when Sign out was chosen (they are deleted with it).
+    @State private var signOutPending = 0
     @State private var error: String?
     @State private var busy = false
+    /// This extension shares the Mac app's state: Sign out and the settings apply to the app too.
+    private let shared = OfflineQueue.sharesWithMacApp
 
     var body: some View {
         let state = model.state
@@ -840,7 +844,7 @@ struct MacSettings: View {
             }
             Section {
                 Picker("Vault timeout", selection: Binding(get: { state.settings.vaultTimeout }, set: { setTimeout($0) })) {
-                    ForEach(TimedUnlockPolicy.choices, id: \.self) { Text($0.label).tag($0) }
+                    ForEach(TimedUnlockPolicy.choices(current: state.settings.vaultTimeout), id: \.self) { Text($0.label).tag($0) }
                 }
                 if bio.available {
                     Toggle("Unlock with \(bio.name)", isOn: Binding(get: { state.biometricEnabled }, set: { setBiometric($0) }))
@@ -858,9 +862,7 @@ struct MacSettings: View {
             } header: {
                 Text("Security")
             } footer: {
-                Text(state.settings.vaultTimeout == .never
-                     ? "Your vault opens without your master password until you lock it or sign out."
-                     : "After this time without AutoFill use, PassAuth asks for your master password\(bio.available ? " or \(bio.name)" : "") again.")
+                Text(timeoutFooter(state.settings.vaultTimeout, bio: bio))
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -896,17 +898,33 @@ struct MacSettings: View {
                 if state.status == .unlocked {
                     Button("Lock now") { lockNow() }
                 }
-                Button("Sign out…", role: .destructive) { confirmSignOut = true }
+                Button("Sign out…", role: .destructive) { askSignOut() }
             }
         }
         .formStyle(.grouped)
         .disabled(busy)
-        .confirmationDialog("Sign out of \(state.email)?", isPresented: $confirmSignOut) {
-            Button("Sign out", role: .destructive) { signOut() }
+        .confirmationDialog(AutoFillSignOutText.title(email: state.email, sharedWithApp: shared), isPresented: $confirmSignOut) {
+            Button(AutoFillSignOutText.button(sharedWithApp: shared), role: .destructive) { signOut() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("PassAuth AutoFill forgets this account and its copy of your vault on this Mac. Your vault stays on your server.")
+            Text(AutoFillSignOutText.message(sharedWithApp: shared, pending: signOutPending))
         }
+    }
+
+    private func timeoutFooter(_ t: VaultTimeout, bio: BiometryKind) -> String {
+        let again = bio.available ? "your master password or \(bio.name)" : "your master password"
+        let text: String = switch t {
+        case .never: "Your vault opens without your master password until you lock it or sign out."
+        case .systemLock: "Set in the PassAuth app: it locks when your Mac locks, and AutoFill asks for \(again) every time."
+        default: "After this time without AutoFill use, PassAuth asks for \(again) again."
+        }
+        return shared ? text + " This setting is shared with the PassAuth app: changing it here changes it there too." : text
+    }
+
+    /// The count comes from the shared files: the Mac app may have changes waiting.
+    private func askSignOut() {
+        signOutPending = model.repo.offlineCountOnDisk()
+        confirmSignOut = true
     }
 
     private func setTimeout(_ t: VaultTimeout) {
@@ -938,9 +956,15 @@ struct MacSettings: View {
 
     private func signOut() {
         busy = true
+        let warned = signOutPending
         Task {
+            // More changes wait than the warning named (the app added some): warn again.
+            guard await model.repo.logout(warnedOffline: warned) else {
+                busy = false
+                askSignOut()
+                return
+            }
             TimedUnlock.forget()
-            await model.repo.logout()
             busy = false
             onBack?()
             model.screen = .signedOut

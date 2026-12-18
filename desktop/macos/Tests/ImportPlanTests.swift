@@ -48,4 +48,15 @@ final class ImportPlanTests: XCTestCase {
         XCTAssertNil(ImportPlan.forImport(item).attachments)
         XCTAssertEqual(ImportPlan.sentence("skipped 2 entries"), "Skipped 2 entries.")
     }
+
+    /// One item the app can't read doesn't stop the import: it is left out with a warning.
+    func testSkipsAnItemItCantReadWithAWarning() throws {
+        let json = #"{"format":"bitwarden_json","items":[{"name":"Kept"},42,"text"],"warnings":["skipped 1 folder"]}"#
+        let p = try ImportPlan.read(json)
+        XCTAssertEqual(p.items.map(\.name), ["Kept"])
+        XCTAssertEqual(p.warnings, ["Skipped 1 folder.", "2 items couldn't be read and were skipped."])
+        let one = try ImportPlan.read(#"{"format":"x","items":[42]}"#)
+        XCTAssertEqual(one.warnings, ["1 item couldn't be read and was skipped."])
+        XCTAssertEqual(try ImportPlan.read(#"{"format":"x","items":[]}"#).warnings, [])
+    }
 }

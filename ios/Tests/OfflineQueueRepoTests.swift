@@ -54,7 +54,7 @@ final class OfflineQueueRepoTests: XCTestCase {
         ] as [String: Any])
     }
 
-    private func repo(_ f: Fixture, app: Bool = true) async throws -> VaultRepository {
+    private func repo(_ f: Fixture, app: Bool = true, configure: (VaultRepository) -> Void = { _ in }) async throws -> VaultRepository {
         let store = SecureStore(directory: dir, role: .app)
         store.load()
         store.update { s in
@@ -65,6 +65,7 @@ final class OfflineQueueRepoTests: XCTestCase {
             s.secrets.tokens["acc"] = Tokens(access: "A", refresh: "R")
         }
         let repo = VaultRepository(store: store, api: ApiClient(store: store) { $0.protocolClasses = [ScriptedServer.self] }).allowingOlderServers()
+        configure(repo)
         try await repo.unlock(password: password, secretKey: nil)
         repo.isApp = app
         return repo
@@ -414,5 +415,84 @@ final class OfflineQueueRepoTests: XCTestCase {
         await repo.sendOfflineChanges()
         XCTAssertTrue(writes().isEmpty)
         XCTAssertEqual(repo.store.readOfflineChanges("acc"), .sealed(newer), "left as it is")
+    }
+
+    /// The macOS AutoFill extension sharing the Mac app's state: it doesn't add to the list
+    /// (`queuesOffline` off) but reads it (`readsOffline`).
+    private func sharedExtension(_ f: Fixture) async throws -> VaultRepository {
+        try await repo(f, app: false) { r in
+            r.queuesOffline = false
+            r.readsOffline = true
+        }
+    }
+
+    /// Review 2026-12-18: the Mac app's waiting changes show in the AutoFill extension that
+    /// shares its state (the new password fills, the waiting login is there), and the extension
+    /// never writes over them: saving, trashing or restoring an item with a change waiting is
+    /// refused, nothing is sent.
+    func testASharedMacExtensionShowsTheAppsChangesAndDoesntWriteOverThem() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let app = try await repo(f)
+        app.networkAvailable = false
+        var edited = try XCTUnwrap(app.vault?.get(f.itemId)).item
+        edited.login?.password = "pw-2"
+        try await app.updateItem(try XCTUnwrap(app.vault?.get(f.itemId)), edited)
+        var made = Item.empty(.login, now: 1_700_000_000)
+        made.name = "New shop"
+        made.login?.username = "bob"
+        made.login?.password = "new-pw"
+        let newId = try await app.createItem(made, vaultId: nil)
+        XCTAssertEqual(app.offlineCount(), 2)
+
+        let ext = try await sharedExtension(f)
+        XCTAssertEqual(ext.vault?.get(f.itemId)?.item.login?.password, "pw-2", "fills the password the app saved")
+        XCTAssertNotNil(ext.vault?.get(f.itemId)?.pending)
+        XCTAssertEqual(ext.vault?.get(newId)?.item.name, "New shop", "the waiting login is there")
+
+        let waiting = try XCTUnwrap(ext.vault?.get(f.itemId))
+        var mine = waiting.item
+        mine.login?.password = "pw-3"
+        do {
+            try await ext.updateItem(waiting, mine)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(errorMessage(error), OfflineText.pendingFirst)
+        }
+        do {
+            try await ext.trashItem(try XCTUnwrap(ext.vault?.get(newId)))
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(errorMessage(error), OfflineText.pendingFirst)
+        }
+        XCTAssertTrue(writes().isEmpty, "nothing reached the server")
+        XCTAssertEqual(app.offlineCount(), 2)
+        XCTAssertEqual(ext.offlineChanges.count, 2)
+        XCTAssertFalse(ext.lastWriteQueued)
+    }
+
+    /// The extension's Sign out deletes the shared list: the count it warns with is read from
+    /// the files (the app may have added since), and Sign out does nothing when more changes
+    /// wait than the user was warned about.
+    func testASharedMacExtensionSignsOutOnlyAfterWarningAboutEveryWaitingChange() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let ext = try await sharedExtension(f)
+        XCTAssertEqual(ext.offlineCountOnDisk(), 0)
+
+        let app = try await repo(f)
+        app.networkAvailable = false
+        _ = try await app.createItem(Item(name: "One"), vaultId: nil)
+        _ = try await app.createItem(Item(name: "Two"), vaultId: nil)
+        XCTAssertEqual(ext.offlineCountOnDisk(), 2, "read from the shared files, not this process's copy")
+
+        let signedOut = await ext.logout(warnedOffline: 1)
+        XCTAssertFalse(signedOut, "the user was warned about fewer changes")
+        XCTAssertEqual(app.offlineCount(), 2)
+        XCTAssertNotEqual(ext.store.readOfflineChanges("acc"), .missing)
+
+        let done = await ext.logout(warnedOffline: 2)
+        XCTAssertTrue(done)
+        XCTAssertEqual(ext.store.readOfflineChanges("acc"), .missing)
     }
 }
