@@ -3,8 +3,8 @@ import PassAuthKit
 
 /// What the Mac app leaves for its Safari and AutoFill extensions so they can sign in as their own
 /// devices without asking for the server, email and Secret Key again: the hand-off item
-/// (`io.passauth.desktop.handoff` in the AutoFill extension's Keychain group), the same JSON the
-/// desktop app wrote (`autofill_handoff` in desktop/src-tauri, desktop/src/handoff.ts). Never tokens
+/// (`io.passauth.desktop.handoff` in the AutoFill extension's Keychain group), in the JSON the
+/// Tauri app used to write (read by Safari/Handoff.swift and AutoFill/MacSignIn.swift). Never tokens
 /// or vault keys: each extension gets its own session.
 enum MacHandoff {
     enum Action: Equatable {
