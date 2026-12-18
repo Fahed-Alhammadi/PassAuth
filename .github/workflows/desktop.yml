@@ -15,9 +15,11 @@
 # (APP_STORE_CONNECT_API_KEY_ID / _API_ISSUER_ID / _API_KEY_P8). Without the certificate the app
 # is built unsigned and Gatekeeper warns on first open (Control-click → Open).
 # Windows: unsigned for now; SmartScreen warns until a code-signing certificate is added.
-# Updater signatures: TAURI_SIGNING_PRIVATE_KEY + TAURI_SIGNING_PRIVATE_KEY_PASSWORD are secrets of
-# the `desktop-release` environment, which only v* tags and main (manual runs) may use; no approval
-# step (owner decision 2026-11-20). The matching public key is in desktop/src-tauri/tauri.conf.json.
+# Updater signatures: UPDATE_SIGNING_KEY (the project's one update key, Ed25519 PEM) is a secret of the
+# `desktop-release` environment, which only v* tags and main (manual runs) may use; no approval step (owner
+# decision 2026-11-20). scripts/tauri-update-key.mjs re-wraps it in Tauri's key form at release time; the
+# matching public key is in desktop/src-tauri/tauri.conf.json. Until 2026-12-18 the same key was kept in Tauri's
+# form (TAURI_SIGNING_PRIVATE_KEY + _PASSWORD).
 name: Desktop
 
 on:
@@ -36,6 +38,8 @@ on:
       - ".cargo/**"
       - "scripts/build-wasm.sh"
       - "scripts/build-macos-core.sh"
+      - "scripts/tauri-update-key.mjs"
+      - "scripts/update-key.test.mjs"
       - "ios/Shared/**"
       - "ios/AutoFill/**"
       - "ios/UI/**"
@@ -55,6 +59,8 @@ on:
       - ".cargo/**"
       - "scripts/build-wasm.sh"
       - "scripts/build-macos-core.sh"
+      - "scripts/tauri-update-key.mjs"
+      - "scripts/update-key.test.mjs"
       - "ios/Shared/**"
       - "ios/AutoFill/**"
       - "ios/UI/**"
@@ -116,6 +122,10 @@ jobs:
         working-directory: web
       - run: pnpm install --frozen-lockfile && pnpm typecheck && pnpm build
         working-directory: desktop
+      # The update key script, with throwaway keys; Tauri's own signer (installed above) signs a test file.
+      - run: node --test scripts/update-key.test.mjs
+        env:
+          TAURI_BIN: desktop/node_modules/.bin/tauri
       # The Rust shell embeds the built frontend, so it is checked after `pnpm build`.
       - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
         working-directory: desktop/src-tauri
@@ -375,12 +385,25 @@ jobs:
       # Tag push: builds, then creates the release (or adds to it: the three systems share one)
       # and uploads the bundles, their updater signatures and latest.json (not for pre-releases).
       # Manual run: builds and keeps the bundles on the run.
+      # The updater key in Tauri's form, a 0600 file under RUNNER_TEMP that only the next step reads (and a
+      # later step removes): scripts/tauri-update-key.mjs masks it before anything is printed, never prints it,
+      # and refuses a key that doesn't match plugins.updater.pubkey. Its password is empty (see the script).
+      - name: Updater key in Tauri's form
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          [ -n "$UPDATE_SIGNING_KEY" ] || { echo "::error::The UPDATE_SIGNING_KEY secret is not set"; exit 1; }
+          key="$RUNNER_TEMP/tauri-updater.key"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" | node scripts/tauri-update-key.mjs --out "$key"
+          unset UPDATE_SIGNING_KEY
+          echo "TAURI_UPDATER_KEY_FILE=$key" >> "$GITHUB_ENV"
       - name: Build (and release)
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # A path: Tauri reads the key from the file.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.TAURI_UPDATER_KEY_FILE }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           projectPath: desktop
           args: ${{ matrix.args }} ${{ env.AUTOFILL_ARGS }}
@@ -410,6 +433,10 @@ jobs:
             codesign -d --entitlements - "$safari" 2>/dev/null | grep -q app-sandbox
             test -f "$safari/Contents/Resources/manifest.json"
           fi
+
+      - name: Remove the updater key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/tauri-updater.key"
 
       - name: Remove the API key and keychain
         if: always() && runner.os == 'macOS'
