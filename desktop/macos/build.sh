@@ -28,7 +28,7 @@
 # Signing goes inside out, never --deep: Sparkle's XPC services, Autoupdate and Updater.app, Sparkle.framework,
 # the two extensions (each with its profile and entitlements), then the app.
 #
-# Appcast step: TAURI_SIGNING_PRIVATE_KEY + TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the project's one update key,
+# Appcast step: UPDATE_SIGNING_KEY (the project's one update key, Ed25519 PEM text or a path to the .pem file;
 # also used by the Windows/Linux updater). scripts/sparkle-key.mjs opens it and pipes Sparkle's form of it into
 # generate_appcast and sign_update (never written to disk), and refuses a key that doesn't match SUPublicEDKey in
 # the packaged app. Sparkle's tools are checked against their SHA-256 before they see the key. The installed apps
@@ -102,7 +102,7 @@ fi
 # ---------------------------------------------------------------------------------------------------------------
 # Package step: the update key stays out of everything below.
 # ---------------------------------------------------------------------------------------------------------------
-unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+unset UPDATE_SIGNING_KEY
 
 if [ "${FORCE_CORE:-0}" = 1 ] || [ ! -d Core/PassAuthCoreFFI.xcframework ] || [ ! -f Core/Sources/PassAuthCore.swift ]; then
   "$root/scripts/build-macos-core.sh"

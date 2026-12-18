@@ -28,10 +28,11 @@
 # with the App Store Connect API key from ios.yml (APP_STORE_CONNECT_API_KEY_ID / _API_ISSUER_ID / _API_KEY_P8).
 # A tag build stops when any of them is missing; a manual run without them builds ad hoc.
 # Windows: unsigned for now; SmartScreen warns until a code-signing certificate is added.
-# Update key: TAURI_SIGNING_PRIVATE_KEY + TAURI_SIGNING_PRIVATE_KEY_PASSWORD are secrets of the
-# `desktop-release` environment, which only v* tags and main (manual runs) may use; no approval step (owner
-# decision 2026-11-20). One key for both updaters: Tauri signs with it, and the Mac app's Sparkle feed is signed
-# with the same Ed25519 key (scripts/sparkle-key.mjs; public key in tauri.conf.json and SUPublicEDKey).
+# Update key: UPDATE_SIGNING_KEY (Ed25519 PEM) is a secret of the `desktop-release` environment, which only v*
+# tags and main (manual runs) may use; no approval step (owner decision 2026-11-20). One key for both updaters:
+# Tauri signs with it after scripts/tauri-update-key.mjs re-wraps it in Tauri's form, and the Mac app's Sparkle
+# feed is signed with it (scripts/sparkle-key.mjs); public key in tauri.conf.json and SUPublicEDKey. Until
+# 2026-12-18 the same key was kept in Tauri's form (TAURI_SIGNING_PRIVATE_KEY + _PASSWORD).
 name: Desktop
 
 on:
@@ -51,6 +52,8 @@ on:
       - "scripts/build-wasm.sh"
       - "scripts/build-macos-core.sh"
       - "scripts/sparkle-key.mjs"
+      - "scripts/tauri-update-key.mjs"
+      - "scripts/update-key.test.mjs"
       - "ios/Shared/**"
       - "ios/AutoFill/**"
       - "ios/UI/**"
@@ -72,6 +75,8 @@ on:
       - "scripts/build-wasm.sh"
       - "scripts/build-macos-core.sh"
       - "scripts/sparkle-key.mjs"
+      - "scripts/tauri-update-key.mjs"
+      - "scripts/update-key.test.mjs"
       - "ios/Shared/**"
       - "ios/AutoFill/**"
       - "ios/UI/**"
@@ -135,6 +140,10 @@ jobs:
         working-directory: web
       - run: pnpm install --frozen-lockfile && pnpm typecheck && pnpm build
         working-directory: desktop
+      # The update key scripts, with throwaway keys; Tauri's own signer (installed above) signs a test file.
+      - run: node --test scripts/update-key.test.mjs
+        env:
+          TAURI_BIN: desktop/node_modules/.bin/tauri
       # The Rust shell embeds the built frontend, so it is checked after `pnpm build`.
       - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
         working-directory: desktop/src-tauri
@@ -337,12 +346,25 @@ jobs:
       # not for pre-releases) to the draft release that `release` made. No releaseName, so the action never
       # creates or edits a release itself (it finds the draft by its tag). Manual run: builds and keeps the
       # bundles on the run.
+      # The updater key in Tauri's form, a 0600 file under RUNNER_TEMP that only the next step reads (and the last
+      # step removes): scripts/tauri-update-key.mjs masks it before anything is printed, never prints it, and
+      # refuses a key that doesn't match plugins.updater.pubkey. Its password is empty (see the script).
+      - name: Updater key in Tauri's form
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          [ -n "$UPDATE_SIGNING_KEY" ] || { echo "::error::The UPDATE_SIGNING_KEY secret is not set"; exit 1; }
+          key="$RUNNER_TEMP/tauri-updater.key"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" | node scripts/tauri-update-key.mjs --out "$key"
+          unset UPDATE_SIGNING_KEY
+          echo "TAURI_UPDATER_KEY_FILE=$key" >> "$GITHUB_ENV"
       - name: Build (and upload)
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # A path: Tauri reads the key from the file.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.TAURI_UPDATER_KEY_FILE }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           projectPath: desktop
           args: ${{ matrix.args }}
@@ -351,6 +373,9 @@ jobs:
           uploadUpdaterJson: ${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
           updaterJsonPreferNsis: true
           uploadWorkflowArtifacts: ${{ github.event_name == 'workflow_dispatch' }}
+      - name: Remove the updater key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/tauri-updater.key"
 
   # The native Mac app (desktop/macos/build.sh): universal Release build, signed inside out with the Developer ID
   # certificate and the three provisioning profiles, notarized and stapled, dmg + zip, then the Sparkle feed
@@ -481,8 +506,7 @@ jobs:
       - name: Sparkle feed (appcast.xml)
         if: github.event_name == 'push'
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: desktop/macos/build.sh appcast "$GITHUB_REF_NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
