@@ -50,7 +50,9 @@
 	</dict>
 	<key>NSHumanReadableCopyright</key>
 	<string>© Fahed Alhammadi</string>
+	<key>PAAppGroup</key>
+	<string>$(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX)</string>
 	<key>PAKeychainGroup</key>
-	<string>$(DEVELOPMENT_TEAM).io.passauth.desktop.autofill</string>
+	<string>$(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill</string>
 </dict>
 </plist>

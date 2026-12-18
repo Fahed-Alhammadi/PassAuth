@@ -7,11 +7,12 @@ import Security
 public enum SharedConfig {
     public static let appGroup = "group.io.passauth.app"
     #if os(macOS)
-    /// macOS (the desktop app's AutoFill extension): no App Group; the extension keeps its own
-    /// Keychain group `JEXQBK3SQ5.io.passauth.desktop.autofill` and its own sandbox container.
-    static let keychainGroupSuffix = "io.passauth.desktop.autofill"
+    /// macOS (the desktop app and its AutoFill extension): Keychain group
+    /// `JEXQBK3SQ5.io.passauth.desktop.autofill`, or `….io.passauth.desktop.dev.autofill` in
+    /// development builds (their own items, never the installed app's).
+    static let keychainGroupSuffixes = [".io.passauth.desktop.autofill", ".io.passauth.desktop.dev.autofill"]
     #else
-    static let keychainGroupSuffix = "io.passauth.shared"
+    static let keychainGroupSuffixes = ["io.passauth.shared"]
     #endif
 
     /// File protection "complete" where the platform has it (iOS); plain atomic writes on macOS,
@@ -38,8 +39,13 @@ public enum SharedConfig {
     /// simulator honours the group from the embedded entitlements). Nil only if the Info.plist
     /// key is missing (the default group is then used, not shared).
     public static var keychainGroup: String? {
-        let g = (Bundle.main.object(forInfoDictionaryKey: "PAKeychainGroup") as? String) ?? ""
-        return g.hasSuffix(keychainGroupSuffix) ? g : nil
+        keychainGroup(named: Bundle.main.object(forInfoDictionaryKey: "PAKeychainGroup") as? String)
+    }
+
+    /// The Info.plist value if it names one of PassAuth's own groups on this platform.
+    public static func keychainGroup(named g: String?) -> String? {
+        guard let g, keychainGroupSuffixes.contains(where: { g.hasSuffix($0) }) else { return nil }
+        return g
     }
 
     /// macOS: the App Group the Mac app and its AutoFill extension share, from the Info.plist key
@@ -50,8 +56,24 @@ public enum SharedConfig {
         return g.hasSuffix(".io.passauth.desktop") || g.hasSuffix(".io.passauth.desktop.dev") ? g : nil
     }
 
+    /// The group named in `info`, only if this process is entitled to it (`entitled`: its
+    /// `com.apple.security.application-groups`). Ad hoc builds (CI, tests) carry none and keep
+    /// their own Application Support.
+    public static func macAppGroup(info: [String: Any], entitled: [String]?) -> String? {
+        guard let g = macAppGroup(info: info), entitled?.contains(g) == true else { return nil }
+        return g
+    }
+
+    #if os(macOS)
     /// The App Group this process uses on macOS (nil: none, Application Support is used).
-    public static var macAppGroupIdentifier: String? { macAppGroup(info: Bundle.main.infoDictionary ?? [:]) }
+    public static var macAppGroupIdentifier: String? {
+        let task = SecTaskCreateFromSelf(nil)
+        let value = task.flatMap {
+            SecTaskCopyValueForEntitlement($0, "com.apple.security.application-groups" as CFString, nil)
+        }
+        return macAppGroup(info: Bundle.main.infoDictionary ?? [:], entitled: value as? [String])
+    }
+    #endif
 
     /// The directory for PassAuth's files: the App Group container when the entitlement is
     /// present, else Application Support. Excluded from backups.

@@ -34,6 +34,10 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     ENABLE_MODULE_VERIFIER: NO
     ENABLE_HARDENED_RUNTIME: YES
+    # Development builds (Debug) get their own bundle IDs, Keychain group and App Group
+    # (io.passauth.desktop.dev…), so they never touch the installed app's data. Release: none.
+    PA_BUNDLE_SUFFIX: ""
+    PA_BUNDLE_SUFFIX[config=Debug]: .dev
 targets:
   # UniFFI bindings of the Rust core (scripts/build-macos-core.sh), as a static library.
   PassAuthCore:
@@ -102,7 +106,10 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         # The extension's own Keychain group (entitlements; Shared/Keychain.swift).
-        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop.autofill
+        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
+        # The App Group shared with the Mac app (Shared/Keychain.swift dataDirectory); used only
+        # when the signature carries it (dev entitlements now; release from the switch release).
+        PAAppGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CredentialProviderViewController
@@ -115,7 +122,7 @@ targets:
               ProvidesOneTimeCodes: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop.autofill
+        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
         PRODUCT_NAME: PassAuthAutoFill
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -146,13 +153,13 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHumanReadableCopyright: © Fahed Alhammadi
         # The AutoFill extension's Keychain group, where the desktop app leaves the hand-off.
-        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop.autofill
+        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
         NSExtension:
           NSExtensionPointIdentifier: com.apple.Safari.web-extension
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop.safari
+        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX).safari
         PRODUCT_NAME: PassAuthSafari
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
@@ -160,6 +167,68 @@ targets:
         PA_EXTENSION_DIST: $(SRCROOT)/../../extension/dist-safari
         # The build phase reads extension/dist-safari outside the project's declared inputs.
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+  # The native Mac app (PassAuth.app): SwiftUI screens shared with iOS (ios/App, ios/UI) plus
+  # Mac-only code in App/. Embeds the AutoFill extension (the Safari one is added when packaging).
+  # Debug = development IDs (io.passauth.desktop.dev); Release = io.passauth.desktop.
+  PassAuthMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+        excludes:
+          - "*.entitlements"
+    dependencies:
+      - target: PassAuthKit
+      - target: PassAuthCore
+      - framework: Core/PassAuthCoreFFI.xcframework
+        embed: false
+      - target: PassAuthAutoFill
+        embed: true
+        codeSign: false
+      - sdk: LocalAuthentication.framework
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: $(PA_DISPLAY_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSApplicationCategoryType: public.app-category.productivity
+        NSHumanReadableCopyright: © Fahed Alhammadi
+        # https only, except local development servers (VaultRepository.normalizeServer).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
+        PAAppGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX)
+        PRODUCT_NAME: PassAuth
+        PRODUCT_MODULE_NAME: PassAuthMac
+        PA_DISPLAY_NAME: PassAuth
+        PA_DISPLAY_NAME[config=Debug]: PassAuth Dev
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks
+        # Signed builds are re-signed with App/PassAuthMac(-dev).entitlements and the profile.
+        CODE_SIGN_ENTITLEMENTS: App/PassAuthMac-adhoc.entitlements
+        # Hosted unit tests load into the ad hoc signed Debug app (no team ID to validate).
+        ENABLE_HARDENED_RUNTIME[config=Debug]: NO
+
+  # Tests that run inside the Mac app (Debug): its identifiers and Mac-only screens' logic.
+  PassAuthMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: MacTests
+    dependencies:
+      - target: PassAuthMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop.dev.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_ENTITLEMENTS: ""
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/PassAuth.app/Contents/MacOS/PassAuth
+        BUNDLE_LOADER: $(TEST_HOST)
 
   # Logic tests (no host): the macOS-only policy plus the shared data-layer tests from ios/Tests
   # that don't need the iOS app, run against the macOS build of ios/Shared.
@@ -243,5 +312,19 @@ schemes:
     build:
       targets:
         PassAuthSafari: all
+    archive:
+      config: Release
+  PassAuthMac:
+    build:
+      targets:
+        PassAuthMac: all
+        PassAuthMacTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - PassAuthMacTests
     archive:
       config: Release
