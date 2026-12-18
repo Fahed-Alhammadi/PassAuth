@@ -16,8 +16,9 @@ enum TimedUnlockPolicy {
         var keys: String
     }
 
-    /// Timeouts offered on macOS: "On app restart" has no meaning for an extension.
-    static let choices: [VaultTimeout] = VaultTimeout.allCases.filter { $0 != .restart }
+    /// Timeouts offered on macOS: "On app restart" and "On system lock" (the Mac app's) have no meaning
+    /// for an extension. With "On system lock" chosen in the app, the extension keeps no keys (asks every time).
+    static let choices: [VaultTimeout] = VaultTimeout.allCases.filter { $0 != .restart && $0 != .systemLock }
 
     /// Seconds of inactivity the keys are kept for; nil when nothing is kept this way
     /// ("Immediately" asks every time, "Never" is kept by the repository itself).

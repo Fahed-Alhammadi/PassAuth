@@ -14,6 +14,8 @@ final class TimedUnlockPolicyTests: XCTestCase {
 
     func testChoicesLeaveOutAppRestart() {
         XCTAssertFalse(TimedUnlockPolicy.choices.contains(.restart))
+        XCTAssertFalse(TimedUnlockPolicy.choices.contains(.systemLock), "the Mac app's screen lock")
+        XCTAssertNil(TimedUnlockPolicy.keepSeconds(.systemLock))
         XCTAssertEqual(TimedUnlockPolicy.choices.first, .immediately)
         XCTAssertEqual(TimedUnlockPolicy.choices.last, .never)
     }
