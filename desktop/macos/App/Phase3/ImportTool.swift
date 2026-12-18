@@ -91,7 +91,11 @@ struct ImportTool: View {
         panel.message = "Choose an export file to import."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         // Export files are small; refuse anything that can't be one rather than read it whole.
-        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 256 << 20 {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else {
+            error = "PassAuth couldn't read this file."
+            return
+        }
+        if size > 256 << 20 {
             error = "This file is too large to be an export file."
             return
         }

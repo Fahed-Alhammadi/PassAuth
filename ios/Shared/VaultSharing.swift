@@ -310,8 +310,10 @@ extension VaultRepository {
             throw UserError(SharingText.membersDiffer((review.blockers.isEmpty ? review.members : review.blockers).map(\.shownEmail)))
         }
         if review.first {
-            // The vault's first signed list: only what the user saw and confirmed is signed.
-            guard reviewed == review.digest else {
+            // The vault's first signed list: only what the user saw and confirmed is signed; the
+            // emails shown must still be kept with the digest (people seen for the first time
+            // are pinned with them), as for a key replacement.
+            guard reviewed == review.digest, reviewedEmails[vid]?[review.digest] != nil else {
                 var shown = reviewedEmails[vid] ?? [:]
                 if shown.count >= 8 { shown = [:] }
                 var emails = Dictionary(first.rows.map { ($0.userId, $0.email) }, uniquingKeysWith: { a, _ in a })

@@ -2,7 +2,7 @@ import Foundation
 
 /// Refuses redirects: a PassAuth server never redirects API calls, and following one could
 /// send tokens elsewhere.
-private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? {
         nil
     }

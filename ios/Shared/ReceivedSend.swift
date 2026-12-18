@@ -88,14 +88,23 @@ public enum ReceivedSend {
     }
 
     /// A plain request to the Send's server: no cookies, no cache, no account.
-    static let session: URLSession = {
+    /// Redirects are refused (as for every PassAuth request): following one would re-post the
+    /// password verifier to another host.
+    static let session: URLSession = makeSession()
+
+    static func makeSession(protocols: [AnyClass] = []) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCache = nil
         config.httpAdditionalHeaders = [ApiClient.clientHeaderName: ApiClient.clientHeader]
         config.timeoutIntervalForRequest = 30
-        return URLSession(configuration: config)
-    }()
+        if !protocols.isEmpty { config.protocolClasses = protocols }
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }
+
+    /// The largest answer read from a Send's server (a text Send is far smaller): a hostile host
+    /// can't fill memory.
+    static let maxAnswerBytes = 1 << 20
 
     struct Failure: Error, LocalizedError {
         let status: Int
@@ -103,7 +112,7 @@ public enum ReceivedSend {
         var errorDescription: String? { ReceivedSend.visitorError(status, code) }
     }
 
-    static func request(_ parts: SendLinkParts, _ suffix: String, body: JSON?) async throws -> JSON {
+    static func request(_ parts: SendLinkParts, _ suffix: String, body: JSON?, session: URLSession = session) async throws -> JSON {
         let idPart = parts.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_"))) ?? parts.id
         guard let url = URL(string: "\(parts.base)/api/public/sends/\(idPart)\(suffix)") else { throw UserError(badLink) }
         var req = URLRequest(url: url)
@@ -112,8 +121,16 @@ public enum ReceivedSend {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = body.data
         }
-        let (data, response) = try await session.data(for: req)
+        let (bytes, response) = try await session.bytes(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        // A redirect is refused by the session, which then hands back the 3xx itself.
+        guard !(300..<400).contains(status) else { throw Failure(status: status, code: nil) }
+        if response.expectedContentLength > Int64(maxAnswerBytes) { throw UserError(unexpected) }
+        var data = Data()
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > maxAnswerBytes { throw UserError(unexpected) }
+        }
         let json = (try? JSON.parse(data)) ?? .null
         guard (200..<300).contains(status) else { throw Failure(status: status, code: json["error"]?.string) }
         return json
