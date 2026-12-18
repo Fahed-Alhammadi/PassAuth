@@ -118,6 +118,7 @@ private struct ServerCopySheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy)
     }
 

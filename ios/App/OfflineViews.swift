@@ -173,6 +173,7 @@ struct OfflineConflictSheet: View {
                 Color.paBackground.onAppear { dismiss() }
             }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy)
     }
 

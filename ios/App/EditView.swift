@@ -154,6 +154,7 @@ struct EditView: View {
             // count edits as activity for the vault timeout.
             .onChange(of: item) { model.lockManager.touch() }
         }
+        .paSheetSize()
     }
 
     @ViewBuilder

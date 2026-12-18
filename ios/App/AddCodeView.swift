@@ -90,5 +90,6 @@ struct AddCodeSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("addcode.cancel") }
             }
         }
+        .paSheetSize()
     }
 }

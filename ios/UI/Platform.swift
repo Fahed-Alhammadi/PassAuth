@@ -160,6 +160,15 @@ extension View {
         #endif
     }
 
+    /// A sheet's size: iOS sizes sheets itself; a macOS sheet would shrink to its content.
+    func paSheetSize() -> some View {
+        #if os(iOS)
+        self
+        #else
+        frame(minWidth: 480, idealWidth: 540, minHeight: 420, idealHeight: 580)
+        #endif
+    }
+
     /// Small, inline navigation title on iOS; macOS windows have no large titles.
     func paInlineTitle() -> some View {
         #if os(iOS)
