@@ -536,12 +536,12 @@ public final class VaultRepository {
     @ObservationIgnored public private(set) var avatarFetch: Task<Void, Never>?
     @ObservationIgnored private var avatarFetching: Set<String> = []
 
-    /// Ask for trashed items without their key and data (`trash=summary`): the macOS AutoFill
-    /// extension never shows the trash and keeps its own copy. On iOS the app shows the trash and
+    /// Ask for trashed items without their key and data (`trash=summary`): only a macOS AutoFill
+    /// extension with its own copy (no App Group shared with the Mac app). On iOS the app shows the trash and
     /// shares its copy with the AutoFill extension, so both fetch it whole.
     @ObservationIgnored public var trashSummary: Bool = {
         #if os(macOS)
-        true
+        SharedConfig.macTrashSummary(sharedState: SharedConfig.macAppGroupIdentifier != nil)
         #else
         false
         #endif
@@ -720,8 +720,9 @@ public final class VaultRepository {
         #if os(iOS)
         ["id": .string(store.get().file.deviceId), "name": .string("PassAuth for iOS (\(UIDevice.current.model))"), "kind": "mobile"]
         #else
-        // The desktop app's AutoFill extension signs in on its own: its own device on the server.
-        ["id": .string(store.get().file.deviceId), "name": "PassAuth for Mac AutoFill", "kind": "desktop"]
+        // The Mac app, or an AutoFill extension signing in on its own (with the App Group they
+        // share one state, so one device on the server).
+        ["id": .string(store.get().file.deviceId), "name": .string(SharedConfig.macClient(isApp: SharedConfig.isMacAppProcess).device), "kind": "desktop"]
         #endif
     }
 

@@ -177,12 +177,13 @@ jobs:
           xcodebuild -project PassAuthAutoFill.xcodeproj -scheme PassAuthAutoFill -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO test -quiet
       # The native Mac app (Phase 1: built and unit-tested only; releases still ship the Tauri app).
-      # Signed ad hoc: its tests run inside the sandboxed app, which needs a signature.
+      # Signed ad hoc (the team stays set: the tests check the team-prefixed group names); its
+      # tests run inside the sandboxed app, which needs a signature.
       - name: Mac app (build and tests)
         run: |
           cd desktop/macos
           xcodebuild -project PassAuthAutoFill.xcodeproj -scheme PassAuthMac -destination 'platform=macOS' \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test -quiet
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual test -quiet
       # The Safari extension: the browser extension's Safari build inside a macOS app extension.
       - name: Safari extension (build)
         run: |

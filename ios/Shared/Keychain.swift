@@ -73,7 +73,20 @@ public enum SharedConfig {
         }
         return macAppGroup(info: Bundle.main.infoDictionary ?? [:], entitled: value as? [String])
     }
+
+    /// True in the Mac app itself (an `.app`), false in its AutoFill extension (an `.appex`).
+    public static var isMacAppProcess: Bool { Bundle.main.bundleURL.pathExtension == "app" }
     #endif
+
+    /// How a Mac process names itself to the server: `X-PassAuth-Client` (the app counts as the
+    /// desktop app, which the server already knows) and the device name in Signed-in devices.
+    public static func macClient(isApp: Bool) -> (header: String, device: String) {
+        isApp ? ("desktop", "PassAuth for Mac") : ("macos-autofill", "PassAuth for Mac AutoFill")
+    }
+
+    /// Whether a Mac process asks for trashed items as summaries (no key or data). A copy shared
+    /// with the Mac app needs them whole (the app shows the trash); a private extension copy doesn't.
+    public static func macTrashSummary(sharedState: Bool) -> Bool { !sharedState }
 
     /// The directory for PassAuth's files: the App Group container when the entitlement is
     /// present, else Application Support. Excluded from backups.
