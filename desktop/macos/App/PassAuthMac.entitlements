@@ -23,5 +23,11 @@
 	<array>
 		<string>JEXQBK3SQ5.io.passauth.desktop</string>
 	</array>
+	<!-- Sparkle 2 in the sandbox (App/Updater.swift): lets the app reach its installer launcher (Sparkle's sandboxing guide). -->
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>io.passauth.desktop-spks</string>
+		<string>io.passauth.desktop-spki</string>
+	</array>
 </dict>
 </plist>

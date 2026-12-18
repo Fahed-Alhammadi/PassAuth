@@ -35,5 +35,15 @@
 	<string>$(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX)</string>
 	<key>PAKeychainGroup</key>
 	<string>$(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill</string>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUEnableInstallerLauncherService</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>24BcvyzzRiwdLIbXo+XpHgUTD+O9NlANvG/VjM+yS6w=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 </dict>
 </plist>

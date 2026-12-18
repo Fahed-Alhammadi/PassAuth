@@ -6,6 +6,11 @@ import SwiftUI
 struct PassAuthMacApp: App {
     @State private var model = AppModel()
 
+    init() {
+        // Updates (App/Updater.swift): the daily check, when the switch allows it. Never in a test run.
+        UpdaterController.shared.start()
+    }
+
     var body: some Scene {
         WindowGroup {
             MacRootView()
@@ -14,5 +19,6 @@ struct PassAuthMacApp: App {
                 .frame(minWidth: 800, minHeight: 520)
         }
         .defaultSize(width: 1100, height: 720)
+        .commands { UpdateCommands() }
     }
 }

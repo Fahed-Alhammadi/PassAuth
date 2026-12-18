@@ -1,7 +1,7 @@
-# PassAuth AutoFill for macOS: the credential provider extension embedded in the desktop app
-# (PassAuth.app/Contents/PlugIns/PassAuthAutoFill.appex). Generate the Xcode project with:
+# PassAuth for Mac: the native app (PassAuthMac) with its AutoFill credential provider extension
+# (PassAuth.app/Contents/PlugIns/PassAuthAutoFill.appex) and Safari extension. Generate the Xcode project with:
 #   scripts/build-macos-core.sh && cd desktop/macos && xcodegen generate
-# Release build (universal, optionally signed): desktop/macos/build.sh.
+# Release package (universal, signed, notarized, dmg + zip + Sparkle feed): desktop/macos/build.sh.
 # (PassAuthAutoFill.xcodeproj and Version.xcconfig are generated and not committed.)
 # Sources are shared with iOS: ios/Shared (data layer), ios/AutoFill/AutofillModel.swift
 # (the AutoFill flow) and ios/UI/Theme.swift (colours, logo); macOS-only code is in AutoFill/.
@@ -13,6 +13,14 @@ options:
   createIntermediateGroups: true
   preGenCommand: scripts/version.sh
   groupSortPosition: top
+packages:
+  # App updates for the Mac app (global rule §15; App/Updater.swift). Pinned to the commit of tag 2.11.0, not the
+  # tag name: the release hands the update key to Sparkle's tools (build.sh checks their SHA-256
+  # too). To update: the new tag's commit from `git ls-remote https://github.com/sparkle-project/Sparkle
+  # refs/tags/<version>`, then the tools' new hashes in build.sh.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    revision: bef2743ccad93e1c04e70c44cd80252d90d2637f # 2.11.0
 configFiles:
   Debug: Version.xcconfig
   Release: Version.xcconfig
@@ -165,7 +173,7 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
 
   # The native Mac app (PassAuth.app): SwiftUI screens shared with iOS (ios/App, ios/UI) plus
-  # Mac-only code in App/. Embeds the AutoFill extension (the Safari one is added when packaging).
+  # Mac-only code in App/. Embeds the AutoFill and Safari extensions and Sparkle (updates).
   # Debug = development IDs (io.passauth.desktop.dev); Release = io.passauth.desktop.
   PassAuthMac:
     type: application
@@ -200,6 +208,12 @@ targets:
       - target: PassAuthAutoFill
         embed: true
         codeSign: false
+      # Needs extension/dist-safari (`cd extension && pnpm build:safari`) for Release builds; a Debug build
+      # without it gets an empty Safari extension and a warning (scripts/copy-safari-extension.sh).
+      - target: PassAuthSafari
+        embed: true
+        codeSign: false
+      - package: Sparkle
       - sdk: LocalAuthentication.framework
     info:
       path: App/Info.plist
@@ -215,6 +229,16 @@ targets:
           NSAllowsLocalNetworking: true
         PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
         PAAppGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX)
+        # Sparkle (App/Updater.swift): the newest GitHub release's feed (never the GitHub API), the public half
+        # of the project's update key (`node scripts/sparkle-key.mjs public`, from tauri.conf.json's updater
+        # pubkey; the release refuses a key that doesn't match it), daily checks, and the installer launcher
+        # that a sandboxed app needs. The app starts the updater itself, so the "Update PassAuth automatically"
+        # switch decides; SUEnableAutomaticChecks false only stops Sparkle asking its own question.
+        SUFeedURL: https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/appcast.xml
+        SUPublicEDKey: 24BcvyzzRiwdLIbXo+XpHgUTD+O9NlANvG/VjM+yS6w=
+        SUEnableAutomaticChecks: false
+        SUScheduledCheckInterval: 86400
+        SUEnableInstallerLauncherService: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX)
@@ -260,6 +284,8 @@ targets:
       - path: Tests
       - path: AutoFill/TimedUnlockPolicy.swift
       - path: AutoFill/DesktopSettings.swift
+      # The Mac app's update setting (no Sparkle in it).
+      - path: App/UpdatePolicy.swift
       - path: ../../ios/Tests/UrlMatcherTests.swift
         group: Tests/Shared
       - path: ../../ios/Tests/ItemJsonTests.swift
