@@ -8,8 +8,7 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.21.2 (2026-12-18)
 
-- Extension: no fill icon or save offer inside PassAuth's own web vault (92da0dd)
-- Native SwiftUI Mac app (replaces Tauri on macOS) (#102) (e3488a9)
+- Web vault: the browser extension no longer shows its fill icon in the item editor, and no longer offers to save a login you just saved in the vault for the vault's own address. The sign-in and unlock pages still fill as before.
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.21.1...server-0.21.2)
 
