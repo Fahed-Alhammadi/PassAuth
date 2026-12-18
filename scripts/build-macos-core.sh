@@ -12,15 +12,18 @@ cd "$(dirname "$0")/.."
 PROFILE="${PROFILE:-release}"
 OUT=desktop/macos/Core
 flag=(); [ "$PROFILE" = release ] && flag=(--release)
+# The Mac app has an import screen: its core exports `import_file` (the phone cores don't).
+features=(--features import)
 export MACOSX_DEPLOYMENT_TARGET=14.0
 
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
   rustup target list --installed | grep -qx "$t" || rustup target add "$t"
-  cargo build -p passauth-core-ffi --lib --target "$t" ${flag[@]+"${flag[@]}"}
+  cargo build -p passauth-core-ffi --lib --target "$t" "${features[@]}" ${flag[@]+"${flag[@]}"}
 done
 
-# Bindings come from an unstripped host (debug) build, as for iOS and Android.
-cargo build -p passauth-core-ffi
+# Bindings come from an unstripped host (debug) build, as for iOS and Android, with the same
+# features as the library (else the Swift file would lack `importFile`).
+cargo build -p passauth-core-ffi "${features[@]}"
 gen="$(mktemp -d)"
 trap 'rm -rf "$gen"' EXIT
 cargo run -q -p passauth-core-ffi --features cli --bin uniffi-bindgen -- \
