@@ -15,12 +15,15 @@
 
 <p align="center">
   <a href="https://play.google.com/store/apps/details?id=io.passauth.app&hl=en"><img src="website/assets/google-play-badge.png" alt="Get it on Google Play" height="80"></a>
+  <br>
+  iPhone and iPad: <a href="https://testflight.apple.com/join/MGBhGbhp"><b>join the beta on TestFlight</b></a> to test the app before it's in the App Store.
 </p>
 
 <p align="center">
   <a href="https://fahed-alhammadi.github.io/PassAuth/">Website</a> ·
   <a href="docs/SELF_HOSTING.md">Self-hosting guide</a> ·
   <a href="docs/ARCHITECTURE.md">Security design</a> ·
+  <a href="https://testflight.apple.com/join/MGBhGbhp">iPhone beta (TestFlight)</a> ·
   <a href="https://fahed-alhammadi.github.io/PassAuth/support.html">Support</a>
 </p>
 
