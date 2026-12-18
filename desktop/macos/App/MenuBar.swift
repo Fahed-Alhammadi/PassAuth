@@ -1,15 +1,28 @@
+import AppKit
 import PassAuthKit
 import SwiftUI
 
-/// The menu bar icon: a lock, open while the vault is.
+/// The menu bar icon: the PassAuth shield; VoiceOver says whether the vault is open.
 struct MenuBarLabel: View {
     let model: AppModel
 
     var body: some View {
         let open = model.state.loaded && model.state.status == .unlocked
-        Image(systemName: open ? "lock.open.fill" : "lock.fill")
+        Image(nsImage: Self.icon)
             .accessibilityLabel(open ? "PassAuth, unlocked" : "PassAuth, locked")
     }
+
+    /// The PassAuth shield as a template image (the menu bar tints it), 18 points high like the Tauri
+    /// app's tray icon (App/Assets.xcassets/MenuBarIcon, the old icons/tray-template.png).
+    private static let icon: NSImage = {
+        guard let source = NSImage(named: "MenuBarIcon"), let image = source.copy() as? NSImage else {
+            return NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil) ?? NSImage()
+        }
+        let height: CGFloat = 18
+        image.size = NSSize(width: height * source.size.width / max(source.size.height, 1), height: height)
+        image.isTemplate = true
+        return image
+    }()
 }
 
 /// The menu bar window: the vault's state, a search whose logins' user name, password and verification code

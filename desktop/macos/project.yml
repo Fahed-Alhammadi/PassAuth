@@ -268,6 +268,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX)
         PRODUCT_NAME: PassAuth
         PRODUCT_MODULE_NAME: PassAuthMac
+        # The app icon (App/Assets.xcassets, the brand icon the Tauri Mac app shipped as icon.icns).
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # Shared iOS screens: parts the AutoFill extension leaves out (ios/UI inputs, prompts).
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) PA_MAC_APP
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks

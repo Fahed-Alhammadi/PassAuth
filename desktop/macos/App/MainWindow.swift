@@ -178,7 +178,9 @@ struct MainWindow: View {
                 }
             }
             .paSearchable(text: $query, prompt: "Search vault")
-            .frame(minWidth: 260, idealWidth: 320, maxWidth: 520)
+            // Sidebar (190) + list (240) + item (320) must fit the window's 800-point minimum
+            // (PassAuthMacApp), or the split view squeezes the sidebar off the window's edge.
+            .frame(minWidth: 240, idealWidth: 320, maxWidth: 520)
             Group {
                 if let itemId, vault.get(itemId) != nil {
                     NavigationStack {
@@ -189,7 +191,7 @@ struct MainWindow: View {
                     ContentUnavailableView("No item selected", systemImage: "lock.shield")
                 }
             }
-            .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle(title(shown, vault))
         .toolbar {
