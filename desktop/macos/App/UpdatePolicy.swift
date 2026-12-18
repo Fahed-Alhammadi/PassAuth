@@ -31,6 +31,15 @@ enum UpdatePolicy {
         !isDevelopment && isOn(defaults)
     }
 
+    /// Whether this build gets an updater at all (the menu item, Settings' Check Now). A development build
+    /// (Debug, or a `.dev` bundle ID) would install the release app over itself (global rule §16): none, unless a
+    /// local feed was given at launch (`-PAUpdateFeedURL <url>`) to try an update by hand.
+    static func isAvailable(hasFeedKeys: Bool, testRun: Bool, development: Bool, debugFeedURL: String?) -> Bool {
+        guard hasFeedKeys, !testRun else { return false }
+        guard development else { return true }
+        return !(debugFeedURL ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     /// Whether Sparkle may run a check of this kind now.
     static func mayCheck(_ check: Check, automatic: Bool) -> Bool {
         check == .user || automatic

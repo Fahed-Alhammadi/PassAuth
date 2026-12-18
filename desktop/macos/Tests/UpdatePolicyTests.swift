@@ -39,6 +39,18 @@ final class UpdatePolicyTests: XCTestCase {
         XCTAssertTrue(UpdatePolicy.mayCheck(.background, automatic: true))
     }
 
+    func testUpdaterAvailableOnlyInReleaseBuildsWithTheFeed() {
+        XCTAssertTrue(UpdatePolicy.isAvailable(hasFeedKeys: true, testRun: false, development: false, debugFeedURL: nil))
+        XCTAssertFalse(UpdatePolicy.isAvailable(hasFeedKeys: false, testRun: false, development: false, debugFeedURL: nil))
+        XCTAssertFalse(UpdatePolicy.isAvailable(hasFeedKeys: true, testRun: true, development: false, debugFeedURL: nil))
+        // A development build would install the release app over itself (global rule §16): no updater,
+        // unless a local feed was given for trying an update by hand.
+        XCTAssertFalse(UpdatePolicy.isAvailable(hasFeedKeys: true, testRun: false, development: true, debugFeedURL: nil))
+        XCTAssertFalse(UpdatePolicy.isAvailable(hasFeedKeys: true, testRun: false, development: true, debugFeedURL: " "))
+        XCTAssertTrue(UpdatePolicy.isAvailable(hasFeedKeys: true, testRun: false, development: true,
+                                               debugFeedURL: "http://127.0.0.1:8000/appcast.xml"))
+    }
+
     func testDailyInterval() {
         XCTAssertEqual(UpdatePolicy.checkInterval, 86_400)
     }

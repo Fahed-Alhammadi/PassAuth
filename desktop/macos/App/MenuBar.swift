@@ -18,6 +18,8 @@ struct MenuBarLabel: View {
 struct MenuBarContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @FocusState private var searchFocused: Bool
 
@@ -90,17 +92,32 @@ struct MenuBarContent: View {
             menuButton("Lock PassAuth", "lock") { MacShell.shared.lockAll() }
                 .accessibilityIdentifier("menuBar.lock")
         } else if s.loaded && s.status == .locked {
-            menuButton("Unlock…", "lock.open") { MacShell.shared.showMainWindow(openWindow) }
+            menuButton("Unlock…", "lock.open") { openMainWindow() }
         } else if s.loaded && (s.status == .loggedOut || s.status == .setup) {
-            menuButton("Sign In…", "person.crop.circle") { MacShell.shared.showMainWindow(openWindow) }
+            menuButton("Sign In…", "person.crop.circle") { openMainWindow() }
         }
-        menuButton("Open PassAuth", "macwindow") { MacShell.shared.showMainWindow(openWindow) }
-        SettingsLink {
-            Label("Settings…", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading)
+        menuButton("Open PassAuth", "macwindow") { openMainWindow() }
+        menuButton("Settings…", "gearshape") {
+            closePanel()
+            // In front and with its Dock icon, or Settings opens behind the other apps.
+            MacShell.shared.bringToFront()
+            openSettings()
         }
-        .buttonStyle(.plain)
-        .padding(.vertical, 3)
         menuButton("Quit PassAuth", "power") { NSApp.terminate(nil) }
+    }
+
+    private func openMainWindow() {
+        closePanel()
+        MacShell.shared.showMainWindow(openWindow)
+    }
+
+    /// Closes this panel: it would stay open over the window it just opened.
+    private func closePanel() {
+        let panel = NSApp.keyWindow as? NSPanel
+        dismiss()
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { if let panel, panel.isVisible { panel.orderOut(nil) } }
+        }
     }
 
     private func menuButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {

@@ -16,6 +16,32 @@ final class MacShellPolicyTests: XCTestCase {
         XCTAssertEqual(DockPolicy.activation(keepDock: true, windowsOpen: true), .regular)
     }
 
+    func testDockIconNeverDropsWhileLaunchingOrWhenAWindowShows() {
+        // Launch and windows appearing only ever add the Dock icon.
+        XCTAssertNil(DockPolicy.change(current: .regular, keepDock: false, windowsOpen: false, appHidden: false, event: .launch),
+                     "SwiftUI has not listed its window yet")
+        XCTAssertNil(DockPolicy.change(current: .regular, keepDock: false, windowsOpen: false, appHidden: false, event: .windowShown))
+        XCTAssertEqual(DockPolicy.change(current: .accessory, keepDock: false, windowsOpen: true, appHidden: false, event: .windowShown), .regular)
+        XCTAssertEqual(DockPolicy.change(current: .accessory, keepDock: false, windowsOpen: true, appHidden: false, event: .launch), .regular)
+        XCTAssertNil(DockPolicy.change(current: .regular, keepDock: false, windowsOpen: true, appHidden: false, event: .windowShown))
+    }
+
+    func testDockIconDropsWhenTheLastWindowGoes() {
+        XCTAssertEqual(DockPolicy.change(current: .regular, keepDock: false, windowsOpen: false, appHidden: false, event: .windowGone), .accessory)
+        XCTAssertNil(DockPolicy.change(current: .regular, keepDock: true, windowsOpen: false, appHidden: false, event: .windowGone))
+        XCTAssertNil(DockPolicy.change(current: .regular, keepDock: false, windowsOpen: true, appHidden: false, event: .windowGone))
+        // "Keep Dock icon" switched off with no window open.
+        XCTAssertEqual(DockPolicy.change(current: .regular, keepDock: false, windowsOpen: false, appHidden: false, event: .setting), .accessory)
+        XCTAssertEqual(DockPolicy.change(current: .accessory, keepDock: true, windowsOpen: false, appHidden: false, event: .setting), .regular)
+    }
+
+    func testHidingTheAppKeepsTheDockIcon() {
+        // ⌘H: hidden windows report not visible, but the app is still in the Dock.
+        for e in [DockPolicy.Event.windowGone, .windowShown, .setting, .launch] {
+            XCTAssertNil(DockPolicy.change(current: .regular, keepDock: false, windowsOpen: false, appHidden: true, event: e), "\(e)")
+        }
+    }
+
     func testKeepDockIsOffByDefault() {
         let d = UserDefaults(suiteName: "MacShellPolicyTests.dock")!
         d.removePersistentDomain(forName: "MacShellPolicyTests.dock")
@@ -58,10 +84,37 @@ final class MacShellPolicyTests: XCTestCase {
     }
 
     func testStartsHiddenOnlyAsLoginItem() {
-        XCTAssertTrue(LoginItemPolicy.startHidden(launchedAsLoginItem: true, showOnce: false))
-        XCTAssertFalse(LoginItemPolicy.startHidden(launchedAsLoginItem: false, showOnce: false))
-        XCTAssertFalse(LoginItemPolicy.startHidden(launchedAsLoginItem: true, showOnce: true),
+        XCTAssertTrue(LoginItemPolicy.startHidden(launchedAsLoginItem: true, hiddenArgument: false, showOnce: false))
+        XCTAssertFalse(LoginItemPolicy.startHidden(launchedAsLoginItem: false, hiddenArgument: false, showOnce: false))
+        XCTAssertFalse(LoginItemPolicy.startHidden(launchedAsLoginItem: true, hiddenArgument: false, showOnce: true),
                        "an update restart asked for the window once")
+    }
+
+    func testHiddenArgumentStartsHidden() {
+        // The old desktop app's login item (~/Library/LaunchAgents/PassAuth.plist) runs PassAuth --hidden.
+        XCTAssertTrue(LoginItemPolicy.hasHiddenArgument(["/Applications/PassAuth.app/Contents/MacOS/PassAuth", "--hidden"]))
+        XCTAssertFalse(LoginItemPolicy.hasHiddenArgument(["/Applications/PassAuth.app/Contents/MacOS/PassAuth"]))
+        XCTAssertFalse(LoginItemPolicy.hasHiddenArgument(["PassAuth", "-NSDocumentRevisionsDebugMode", "YES"]))
+        XCTAssertTrue(LoginItemPolicy.startHidden(launchedAsLoginItem: false, hiddenArgument: true, showOnce: false))
+        XCTAssertFalse(LoginItemPolicy.startHidden(launchedAsLoginItem: false, hiddenArgument: true, showOnce: true))
+    }
+
+    func testHiddenStartClosesLaunchWindowsForTwoSeconds() {
+        XCTAssertTrue(LoginItemPolicy.closesLaunchWindow(hiddenStart: true, sinceLaunch: 0, userAskedForWindow: false))
+        XCTAssertTrue(LoginItemPolicy.closesLaunchWindow(hiddenStart: true, sinceLaunch: 1.9, userAskedForWindow: false),
+                      "SwiftUI may restore a window late")
+        XCTAssertFalse(LoginItemPolicy.closesLaunchWindow(hiddenStart: true, sinceLaunch: 2.1, userAskedForWindow: false))
+        XCTAssertFalse(LoginItemPolicy.closesLaunchWindow(hiddenStart: true, sinceLaunch: 0.5, userAskedForWindow: true),
+                       "Open PassAuth from the menu bar right away")
+        XCTAssertFalse(LoginItemPolicy.closesLaunchWindow(hiddenStart: false, sinceLaunch: 0, userAskedForWindow: false))
+    }
+
+    func testLegacyLoginItemNote() throws {
+        XCTAssertEqual(LegacyLoginItem.path(home: "/Users/alex"), "/Users/alex/Library/LaunchAgents/PassAuth.plist")
+        XCTAssertNil(LegacyLoginItem.note(exists: false))
+        let note = try XCTUnwrap(LegacyLoginItem.note(exists: true))
+        XCTAssertTrue(note.contains("Login Items"), note)
+        XCTAssertTrue(note.contains("~/Library/LaunchAgents/PassAuth.plist"), note)
     }
 
     // MARK: Vault timeout on the Mac
@@ -127,8 +180,15 @@ final class MacShellPolicyTests: XCTestCase {
     }
 
     func testALateTickMeansTheMacSlept() {
-        XCTAssertTrue(BackgroundSyncPolicy.shouldCheck(.tick, unlocked: true, minutes: 0, sinceLastCheck: 10, sinceLastTick: 301))
-        XCTAssertFalse(BackgroundSyncPolicy.shouldCheck(.tick, unlocked: true, minutes: 120, sinceLastCheck: 10, sinceLastTick: 299))
+        XCTAssertTrue(BackgroundSyncPolicy.shouldCheck(.tick, unlocked: true, minutes: 0, sinceLastCheck: 400, sinceLastTick: 301))
+        XCTAssertFalse(BackgroundSyncPolicy.shouldCheck(.tick, unlocked: true, minutes: 120, sinceLastCheck: 400, sinceLastTick: 299))
+    }
+
+    func testALateTickRightAfterTheWakeCheckDoesNotCheckAgain() {
+        // The wake notification checked a moment ago; the first tick after it is late too.
+        XCTAssertFalse(BackgroundSyncPolicy.shouldCheck(.tick, unlocked: true, minutes: 0, sinceLastCheck: 2, sinceLastTick: 3_600))
+        XCTAssertFalse(BackgroundSyncPolicy.shouldCheck(.tick, unlocked: true, minutes: 120, sinceLastCheck: 59, sinceLastTick: 3_600))
+        XCTAssertTrue(BackgroundSyncPolicy.shouldCheck(.tick, unlocked: true, minutes: 0, sinceLastCheck: 60, sinceLastTick: 3_600))
     }
 
     func testWakeAlwaysChecksAndFocusOnlyAfterAWhile() {

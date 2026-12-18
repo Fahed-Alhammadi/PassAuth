@@ -30,6 +30,8 @@ struct MacRootView: View {
             }
         }
         .overlay(alignment: .bottom) { NoticeView() }
+        // A start at login closes the window SwiftUI opens at launch (App/MacShell.swift).
+        .onAppear { MacShell.shared.mainContentAppeared() }
         .onOpenURL { model.open($0) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

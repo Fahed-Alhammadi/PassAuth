@@ -5,7 +5,7 @@ import SwiftUI
 /// The app delegate: PassAuth keeps running in the menu bar when its last window closes, and a login-item
 /// launch starts without a window.
 @MainActor
-final class MacAppDelegate: NSObject, NSApplicationDelegate {
+final class MacAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationWillFinishLaunching(_ notification: Notification) {
         MacShell.shared.willFinishLaunching()
     }
@@ -15,11 +15,46 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// The Dock icon clicked (or the app opened again from Finder): the main window to the front, a new one if
+    /// none is open (returning true lets SwiftUI create it).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MacShell.shared.reopen()
+    }
+
+    // MARK: Edit → Find → Find… (⌘F)
+
+    // The system's Edit menu stays whole (Find Next, Spelling and Grammar, Substitutions…). Its Find… item sends
+    // these actions along the responder chain: a text view that can search takes them first; otherwise they reach
+    // the app delegate, which puts the focus in the vault's search field.
+
+    @objc func performTextFinderAction(_ sender: Any?) {
+        if Self.isShowFind(sender) { MacShell.shared.focusSearch() }
+    }
+
+    @objc func performFindPanelAction(_ sender: Any?) {
+        if Self.isShowFind(sender) { MacShell.shared.focusSearch() }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(performTextFinderAction(_:)), #selector(performFindPanelAction(_:)):
+            return Self.isShowFind(menuItem) && MacShell.shared.canFocusSearch
+        default:
+            return true
+        }
+    }
+
+    /// Find… (`NSTextFinder.Action.showFindInterface` and `NSFindPanelAction.showFindPanel` are both tag 1);
+    /// Find Next and the others have nothing to act on in the vault.
+    private static func isShowFind(_ sender: Any?) -> Bool {
+        (sender as? NSValidatedUserInterfaceItem)?.tag == NSTextFinder.Action.showFindInterface.rawValue
+    }
 }
 
 /// What the Mac app does around its windows (decisions in App/MacShellPolicy.swift), as the desktop app's shell:
 /// - the Dock icon (`DockPolicy`): menu bar only while no window is open, unless "Keep Dock icon" is on;
-/// - start at login, hidden (`LoginItem`);
+/// - start at login, hidden (`LoginItem`; also the old desktop app's `--hidden` login item);
 /// - the vault timeout's Mac triggers: keyboard and mouse activity restart the minutes (`LockManager.touch`),
 ///   closing or minimising every PassAuth window counts as the iOS app going to the background ("Immediately"),
 ///   screen lock / sleep / switching user lock with "On system lock" and "Immediately";
@@ -39,6 +74,9 @@ final class MacShell {
 
     @ObservationIgnored private var model: AppModel?
     @ObservationIgnored private var startHidden = false
+    @ObservationIgnored private var launchedAt = Date()
+    /// The user asked for a window (Open PassAuth, the Dock icon, Settings…): a hidden start stops closing them.
+    @ObservationIgnored private var userAskedForWindow = false
     @ObservationIgnored private var started = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var activityMonitor: Any?
@@ -74,16 +112,21 @@ final class MacShell {
     // MARK: Launch
 
     func willFinishLaunching() {
-        startHidden = LoginItemPolicy.startHidden(launchedAsLoginItem: LoginItem.launchedAsLoginItem(), showOnce: false)
-        // No Dock icon flashing up for a login-item start (no window will be open).
-        if startHidden, DockPolicy.activation(keepDock: DockPolicy.keepDock(.standard), windowsOpen: false) == .accessory {
-            NSApp.setActivationPolicy(.accessory)
-        }
+        launchedAt = Date()
+        // The arguments are known now (the login-item Apple event only once launching finished): no Dock icon
+        // flashing up for the old app's `--hidden` login item.
+        if LoginItemPolicy.hasHiddenArgument(CommandLine.arguments) { hideDockIconForHiddenStart() }
     }
 
     func didFinishLaunching() {
         guard !started, let model else { return }
         started = true
+        // The open-application Apple event is current here (not yet in willFinishLaunching).
+        startHidden = LoginItemPolicy.startHidden(
+            launchedAsLoginItem: LoginItem.launchedAsLoginItem(),
+            hiddenArgument: LoginItemPolicy.hasHiddenArgument(CommandLine.arguments), showOnce: false
+        )
+        if startHidden { hideDockIconForHiddenStart() }
         // The accounts load once, here: a login-item start has no window to do it.
         Task { await model.repo.start() }
         LoginItem.shared.refresh()
@@ -96,18 +139,44 @@ final class MacShell {
             return event
         }
         if startHidden {
-            // SwiftUI opens the main window at launch: close it again (now and once it is on screen).
-            closeMainWindows()
-            DispatchQueue.main.async { [weak self] in
-                self?.closeMainWindows()
-                self?.windowsChanged()
+            // SwiftUI opens the main window at launch and may restore saved ones a little later: close every main
+            // window that appears during the first seconds (also when one shows up: `windowsChanged`,
+            // `mainContentAppeared`), then settle the Dock icon.
+            closeLaunchWindows()
+            for delay in [0.05, 0.2, 0.5, 1.0, 1.5, LoginItemPolicy.launchWindowSeconds - 0.05] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    MainActor.assumeIsolated { MacShell.shared.closeLaunchWindows() }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + LoginItemPolicy.launchWindowSeconds + 0.1) {
+                MainActor.assumeIsolated { MacShell.shared.windowsChanged(.windowGone) }
             }
         }
-        windowsChanged()
+        windowsChanged(.launch)
     }
 
-    private func closeMainWindows() {
+    private func hideDockIconForHiddenStart() {
+        if !DockPolicy.keepDock(.standard), NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    /// A hidden start's first seconds, unless the user asked for a window meanwhile.
+    private var closingLaunchWindows: Bool {
+        LoginItemPolicy.closesLaunchWindow(hiddenStart: startHidden, sinceLaunch: Date().timeIntervalSince(launchedAt),
+                                           userAskedForWindow: userAskedForWindow)
+    }
+
+    private func closeLaunchWindows() {
+        guard closingLaunchWindows else { return }
+        // Also one SwiftUI has created but not shown yet.
         for w in mainWindows() { w.close() }
+    }
+
+    /// The main window's content appeared (MacRootView): during a hidden start, close it again.
+    func mainContentAppeared() {
+        guard closingLaunchWindows else { return }
+        DispatchQueue.main.async { MainActor.assumeIsolated { MacShell.shared.closeLaunchWindows() } }
     }
 
     // MARK: Windows and the Dock
@@ -130,14 +199,16 @@ final class MacShell {
 
     private func observeWindows() {
         let center = NotificationCenter.default
-        let names: [Notification.Name] = [
-            NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-            NSWindow.didBecomeKeyNotification, NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+        let events: [(Notification.Name, DockPolicy.Event)] = [
+            (NSWindow.willCloseNotification, .windowGone), (NSWindow.didMiniaturizeNotification, .windowGone),
+            (NSApplication.didHideNotification, .windowGone),
+            (NSWindow.didDeminiaturizeNotification, .windowShown), (NSWindow.didBecomeKeyNotification, .windowShown),
+            (NSApplication.didUnhideNotification, .windowShown),
         ]
-        for name in names {
+        for (name, event) in events {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in
                 // A closing window is still listed now: look once it has gone.
-                DispatchQueue.main.async { MainActor.assumeIsolated { MacShell.shared.windowsChanged() } }
+                DispatchQueue.main.async { MainActor.assumeIsolated { MacShell.shared.windowsChanged(event) } }
             })
         }
         observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
@@ -145,11 +216,23 @@ final class MacShell {
         })
     }
 
-    private func windowsChanged() {
+    private func windowsChanged(_ event: DockPolicy.Event) {
         guard let model else { return }
-        let keep = DockPolicy.keepDock(.standard)
-        let policy: NSApplication.ActivationPolicy = DockPolicy.activation(keepDock: keep, windowsOpen: windowsOpen) == .regular ? .regular : .accessory
-        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+        if closingLaunchWindows {
+            // A hidden start: a main window that appears now is closed again, and the Dock icon waits.
+            closeLaunchWindows()
+        } else {
+            let current: DockPolicy.Activation = NSApp.activationPolicy() == .regular ? .regular : .accessory
+            if let next = DockPolicy.change(current: current, keepDock: DockPolicy.keepDock(.standard),
+                                            windowsOpen: windowsOpen, appHidden: NSApp.isHidden, event: event) {
+                if next == .regular {
+                    NSApp.setActivationPolicy(.regular)
+                    NSApp.activate()
+                } else {
+                    NSApp.setActivationPolicy(.accessory)
+                }
+            }
+        }
         let shown = mainOnScreen
         if shown != mainShown {
             mainShown = shown
@@ -163,24 +246,52 @@ final class MacShell {
     }
 
     /// The "Keep Dock icon" switch changed.
-    func keepDockChanged() { windowsChanged() }
+    func keepDockChanged() { windowsChanged(.setting) }
+
+    /// PassAuth in front, with its Dock icon: before a window opens from the menu bar (Settings…) and before an
+    /// alert (Restart to Update), so neither opens behind other apps.
+    func bringToFront() {
+        userAskedForWindow = true
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        NSApp.unhide(nil)
+        NSApp.activate()
+    }
+
+    /// An alert went away: drop the Dock icon again if no window is open.
+    func alertClosed() { windowsChanged(.setting) }
 
     /// Open PassAuth: the main window to the front (a new one if none is open), and the app active.
     func showMainWindow(_ openWindow: OpenWindowAction) {
-        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
-        NSApp.unhide(nil)
-        if let w = mainWindows().first(where: { $0.isVisible || $0.isMiniaturized }) {
-            if w.isMiniaturized { w.deminiaturize(nil) }
-            w.makeKeyAndOrderFront(nil)
-        } else {
-            openWindow(id: Self.mainWindowId)
-        }
-        NSApp.activate(ignoringOtherApps: true)
+        bringToFront()
+        if !frontMainWindow() { openWindow(id: Self.mainWindowId) }
+        NSApp.activate()
+    }
+
+    /// The Dock icon clicked: an open main window to the front; false lets SwiftUI create one.
+    func reopen() -> Bool {
+        bringToFront()
+        return !frontMainWindow()
+    }
+
+    /// Brings an open (or minimised) main window to the front; false if there is none.
+    private func frontMainWindow() -> Bool {
+        guard let w = mainWindows().first(where: { $0.isVisible || $0.isMiniaturized }) else { return false }
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        w.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    /// Whether Edit → Find… can reach the vault's search field.
+    var canFocusSearch: Bool { unlocked && searchWindow() != nil }
+
+    private func searchWindow() -> NSWindow? {
+        guard let w = NSApp.keyWindow ?? mainWindows().first(where: \.isVisible) else { return nil }
+        return w.toolbar?.items.contains { $0 is NSSearchToolbarItem } == true ? w : nil
     }
 
     /// Edit → Find: the search field in the front window's toolbar.
     func focusSearch() {
-        guard let w = NSApp.keyWindow ?? mainWindows().first(where: \.isVisible) else { return }
+        guard let w = searchWindow() else { return }
         for item in w.toolbar?.items ?? [] {
             if let search = item as? NSSearchToolbarItem {
                 w.makeFirstResponder(search.searchField)
@@ -251,8 +362,11 @@ final class MacShell {
 
     private func woke() {
         guard let model else { return }
-        // The timer slept too: lock now if the minutes ran out meanwhile, else count on.
-        if mainShown { model.lockManager.scenePhaseChanged(.active) }
+        // The timer slept too: lock now if the minutes ran out meanwhile, else count on. Window or not: the vault
+        // stays open in the menu bar.
+        model.lockManager.scenePhaseChanged(.active)
+        // The wake check below stands for the late tick too (no second sync a minute later).
+        lastTick = Date()
         check(.wake)
     }
 
