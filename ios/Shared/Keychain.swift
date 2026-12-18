@@ -39,8 +39,34 @@ public enum SharedConfig {
     /// simulator honours the group from the embedded entitlements). Nil only if the Info.plist
     /// key is missing (the default group is then used, not shared).
     public static var keychainGroup: String? {
+        #if os(macOS)
+        macKeychainGroup
+        #else
         keychainGroup(named: Bundle.main.object(forInfoDictionaryKey: "PAKeychainGroup") as? String)
+        #endif
     }
+
+    /// The group named in the Info.plist, only if `entitled` (the process's `keychain-access-groups`) lists
+    /// it. macOS: an ad hoc run (Xcode Run, `CODE_SIGN_IDENTITY=-`) carries no group, and naming one
+    /// it isn't entitled to fails every Keychain call with a wrong-group error.
+    public static func keychainGroup(named g: String?, entitled: [String]?) -> String? {
+        guard let g = keychainGroup(named: g), entitled?.contains(g) == true else { return nil }
+        return g
+    }
+
+    #if os(macOS)
+    /// Read once: a process's entitlements don't change. Without the entitlement the data-protection
+    /// Keychain refuses every call anyway (no secrets kept, as before); only signed builds (release,
+    /// `desktop/macos/scripts/sign-dev.sh`) can sign in and stay signed in.
+    private static let macKeychainGroup: String? = {
+        let task = SecTaskCreateFromSelf(nil)
+        let value = task.flatMap {
+            SecTaskCopyValueForEntitlement($0, "keychain-access-groups" as CFString, nil)
+        }
+        return keychainGroup(named: Bundle.main.object(forInfoDictionaryKey: "PAKeychainGroup") as? String,
+                             entitled: value as? [String])
+    }()
+    #endif
 
     /// The Info.plist value if it names one of PassAuth's own groups on this platform.
     public static func keychainGroup(named g: String?) -> String? {
