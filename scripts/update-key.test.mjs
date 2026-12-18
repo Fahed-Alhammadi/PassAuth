@@ -112,7 +112,8 @@ describe('tauri-update-key', () => {
   });
 });
 
-describe('sparkle-key', () => {
+// The Mac app's Sparkle key (native Mac app only; skipped on a branch without it).
+describe('sparkle-key', { skip: !existsSync(SPARKLE_KEY) && 'scripts/sparkle-key.mjs not here' }, () => {
   const { pem, pk, seed } = throwawayKey();
   const config = configFor(pk, 'sparkle');
   const env = { TAURI_UPDATE_KEY_CONFIG: config.file };
