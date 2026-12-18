@@ -1,23 +1,29 @@
-# Desktop app (Tauri, reuses web/src) + its macOS AutoFill extension (reuses ios/Shared).
-# - Push to main / pull request: checks the desktop app (typecheck, frontend build, clippy),
-#   audits desktop/src-tauri and runs the macOS AutoFill extension unit tests, when the desktop
-#   app or code it is built from changes.
-# Release: builds the desktop app (Tauri) for macOS, Windows and Linux.
-# - Push a tag vX.Y.Z (scripts/release.sh desktop X.Y.Z; version in desktop/package.json and
-#   desktop/src-tauri/Cargo.toml): builds all three and creates the GitHub release "PassAuth X.Y.Z",
-#   marked Latest, with the installers, the updater files (*.sig, latest.json) and fixed-name copies
-#   of the installers (PassAuth-macOS.dmg, ...) that the README and the website link to. Installed
-#   apps update from releases/latest/download/latest.json. A pre-release tag (vX.Y.Z-beta.1, made
-#   by hand with the files at X.Y.Z) gets a pre-release without latest.json, so no app updates to it.
+# Desktop app: the native Mac app (SwiftUI, desktop/macos, reuses ios/Shared + ios/App + ios/UI, with its
+# AutoFill and Safari extensions) and the Windows/Linux app (Tauri, desktop/src-tauri, reuses web/src).
+# - Push to main / pull request: checks the Tauri app (typecheck, frontend build, clippy), audits
+#   desktop/src-tauri, and builds + unit-tests the Mac app and its extensions, when the desktop app or
+#   code it is built from changes.
+# Release: one GitHub release per desktop version for all three systems.
+# - Push a tag vX.Y.Z (scripts/release.sh desktop X.Y.Z; version in desktop/package.json, which the Mac
+#   app also reads (desktop/macos/scripts/version.sh), and desktop/src-tauri/Cargo.toml): builds all
+#   three and creates the GitHub release "vX.Y.Z", marked Latest, with
+#   - Windows/Linux: the installers and their updater files (*.sig, latest.json without a darwin entry);
+#     installed apps update from releases/latest/download/latest.json;
+#   - macOS: PassAuth-X.Y.Z.dmg (people), PassAuth-X.Y.Z.zip (Sparkle) and appcast.xml; the Mac app
+#     updates from releases/latest/download/appcast.xml (desktop/macos/build.sh);
+#   - fixed-name copies of the installers (PassAuth-macOS.dmg, ...) that the README and the website link to.
+#   A pre-release tag (vX.Y.Z-beta.1, made by hand with the files at X.Y.Z) gets a pre-release without
+#   latest.json; its appcast.xml is never "latest", so no installed app updates to it.
 # - "Run workflow" (manual): builds only; the bundles are kept on the run as artifacts.
-# macOS: signed and notarized when APPLE_CERTIFICATE (base64 Developer ID Application .p12) and
-# APPLE_CERTIFICATE_PASSWORD are set; notarization uses the App Store Connect API key from ios.yml
-# (APP_STORE_CONNECT_API_KEY_ID / _API_ISSUER_ID / _API_KEY_P8). Without the certificate the app
-# is built unsigned and Gatekeeper warns on first open (Control-click → Open).
+# macOS: signed with APPLE_CERTIFICATE (base64 Developer ID Application .p12) + APPLE_CERTIFICATE_PASSWORD and
+# the three Developer ID profiles (MACOS_DESKTOP_, MACOS_AUTOFILL_, MACOS_SAFARI_PROVISIONING_PROFILE), notarized
+# with the App Store Connect API key from ios.yml (APP_STORE_CONNECT_API_KEY_ID / _API_ISSUER_ID / _API_KEY_P8).
+# A tag build stops when any of them is missing; a manual run without them builds ad hoc.
 # Windows: unsigned for now; SmartScreen warns until a code-signing certificate is added.
-# Updater signatures: TAURI_SIGNING_PRIVATE_KEY + TAURI_SIGNING_PRIVATE_KEY_PASSWORD are secrets of
-# the `desktop-release` environment, which only v* tags and main (manual runs) may use; no approval
-# step (owner decision 2026-11-20). The matching public key is in desktop/src-tauri/tauri.conf.json.
+# Update key: TAURI_SIGNING_PRIVATE_KEY + TAURI_SIGNING_PRIVATE_KEY_PASSWORD are secrets of the
+# `desktop-release` environment, which only v* tags and main (manual runs) may use; no approval step (owner
+# decision 2026-11-20). One key for both updaters: Tauri signs with it, and the Mac app's Sparkle feed is signed
+# with the same Ed25519 key (scripts/sparkle-key.mjs; public key in tauri.conf.json and SUPublicEDKey).
 name: Desktop
 
 on:
@@ -36,6 +42,7 @@ on:
       - ".cargo/**"
       - "scripts/build-wasm.sh"
       - "scripts/build-macos-core.sh"
+      - "scripts/sparkle-key.mjs"
       - "ios/Shared/**"
       - "ios/AutoFill/**"
       - "ios/UI/**"
@@ -56,6 +63,7 @@ on:
       - ".cargo/**"
       - "scripts/build-wasm.sh"
       - "scripts/build-macos-core.sh"
+      - "scripts/sparkle-key.mjs"
       - "ios/Shared/**"
       - "ios/AutoFill/**"
       - "ios/UI/**"
@@ -141,10 +149,10 @@ jobs:
       - run: cargo audit --file desktop/src-tauri/Cargo.lock
 
   autofill:
-    name: macOS extensions
+    name: Mac app and extensions
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -170,41 +178,41 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
+      # The browser extension's Safari build, which the Mac app embeds (PassAuthSafari.appex).
+      - name: Safari build of the extension
+        run: |
+          scripts/build-wasm.sh web/src/wasm extension/src/wasm
+          (cd web && pnpm install --frozen-lockfile)
+          (cd extension && pnpm install --frozen-lockfile && pnpm build:safari)
+      # Logic tests (no host): AutoFill policy, the shared data layer, the update switch.
       - name: AutoFill unit tests
         run: |
           scripts/build-macos-core.sh
           cd desktop/macos && xcodegen generate
           xcodebuild -project PassAuthAutoFill.xcodeproj -scheme PassAuthAutoFill -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO test -quiet
-      # The native Mac app (Phase 1: built and unit-tested only; releases still ship the Tauri app).
-      # Signed ad hoc (the team stays set: the tests check the team-prefixed group names); its
-      # tests run inside the sandboxed app, which needs a signature.
+      # The native Mac app with both extensions and Sparkle. Signed ad hoc (the team stays set: the tests
+      # check the team-prefixed group names); its tests run inside the sandboxed app, which needs a signature.
       - name: Mac app (build and tests)
         run: |
           cd desktop/macos
           xcodebuild -project PassAuthAutoFill.xcodeproj -scheme PassAuthMac -destination 'platform=macOS' \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual test -quiet
-      # The Safari extension: the browser extension's Safari build inside a macOS app extension.
-      - name: Safari extension (build)
-        run: |
-          scripts/build-wasm.sh web/src/wasm extension/src/wasm
-          (cd web && pnpm install --frozen-lockfile)
-          (cd extension && pnpm install --frozen-lockfile && pnpm build:safari)
-          cd desktop/macos
-          xcodebuild -project PassAuthAutoFill.xcodeproj -scheme PassAuthSafari -destination 'generic/platform=macOS' \
-            CODE_SIGNING_ALLOWED=NO build -quiet
+      # The release packaging, ad hoc (no secrets on pull requests): universal Release build, Sparkle and both
+      # extensions signed inside out, zip + dmg. Catches packaging breaks before a tag does.
+      - name: Mac release package (ad hoc)
+        run: desktop/macos/build.sh
 
+  # Windows and Linux (Tauri). The Mac app is the `mac` job.
   build:
     name: ${{ matrix.os }}
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
     environment: desktop-release
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: xcode-27
-            args: --target universal-apple-darwin
-            targets: wasm32-unknown-unknown,aarch64-apple-darwin,x86_64-apple-darwin
           - os: windows-latest
             args: ""
             targets: wasm32-unknown-unknown
@@ -247,15 +255,15 @@ jobs:
           eof="NOTES-$(openssl rand -hex 16)"
           {
             echo "body<<$eof"
-            scripts/release-notes.sh "$GITHUB_REF_NAME" desktop web/src crates/core crates/core-wasm
+            scripts/release-notes.sh "$GITHUB_REF_NAME" desktop web/src crates/core crates/core-wasm ios/Shared ios/App ios/UI ios/AutoFill
             echo
             echo '## Downloads'
             echo
-            echo "- macOS (Apple silicon and Intel): \`PassAuth_${v}_universal.dmg\`"
+            echo "- macOS 14 or later (Apple silicon and Intel): \`PassAuth-${v}.dmg\`"
             echo "- Windows (64-bit): \`PassAuth_${v}_x64-setup.exe\`"
             echo "- Linux (x86_64): \`PassAuth_${v}_amd64.AppImage\` runs on any distribution; \`PassAuth_${v}_amd64.deb\` for Debian and Ubuntu, \`PassAuth-${v}-1.x86_64.rpm\` for Fedora and openSUSE"
             echo
-            echo "The installed app checks here for new versions and asks before updating. The other files (\`latest.json\`, \`*.sig\`, \`*.app.tar.gz\`) are for that updater."
+            echo "The installed app checks here for new versions and asks before updating. The other files are for that updater: \`appcast.xml\` and \`PassAuth-${v}.zip\` (Mac), \`latest.json\` and \`*.sig\` (Windows and Linux)."
             echo "$eof"
           } >> "$GITHUB_OUTPUT"
 
@@ -293,98 +301,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: desktop
 
-      # Developer ID certificate into a temporary keychain (as ios.yml does) and the App Store
-      # Connect API key for notarization; Tauri picks both up from the environment. Skipped
-      # (unsigned build) while APPLE_CERTIFICATE is not set.
-      - name: macOS signing and notarization
-        if: runner.os == 'macOS'
-        env:
-          P12_BASE64: ${{ secrets.APPLE_CERTIFICATE }}
-          P12_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
-          KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
-          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
-        run: |
-          if [ -z "$P12_BASE64" ]; then
-            echo "::notice::APPLE_CERTIFICATE is not set: the macOS app is built unsigned (Gatekeeper warns on first open)"
-            exit 0
-          fi
-          kc="$RUNNER_TEMP/signing.keychain-db"
-          kcpw="$(uuidgen)"
-          p12="$RUNNER_TEMP/developer-id.p12"
-          printf '%s' "$P12_BASE64" | base64 --decode > "$p12"
-          security create-keychain -p "$kcpw" "$kc"
-          security set-keychain-settings -lut 21600 "$kc"
-          security unlock-keychain -p "$kcpw" "$kc"
-          security import "$p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
-          security set-key-partition-list -S apple-tool:,apple: -k "$kcpw" "$kc" > /dev/null
-          # shellcheck disable=SC2046 # one keychain path per word
-          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
-          rm -f "$p12"
-          security find-identity -v -p codesigning "$kc"
-          echo "SIGNING_KEYCHAIN=$kc" >> "$GITHUB_ENV"
-          echo "APPLE_SIGNING_IDENTITY=Developer ID Application: Fahed Alhammadi (JEXQBK3SQ5)" >> "$GITHUB_ENV"
-          if [ -z "$KEY_P8" ]; then
-            echo "::warning::APP_STORE_CONNECT_API_KEY_P8 is not set: the macOS app is signed but not notarized"
-            exit 0
-          fi
-          key="$RUNNER_TEMP/AuthKey.p8"
-          printf '%s\n' "$KEY_P8" > "$key"
-          {
-            echo "APPLE_API_KEY=$KEY_ID"
-            echo "APPLE_API_ISSUER=$ISSUER_ID"
-            echo "APPLE_API_KEY_PATH=$key"
-          } >> "$GITHUB_ENV"
-
-      # macOS extensions (desktop/macos): AutoFill and Safari, each built, signed with its own entitlements
-      # and Developer ID provisioning profile, then copied into PassAuth.app/Contents/PlugIns by Tauri
-      # (bundle.macOS.files, CI-only config). Tauri signs the outer app without --deep, so the
-      # extension keeps its signature. macOS lists a credential provider only when its containing
-      # app carries the AutoFill entitlement too, so the app is signed with
-      # entitlements/macos-host.plist and its own Developer ID profile (Contents/embedded.provisionprofile,
-      # secret MACOS_DESKTOP_PROVISIONING_PROFILE). Skipped (no extension) while a secret is missing. The Safari
-      # extension (secret MACOS_SAFARI_PROVISIONING_PROFILE) is left out while its profile is missing.
-      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
-        if: runner.os == 'macOS'
-        with:
-          xcode-version: '^27.0'
-      - name: macOS AutoFill extension
-        if: runner.os == 'macOS'
-        env:
-          PROFILE_BASE64: ${{ secrets.MACOS_AUTOFILL_PROVISIONING_PROFILE }}
-          HOST_PROFILE_BASE64: ${{ secrets.MACOS_DESKTOP_PROVISIONING_PROFILE }}
-          SAFARI_PROFILE_BASE64: ${{ secrets.MACOS_SAFARI_PROVISIONING_PROFILE }}
-        run: |
-          if [ -z "$PROFILE_BASE64" ] || [ -z "$HOST_PROFILE_BASE64" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            echo "::warning::MACOS_AUTOFILL_PROVISIONING_PROFILE, MACOS_DESKTOP_PROVISIONING_PROFILE or the signing certificate is missing: the macOS app is built without AutoFill"
-            exit 0
-          fi
-          brew install xcodegen
-          (cd extension && pnpm install --frozen-lockfile && pnpm build:safari)
-          profile="$RUNNER_TEMP/autofill.provisionprofile"
-          printf '%s' "$PROFILE_BASE64" | base64 --decode > "$profile"
-          safari_profile=""
-          if [ -n "$SAFARI_PROFILE_BASE64" ]; then
-            safari_profile="$RUNNER_TEMP/safari.provisionprofile"
-            printf '%s' "$SAFARI_PROFILE_BASE64" | base64 --decode > "$safari_profile"
-          else
-            echo "::warning::MACOS_SAFARI_PROVISIONING_PROFILE is missing: the macOS app is built without the Safari extension"
-          fi
-          MACOS_SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" MACOS_SIGN_KEYCHAIN="$SIGNING_KEYCHAIN" MACOS_AUTOFILL_PROFILE="$profile" \
-            MACOS_SAFARI_PROFILE="$safari_profile" desktop/macos/build.sh
-          appex="$GITHUB_WORKSPACE/desktop/macos/build/PassAuthAutoFill.appex"
-          codesign --verify --strict --verbose=2 "$appex"
-          safari="$GITHUB_WORKSPACE/desktop/macos/build/PassAuthSafari.appex"
-          plugins="\"PlugIns/PassAuthAutoFill.appex\":\"$appex\""
-          if [ -d "$safari" ]; then plugins="$plugins,\"PlugIns/PassAuthSafari.appex\":\"$safari\""; fi
-          host_profile="$RUNNER_TEMP/desktop.provisionprofile"
-          printf '%s' "$HOST_PROFILE_BASE64" | base64 --decode > "$host_profile"
-          entitlements="$GITHUB_WORKSPACE/desktop/src-tauri/entitlements/macos-host.plist"
-          printf '{"bundle":{"macOS":{"entitlements":"%s","files":{%s,"embedded.provisionprofile":"%s"}}}}' \
-            "$entitlements" "$plugins" "$host_profile" > "$RUNNER_TEMP/autofill.json"
-          echo "AUTOFILL_ARGS=--config $RUNNER_TEMP/autofill.json" >> "$GITHUB_ENV"
-      # Tag push: builds, then creates the release (or adds to it: the three systems share one)
-      # and uploads the bundles, their updater signatures and latest.json (not for pre-releases).
+      # Tag push: builds, then creates the release (or adds to it: the systems share one) and uploads the
+      # bundles, their updater signatures and latest.json (windows/linux only; not for pre-releases).
       # Manual run: builds and keeps the bundles on the run.
       - name: Build (and release)
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
@@ -394,7 +312,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: desktop
-          args: ${{ matrix.args }} ${{ env.AUTOFILL_ARGS }}
+          args: ${{ matrix.args }}
           tagName: ${{ github.event_name == 'push' && github.ref_name || '' }}
           releaseName: ${{ github.event_name == 'push' && github.ref_name || '' }}
           releaseBody: ${{ steps.notes.outputs.body }}
@@ -404,41 +322,179 @@ jobs:
           updaterJsonPreferNsis: true
           uploadWorkflowArtifacts: ${{ github.event_name == 'workflow_dispatch' }}
 
-      - name: Check the AutoFill extension is inside the signed app
-        if: runner.os == 'macOS' && env.AUTOFILL_ARGS != ''
+  # The native Mac app (desktop/macos/build.sh): universal Release build, signed inside out with the Developer ID
+  # certificate and the three provisioning profiles, notarized and stapled, dmg + zip, then the Sparkle feed
+  # (appcast.xml) signed with the project's update key in a separate step, so the key never reaches xcodebuild
+  # or Swift Package Manager. The files go on the run; the `fixed-names` job puts them on the release (it exists
+  # once the Windows/Linux jobs have run).
+  mac:
+    name: macOS (native app)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
+    environment: desktop-release
+    runs-on: xcode-27
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check versions match the tag
+        if: github.event_name == 'push'
         run: |
-          app="desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/PassAuth.app"
-          appex="$app/Contents/PlugIns/PassAuthAutoFill.appex"
-          test -d "$appex"
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./desktop/package.json').version")"
+          [ "${tag%%-*}" = "$pkg" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match desktop/package.json version $pkg"; exit 1; }
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+        with:
+          xcode-version: '^27.0'
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install XcodeGen and the wasm-bindgen CLI (version from Cargo.lock)
+        run: |
+          brew install xcodegen
+          v="$(grep -A3 'name = "wasm-bindgen"' Cargo.lock | grep -m1 version | cut -d'"' -f2)"
+          cargo install wasm-bindgen-cli --version "$v" --locked
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.9
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Safari build of the extension
+        run: |
+          scripts/build-wasm.sh web/src/wasm extension/src/wasm
+          (cd web && pnpm install --frozen-lockfile)
+          (cd extension && pnpm install --frozen-lockfile && pnpm build:safari)
+
+      # Developer ID certificate into a temporary keychain, the three profiles and the notary key. A tag build
+      # refuses to go on without them; a manual run without them builds ad hoc.
+      - name: Signing and notarization inputs
+        env:
+          P12_BASE64: ${{ secrets.APPLE_CERTIFICATE }}
+          P12_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APP_PROFILE: ${{ secrets.MACOS_DESKTOP_PROVISIONING_PROFILE }}
+          AUTOFILL_PROFILE: ${{ secrets.MACOS_AUTOFILL_PROVISIONING_PROFILE }}
+          SAFARI_PROFILE: ${{ secrets.MACOS_SAFARI_PROVISIONING_PROFILE }}
+          KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          if [ -z "$P12_BASE64" ] || [ -z "$APP_PROFILE" ] || [ -z "$AUTOFILL_PROFILE" ] || [ -z "$SAFARI_PROFILE" ] || [ -z "$KEY_P8" ]; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              echo "::error::A release needs APPLE_CERTIFICATE(_PASSWORD), the three MACOS_*_PROVISIONING_PROFILE secrets and the App Store Connect API key"
+              exit 1
+            fi
+            echo "::warning::Signing secrets missing: the Mac app is built ad hoc (no AutoFill, not notarized)"
+            exit 0
+          fi
+          tmp="${RUNNER_TEMP:?}"
+          kc="$tmp/signing.keychain-db"
+          kcpw="$(uuidgen)"
+          p12="$tmp/developer-id.p12"
+          printf '%s' "$P12_BASE64" | base64 --decode > "$p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -k "$kcpw" "$kc" > /dev/null
+          # shellcheck disable=SC2046 # one keychain path per word
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm -f "$p12"
+          printf '%s' "$APP_PROFILE" | base64 --decode > "$tmp/app.provisionprofile"
+          printf '%s' "$AUTOFILL_PROFILE" | base64 --decode > "$tmp/autofill.provisionprofile"
+          printf '%s' "$SAFARI_PROFILE" | base64 --decode > "$tmp/safari.provisionprofile"
+          printf '%s\n' "$KEY_P8" > "$tmp/AuthKey.p8"
+          {
+            echo "MACOS_SIGN_KEYCHAIN=$kc"
+            echo "MACOS_SIGN_IDENTITY=Developer ID Application: Fahed Alhammadi (JEXQBK3SQ5)"
+            echo "MACOS_APP_PROFILE=$tmp/app.provisionprofile"
+            echo "MACOS_AUTOFILL_PROFILE=$tmp/autofill.provisionprofile"
+            echo "MACOS_SAFARI_PROFILE=$tmp/safari.provisionprofile"
+            echo "NOTARY_KEY_PATH=$tmp/AuthKey.p8"
+            echo "NOTARY_KEY_ID=$KEY_ID"
+            echo "NOTARY_ISSUER_ID=$ISSUER_ID"
+          } >> "$GITHUB_ENV"
+
+      - name: Build, sign, notarize, dmg + zip
+        run: desktop/macos/build.sh
+
+      - name: Check the packaged app
+        run: |
+          app=desktop/macos/build/dist/PassAuth.app
           codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -d --entitlements - "$appex" 2>/dev/null | grep -q autofill-credential-provider
-          # The containing app: AutoFill entitlement + the profile that allows it (or macOS kills it at launch).
-          codesign -d --entitlements - "$app" 2>/dev/null | grep -q autofill-credential-provider
-          test -f "$app/Contents/embedded.provisionprofile"
-          # The Safari extension (when its profile was there): sandboxed, with the extension's manifest.
-          safari="$app/Contents/PlugIns/PassAuthSafari.appex"
-          if [ -d "$safari" ]; then
-            codesign -d --entitlements - "$safari" 2>/dev/null | grep -q app-sandbox
-            test -f "$safari/Contents/Resources/manifest.json"
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"; }
+          [ "$(plist SUFeedURL)" = "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml" ]
+          [ "$(plist SUPublicEDKey)" = "$(node scripts/sparkle-key.mjs public)" ]
+          test -f "$app/Contents/PlugIns/PassAuthAutoFill.appex/Contents/Info.plist"
+          test -f "$app/Contents/PlugIns/PassAuthSafari.appex/Contents/Resources/manifest.json"
+          test -d "$app/Contents/Frameworks/Sparkle.framework"
+          if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+            for b in "$app" "$app/Contents/PlugIns/PassAuthAutoFill.appex"; do
+              ents="$(codesign -d --entitlements - "$b" 2>/dev/null)"
+              grep -q autofill-credential-provider <<< "$ents"
+              grep -q application-groups <<< "$ents"
+            done
+            grep -q 'io.passauth.desktop-spki' <<< "$(codesign -d --entitlements - "$app" 2>/dev/null)"
+            for b in "$app" "$app"/Contents/PlugIns/*.appex; do test -f "$b/Contents/embedded.provisionprofile"; done
+            xcrun stapler validate "$app"
           fi
 
-      - name: Remove the API key and keychain
-        if: always() && runner.os == 'macOS'
-        run: |
-          rm -f "$RUNNER_TEMP/AuthKey.p8"
-          [ -z "${SIGNING_KEYCHAIN:-}" ] || security delete-keychain "$SIGNING_KEYCHAIN" || true
+      # Only for a tag: the update key signs nothing else, and a manual run builds only.
+      - name: Sparkle feed (appcast.xml)
+        if: github.event_name == 'push'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: desktop/macos/build.sh appcast "$GITHUB_REF_NAME"
 
-  # Fixed-name copies of the installers on the same release, so the README and the website can
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: passauth-macos
+          path: |
+            desktop/macos/build/dist/PassAuth-*.dmg
+            desktop/macos/build/dist/PassAuth-*.zip
+            desktop/macos/build/dist/appcast.xml
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove the API key, profiles and keychain
+        if: always()
+        run: |
+          tmp="${RUNNER_TEMP:?}"
+          rm -f "$tmp/AuthKey.p8" "$tmp/app.provisionprofile" "$tmp/autofill.provisionprofile" "$tmp/safari.provisionprofile"
+          [ -z "${MACOS_SIGN_KEYCHAIN:-}" ] || security delete-keychain "$MACOS_SIGN_KEYCHAIN" || true
+
+  # The Mac files on the release, then fixed-name copies of the installers, so the README and the website can
   # link https://github.com/<repo>/releases/latest/download/PassAuth-macOS.dmg and so on.
   fixed-names:
-    name: fixed-name downloads
+    name: Mac files and fixed-name downloads
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, mac]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - name: Copy each installer under its fixed name
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: passauth-macos
+          path: mac
+      - name: Upload the Mac app and its update feed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"; v="${v%%-*}"
+          for f in "mac/PassAuth-$v.dmg" "mac/PassAuth-$v.zip" mac/appcast.xml; do
+            test -f "$f" || { echo "::error::$f is missing from the Mac build"; exit 1; }
+          done
+          cp "mac/PassAuth-$v.dmg" PassAuth-macOS.dmg
+          gh release upload "$GITHUB_REF_NAME" "mac/PassAuth-$v.dmg" "mac/PassAuth-$v.zip" mac/appcast.xml PassAuth-macOS.dmg --clobber
+      - name: Copy each Windows/Linux installer under its fixed name
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -451,7 +507,6 @@ jobs:
             mv dl/* "$2"
             gh release upload "$GITHUB_REF_NAME" "$2" --clobber
           }
-          copy 'PassAuth_*_universal.dmg' PassAuth-macOS.dmg
           copy 'PassAuth_*_x64-setup.exe' PassAuth-Windows-x64-setup.exe
           copy 'PassAuth_*_amd64.AppImage' PassAuth-Linux-x86_64.AppImage
           copy 'PassAuth_*_amd64.deb' PassAuth-Linux-amd64.deb

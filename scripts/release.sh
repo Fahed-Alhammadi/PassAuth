@@ -5,7 +5,7 @@
 #   scripts/release.sh extension X.Y.Z   extension/package.json + manifest.json        -> extension-X.Y.Z (Chrome Web Store)
 #   scripts/release.sh ios       X.Y.Z   ios/VERSION                                    -> ios-X.Y.Z       (TestFlight)
 #   scripts/release.sh android   X.Y.Z   android/VERSION                                -> android-X.Y.Z   (Play internal testing)
-#   scripts/release.sh desktop   X.Y.Z   desktop/package.json + src-tauri/Cargo.toml (+ Cargo.lock) -> vX.Y.Z (GitHub release with the installers, marked Latest; the app updates from it)
+#   scripts/release.sh desktop   X.Y.Z   desktop/package.json + src-tauri/Cargo.toml (+ Cargo.lock) -> vX.Y.Z (GitHub release with the installers, marked Latest; the apps update from it). The Mac app (desktop/macos) reads its version from desktop/package.json
 #
 # ios/android also need updated "What's new" notes, committed before running this:
 # ios/whatsnew/en-US.txt (TestFlight "What to Test", ≤4000 chars) and
