@@ -922,6 +922,92 @@ final class SignedSharingRepoTests: XCTestCase {
         XCTAssertEqual(try verifyRosterChain(vaultId: s.id, trusted: s.roster, newer: [roster], latest: roster), roster)
     }
 
+    func testRemovingAMemberReplacesTheKeyForEveryoneElseInOneRequest() async throws {
+        let (alice, bob, s, repo, memory) = try await ownerWorld()
+        ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200, try membersAnswer([alice.row("owner", kind: "account"), bob.row("write", kind: "sealed")], s))
+        let done = try await repo.removeMember(s.id, userId: bob.id)
+        XCTAssertEqual(done, .done(invited: false))
+        XCTAssertTrue(requests("POST", "/api/vaults/\(s.id)/rotate").isEmpty)
+        let post = try XCTUnwrap(requests("POST", "/api/vaults/\(s.id)/members/\(bob.id)/remove").first)
+        let keys = try XCTUnwrap(post.body["keys"] as? [[String: Any]])
+        XCTAssertEqual(keys.compactMap { $0["user_id"] as? String }, [alice.id])
+        let roster = try XCTUnwrap(post.body["roster"] as? String)
+        XCTAssertEqual(SignedSharing.rosterMembers(roster), [alice.id])
+        XCTAssertEqual(try verifyRosterChain(vaultId: s.id, trusted: s.roster, newer: [roster], latest: roster), roster)
+        XCTAssertEqual(memory.load("acc").rosters[s.id], roster)
+    }
+
+    func testRemovingSomeoneTheServerNoLongerListsOrOneselfIsRefused() async throws {
+        let (alice, bob, s, repo, _) = try await ownerWorld()
+        ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200, try membersAnswer([alice.row("owner", kind: "account")], s))
+        do {
+            _ = try await repo.removeMember(s.id, userId: bob.id)
+            XCTFail("removed someone who isn't listed")
+        } catch {
+            XCTAssertEqual(errorMessage(error), "This person isn't a member of the vault any more.")
+        }
+        ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200, try membersAnswer([alice.row("owner", kind: "account"), bob.row("write", kind: "sealed")], s))
+        do {
+            _ = try await repo.removeMember(s.id, userId: alice.id)
+            XCTFail("removed the user")
+        } catch {
+            XCTAssertEqual(errorMessage(error), "To leave a vault, use Leave vault.")
+        }
+        XCTAssertTrue(ScriptedServer.recorded().filter { $0.method == "POST" && $0.path.hasSuffix("/remove") }.isEmpty)
+    }
+
+    func testSharingSealsAndSignsForThePersonShownAndPinsThem() async throws {
+        let (alice, bob, s, repo, memory) = try await ownerWorld()
+        let carol = try person("carol@example.com")
+        var found = carol.row("write", kind: "sealed")
+        found["role"] = nil
+        found["status"] = nil
+        found["key_kind"] = nil
+        ScriptedServer.answer("GET /api/users/lookup", 200, try text(found))
+        let person = try await repo.lookupPerson(email: "carol@example.com")
+        XCTAssertEqual(person.userId, carol.id)
+        XCTAssertEqual(person.pin, "new")
+        XCTAssertFalse(person.blocked)
+        for _ in 0..<2 {
+            ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200, try membersAnswer([alice.row("owner", kind: "account"), bob.row("write", kind: "sealed")], s))
+        }
+        ScriptedServer.answer("POST /api/vaults/\(s.id)/members", 200, #"{"status":"invited"}"#)
+        let done = try await repo.shareVault(s.id, with: person, role: .read)
+        XCTAssertEqual(done, .done(invited: true))
+        let post = try XCTUnwrap(requests("POST", "/api/vaults/\(s.id)/members").first)
+        XCTAssertEqual(post.body["user_id"] as? String, carol.id)
+        XCTAssertEqual(post.body["role"] as? String, "read")
+        XCTAssertEqual(post.body["key_epoch"] as? Int, 0)
+        let sealed = try XCTUnwrap(post.body["sealed_key"] as? String)
+        _ = try verifyShare(vaultId: s.id, recipientJson: carol.pub, role: "read", keyEpoch: 0, sealedKey: sealed, signerJson: alice.pub,
+                            signature: post.body["signature"] as? String ?? "")
+        let roster = try XCTUnwrap(post.body["roster"] as? String)
+        XCTAssertEqual(try verifyRosterChain(vaultId: s.id, trusted: s.roster, newer: [roster], latest: roster), roster)
+        XCTAssertEqual(try rosterMemberRole(rosterJson: roster, identityJson: carol.pub), "read")
+        XCTAssertEqual(SignedSharing.rosterVersion(roster), 2)
+        XCTAssertEqual(memory.load("acc").rosters[s.id], roster)
+        XCTAssertTrue(repo.knownPeople.contains { $0.email == "carol@example.com" })
+    }
+
+    func testSharingStopsWhenTheMembersDifferFromTheSignedList() async throws {
+        let (alice, _, s, repo, _) = try await ownerWorld()
+        let carol = try person("carol@example.com")
+        let dave = try person("dave@example.com")
+        var found = carol.row("write", kind: "sealed")
+        found["role"] = nil
+        ScriptedServer.answer("GET /api/users/lookup", 200, try text(found))
+        let person = try await repo.lookupPerson(email: "carol@example.com")
+        // The server lists Dave, whom the signed list doesn't name, and leaves out Bob.
+        ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200, try membersAnswer([alice.row("owner", kind: "account"), dave.row("admin", kind: "sealed")], s))
+        do {
+            _ = try await repo.shareVault(s.id, with: person, role: .write)
+            XCTFail("shared over a member list the user never saw")
+        } catch {
+            XCTAssertEqual(errorMessage(error), SharingText.membersDiffer(["dave@example.com"]))
+        }
+        XCTAssertTrue(requests("POST", "/api/vaults/\(s.id)/members").isEmpty)
+    }
+
     func testTheServerRefusingTheMembersIsRetriedOnceThenNamed() async throws {
         let (alice, bob, s, repo, _) = try await ownerWorld()
         let carol = try person("carol@example.com")

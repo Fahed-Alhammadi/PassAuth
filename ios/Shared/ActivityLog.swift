@@ -432,3 +432,17 @@ public enum ActivityLog {
 
     static func yours(_ ref: String) -> String { ref == "your account" ? "yours" : ref }
 }
+
+extension VaultRepository {
+    /// The unlocked account's user id (what activity events and history versions name as "you").
+    public var activeUserId: String? { sessions[activeId]?.meId }
+
+    /// Whether the server keeps an activity log (`/api/config` feature `activity_log`).
+    public func hasActivityLog() async -> Bool { await serverFeatures()?.contains("activity_log") ?? false }
+
+    /// One page of the account's activity (`vaultId` nil) or of one vault's, older than `before`.
+    public func activityPage(vaultId: String?, before: String?) async throws -> ActivityPage {
+        let base = vaultId.map { "/vaults/\(Self.pathPart($0))/events" } ?? "/account/events"
+        return ActivityLog.readPage(try await api.call(activeId, base + ActivityLog.query(before: before)))
+    }
+}
