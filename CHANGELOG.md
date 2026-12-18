@@ -6,6 +6,13 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 <!-- scripts/release.sh server X.Y.Z adds each new version below this line. -->
 
+## 0.21.2 (2026-12-18)
+
+- Extension: no fill icon or save offer inside PassAuth's own web vault (92da0dd)
+- Native SwiftUI Mac app (replaces Tauri on macOS) (#102) (e3488a9)
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.21.1...server-0.21.2)
+
 ## 0.21.1 (2026-12-15)
 
 - Sign-in: when saving the device's "last seen" time fails after a session renewal, the app still gets its new tokens. Before, the app kept its old token, and its next try ended the whole session.
