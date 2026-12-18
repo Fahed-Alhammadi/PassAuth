@@ -2,7 +2,6 @@
  * Vault timeout for the desktop app, with the extension's options and meaning:
  * - minutes: counted from the last keyboard or mouse activity in the window, also while it's hidden;
  * - "immediately": as soon as the window is closed to the tray or minimised;
- * - "system-lock" (macOS): when the screen locks, the Mac sleeps or the user session is switched;
  * - "restart": only when the app quits (keys live in memory);
  * - "never": the unlocked account keys are kept in the OS keychain (`pa.keys`, scoped to the server like
  *   the other secrets) and the vault opens by itself at launch. They are removed on every lock, sign-out,
@@ -12,7 +11,7 @@
  * The setting is per install (localStorage `desktop.vaultTimeout`), never sent to the server.
  *
  * The server's longest vault timeout (policy `max_vault_timeout_minutes`, from /api/config) caps it: a saved choice
- * above the limit (incl. "On system lock", "On app restart" and "Never") locks after the limit instead, Settings says
+ * above the limit (incl. "On app restart" and "Never") locks after the limit instead, Settings says
  * so, and "never" keeps no keys. The last limit learned is kept per server (localStorage `desktop.timeoutLimit`), so it
  * also applies while the server can't be reached.
  */
@@ -33,7 +32,6 @@ const MAX_MINUTES = 43_200;
 const TICK_MS = 30_000;
 const RETRY_MS = 30_000;
 const NO_KEYCHAIN = "Not available: this computer has no keychain service.";
-const isMac = navigator.platform.startsWith("Mac");
 
 const defaults: TimeoutSettings = { vaultTimeout: 15, timeoutAction: "lock" };
 
@@ -45,7 +43,6 @@ const OPTIONS: [VaultTimeout, string][] = [
   [30, "30 minutes"],
   [60, "1 hour"],
   [240, "4 hours"],
-  ...(isMac ? ([["system-lock", "On system lock"]] as [VaultTimeout, string][]) : []),
   ["restart", "On app restart"],
   ["never", "Never"],
 ];
@@ -53,7 +50,6 @@ const OPTIONS: [VaultTimeout, string][] = [
 const MINUTES_HELP = "Counted from your last keyboard or mouse activity in this window, also while it's hidden in the tray.";
 const HELP: VaultTimeoutHook["help"] = {
   immediately: "Locks as soon as the window is closed to the tray or minimised.",
-  "system-lock": "Locks when you lock the screen, the Mac goes to sleep or you switch to another user.",
   restart: "Stays unlocked until you quit the app.",
   minutes: MINUTES_HELP,
   ...Object.fromEntries(OPTIONS.filter(([v]) => typeof v === "number").map(([v]) => [String(v), MINUTES_HELP])),
@@ -316,9 +312,6 @@ export function installVaultTimeout() {
   events.forEach((e) => window.addEventListener(e, onActivity, { passive: true }));
   document.addEventListener("visibilitychange", () => (document.visibilityState === "hidden" ? onHidden() : check()));
   void listen("window-hidden", onHidden);
-  void listen("system-lock", () => {
-    if (effective() === "system-lock") void timeout();
-  });
   // A policy change reaches the app with every /config answer (start-up, sign-in, unlock).
   onPublicConfig(learnLimit);
   void getCurrentWindow().onFocusChanged(({ payload: focused }) => (focused ? check() : void onFocusLost()));

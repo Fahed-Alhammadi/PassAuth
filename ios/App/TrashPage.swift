@@ -27,10 +27,10 @@ struct TrashPage: View {
                 ContentUnavailableView("The trash is empty", systemImage: "trash", description: Text("Items you move to the trash are listed here."))
             }
         }
-        .listStyle(.insetGrouped)
+        .paGroupedList()
         .paList()
         .navigationTitle("Trash")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .confirmationDialog("Delete forever?", isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }), titleVisibility: .visible, presenting: purging) { e in
             Button("Delete forever", role: .destructive) {

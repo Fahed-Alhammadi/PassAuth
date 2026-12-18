@@ -116,7 +116,7 @@ struct EditView: View {
             }
             .paList()
             .navigationTitle(entry != nil ? "Edit \(label)" : "New \(label)")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -154,6 +154,7 @@ struct EditView: View {
             // count edits as activity for the vault timeout.
             .onChange(of: item) { model.lockManager.touch() }
         }
+        .paSheetSize()
     }
 
     @ViewBuilder

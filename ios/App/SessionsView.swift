@@ -79,7 +79,7 @@ struct SessionsPage: View {
         }
         .paList()
         .navigationTitle("Signed-in devices")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .task { await load() }
         .refreshable { await load() }
@@ -225,12 +225,13 @@ private struct SignOutSheet: View {
                     .accessibilityIdentifier("sessions.confirm")
             }
             .navigationTitle(isForget ? "Forget device" : "Sign out")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy)
     }
 

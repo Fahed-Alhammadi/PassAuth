@@ -2970,17 +2970,11 @@ name = "passauth-desktop"
 version = "0.18.4"
 dependencies = [
  "arboard",
- "block2",
  "bytes",
- "core-foundation 0.10.1",
  "http-body",
  "keyring",
- "libc",
- "objc2-app-kit",
- "objc2-foundation",
  "reqwest",
  "rustls",
- "security-framework",
  "serde",
  "serde_json",
  "tauri",

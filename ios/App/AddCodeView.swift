@@ -80,15 +80,16 @@ struct AddCodeSheet: View {
                 }
                 .paRow()
             }
-            .listSectionSpacing(.compact)
+            .paCompactSections()
             .paList()
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search logins")
+            .paSearchable(text: $query, prompt: "Search logins")
             .navigationTitle("Add verification code")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("addcode.cancel") }
             }
         }
+        .paSheetSize()
     }
 }

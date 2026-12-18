@@ -12,17 +12,13 @@ import { secrets } from "./secrets";
 import { clearPersistedKeys, vaultTimeoutHook } from "./timeout";
 import { checkForUpdates, installUpdate } from "./updater";
 import { appHook } from "./app";
-import { clearAutofillHandoff } from "./handoff";
 import { saveBytes } from "./transfers";
 import { offlineChanges } from "./offline";
-
-const isMac = navigator.platform.startsWith("Mac");
 
 /** Sign out and forget everything of this server kept in the WebView, so nothing of it is used on the next one. */
 export async function changeServer() {
   if (getState().status !== "logged-out" && !(await confirmChangeServer())) return;
   clearPersistedKeys();
-  await clearAutofillHandoff();
   // The dialog warned about changes that haven't been sent: they belong to this server and go with it.
   await deleteOfflineChanges();
   await logout();
@@ -44,7 +40,7 @@ export async function changeServer() {
 export async function hooks(): Promise<DesktopHooks> {
   return {
     version: await getVersion(),
-    lockShortcut: isMac ? "⌘L" : "Ctrl+L",
+    lockShortcut: "Ctrl+L",
     changeServer,
     checkForUpdates,
     installUpdate,

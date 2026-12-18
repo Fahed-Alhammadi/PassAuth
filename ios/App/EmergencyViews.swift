@@ -109,10 +109,10 @@ struct EmergencyPage: View {
                 .paRow()
             }
         }
-        .listStyle(.insetGrouped)
+        .paGroupedList()
         .paList()
         .navigationTitle("Emergency access")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .task { await load() }
         .refreshable { await load() }
@@ -424,10 +424,11 @@ private struct EmergencySheet: View {
                     .accessibilityIdentifier("emergency.confirm")
             }
             .navigationTitle("Emergency access")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) } }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy || !password.isEmpty)
         .task {
             if case .wait(let g) = ask { days = g.waitDays }
@@ -796,11 +797,11 @@ private struct GrantorVaultPage: View {
                 .paRow()
             }
         }
-        .listStyle(.insetGrouped)
+        .paGroupedList()
         .paList()
         .searchable(text: $query, prompt: "Search \(who)'s items")
         .navigationTitle("\(who)'s vaults")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .task { await open() }
         .onChange(of: model.repo.vault == nil) { _, locked in if locked { opened = nil } }
@@ -905,10 +906,10 @@ private struct ReadOnlyItemPage: View {
                 .paRow()
             }
         }
-        .listStyle(.insetGrouped)
+        .paGroupedList()
         .paList()
         .navigationTitle("View item")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
     }
 

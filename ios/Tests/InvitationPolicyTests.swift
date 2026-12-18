@@ -263,7 +263,13 @@ final class InvitationPolicyTests: XCTestCase {
     }
 
     func testVaultTimeoutLimit() {
-        XCTAssertEqual(PolicyRules.timeoutOptions(max: 0), VaultTimeout.allCases)
+        XCTAssertEqual(PolicyRules.timeoutOptions(max: 0), VaultTimeout.offered)
+        #if os(macOS)
+        XCTAssertTrue(VaultTimeout.offered.contains(.systemLock), "the Mac app's choice")
+        #else
+        XCTAssertFalse(VaultTimeout.offered.contains(.systemLock), "only the Mac app offers it")
+        #endif
+        XCTAssertEqual(PolicyRules.clampTimeout(.systemLock, max: 240), .hour4)
         XCTAssertEqual(PolicyRules.timeoutOptions(max: 45), [.immediately, .min1, .min5, .min15, .min30])
         XCTAssertEqual(PolicyRules.timeoutOptions(max: 1), [.immediately, .min1])
         XCTAssertEqual(PolicyRules.timeoutOptions(max: 240), [.immediately, .min1, .min5, .min15, .min30, .hour1, .hour4])

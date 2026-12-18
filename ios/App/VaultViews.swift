@@ -119,32 +119,7 @@ private struct VaultList: View {
         // Every word in the name, user name, any website, tags or folder; name/website prefixes first.
         let found = ItemSearch.search(filtered, q, item: \.item, extra: { [$0.subtitle] })
         List {
-            if v?.offline == true {
-                Section {
-                    // A server this app no longer uses (no signed sharing) is said as such.
-                    if let problem = model.repo.serverProblem {
-                        Notice(text: problem + " Showing the copy of your vault saved on this device.", kind: .error)
-                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                            .accessibilityIdentifier("vault.serverProblem")
-                    } else {
-                        Notice(text: "You're offline. Showing the copy of your vault saved on this device.")
-                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                    }
-                }
-            }
-            OfflineStatusSection()
-            ManifestWarnings()
-            UnopenableItems(trashed: filter.scope == .trash)
-            if let r = v?.rollback {
-                Section {
-                    Notice(text: r.notice, kind: .error)
-                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                        .accessibilityIdentifier("vault.rollbackNotice")
-                }
-            }
-            if q.isEmpty && !filter.active {
-                VaultNotices(target: $noticeTarget)
-            }
+            VaultListNotices(trashed: filter.scope == .trash, quiet: q.isEmpty && !filter.active, target: $noticeTarget)
             if filter.active {
                 Section {
                     HStack {
@@ -185,19 +160,19 @@ private struct VaultList: View {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             }
         }
-        .listStyle(.insetGrouped)
+        .paGroupedList()
         .paList()
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search vault")
+        .paSearchable(text: $query, prompt: "Search vault")
         .refreshable {
             do { try await model.repo.sync() } catch { model.notify("Sync failed: \(errorMessage(error))") }
         }
         .sheet(item: $noticeTarget) { VaultNoticeSheet(target: $0) }
         .navigationTitle(filter.scope == .trash ? "Trash" : "Vault")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItem(placement: .paLeading) { LogoMark(height: 26) }
+            ToolbarItemGroup(placement: .paTrailing) {
                 FilterMenu(filter: $filter)
                 Menu {
                     ForEach(ItemKind.allCases) { k in
@@ -330,6 +305,46 @@ private struct VaultList: View {
                 } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
                 Button(role: .destructive) { askingIn = section; purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }
             }
+        }
+    }
+}
+
+/// The notices at the top of the vault list (the iOS vault list and the Mac window's item list):
+/// offline or a server problem, offline changes, vault record warnings, items that don't open, an
+/// older copy from the server, and (`quiet`: no search or filter) invitations, sharing and policies.
+struct VaultListNotices: View {
+    @Environment(AppModel.self) private var model
+    let trashed: Bool
+    let quiet: Bool
+    @Binding var target: VaultNoticeTarget?
+
+    var body: some View {
+        let v = model.repo.vault
+        if v?.offline == true {
+            Section {
+                // A server this app no longer uses (no signed sharing) is said as such.
+                if let problem = model.repo.serverProblem {
+                    Notice(text: problem + " Showing the copy of your vault saved on this device.", kind: .error)
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                        .accessibilityIdentifier("vault.serverProblem")
+                } else {
+                    Notice(text: "You're offline. Showing the copy of your vault saved on this device.")
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                }
+            }
+        }
+        OfflineStatusSection()
+        ManifestWarnings()
+        UnopenableItems(trashed: trashed)
+        if let r = v?.rollback {
+            Section {
+                Notice(text: r.notice, kind: .error)
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                    .accessibilityIdentifier("vault.rollbackNotice")
+            }
+        }
+        if quiet {
+            VaultNotices(target: $target)
         }
     }
 }

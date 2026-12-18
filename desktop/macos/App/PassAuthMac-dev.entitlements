@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Development build (io.passauth.desktop.dev, Keys/MACOS_DEV_APP_PROVISIONING_PROFILE): its own Keychain group and App Group, never the installed app's. -->
+<dict>
+	<key>com.apple.application-identifier</key>
+	<string>JEXQBK3SQ5.io.passauth.desktop.dev</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>JEXQBK3SQ5</string>
+	<key>com.apple.developer.authentication-services.autofill-credential-provider</key>
+	<true/>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>JEXQBK3SQ5.io.passauth.desktop.dev.autofill</string>
+	</array>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>JEXQBK3SQ5.io.passauth.desktop.dev</string>
+	</array>
+	<!-- Sparkle 2 in the sandbox (App/Updater.swift): lets the app reach its installer launcher (Sparkle's sandboxing guide). -->
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>io.passauth.desktop.dev-spks</string>
+		<string>io.passauth.desktop.dev-spki</string>
+	</array>
+</dict>
+</plist>

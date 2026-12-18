@@ -1,7 +1,9 @@
 import PassAuthCore
 import PassAuthKit
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
 // Settings → Password health and the password notes on an item's page, as in the web vault
 // (`pages/Health.tsx`, `lib/health-session.ts`); the rules are in Shared/PasswordHealth.swift.
@@ -167,7 +169,7 @@ struct HealthView: View {
             }
         }
         .navigationTitle("Password health")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .task { await model.health.loadAvailability() }
         .sheet(item: $editing) { target in
@@ -209,16 +211,16 @@ struct HealthView: View {
                 weakSection(v, report)
             }
         }
-        .listStyle(.insetGrouped)
+        .paGroupedList()
         .paList()
         // VoiceOver hears the progress in steps of a quarter, then the outcome.
         .onChange(of: health.status == .checking ? HealthText.progress(done: health.done, total: health.total) : "") { _, text in
-            if !text.isEmpty { UIAccessibility.post(notification: .announcement, argument: text) }
+            if !text.isEmpty { Platform.announce(text) }
         }
         .onChange(of: health.status) { old, now in
             switch now {
-            case .done: UIAccessibility.post(notification: .announcement, argument: HealthText.finished(exposed: exposed.count))
-            case .failed: UIAccessibility.post(notification: .announcement, argument: health.error ?? HealthText.stopped)
+            case .done: Platform.announce(HealthText.finished(exposed: exposed.count))
+            case .failed: Platform.announce(health.error ?? HealthText.stopped)
             default: break
             }
             // The button that started the check is gone or changed: keep VoiceOver on the section.

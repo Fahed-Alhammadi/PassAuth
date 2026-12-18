@@ -60,7 +60,7 @@ struct InvitationsPage: View {
         }
         .paList()
         .navigationTitle(InvitationText.pageTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .refreshable {
             do { try await model.repo.sync() } catch { model.notify("Sync failed: \(errorMessage(error))") }
@@ -212,12 +212,13 @@ private struct InvitationSheet: View {
                 }
             }
             .navigationTitle(accepting ? "Accept invitation" : "Decline invitation")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
         }
+        .paSheetSize()
         .interactiveDismissDisabled(busy)
         // The entry changed after it was shown (another key, signer or member list, or gone):
         // this sheet's decision no longer applies, so it closes; the list shows the new state.
@@ -382,5 +383,6 @@ struct VaultNoticeSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+        .paSheetSize()
     }
 }

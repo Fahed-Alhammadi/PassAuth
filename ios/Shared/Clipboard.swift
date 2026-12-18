@@ -18,9 +18,9 @@ public enum Clipboard {
         UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: options)
         #else
         // macOS: marked concealed and transient (clipboard managers and Universal Clipboard
-        // skip it). Not cleared later: the AutoFill extension's process ends right after the
-        // request, so a timer here would never fire (`clearAfter` is ignored; the settings say so).
-        _ = clearAfter
+        // skip it). The Mac app clears its copy after `clearAfter` seconds unless something newer
+        // was copied meanwhile. In the AutoFill extension the process ends right after the request,
+        // so the timer never fires there (its settings say the copy isn't cleared).
         let pb = NSPasteboard.general
         pb.clearContents()
         let item = NSPasteboardItem()
@@ -28,8 +28,20 @@ public enum Clipboard {
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         pb.writeObjects([item])
+        guard clearAfter > 0 else { return }
+        let own = pb.changeCount
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(clearAfter))
+            let pb = NSPasteboard.general
+            if shouldClear(ownCount: own, currentCount: pb.changeCount) { pb.clearContents() }
+        }
         #endif
     }
+
+    #if os(macOS)
+    /// Clear only PassAuth's own copy: any later copy (ours or anyone's) changes the count.
+    public static func shouldClear(ownCount: Int, currentCount: Int) -> Bool { ownCount == currentCount }
+    #endif
 
     /// The current code of an authenticator key, or nil if the key isn't valid.
     public static func totp(_ secret: String?, at date: Date = Date()) -> String? {

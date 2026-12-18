@@ -536,12 +536,12 @@ public final class VaultRepository {
     @ObservationIgnored public private(set) var avatarFetch: Task<Void, Never>?
     @ObservationIgnored private var avatarFetching: Set<String> = []
 
-    /// Ask for trashed items without their key and data (`trash=summary`): the macOS AutoFill
-    /// extension never shows the trash and keeps its own copy. On iOS the app shows the trash and
+    /// Ask for trashed items without their key and data (`trash=summary`): only a macOS AutoFill
+    /// extension with its own copy (no App Group shared with the Mac app). On iOS the app shows the trash and
     /// shares its copy with the AutoFill extension, so both fetch it whole.
     @ObservationIgnored public var trashSummary: Bool = {
         #if os(macOS)
-        true
+        SharedConfig.macTrashSummary(sharedState: SharedConfig.macAppGroupIdentifier != nil, isApp: SharedConfig.isMacAppProcess)
         #else
         false
         #endif
@@ -575,6 +575,12 @@ public final class VaultRepository {
     /// Saves without an answer wait in the offline list (iOS app and AutoFill); tests of the
     /// rules for apps without the list (the macOS AutoFill extension) turn it off.
     @ObservationIgnored var queuesOffline = OfflineQueue.enabled
+    /// The list is read and shown (`OfflineQueue.reads`) even where saves don't wait in it: the
+    /// macOS AutoFill extension sharing the Mac app's state sees the app's waiting changes and
+    /// refuses to write over an item with one (`OfflineText.pendingFirst`).
+    @ObservationIgnored var readsOffline = OfflineQueue.reads
+    /// Whether this process loads the list (it adds to it, or reads it).
+    var listsOffline: Bool { queuesOffline || readsOffline }
 
     /// Emergency access (the app only): the client, made once (`emergency`), and the vault notice
     /// about the contact list the server sent (nil: none). Cleared when the vault closes.
@@ -720,8 +726,9 @@ public final class VaultRepository {
         #if os(iOS)
         ["id": .string(store.get().file.deviceId), "name": .string("PassAuth for iOS (\(UIDevice.current.model))"), "kind": "mobile"]
         #else
-        // The desktop app's AutoFill extension signs in on its own: its own device on the server.
-        ["id": .string(store.get().file.deviceId), "name": "PassAuth for Mac AutoFill", "kind": "desktop"]
+        // The Mac app, or an AutoFill extension signing in on its own (with the App Group they
+        // share one state, so one device on the server).
+        ["id": .string(store.get().file.deviceId), "name": .string(SharedConfig.macClient(isApp: SharedConfig.isMacAppProcess).device), "kind": "desktop"]
         #endif
     }
 
@@ -1122,6 +1129,15 @@ public final class VaultRepository {
     /// Log out of the active account and remove it from this device; the next one becomes active.
     public func logout() async {
         await signOut(remote: true, forgetRememberToken: false)
+    }
+
+    /// Log out after the user was warned about `warnedOffline` waiting changes (the macOS
+    /// AutoFill extension, whose Sign out deletes the Mac app's list): nothing happens and false
+    /// is returned when more wait now (the app added some meanwhile), so the warning is shown again.
+    public func logout(warnedOffline: Int) async -> Bool {
+        guard offlineCountOnDisk() <= warnedOffline else { return false }
+        await logout()
+        return true
     }
 
     /// Sign the active account out on this device (Log out). `remote: false` when the server
@@ -1856,7 +1872,7 @@ public final class VaultRepository {
         copy = (id, snapshot)
         var v = opened.data
         v.offline = offline
-        if queuesOffline { loadOfflineChanges(id, session) }
+        if listsOffline { loadOfflineChanges(id, session) }
         served = v
         refreshIdentities()
         if let out = opened.sharing { await finishSharing(id, session, out, network: mode == .synced || mode == .localChange) }
@@ -2701,7 +2717,9 @@ public final class VaultRepository {
                 try await queueEdit(entry, item)
                 return true
             }
-            if moving, entry.pending != nil { throw UserError(OfflineText.pendingFirst) }
+            // Moving, or a process that doesn't add to the list (the macOS AutoFill extension
+            // reading the Mac app's): an item with a change waiting isn't written over.
+            if entry.pending != nil, moving || !queuesOffline { throw UserError(OfflineText.pendingFirst) }
             do {
                 try await updateLocked(entry, item, targetVaultId: targetVaultId)
                 return false
@@ -2814,6 +2832,7 @@ public final class VaultRepository {
                 try queueTrash(entry)
                 return true
             }
+            if entry.pending != nil { throw UserError(OfflineText.pendingFirst) }
             do {
                 try await changeState(entry, .trash)
                 return false
@@ -3379,12 +3398,14 @@ public final class VaultRepository {
     /// How often a key replacement is tried again when an item changed meanwhile (`revision_conflict`).
     nonisolated static let rotationAttempts = 3
 
-    private func rotateLocked(_ vid: String, confirmed: Set<String>, reviewed: String?, personalOnly: Bool) async throws -> RotationOutcome {
+    /// `removing`: a member removed in the same request (`POST /vaults/{id}/members/{user}/remove`):
+    /// the new key goes to everyone else, and the signed list no longer names them.
+    func rotateLocked(_ vid: String, confirmed: Set<String>, reviewed: String?, personalOnly: Bool, removing: String? = nil) async throws -> RotationOutcome {
         var attempt = 1
         var membersRetried = false
         while true {
             do {
-                return try await rotateOnce(vid, confirmed: confirmed, reviewed: reviewed, personalOnly: personalOnly)
+                return try await rotateOnce(vid, confirmed: confirmed, reviewed: reviewed, personalOnly: personalOnly, removing: removing)
             } catch let e as ApiError where (e.status == 409 && e.hasCode("revision_conflict")) || VaultManifest.retry(e) {
                 // An item of the vault was saved after the sync the replacement was built from
                 // (or, with a manifest, anything in the vault changed): nothing was changed.
@@ -3402,7 +3423,7 @@ public final class VaultRepository {
         }
     }
 
-    private func rotateOnce(_ vid: String, confirmed: Set<String>, reviewed: String?, personalOnly: Bool) async throws -> RotationOutcome {
+    private func rotateOnce(_ vid: String, confirmed: Set<String>, reviewed: String?, personalOnly: Bool, removing: String? = nil) async throws -> RotationOutcome {
         let id = activeId
         guard let session = sessions[id], let v = try? requireVault(), let info = v.vaults.first(where: { $0.id == vid }),
               info.role == .owner || info.role == .admin, let oldKey = vaultKeys[vid], let c = copy, c.account == id else { return .skipped }
@@ -3414,19 +3435,27 @@ public final class VaultRepository {
         let rows = c.snapshot.items.filter { $0.vaultId == vid }
         // One members answer decides everything below (personal or not, who gets the key).
         let answer = try await api.call(id, "/vaults/\(Self.pathPart(vid))/members")
-        guard let members = Self.memberRows(answer), EmergencyClient.readMembers(answer) != nil else {
+        guard let listed = Self.memberRows(answer), EmergencyClient.readMembers(answer) != nil else {
             throw UserError("The server sent an unexpected response. Try again.")
         }
+        // A member removed with this replacement: they must be listed now (else they are gone
+        // already), and never this account itself (leaving is `DELETE`, an admin then replaces the key).
+        if let removing {
+            guard removing != me else { throw UserError("To leave a vault, use Leave vault.") }
+            guard listed.contains(where: { $0.userId == removing }) else { throw UserError("This person isn't a member of the vault any more.") }
+        }
+        let members = listed.filter { $0.userId != removing }
         // Locked or switched meanwhile: nothing is sent for another session.
         guard activeId == id, sessions[id] === session else { return .skipped }
         let row = c.snapshot.vaults.first { $0.id == vid }
         if signedSharingOn(id, c.snapshot) {
             return try await rotateSigned(id, session, info, row: row, oldKey: oldKey, rows: rows,
-                                          answer: answer, members: members, confirmed: confirmed, reviewed: reviewed, personalOnly: personalOnly)
+                                          answer: answer, members: members, confirmed: confirmed, reviewed: reviewed, personalOnly: personalOnly,
+                                          removing: removing)
         }
         if members.map(\.userId) != [me] { return .shared(info.name) }
         if personalOnly && (info.keyKind != VaultInfo.accountKeyKind || info.role != .owner) { return .shared(info.name) }
-        return try await rotatePlain(id, session, info, oldKey: oldKey, rows: rows, row: row)
+        return try await rotatePlain(id, session, info, oldKey: oldKey, rows: rows, row: row, removing: removing)
     }
 
     /// A vault whose members are this account alone: a new key wrapped for it only (no roster,
@@ -3436,7 +3465,8 @@ public final class VaultRepository {
     /// the vault's next one, made new with the new key for the next epoch over the re-encrypted
     /// items (the key that seals and sums it changes with the vault key), naming the row's
     /// manifest as the one it replaces (`VaultManifest.rotation`).
-    func rotatePlain(_ id: String, _ session: Session, _ info: VaultInfo, oldKey: VaultKey, rows: [SyncItem], row: SyncVault?) async throws -> RotationOutcome {
+    func rotatePlain(_ id: String, _ session: Session, _ info: VaultInfo, oldKey: VaultKey, rows: [SyncItem], row: SyncVault?,
+                     removing: String? = nil) async throws -> RotationOutcome {
         let vid = info.id
         let me = session.meId
         let account = session.account
@@ -3458,18 +3488,20 @@ public final class VaultRepository {
         ]
         if let e = info.keyEpoch { body["key_epoch"] = .int(e) }
         if let m = made.manifest { body["manifests"] = [m.json] }
-        try await postRotation(id, vid, body)
+        try await postRotation(id, vid, body, removing: removing)
         // The key this device gave the vault (round 5; no roster: neither version nor hash).
         if let pin = made.epochPin { await recordOwnRotation(id, session, vaultId: vid, epochPin: pin, roster: nil) }
         try await syncLocked()
         return .rotated
     }
 
-    /// `POST /vaults/{id}/rotate`; another device's key replacement in between (409
-    /// `vault_key_changed`, nothing changed) is said in the app's words.
-    func postRotation(_ id: String, _ vid: String, _ body: [String: JSON]) async throws {
+    /// `POST /vaults/{id}/rotate` (with `removing`: `POST /vaults/{id}/members/{user}/remove`,
+    /// the removal and the new key in one request); another device's key replacement in between
+    /// (409 `vault_key_changed`, nothing changed) is said in the app's words.
+    func postRotation(_ id: String, _ vid: String, _ body: [String: JSON], removing: String? = nil) async throws {
+        let path = removing.map { "/vaults/\(Self.pathPart(vid))/members/\(Self.pathPart($0))/remove" } ?? "/vaults/\(Self.pathPart(vid))/rotate"
         do {
-            _ = try await api.call(id, "/vaults/\(Self.pathPart(vid))/rotate", body: .object(body))
+            _ = try await api.call(id, path, body: .object(body))
         } catch let e as ApiError where e.status == 409 && e.hasCode("vault_key_changed") {
             try? await syncLocked()
             throw UserError("Someone else replaced this vault's key just now. If the vault still asks for a new key, replace it again.")
@@ -3857,6 +3889,14 @@ public final class VaultRepository {
 /// unlocked keys (session bytes, as for the timeout "Never") in its own Keychain until the
 /// timeout passes (`desktop/macos/AutoFill/TimedUnlock.swift`).
 extension VaultRepository {
+    /// The Secret Key remembered on this device for the active account (the Mac app's hand-off
+    /// to its extensions), nil if none is kept.
+    public func activeRememberedSecretKey() -> String? {
+        let s = store.get()
+        guard let email = s.active?.email.lowercased() else { return nil }
+        return s.secrets.secretKeys[email]
+    }
+
     /// The active account's unlocked keys, nil while locked. Wipe the copy after use.
     public func activeSessionBytes() -> Data? {
         sessions[activeId]?.account.toSessionBytes()

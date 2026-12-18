@@ -189,14 +189,14 @@ struct ItemView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .paGroupedList()
         .paList()
         .navigationTitle("View \(i.kind.label.lowercased())")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .toolbar {
             if canWrite && !trashed {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .paTrailing) {
                     Button {
                         model.run { try await model.repo.setFavorite(entry, !i.favorite) }
                     } label: { Image(systemName: i.favorite ? "star.fill" : "star") }
@@ -370,10 +370,10 @@ struct PasswordHistoryView: View {
                     Text("Earlier passwords of \(entry.item.name.isEmpty ? "this item" : entry.item.name). PassAuth keeps the last 20.")
                 }
             }
-            .listStyle(.insetGrouped)
+            .paGroupedList()
             .paList()
             .navigationTitle("Password history")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
         } else {
             Color.paBackground.onAppear { if model.repo.vault != nil { dismiss() } }
@@ -451,7 +451,7 @@ private struct MoveSheet: View {
                     .accessibilityIdentifier("move.confirm")
             }
             .navigationTitle("Move item")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
@@ -459,6 +459,7 @@ private struct MoveSheet: View {
             .interactiveDismissDisabled(busy)
             .onAppear { if selected.isEmpty { selected = targets.first?.id ?? "" } }
         }
+        .paSheetSize()
     }
 
     private func move(_ target: VaultInfo?) {

@@ -9,7 +9,7 @@
 // private key, when the key's public half differs from plugins.updater.pubkey in
 // desktop/src-tauri/tauri.conf.json (TAURI_UPDATE_KEY_CONFIG overrides the path, for tests), so a release
 // can't ship updates that the installed apps reject. The Mac app's Sparkle feed is signed with the same key
-// (scripts/sparkle-key.mjs, native Mac app).
+// (scripts/sparkle-key.mjs).
 //
 // Adapted from RemoteSSH's script (code only; each project has its own key). One difference: PassAuth's key
 // was made by `tauri signer generate` (until 2026-12-18 the secret held it in that form), so its minisign key

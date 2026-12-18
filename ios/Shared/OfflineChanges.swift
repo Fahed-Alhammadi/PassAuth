@@ -4,7 +4,8 @@ import PassAuthCore
 // Offline changes (waiting to sync): docs/ARCHITECTURE.md "Offline changes". The rules here are
 // pure (the list, merging, what to send, conflicts, the overlay shown); `OfflineSync.swift` keeps
 // the list and sends it. Saves from the iOS AutoFill extension go into the same list; the macOS
-// AutoFill extension compiles this file but never queues anything (`OfflineQueue.enabled`).
+// AutoFill extension compiles this file but never queues anything (`OfflineQueue.enabled`);
+// the Mac app does.
 
 public enum OfflineKind: String, Codable, Sendable { case create, edit, trash }
 
@@ -205,6 +206,25 @@ public enum OfflineText {
     }
 }
 
+/// The macOS AutoFill extension's Sign out confirmation. Sharing the Mac app's state, it signs
+/// the account out of PassAuth on this Mac (the app too) and deletes the app's waiting changes,
+/// so it says so, with the warning about changes not sent yet.
+public enum AutoFillSignOutText {
+    public static func title(email: String, sharedWithApp: Bool) -> String {
+        sharedWithApp ? "Sign PassAuth out of \(email) on this Mac?" : "Sign out of \(email)?"
+    }
+
+    /// `pending`: changes waiting to sync, read from the shared files (`offlineCountOnDisk`).
+    public static func message(sharedWithApp: Bool, pending: Int) -> String {
+        let text = sharedWithApp
+            ? "This signs you out on this Mac: the PassAuth app and AutoFill forget this account and their copy of your vault. Your vault stays on your server."
+            : "PassAuth AutoFill forgets this account and its copy of your vault on this Mac. Your vault stays on your server."
+        return OfflineText.lost(pending).map { $0 + " " + text } ?? text
+    }
+
+    public static func button(sharedWithApp: Bool) -> String { sharedWithApp ? "Sign out on this Mac" : "Sign out" }
+}
+
 /// What the decision sheet is about.
 public enum OfflineConflictKind: Equatable, Sendable {
     /// An edit of an item changed on another device.
@@ -287,15 +307,39 @@ public enum OfflineQueue {
     /// `revision_conflict` / `manifest_conflict` / `vault_key_changed`: at most this many tries.
     public static let attempts = 3
 
-    /// The iOS app and its AutoFill extension keep a list; the macOS AutoFill extension doesn't
-    /// (its writes fail offline as before).
+    /// The iOS app and its AutoFill extension keep a list, and so does the Mac app; the macOS
+    /// AutoFill extension doesn't (its writes fail offline as before).
     public static var enabled: Bool {
         #if os(iOS)
         true
         #else
-        false
+        enabled(macApp: SharedConfig.isMacAppProcess)
         #endif
     }
+
+    /// macOS: only the Mac app process keeps a list.
+    public static func enabled(macApp: Bool) -> Bool { macApp }
+
+    /// Whether this process reads the list (shows waiting changes on top of the server's copy and
+    /// never writes over an item with one): wherever a process that adds to it shares the state.
+    /// iOS: the app and its AutoFill extension. macOS: the Mac app, and its AutoFill extension
+    /// when they share the App Group (the extension then only reads; a private extension copy
+    /// has no list).
+    public static var reads: Bool {
+        #if os(iOS)
+        true
+        #else
+        reads(macApp: SharedConfig.isMacAppProcess, sharedState: SharedConfig.macAppGroupIdentifier != nil)
+        #endif
+    }
+
+    public static func reads(macApp: Bool, sharedState: Bool) -> Bool { macApp || sharedState }
+
+    #if os(macOS)
+    /// This process is the macOS AutoFill extension sharing the Mac app's state (App Group):
+    /// signing out here signs the app out too and deletes its waiting changes.
+    public static var sharesWithMacApp: Bool { !SharedConfig.isMacAppProcess && SharedConfig.macAppGroupIdentifier != nil }
+    #endif
 
     /// A save goes to the list instead of failing: the request got no answer from the server
     /// (no network, DNS, connection refused or reset, TLS, timeout) or a 502/503/504. Never for
