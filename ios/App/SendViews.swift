@@ -91,14 +91,14 @@ struct SendsPage: View {
                 .paRow()
             }
         }
-        .listStyle(.insetGrouped)
+        .paGroupedList()
         .paList()
         .navigationTitle("Send")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .toolbar {
             if config?.enabled == true {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .paTrailing) {
                     Button { sheet = .new } label: { Image(systemName: "plus") }
                         .accessibilityLabel("New Send")
                         .accessibilityIdentifier("send.new")
@@ -252,7 +252,7 @@ private struct SendEditor: View {
                 if loaded != nil { form } else if let error { PromptScaffold(error: error) { EmptyView() } actions: { EmptyView() } } else { ProgressView() }
             }
             .navigationTitle(isNew ? "New Send" : "Edit Send")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
@@ -280,7 +280,7 @@ private struct SendEditor: View {
                     .font(.body.monospaced())
                     .frame(minHeight: 140)
                     .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
+                    .paInput(autocap: .never)
                     .accessibilityLabel("Text")
                     .accessibilityIdentifier("send.text")
             } header: {
@@ -480,7 +480,7 @@ private struct SendCreatedSheet: View {
                 }
             }
             .navigationTitle("Send")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
         }
     }
@@ -521,7 +521,7 @@ private struct DeleteSendSheet: View {
                 .accessibilityIdentifier("send.delete")
             }
             .navigationTitle("Delete Send")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) } }
         }
@@ -529,6 +529,7 @@ private struct DeleteSendSheet: View {
     }
 }
 
+#if os(iOS)
 /// The system share sheet, from the window's top view controller. It never offers Copy: the app
 /// has its own copy, which stays on this device and clears itself (`AppModel.copy`). Closing the
 /// vault dismisses it (`dismissAll`): a decrypted file or a Send link isn't left on screen.
@@ -579,3 +580,4 @@ enum ShareSheet {
         done?()
     }
 }
+#endif

@@ -1,7 +1,9 @@
 import PassAuthKit
 import PhotosUI
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// An account's avatar: its profile picture when this device has it, else its initials.
 struct AccountAvatar: View {
@@ -15,7 +17,7 @@ struct AccountAvatar: View {
         Avatar(text: initials(name, email), size: size, image: model.repo.avatars[id].flatMap(Self.image))
     }
 
-    static func image(_ jpeg: Data) -> Image? { UIImage(data: jpeg).map { Image(uiImage: $0) } }
+    static func image(_ jpeg: Data) -> Image? { PlatformImage(data: jpeg).map { Image(platformImage: $0) } }
 }
 
 /// The Account page's big avatar. Where the server has profile pictures it is a button:

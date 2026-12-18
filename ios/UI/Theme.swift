@@ -111,6 +111,9 @@ extension View {
         toolbarBackground(Color.paBackground, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
     }
+    #elseif PA_MAC_APP
+    /// macOS windows keep the system title bar.
+    func paNavBar() -> some View { self }
     #endif
 
     /// Lists and forms on the brand background.
@@ -396,8 +399,9 @@ struct StrengthMeter: View {
 
 // MARK: Inputs
 
-#if os(iOS)
-// The macOS AutoFill extension has its own inputs (desktop/macos/AutoFill/MacViews.swift).
+#if os(iOS) || PA_MAC_APP
+// The macOS AutoFill extension has its own inputs (desktop/macos/AutoFill/MacViews.swift); the
+// Mac app (PA_MAC_APP) uses these.
 
 /// A labelled text box: the label sits above the box, never inside it.
 struct LabeledInput: View {
@@ -405,9 +409,9 @@ struct LabeledInput: View {
     @Binding var text: String
     var prompt: String? = nil
     var mono = false
-    var keyboard: UIKeyboardType = .default
-    var content: UITextContentType? = nil
-    var autocap: TextInputAutocapitalization = .sentences
+    var keyboard: PAKeyboard = .default
+    var content: PATextContent? = nil
+    var autocap: PAAutocap = .sentences
     /// No autocorrection (addresses, keys, user names).
     var plain: Bool { mono || keyboard == .URL || keyboard == .emailAddress || content == .username }
     var multiline = false
@@ -424,9 +428,7 @@ struct LabeledInput: View {
                 }
             }
             .font(mono ? .body.monospaced() : .body)
-            .keyboardType(keyboard)
-            .textContentType(content)
-            .textInputAutocapitalization(autocap)
+            .paInput(keyboard: keyboard, content: content, autocap: autocap)
             .autocorrectionDisabled(plain)
             .accessibilityLabel(label)
             .accessibilityIdentifier(identifier ?? label)
@@ -440,7 +442,7 @@ struct SecretInput: View {
     let label: String
     @Binding var text: String
     var mono = true
-    var content: UITextContentType? = .password
+    var content: PATextContent? = .password
     var onGenerate: (() -> Void)? = nil
     var identifier: String? = nil
     /// Return key (prompts: the field's own action).
@@ -462,8 +464,7 @@ struct SecretInput: View {
                         SecureField("", text: $text)
                     }
                 }
-                .textContentType(content)
-                .textInputAutocapitalization(.never)
+                .paInput(content: content, autocap: .never)
                 .autocorrectionDisabled()
                 .focused(focus ?? $ownFocus)
                 .submitLabel(submit == nil ? .return : .go)
@@ -492,8 +493,8 @@ struct AuthField: View {
     @Binding var text: String
     var secure = false
     var mono = false
-    var keyboard: UIKeyboardType = .default
-    var content: UITextContentType? = nil
+    var keyboard: PAKeyboard = .default
+    var content: PATextContent? = nil
     var prompt: String? = nil
     var submit: (() -> Void)? = nil
     @State private var reveal = false
@@ -510,9 +511,7 @@ struct AuthField: View {
                             .font(mono ? .body.monospaced() : .body)
                     }
                 }
-                .keyboardType(keyboard)
-                .textContentType(content)
-                .textInputAutocapitalization(.never)
+                .paInput(keyboard: keyboard, content: content, autocap: .never)
                 .autocorrectionDisabled()
                 .submitLabel(.go)
                 .onSubmit { submit?() }

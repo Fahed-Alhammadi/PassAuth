@@ -2,7 +2,9 @@ import Observation
 import PassAuthCore
 import PassAuthKit
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 import UniformTypeIdentifiers
 
 /// App-wide services for the UI: the repository, vault timeout, clipboard, icons, notices.
@@ -15,12 +17,16 @@ final class AppModel {
     let authRequests: AuthRequestInbox
     @ObservationIgnored private(set) var lockManager: LockManager!
     @ObservationIgnored private(set) var liveSync: LiveSync!
+    #if os(iOS)
     @ObservationIgnored private(set) var backgroundRefresh: BackgroundRefresh!
+    #endif
     /// The OS's view of the network (offline changes: saves wait, sending resumes when it's back).
     @ObservationIgnored private(set) var network: NetworkWatch!
     let permissions: PermissionCenter
+    #if os(iOS)
     /// Sign-in request notifications (permission, APNs token, registration with the servers).
     let push = PushCenter.shared
+    #endif
     /// Password health of the unlocked vault (Settings → Password health, notes on item pages).
     let health: HealthSession
     /// Attachment uploads in progress (item pages).
@@ -89,9 +95,11 @@ final class AppModel {
         #else
         health = HealthSession(repo: repo)
         #endif
+        #if os(iOS)
         backgroundRefresh = BackgroundRefresh(repo: repo)
-        network = NetworkWatch(repo: repo)
         BackgroundRefresh.current = backgroundRefresh
+        #endif
+        network = NetworkWatch(repo: repo)
         // Attachment files left by an earlier run (a download being shared, an upload's encrypted copy).
         AttachmentTransfer.cleanUp()
         // Locked or signed out: uploads and downloads stop, a share sheet (a decrypted file, a Send
@@ -104,9 +112,11 @@ final class AppModel {
             ShareSheet.dismissAll()
             AttachmentTransfer.cleanUp()
         }
+        #if os(iOS)
         push.attach(repo)
         // Vault timeout "Log out": the servers forget this device's notification token first.
         lockManager.beforeLogout = { [push] in await push.unregisterAll() }
+        #endif
     }
 
     var state: AppState { repo.state }
@@ -114,14 +124,16 @@ final class AppModel {
     /// Log out of the active account (Log out buttons): its server forgets this device's
     /// notification token first (best effort; the server also drops it with the session).
     func logOut() async {
+        #if os(iOS)
         await push.unregister(state.activeId)
+        #endif
         await repo.logout()
     }
 
     func notify(_ text: String) {
         noticeTask?.cancel()
         notice = text
-        UIAccessibility.post(notification: .announcement, argument: text)
+        Platform.announce(text)
         noticeTask = Task {
             try? await Task.sleep(for: .seconds(3.5))
             if !Task.isCancelled { notice = nil }
@@ -155,7 +167,7 @@ final class AppModel {
             notify("This address can't be opened.")
             return
         }
-        UIApplication.shared.open(u)
+        Platform.open(u)
     }
 
     /// The account's web vault at a path (path routes).
@@ -167,8 +179,11 @@ final class AppModel {
 /// A background task assertion, ended once (by the caller or when the time is up).
 @MainActor
 final class BackgroundWork {
+    #if os(iOS)
     private var id = UIBackgroundTaskIdentifier.invalid
+    #endif
 
+    #if os(iOS)
     init() {
         id = UIApplication.shared.beginBackgroundTask(withName: "PassAuth token refresh") { [weak self] in
             MainActor.assumeIsolated { self?.end() }
@@ -180,6 +195,10 @@ final class BackgroundWork {
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
     }
+    #else
+    // macOS keeps running apps in the background: nothing to ask for.
+    func end() {}
+    #endif
 }
 
 /// Website icons from the user's PassAuth server (`/api/icons/{host}`), which learns the
@@ -188,12 +207,12 @@ final class BackgroundWork {
 @MainActor
 final class IconLoader {
     private let session: URLSession
-    private var cache: [String: UIImage?] = [:]
-    private var running: [String: Task<UIImage?, Never>] = [:]
+    private var cache: [String: PlatformImage?] = [:]
+    private var running: [String: Task<PlatformImage?, Never>] = [:]
 
     init(session: URLSession) { self.session = session }
 
-    func load(server: String, host: String) async -> UIImage? {
+    func load(server: String, host: String) async -> PlatformImage? {
         guard !server.isEmpty, !host.isEmpty else { return nil }
         let key = "\(server)|\(host)"
         if let hit = cache[key] { return hit }
@@ -201,9 +220,9 @@ final class IconLoader {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-:[]"))
         guard let enc = host.addingPercentEncoding(withAllowedCharacters: allowed), let url = URL(string: "\(server)/api/icons/\(enc)") else { return nil }
         let session = self.session
-        let task = Task<UIImage?, Never> {
+        let task = Task<PlatformImage?, Never> {
             guard let (data, res) = try? await session.data(from: url), (res as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-            return UIImage(data: data)
+            return PlatformImage(data: data)
         }
         running[key] = task
         let image = await task.value
@@ -298,6 +317,7 @@ final class LockManager {
     }
 }
 
+#if os(iOS)
 /// Reports every touch in the window (without taking part in gesture handling): the vault
 /// timeout counts from the last interaction.
 final class ActivityRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
@@ -339,3 +359,4 @@ struct WindowReader: UIViewRepresentable {
         }
     }
 }
+#endif

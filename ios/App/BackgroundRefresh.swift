@@ -1,6 +1,8 @@
 import BackgroundTasks
 import PassAuthKit
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// Background App Refresh: refreshes every signed-in account's encrypted offline copy
 /// (`VaultRepository.refreshCacheLocked`) about every `Settings.backgroundSyncMinutes` minutes;

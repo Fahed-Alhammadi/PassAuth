@@ -60,7 +60,7 @@ struct InvitationsPage: View {
         }
         .paList()
         .navigationTitle(InvitationText.pageTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .refreshable {
             do { try await model.repo.sync() } catch { model.notify("Sync failed: \(errorMessage(error))") }
@@ -212,7 +212,7 @@ private struct InvitationSheet: View {
                 }
             }
             .navigationTitle(accepting ? "Accept invitation" : "Decline invitation")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }

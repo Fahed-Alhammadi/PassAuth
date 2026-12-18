@@ -185,19 +185,19 @@ private struct VaultList: View {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             }
         }
-        .listStyle(.insetGrouped)
+        .paGroupedList()
         .paList()
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search vault")
+        .paSearchable(text: $query, prompt: "Search vault")
         .refreshable {
             do { try await model.repo.sync() } catch { model.notify("Sync failed: \(errorMessage(error))") }
         }
         .sheet(item: $noticeTarget) { VaultNoticeSheet(target: $0) }
         .navigationTitle(filter.scope == .trash ? "Trash" : "Vault")
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItem(placement: .paLeading) { LogoMark(height: 26) }
+            ToolbarItemGroup(placement: .paTrailing) {
                 FilterMenu(filter: $filter)
                 Menu {
                     ForEach(ItemKind.allCases) { k in

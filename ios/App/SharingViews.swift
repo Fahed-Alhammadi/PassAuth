@@ -68,7 +68,7 @@ struct SharedVaultsPage: View {
         }
         .paList()
         .navigationTitle(SharingText.sharedVaultsTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .refreshable {
             do { try await model.repo.sync() } catch { model.notify("Sync failed: \(errorMessage(error))") }
@@ -158,7 +158,7 @@ struct TrustNewKeySheet: View {
                     .accessibilityIdentifier("sharing.trust.confirm")
             }
             .navigationTitle("Keys changed")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
@@ -222,7 +222,7 @@ struct KnownPeoplePage: View {
         }
         .paList()
         .navigationTitle(SharingText.peopleTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
         .confirmationDialog("Mark as verified?", isPresented: Binding(get: { verifying != nil }, set: { if !$0 { verifying = nil } }),
                             titleVisibility: .visible, presenting: verifying) { p in
@@ -376,7 +376,7 @@ struct MemberReviewSheet: View {
                 .accessibilityIdentifier("review.confirm")
             }
             .navigationTitle(SharingText.reviewTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

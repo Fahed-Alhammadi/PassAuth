@@ -91,11 +91,11 @@ struct GeneratorTab: View {
             }
             .paList()
             .navigationTitle("Generator")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
-                ToolbarItem(placement: .topBarTrailing) { AccountMenu() }
+                ToolbarItem(placement: .paLeading) { LogoMark(height: 26) }
+                ToolbarItem(placement: .paTrailing) { AccountMenu() }
             }
             .task(id: "\(options)|\(seed)") { regenerate() }
             .task(id: g) { await persist() }

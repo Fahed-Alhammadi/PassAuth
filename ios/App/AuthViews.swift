@@ -349,7 +349,7 @@ struct DeviceCodeView: View {
             } catch {
                 code = ""
                 self.error = errorMessage(error)
-                UIAccessibility.post(notification: .announcement, argument: self.error)
+                Platform.announce(self.error)
             }
             busy = false
         }
@@ -485,14 +485,14 @@ struct TwoStepView: View {
                 // Closed in the browser: back to the choice.
             } catch {
                 self.error = errorMessage(error)
-                UIAccessibility.post(notification: .announcement, argument: self.error)
+                Platform.announce(self.error)
             }
         }
     }
 
     /// The key page in an ephemeral browser session; its answer comes back as `passauth://two-step-key#…`.
     private func openKeyPage(_ url: URL) async throws -> URL {
-        if #available(iOS 17.4, *) {
+        if #available(iOS 17.4, macOS 14.4, *) {
             return try await webAuth.authenticate(using: url, callback: .customScheme(SecurityKeyHandoff.callbackScheme),
                                                   preferredBrowserSession: .ephemeral, additionalHeaderFields: [:])
         }

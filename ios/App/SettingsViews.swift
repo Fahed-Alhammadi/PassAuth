@@ -195,13 +195,13 @@ struct SettingsTab: View {
                 }
                 .paRow()
             }
-            .listStyle(.insetGrouped)
+            .paGroupedList()
             .paList()
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
+                ToolbarItem(placement: .paLeading) { LogoMark(height: 26) }
             }
             .navigationDestination(for: SettingsPage.self) { p in
                 SettingsPageView(page: p)
@@ -260,13 +260,13 @@ struct SettingsPageView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .modifier(ReadableWidth(margin: page == .about && width > 720 ? (width - 640) / 2 : nil))
         .navigationTitle(page.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
     }
 }
 
 @MainActor
-private func update(_ model: AppModel, _ f: @escaping @Sendable (inout Settings) -> Void) {
+private func update(_ model: AppModel, _ f: @escaping @Sendable (inout PassAuthKit.Settings) -> Void) {
     Task { @MainActor in await model.repo.updateSettings(f) }
 }
 
@@ -445,7 +445,10 @@ private struct SecurityPage: View {
                  : "Set up Face ID or Touch ID in the Settings app to use this.")
         }
         .paRow()
+        #if os(iOS)
+        // Sign-in request notifications: phones only (the Mac app shows requests while it runs).
         PushSettingsSection()
+        #endif
         Section {
             NavigationLink { ChangePasswordPage() } label: {
                 PageRow(title: "Change master password", help: "Also turns the Secret Key on or off.", symbol: "key")
@@ -830,7 +833,7 @@ private struct BrandPanel: View {
                 .padding(.top, 12)
             if !version.isEmpty {
                 Button {
-                    UIPasteboard.general.string = version
+                    Platform.copyPlain(version)
                     model.notify("Version copied")
                 } label: {
                     Text("Version \(version)")
@@ -914,7 +917,7 @@ private struct AboutTextPage: View {
         }
         .background(Color.paBackground)
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .paInlineTitle()
         .paNavBar()
     }
 }
@@ -958,7 +961,7 @@ private struct DeleteAccountPage: View {
                 .accessibilityIdentifier("delete.confirm")
         }
             .navigationTitle("Delete account")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .navigationBarBackButtonHidden(busy)
     }

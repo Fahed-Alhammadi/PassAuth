@@ -63,10 +63,6 @@ targets:
     platform: macOS
     sources:
       - path: ../../ios/Shared
-        excludes:
-          # iOS app only (QR codes from images; password health).
-          - QrDecoder.swift
-          - PasswordHealth.swift
     dependencies:
       - target: PassAuthCore
         link: false
@@ -178,6 +174,24 @@ targets:
       - path: App
         excludes:
           - "*.entitlements"
+      # Screens shared with the iOS app (ios/UI/Platform.swift hides the iOS-only APIs).
+      - path: ../../ios/UI
+        group: Shared/UI
+      - path: ../../ios/App
+        group: Shared/App
+        excludes:
+          # The iOS app's entry point and bundle files.
+          - PassAuthApp.swift
+          # iOS-only for now; the Mac versions come in later phases (push and background
+          # refresh: the Mac app runs in the background; permissions: App/MacPermissions.swift).
+          - PushNotifications.swift
+          - PushViews.swift
+          - BackgroundRefresh.swift
+          - PermissionsViews.swift
+          - Info.plist
+          - Assets.xcassets
+          - "*.entitlements"
+          - PrivacyInfo.xcprivacy
     dependencies:
       - target: PassAuthKit
       - target: PassAuthCore
@@ -208,6 +222,8 @@ targets:
         PRODUCT_MODULE_NAME: PassAuthMac
         PA_DISPLAY_NAME: PassAuth
         PA_DISPLAY_NAME[config=Debug]: PassAuth Dev
+        # Shared iOS screens: parts the AutoFill extension leaves out (ios/UI inputs, prompts).
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) PA_MAC_APP
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks
         # Signed builds are re-signed with App/PassAuthMac(-dev).entitlements and the profile.
         CODE_SIGN_ENTITLEMENTS: App/PassAuthMac-adhoc.entitlements

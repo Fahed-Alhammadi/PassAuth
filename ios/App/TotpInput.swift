@@ -29,13 +29,13 @@ struct TotpField: View {
             }
         }
         .padding(.vertical, 2)
+        #if os(iOS)
         .fullScreenCover(isPresented: $scanning) {
             QrScanSheet { key in accept(key) }
         }
+        #endif
         .alert("Camera access is off", isPresented: $denied) {
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-            }
+            Button("Open Settings") { Platform.openAppSettings() }
             Button("Type the key", role: .cancel) {}
         } message: {
             Text("PassAuth uses the camera only to read the QR code and never keeps pictures. Allow camera access in Settings, or type or paste the key instead: on the website, look for \"Can't scan?\" or \"Enter a setup key\".")
@@ -49,9 +49,12 @@ struct TotpField: View {
 
     @ViewBuilder
     private var buttons: some View {
+        #if os(iOS)
+        // The Mac reads QR codes from images (and screenshots) only.
         Button(action: scan) { ButtonLabel(title: "Scan QR code", symbol: "qrcode.viewfinder") }
             .buttonStyle(.bordered)
             .accessibilityIdentifier("totp.scan")
+        #endif
         PhotosPicker(selection: $photo, matching: .images) { ButtonLabel(title: "Choose image", symbol: "photo") }
             .buttonStyle(.bordered)
             .accessibilityHint("Reads a QR code from a picture or screenshot")
@@ -123,6 +126,7 @@ private struct ButtonLabel: View {
     }
 }
 
+#if os(iOS)
 /// Full-screen camera preview that reads an authenticator QR code. The capture output decodes
 /// QR codes itself (`AVCaptureMetadataOutput`): PassAuth never sees, keeps or sends the frames.
 private struct QrScanSheet: View {
@@ -175,7 +179,7 @@ private struct QrScanSheet: View {
         case .invalid(let reason):
             if problem != reason {
                 problem = reason
-                UIAccessibility.post(notification: .announcement, argument: reason)
+                Platform.announce(reason)
             }
         }
     }
@@ -256,6 +260,7 @@ private final class QrCameraController: UIViewController, AVCaptureMetadataOutpu
         MainActor.assumeIsolated { onCode?(text) }
     }
 }
+#endif
 
 /// Lays its children out left to right, wrapping onto new lines (each child at its ideal size,
 /// never wider than the row).

@@ -116,7 +116,7 @@ struct EditView: View {
             }
             .paList()
             .navigationTitle(entry != nil ? "Edit \(label)" : "New \(label)")
-            .navigationBarTitleDisplayMode(.inline)
+            .paInlineTitle()
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

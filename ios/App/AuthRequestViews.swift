@@ -187,7 +187,7 @@ struct AuthRequestSheet: View {
                 .accessibilityIdentifier("authRequest.done")
         }
         .promptBar()
-        .onAppear { UIAccessibility.post(notification: .screenChanged, argument: nil) }
+        .onAppear { Platform.screenChanged() }
     }
 
     // MARK: Closed without an answer from here
@@ -210,7 +210,7 @@ struct AuthRequestSheet: View {
         }
         .promptBar(closeLabel: DeviceApprovals.close) { close() }
         .accessibilityAction(.escape) { close() }
-        .onAppear { UIAccessibility.post(notification: .announcement, argument: message) }
+        .onAppear { Platform.announce(message) }
     }
 
     // MARK: Actions (each for this sheet's request only)
