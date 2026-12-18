@@ -13,6 +13,13 @@ export type { Field };
 export type FieldKind = "login" | "new-password" | "otp" | "card" | "identity";
 
 /**
+ * Fields PassAuth leaves alone: no fill icon, no fill, no save offer. PassAuth's own pages put it on forms that edit
+ * saved data (the web vault's item editor, Send, account security), so typing there isn't taken for a sign-in. A page
+ * can only use it to turn PassAuth off for its own fields.
+ */
+export const IGNORE = "[data-passauth-ignore]";
+
+/**
  * Whether the user can actually see the field. Fields that are tiny, placed off the page, transparent or hidden
  * by an ancestor are never filled or offered (a page could otherwise collect filled credentials from invisible
  * fields).
@@ -163,11 +170,11 @@ export class Scan {
     return this.in(scope).filter((f): f is HTMLInputElement => f instanceof HTMLInputElement);
   }
 
-  /** Visible, enabled and editable. */
+  /** Visible, enabled and editable, and not inside a form marked `data-passauth-ignore`. */
   usable(el: Field): boolean {
     let ok = this.#usable.get(el);
     if (ok === undefined) {
-      ok = !el.disabled && !(el instanceof HTMLSelectElement ? false : el.readOnly) && visible(el);
+      ok = !el.disabled && !(el instanceof HTMLSelectElement ? false : el.readOnly) && !el.closest(IGNORE) && visible(el);
       this.#usable.set(el, ok);
     }
     return ok;

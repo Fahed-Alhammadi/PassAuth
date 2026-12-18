@@ -581,7 +581,7 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
   }
 
   return (
-    <main className="sections-host admin-body">
+    <main className="sections-host admin-body" data-passauth-ignore>
       <div className={`sections${section === undefined ? " is-index" : ""}`}>
         <nav className="sections-rail" aria-label="Administration sections">
           {ADMIN_GROUPS.map((g) => {

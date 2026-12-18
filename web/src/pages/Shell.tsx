@@ -64,7 +64,9 @@ export function Shell() {
   useEffect(() => keepDraftFor(pathname), [pathname]);
 
   return (
-    <div className="shell" data-shell>
+    // data-passauth-ignore: the extension offers no fill and no save in PassAuth's own vault (item editor, Send,
+    // settings): typing a login into the editor isn't a sign-in to this site.
+    <div className="shell" data-shell data-passauth-ignore>
       <aside className="sidebar">
         <Wordmark />
         <nav className="nav" aria-label="Items">

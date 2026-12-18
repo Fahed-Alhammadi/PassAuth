@@ -14,6 +14,21 @@ const kinds = (ids: Record<string, HTMLInputElement>) => {
   return Object.fromEntries(Object.entries(ids).map(([id, el]) => [id, fieldKind(el, scan)]));
 };
 
+describe("forms marked data-passauth-ignore", () => {
+  test("PassAuth's own editing forms (vault item editor): no field is offered for filling or saving", () => {
+    const f = page(`<form data-passauth-ignore><label>Username<input id="user" name="username"></label><input id="pw" type="password" autocomplete="new-password"></form>`, "user", "pw");
+    expect(kinds(f)).toStrictEqual({ user: null, pw: null });
+    const scan = new Scan();
+    expect(scan.passwords()).toStrictEqual([]);
+    expect(hasFields(scan, "login")).toBe(false);
+  });
+
+  test("a field inside a marked container is left alone, others on the page still count", () => {
+    const f = page(`<div data-passauth-ignore><input id="inner" type="password"></div><form><input id="user" name="login"><input id="pw" type="password"></form>`, "inner", "user", "pw");
+    expect(kinds(f)).toStrictEqual({ inner: null, user: "login", pw: "login" });
+  });
+});
+
 describe("login and sign-up forms", () => {
   test("a sign-in form: user name and current password are login fields", () => {
     const f = page(`<form><input id="user" name="login"><input id="pw" type="password"><button>Go</button></form>`, "user", "pw");
