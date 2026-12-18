@@ -5,15 +5,23 @@
 #   code it is built from changes.
 # Release: one GitHub release per desktop version for all three systems.
 # - Push a tag vX.Y.Z (scripts/release.sh desktop X.Y.Z; version in desktop/package.json, which the Mac
-#   app also reads (desktop/macos/scripts/version.sh), and desktop/src-tauri/Cargo.toml): builds all
-#   three and creates the GitHub release "vX.Y.Z", marked Latest, with
+#   app also reads (desktop/macos/scripts/version.sh), and desktop/src-tauri/Cargo.toml): the `release` job
+#   creates the GitHub release "vX.Y.Z" as a DRAFT with the notes, all three systems are built and put on it,
+#   and `fixed-names` publishes it and marks it Latest only after every file is there. A failed or slow job
+#   leaves the draft unpublished, so releases/latest/download/... keeps serving the previous version's
+#   files (no 404 for appcast.xml, latest.json or PassAuth-macOS.dmg); rerun the failed jobs to finish it.
+#   The release then carries
 #   - Windows/Linux: the installers and their updater files (*.sig, latest.json without a darwin entry);
 #     installed apps update from releases/latest/download/latest.json;
 #   - macOS: PassAuth-X.Y.Z.dmg (people), PassAuth-X.Y.Z.zip (Sparkle) and appcast.xml; the Mac app
 #     updates from releases/latest/download/appcast.xml (desktop/macos/build.sh);
 #   - fixed-name copies of the installers (PassAuth-macOS.dmg, ...) that the README and the website link to.
-#   A pre-release tag (vX.Y.Z-beta.1, made by hand with the files at X.Y.Z) gets a pre-release without
-#   latest.json; its appcast.xml is never "latest", so no installed app updates to it.
+#   A pre-release tag (vX.Y.Z-beta.N, made by hand with the files at X.Y.Z) is published as a pre-release,
+#   never Latest, without latest.json; its appcast.xml is never "latest", so no installed app updates to it.
+#   Its Mac build number is below X.Y.Z's (desktop/macos/scripts/version.sh), so its testers get the release.
+# GITHUB_TOKEN and releases: GitHub refuses create/update-release with it when the tag's commit differs from
+# main's tip in any .github/workflows/ file, so cut the tag from main's tip and land no workflow change until
+# the run has finished (`release` creates, `fixed-names` publishes; tauri-action only uploads to the draft).
 # - "Run workflow" (manual): builds only; the bundles are kept on the run as artifacts.
 # macOS: signed with APPLE_CERTIFICATE (base64 Developer ID Application .p12) + APPLE_CERTIFICATE_PASSWORD and
 # the three Developer ID profiles (MACOS_DESKTOP_, MACOS_AUTOFILL_, MACOS_SAFARI_PROVISIONING_PROFILE), notarized
@@ -89,6 +97,7 @@ jobs:
     name: desktop app
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -134,6 +143,7 @@ jobs:
   audit:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -203,10 +213,69 @@ jobs:
       - name: Mac release package (ad hoc)
         run: desktop/macos/build.sh
 
+  # Tag push: checks the versions and creates the release as a draft with the notes, once, before the systems are
+  # built (two jobs looking for a release at the same time could each create one). `fixed-names` publishes it.
+  release:
+    name: Draft release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check versions match the tag
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(jq -r .version desktop/package.json)"
+          crate="$(awk '/^\[package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/[" ]/,"");sub(/version=/,"");print;exit}' desktop/src-tauri/Cargo.toml)"
+          [ "${tag%%-*}" = "$pkg" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match desktop/package.json version $pkg"; exit 1; }
+          [ "$pkg" = "$crate" ] || { echo "::error::desktop/src-tauri/Cargo.toml version $crate differs from desktop/package.json $pkg"; exit 1; }
+
+      # Changes since the previous desktop tag, plus which file is for which system. The bundle
+      # names carry the version from Cargo.toml (the tag without a pre-release suffix).
+      - name: Release notes
+        run: |
+          v="${GITHUB_REF_NAME#v}"; v="${v%%-*}"
+          {
+            scripts/release-notes.sh "$GITHUB_REF_NAME" desktop web/src crates/core crates/core-wasm ios/Shared ios/App ios/UI ios/AutoFill
+            echo
+            echo '## Downloads'
+            echo
+            echo "- macOS 14 or later (Apple silicon and Intel): \`PassAuth-${v}.dmg\`"
+            echo "- Windows (64-bit): \`PassAuth_${v}_x64-setup.exe\`"
+            echo "- Linux (x86_64): \`PassAuth_${v}_amd64.AppImage\` runs on any distribution; \`PassAuth_${v}_amd64.deb\` for Debian and Ubuntu, \`PassAuth-${v}-1.x86_64.rpm\` for Fedora and openSUSE"
+            echo
+            echo "The installed app checks here for new versions, downloads them in the background and offers Restart to update. The other files are for that updater: \`appcast.xml\` and \`PassAuth-${v}.zip\` (Mac), \`latest.json\` and \`*.sig\` (Windows and Linux)."
+          } > "$RUNNER_TEMP/notes.md"
+
+      # Never a second draft: a rerun finds the one it made before. A published release for the tag stops the run.
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            [ "$draft" = true ] || { echo "::error::Release $GITHUB_REF_NAME is already published"; exit 1; }
+            echo "Draft release $GITHUB_REF_NAME already exists"
+            exit 0
+          fi
+          pre=(); case "$GITHUB_REF_NAME" in *-*) pre=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft ${pre[@]+"${pre[@]}"} \
+            --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+
   # Windows and Linux (Tauri). The Mac app is the `mac` job.
   build:
     name: ${{ matrix.os }}
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
+    needs: [release]
+    # `release` runs only for tags; a manual run (it is skipped) builds without a release.
+    if: >-
+      !cancelled() && (needs.release.result == 'success' || needs.release.result == 'skipped') &&
+      (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag'))
     environment: desktop-release
     timeout-minutes: 90
     strategy:
@@ -229,43 +298,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Check versions match the tag
-        id: v
-        if: github.event_name == 'push'
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          pkg="$(node -p "require('./desktop/package.json').version")"
-          crate="$(awk '/^\[package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/[" ]/,"");sub(/version=/,"");print;exit}' desktop/src-tauri/Cargo.toml)"
-          [ "${tag%%-*}" = "$pkg" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match desktop/package.json version $pkg"; exit 1; }
-          [ "$pkg" = "$crate" ] || { echo "::error::desktop/src-tauri/Cargo.toml version $crate differs from desktop/package.json $pkg"; exit 1; }
-          echo "version=$tag" >> "$GITHUB_OUTPUT"
-
-      # Changes since the previous desktop tag, plus which file is for which system. The bundle
-      # names carry the version from Cargo.toml (the tag without a pre-release suffix).
-      - name: Release notes
-        id: notes
-        if: github.event_name == 'push'
-        env:
-          VERSION: ${{ steps.v.outputs.version }}
-        run: |
-          v="${VERSION%%-*}"
-          # A random delimiter, so no line of the notes can end the output block early.
-          eof="NOTES-$(openssl rand -hex 16)"
-          {
-            echo "body<<$eof"
-            scripts/release-notes.sh "$GITHUB_REF_NAME" desktop web/src crates/core crates/core-wasm ios/Shared ios/App ios/UI ios/AutoFill
-            echo
-            echo '## Downloads'
-            echo
-            echo "- macOS 14 or later (Apple silicon and Intel): \`PassAuth-${v}.dmg\`"
-            echo "- Windows (64-bit): \`PassAuth_${v}_x64-setup.exe\`"
-            echo "- Linux (x86_64): \`PassAuth_${v}_amd64.AppImage\` runs on any distribution; \`PassAuth_${v}_amd64.deb\` for Debian and Ubuntu, \`PassAuth-${v}-1.x86_64.rpm\` for Fedora and openSUSE"
-            echo
-            echo "The installed app checks here for new versions and asks before updating. The other files are for that updater: \`appcast.xml\` and \`PassAuth-${v}.zip\` (Mac), \`latest.json\` and \`*.sig\` (Windows and Linux)."
-            echo "$eof"
-          } >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
@@ -301,10 +333,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: desktop
 
-      # Tag push: builds, then creates the release (or adds to it: the systems share one) and uploads the
-      # bundles, their updater signatures and latest.json (windows/linux only; not for pre-releases).
-      # Manual run: builds and keeps the bundles on the run.
-      - name: Build (and release)
+      # Tag push: builds, then uploads the bundles, their updater signatures and latest.json (windows/linux only;
+      # not for pre-releases) to the draft release that `release` made. No releaseName, so the action never
+      # creates or edits a release itself (it finds the draft by its tag). Manual run: builds and keeps the
+      # bundles on the run.
+      - name: Build (and upload)
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -314,10 +347,7 @@ jobs:
           projectPath: desktop
           args: ${{ matrix.args }}
           tagName: ${{ github.event_name == 'push' && github.ref_name || '' }}
-          releaseName: ${{ github.event_name == 'push' && github.ref_name || '' }}
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          releaseDraft: true
           uploadUpdaterJson: ${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
           updaterJsonPreferNsis: true
           uploadWorkflowArtifacts: ${{ github.event_name == 'workflow_dispatch' }}
@@ -339,12 +369,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check versions match the tag
-        if: github.event_name == 'push'
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          pkg="$(node -p "require('./desktop/package.json').version")"
-          [ "${tag%%-*}" = "$pkg" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match desktop/package.json version $pkg"; exit 1; }
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
           xcode-version: '^27.0'
@@ -364,6 +388,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
+      - name: Check versions match the tag
+        if: github.event_name == 'push'
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./desktop/package.json').version")"
+          [ "${tag%%-*}" = "$pkg" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match desktop/package.json version $pkg"; exit 1; }
       - name: Safari build of the extension
         run: |
           scripts/build-wasm.sh web/src/wasm extension/src/wasm
@@ -383,7 +413,8 @@ jobs:
           KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
         run: |
-          if [ -z "$P12_BASE64" ] || [ -z "$APP_PROFILE" ] || [ -z "$AUTOFILL_PROFILE" ] || [ -z "$SAFARI_PROFILE" ] || [ -z "$KEY_P8" ]; then
+          if [ -z "$P12_BASE64" ] || [ -z "$P12_PASSWORD" ] || [ -z "$APP_PROFILE" ] || [ -z "$AUTOFILL_PROFILE" ] ||
+             [ -z "$SAFARI_PROFILE" ] || [ -z "$KEY_P8" ] || [ -z "$KEY_ID" ] || [ -z "$ISSUER_ID" ]; then
             if [ "$GITHUB_REF_TYPE" = tag ]; then
               echo "::error::A release needs APPLE_CERTIFICATE(_PASSWORD), the three MACOS_*_PROVISIONING_PROFILE secrets and the App Store Connect API key"
               exit 1
@@ -419,7 +450,10 @@ jobs:
             echo "NOTARY_ISSUER_ID=$ISSUER_ID"
           } >> "$GITHUB_ENV"
 
+      # DESKTOP_TAG numbers the build for the tag (a pre-release below its release: desktop/macos/scripts/version.sh).
       - name: Build, sign, notarize, dmg + zip
+        env:
+          DESKTOP_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: desktop/macos/build.sh
 
       - name: Check the packaged app
@@ -469,9 +503,10 @@ jobs:
           [ -z "${MACOS_SIGN_KEYCHAIN:-}" ] || security delete-keychain "$MACOS_SIGN_KEYCHAIN" || true
 
   # The Mac files on the release, then fixed-name copies of the installers, so the README and the website can
-  # link https://github.com/<repo>/releases/latest/download/PassAuth-macOS.dmg and so on.
+  # link https://github.com/<repo>/releases/latest/download/PassAuth-macOS.dmg and so on; last, it publishes the
+  # draft (Latest, or a pre-release for a vX.Y.Z-… tag) once every file is on it.
   fixed-names:
-    name: Mac files and fixed-name downloads
+    name: Mac files, fixed-name downloads, publish
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, mac]
     runs-on: ubuntu-latest
@@ -511,3 +546,20 @@ jobs:
           copy 'PassAuth_*_amd64.AppImage' PassAuth-Linux-x86_64.AppImage
           copy 'PassAuth_*_amd64.deb' PassAuth-Linux-amd64.deb
           copy 'PassAuth-[0-9]*.x86_64.rpm' PassAuth-Linux-x86_64.rpm
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+          case "$GITHUB_REF_NAME" in
+            *-*)
+              gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false ;;
+            *)
+              # The Windows/Linux updater reads releases/latest/download/latest.json: both systems must be in it.
+              grep -qx latest.json <<< "$assets" || { echo "::error::latest.json is missing from the release"; exit 1; }
+              rm -rf json && gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir json
+              jq -e '.platforms | has("windows-x86_64") and has("linux-x86_64")' json/latest.json > /dev/null ||
+                { echo "::error::latest.json lacks Windows or Linux: $(jq -c '.platforms | keys' json/latest.json)"; exit 1; }
+              gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --latest ;;
+          esac
