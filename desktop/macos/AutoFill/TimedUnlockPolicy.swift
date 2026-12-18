@@ -20,6 +20,13 @@ enum TimedUnlockPolicy {
     /// for an extension. With "On system lock" chosen in the app, the extension keeps no keys (asks every time).
     static let choices: [VaultTimeout] = VaultTimeout.allCases.filter { $0 != .restart && $0 != .systemLock }
 
+    /// The picker's choices for the setting as it is: "On system lock", set in the Mac app (the
+    /// setting is shared), is shown as it is so the picker doesn't show a value that isn't set.
+    /// Picking another one here changes it for the app too.
+    static func choices(current: VaultTimeout) -> [VaultTimeout] {
+        VaultTimeout.allCases.filter { $0 != .restart && ($0 != .systemLock || current == .systemLock) }
+    }
+
     /// Seconds of inactivity the keys are kept for; nil when nothing is kept this way
     /// ("Immediately" asks every time, "Never" is kept by the repository itself).
     static func keepSeconds(_ timeout: VaultTimeout) -> Int64? {

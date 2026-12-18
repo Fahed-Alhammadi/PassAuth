@@ -575,6 +575,12 @@ public final class VaultRepository {
     /// Saves without an answer wait in the offline list (iOS app and AutoFill); tests of the
     /// rules for apps without the list (the macOS AutoFill extension) turn it off.
     @ObservationIgnored var queuesOffline = OfflineQueue.enabled
+    /// The list is read and shown (`OfflineQueue.reads`) even where saves don't wait in it: the
+    /// macOS AutoFill extension sharing the Mac app's state sees the app's waiting changes and
+    /// refuses to write over an item with one (`OfflineText.pendingFirst`).
+    @ObservationIgnored var readsOffline = OfflineQueue.reads
+    /// Whether this process loads the list (it adds to it, or reads it).
+    var listsOffline: Bool { queuesOffline || readsOffline }
 
     /// Emergency access (the app only): the client, made once (`emergency`), and the vault notice
     /// about the contact list the server sent (nil: none). Cleared when the vault closes.
@@ -1123,6 +1129,15 @@ public final class VaultRepository {
     /// Log out of the active account and remove it from this device; the next one becomes active.
     public func logout() async {
         await signOut(remote: true, forgetRememberToken: false)
+    }
+
+    /// Log out after the user was warned about `warnedOffline` waiting changes (the macOS
+    /// AutoFill extension, whose Sign out deletes the Mac app's list): nothing happens and false
+    /// is returned when more wait now (the app added some meanwhile), so the warning is shown again.
+    public func logout(warnedOffline: Int) async -> Bool {
+        guard offlineCountOnDisk() <= warnedOffline else { return false }
+        await logout()
+        return true
     }
 
     /// Sign the active account out on this device (Log out). `remote: false` when the server
@@ -1857,7 +1872,7 @@ public final class VaultRepository {
         copy = (id, snapshot)
         var v = opened.data
         v.offline = offline
-        if queuesOffline { loadOfflineChanges(id, session) }
+        if listsOffline { loadOfflineChanges(id, session) }
         served = v
         refreshIdentities()
         if let out = opened.sharing { await finishSharing(id, session, out, network: mode == .synced || mode == .localChange) }
@@ -2702,7 +2717,9 @@ public final class VaultRepository {
                 try await queueEdit(entry, item)
                 return true
             }
-            if moving, entry.pending != nil { throw UserError(OfflineText.pendingFirst) }
+            // Moving, or a process that doesn't add to the list (the macOS AutoFill extension
+            // reading the Mac app's): an item with a change waiting isn't written over.
+            if entry.pending != nil, moving || !queuesOffline { throw UserError(OfflineText.pendingFirst) }
             do {
                 try await updateLocked(entry, item, targetVaultId: targetVaultId)
                 return false
@@ -2815,6 +2832,7 @@ public final class VaultRepository {
                 try queueTrash(entry)
                 return true
             }
+            if entry.pending != nil { throw UserError(OfflineText.pendingFirst) }
             do {
                 try await changeState(entry, .trash)
                 return false
