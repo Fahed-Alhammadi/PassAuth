@@ -9,6 +9,7 @@ struct MainWindow: View {
     @State private var itemId: String?
     @State private var query = ""
     @State private var editing: EditTarget?
+    @State private var toolSheet: ToolSheet?
 
     var body: some View {
         let vault = model.repo.vault ?? VaultData()
@@ -61,7 +62,11 @@ struct MainWindow: View {
                 .help("Lock PassAuth")
                 .accessibilityIdentifier("vault.lock")
             }
+            ToolbarItem(placement: .primaryAction) {
+                VaultToolsMenu(itemId: itemId, sheet: $toolSheet)
+            }
         }
+        .sheet(item: $toolSheet) { ToolSheetView(sheet: $0) }
         .sheet(item: $editing) { target in
             EditSheet(target: target) { saved in
                 if let saved { itemId = saved }
