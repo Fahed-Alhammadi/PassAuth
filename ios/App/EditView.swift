@@ -160,8 +160,10 @@ struct EditView: View {
     @ViewBuilder
     private var loginSections: some View {
         Section("Login credentials") {
-            LabeledInput(label: "Username", text: b(\.login!.username), keyboard: .emailAddress, content: .username, autocap: .never, identifier: "edit.username")
-            SecretInput(label: "Password", text: b(\.login!.password), onGenerate: {
+            // No username/password content types: they make this editor look like a sign-in form,
+            // and iOS then offers to save the login in Apple's Passwords after every save here.
+            LabeledInput(label: "Username", text: b(\.login!.username), keyboard: .emailAddress, content: nil, autocap: .never, identifier: "edit.username")
+            SecretInput(label: "Password", text: b(\.login!.password), content: nil, onGenerate: {
                 if let p = try? generatePassword(optionsJson: nil) { item.login?.password = p }
             }, identifier: "edit.password")
             StrengthMeter(password: item.login?.password ?? "")

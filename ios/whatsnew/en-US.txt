@@ -1,7 +1,7 @@
-New in 0.17.2
-• Passkeys: signing in with a passkey from the system's "Use Passkey" sheet no longer gets stuck on a spinning wheel. If Face ID or your passcode can't confirm it's you, PassAuth now asks once more and then says so, instead of loading forever.
+New in 0.17.3
+• Saving a login in PassAuth no longer makes iOS offer to save it in Apple's Passwords app too.
 
 Please test:
-1. In Safari, open a site where you saved a passkey in PassAuth (for example your Google account) and tap "Use Passkey": Face ID appears and you are signed in.
-2. Do it again and cancel Face ID: PassAuth shows "Couldn't confirm it's you" with a Close button, not a spinner.
-3. Try it with the vault timeout set to "Never" and to a shorter timeout.
+1. Create a new login with a user name and password and tap Save: no "Save Password?" pop-up from iOS appears.
+2. Edit an existing login, change its password (or tap Generate) and save: again no pop-up.
+3. AutoFill still works: sign in on a website in Safari and fill a login from PassAuth.
