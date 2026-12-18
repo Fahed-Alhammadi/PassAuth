@@ -4,7 +4,8 @@ import PassAuthCore
 // Offline changes (waiting to sync): docs/ARCHITECTURE.md "Offline changes". The rules here are
 // pure (the list, merging, what to send, conflicts, the overlay shown); `OfflineSync.swift` keeps
 // the list and sends it. Saves from the iOS AutoFill extension go into the same list; the macOS
-// AutoFill extension compiles this file but never queues anything (`OfflineQueue.enabled`).
+// AutoFill extension compiles this file but never queues anything (`OfflineQueue.enabled`);
+// the Mac app does.
 
 public enum OfflineKind: String, Codable, Sendable { case create, edit, trash }
 
@@ -287,15 +288,18 @@ public enum OfflineQueue {
     /// `revision_conflict` / `manifest_conflict` / `vault_key_changed`: at most this many tries.
     public static let attempts = 3
 
-    /// The iOS app and its AutoFill extension keep a list; the macOS AutoFill extension doesn't
-    /// (its writes fail offline as before).
+    /// The iOS app and its AutoFill extension keep a list, and so does the Mac app; the macOS
+    /// AutoFill extension doesn't (its writes fail offline as before).
     public static var enabled: Bool {
         #if os(iOS)
         true
         #else
-        false
+        enabled(macApp: SharedConfig.isMacAppProcess)
         #endif
     }
+
+    /// macOS: only the Mac app process keeps a list.
+    public static func enabled(macApp: Bool) -> Bool { macApp }
 
     /// A save goes to the list instead of failing: the request got no answer from the server
     /// (no network, DNS, connection refused or reset, TLS, timeout) or a 502/503/504. Never for

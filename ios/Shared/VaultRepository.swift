@@ -541,7 +541,7 @@ public final class VaultRepository {
     /// shares its copy with the AutoFill extension, so both fetch it whole.
     @ObservationIgnored public var trashSummary: Bool = {
         #if os(macOS)
-        SharedConfig.macTrashSummary(sharedState: SharedConfig.macAppGroupIdentifier != nil)
+        SharedConfig.macTrashSummary(sharedState: SharedConfig.macAppGroupIdentifier != nil, isApp: SharedConfig.isMacAppProcess)
         #else
         false
         #endif

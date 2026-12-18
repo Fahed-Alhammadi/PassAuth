@@ -88,6 +88,9 @@ public enum SharedConfig {
     /// with the Mac app needs them whole (the app shows the trash); a private extension copy doesn't.
     public static func macTrashSummary(sharedState: Bool) -> Bool { !sharedState }
 
+    /// The same for a process: the Mac app itself always fetches the trash whole (it shows it).
+    public static func macTrashSummary(sharedState: Bool, isApp: Bool) -> Bool { !isApp && macTrashSummary(sharedState: sharedState) }
+
     /// The directory for PassAuth's files: the App Group container when the entitlement is
     /// present, else Application Support. Excluded from backups.
     public static func dataDirectory() -> URL {
