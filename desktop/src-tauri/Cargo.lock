@@ -2967,7 +2967,7 @@ dependencies = [
 
 [[package]]
 name = "passauth-desktop"
-version = "0.19.4"
+version = "0.19.5"
 dependencies = [
  "arboard",
  "bytes",
