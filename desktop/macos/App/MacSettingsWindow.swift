@@ -56,6 +56,12 @@ struct MacSettingsWindow: View {
             if let p = pane, !MacSettingsPane.available(unlocked: now).contains(p) { pane = MacSettingsPane.available(unlocked: now).first }
         }
         .overlay(alignment: .bottom) { NoticeView() }
+        // PassAuth → About PassAuth (App/MacCommands.swift): show that pane, open or not yet open.
+        .onChange(of: MacSettingsRouter.shared.requested, initial: true) { _, wanted in
+            guard let wanted else { return }
+            pane = wanted
+            MacSettingsRouter.shared.requested = nil
+        }
     }
 
     private func page(_ p: MacSettingsPane) -> SettingsPage {

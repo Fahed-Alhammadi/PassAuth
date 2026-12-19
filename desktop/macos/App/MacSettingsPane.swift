@@ -1,3 +1,5 @@
+import Observation
+
 /// The panes of the Settings window (⌘,): the iOS Settings pages, with AutoFill made for the Mac.
 enum MacSettingsPane: String, CaseIterable, Hashable {
     case account, security, autofill, vault, thisMac, appearance, updates, about
@@ -32,4 +34,13 @@ enum MacSettingsPane: String, CaseIterable, Hashable {
     static func available(unlocked: Bool) -> [MacSettingsPane] {
         unlocked ? allCases : [.thisMac, .appearance, .updates, .about]
     }
+}
+
+/// Asks the Settings window to show a pane (PassAuth → About PassAuth opens the About pane, the same page as in
+/// Settings, not macOS's small standard About panel).
+@MainActor @Observable
+final class MacSettingsRouter {
+    static let shared = MacSettingsRouter()
+    /// The pane to show next; the Settings window takes it and sets it back to nil.
+    var requested: MacSettingsPane?
 }

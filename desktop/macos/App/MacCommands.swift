@@ -8,8 +8,18 @@ import SwiftUI
 struct MacCommands: Commands {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some Commands {
+        // PassAuth → About PassAuth: the About pane of Settings (brand panel, links, licence), not macOS's standard
+        // About panel, so both places show the same page.
+        CommandGroup(replacing: .appInfo) {
+            Button("About PassAuth") {
+                MacSettingsRouter.shared.requested = .about
+                MacShell.shared.bringToFront()
+                openSettings()
+            }
+        }
         // Replaces "New Window": PassAuth has one main window.
         CommandGroup(replacing: .newItem) {
             Menu("New Item") {
