@@ -122,10 +122,9 @@ if [ "$part" = server ]; then
     unreleased
     link=$(scripts/release-notes.sh "$tag" crates | sed -n 's/^\*\*Full changelog:\*\* \(.*\)$/[All changes](\1)/p')
     if [ -n "$link" ]; then echo; echo "$link"; fi
-    echo
   } > "$entry"
   awk -v f="$entry" '
-    /^## Unreleased[[:space:]]*$/ { print; print ""; while ((getline l < f) > 0) print l; skip = 1; next }
+    /^## Unreleased[[:space:]]*$/ { print; print ""; while ((getline l < f) > 0) print l; print ""; skip = 1; next }
     skip && /^## / { skip = 0 }
     !skip { print }' CHANGELOG.md > CHANGELOG.md.tmp
   mv CHANGELOG.md.tmp CHANGELOG.md
