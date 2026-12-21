@@ -209,8 +209,8 @@ Remove `PASSAUTH_ADMIN_PASSWORD` from `.env` then. The file is read at start whi
 
 | | |
 |---|---|
-| <img src="screenshots/desktop/macos-vault.png" alt="The PassAuth Mac app: sidebar, item list and an open login with its verification code." width="420"> | <img src="screenshots/windows/vault.png" alt="The PassAuth app on Windows: sidebar, item list and an open login." width="420"> |
-| <img src="screenshots/desktop/macos-password-health.png" alt="Password health in the Mac app, showing two reused passwords." width="420"> | <img src="website/assets/popup-vault.png" alt="The browser extension popup with the logins for the open site." width="420"> |
+| <img src="screenshots/windows/vault.png" alt="The PassAuth desktop app: sidebar, item list and an open login." width="420"> | <img src="screenshots/windows/settings.png" alt="Settings in the PassAuth desktop app." width="420"> |
+| <img src="screenshots/windows/vault-dark.png" alt="The PassAuth desktop app in dark mode." width="420"> | <img src="website/assets/popup-vault.png" alt="The browser extension popup with the logins for the open site." width="420"> |
 | <img src="screenshots/ios/iphone-6.9/01-vault.png" alt="The vault on iPhone." width="200"> <img src="screenshots/ios/iphone-6.9/08-password-health.png" alt="Password health on iPhone." width="200"> | <img src="website/assets/android-vault.png" alt="The vault on Android." width="200"> <img src="screenshots/android/about-light.png" alt="The About screen on Android." width="200"> |
 
 More in [`screenshots/`](screenshots/). All of them use made-up demo data.
