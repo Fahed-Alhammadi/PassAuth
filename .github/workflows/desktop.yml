@@ -162,7 +162,7 @@ jobs:
       # Plain cargo-audit, not rustsec/audit-check: that action's own "Security audit" check run failed with
       # "Not Found - update-a-check-run" whenever there were warnings (core.yml does the same). Fails on
       # vulnerabilities only; ignores come from .cargo/audit.toml (run from the repo root).
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: cargo-audit
       - run: cargo audit --file desktop/src-tauri/Cargo.lock
@@ -359,7 +359,7 @@ jobs:
           unset UPDATE_SIGNING_KEY
           echo "TAURI_UPDATER_KEY_FILE=$key" >> "$GITHUB_ENV"
       - name: Build (and upload)
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # A path: Tauri reads the key from the file.
