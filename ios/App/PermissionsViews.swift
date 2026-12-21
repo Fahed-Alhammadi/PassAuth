@@ -2,9 +2,7 @@ import AuthenticationServices
 import Network
 import PassAuthKit
 import SwiftUI
-#if canImport(UIKit)
 import UIKit
-#endif
 
 /// System permissions, asked only where a feature needs them (App Review 5.1.1(iv): no
 /// screen of its own before a permission prompt). The camera is asked when scanning a QR

@@ -1,9 +1,7 @@
 import Foundation
 import Observation
 import PassAuthKit
-#if canImport(UIKit)
 import UIKit
-#endif
 @preconcurrency import UserNotifications
 
 // Sign-in request notifications: when a new device asks to sign in to an account, its server asks

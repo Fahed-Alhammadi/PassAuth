@@ -17,9 +17,6 @@ required-features = ["cli"]
 
 [features]
 cli = ["uniffi/cli"]
-# The importers (`import_file`): only the Mac app has an import screen, so only
-# scripts/build-macos-core.sh turns this on; the phone cores never link the import code.
-import = []
 
 [dependencies]
 passauth-core = { path = "../core" }

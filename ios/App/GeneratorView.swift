@@ -91,15 +91,12 @@ struct GeneratorTab: View {
             }
             .paList()
             .navigationTitle("Generator")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
-            #if !PA_MAC_APP
-            // The Mac window already has the account menu in its toolbar.
             .toolbar {
-                ToolbarItem(placement: .paLeading) { LogoMark(height: 26) }
-                ToolbarItem(placement: .paTrailing) { AccountMenu() }
+                ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
+                ToolbarItem(placement: .topBarTrailing) { AccountMenu() }
             }
-            #endif
             .task(id: "\(options)|\(seed)") { regenerate() }
             .task(id: g) { await persist() }
             .onAppear(perform: load)

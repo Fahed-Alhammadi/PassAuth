@@ -1212,15 +1212,6 @@ pub fn opaque_login_finish(state: Vec<u8>, master: Arc<MasterKeys>, response: St
     Ok(opaque::login_finish(&state, &master.0.login, &response)?)
 }
 
-/// Parse an export file from another password manager (or PassAuth's own); returns the import
-/// result as JSON (`format`, `items`, `warnings`). Mac app only (feature `import`): the phone
-/// cores are built without it, so they don't link the importers.
-#[cfg(feature = "import")]
-#[uniffi::export]
-pub fn import_file(data: Vec<u8>, password: Option<String>) -> R<String> {
-    json_out(&passauth_core::import::import(&data, password.as_deref())?)
-}
-
 #[uniffi::export]
 pub fn totp_code(secret: String, unix_seconds: u64) -> R<TotpCode> {
     let t = totp::Totp::parse(&secret)?;
@@ -2564,16 +2555,5 @@ mod tests {
             err.to_string(),
             "The RP ID is not a registrable domain suffix of the origin."
         );
-    }
-
-    #[cfg(feature = "import")]
-    #[test]
-    fn import_file_parses_a_csv_export() {
-        let csv = "name,url,username,password\nExample,https://example.com,alex,hunter22\n";
-        let out: serde_json::Value =
-            serde_json::from_str(&import_file(csv.as_bytes().to_vec(), None).unwrap()).unwrap();
-        assert_eq!(out["items"].as_array().unwrap().len(), 1);
-        assert_eq!(out["items"][0]["name"], "Example");
-        assert!(out["format"].is_string());
     }
 }

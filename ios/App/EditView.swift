@@ -116,14 +116,14 @@ struct EditView: View {
             }
             .paList()
             .navigationTitle(entry != nil ? "Edit \(label)" : "New \(label)")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { if item != original { confirmDiscard = true } else { dismiss() } }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if busy { ProgressView().tint(Color.paAccent) } else { Button("Save", action: save).fontWeight(.semibold).accessibilityIdentifier("edit.save").paSaveShortcut() }
+                    if busy { ProgressView().tint(Color.paAccent) } else { Button("Save", action: save).fontWeight(.semibold).accessibilityIdentifier("edit.save") }
                 }
             }
             .interactiveDismissDisabled(item != original || busy)
@@ -154,7 +154,6 @@ struct EditView: View {
             // count edits as activity for the vault timeout.
             .onChange(of: item) { model.lockManager.touch() }
         }
-        .paSheetSize()
     }
 
     @ViewBuilder

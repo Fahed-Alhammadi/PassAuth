@@ -1,8 +1,6 @@
 import PassAuthKit
 import SwiftUI
-#if canImport(UIKit)
 import UIKit
-#endif
 
 /// Site icon from the server, or the item's first letter when it can't be had. With website
 /// icons turned off (the user's setting or the server's) every login shows the same globe.
@@ -12,7 +10,7 @@ struct SiteIcon: View {
     let name: String
     var kind: ItemKind = .login
     var size: CGFloat = 36
-    @State private var image: PlatformImage?
+    @State private var image: UIImage?
 
     var body: some View {
         let s = model.repo.state
@@ -25,7 +23,7 @@ struct SiteIcon: View {
             .frame(width: size, height: size)
             .overlay {
                 if enabled, let image {
-                    Image(platformImage: image).resizable().interpolation(.high).scaledToFit().frame(width: size * 0.6, height: size * 0.6)
+                    Image(uiImage: image).resizable().interpolation(.high).scaledToFit().frame(width: size * 0.6, height: size * 0.6)
                 } else if SiteIconGlyph.symbol(iconsOn: iconsOn, kind: kind) != nil {
                     SiteIconGlyph.globe(size: size)
                 } else if kind == .login {

@@ -143,7 +143,7 @@ public enum PolicyRules {
     // MARK: Vault timeout
 
     /// Whether `t` locks the vault within `max` minutes of inactivity (0 = no limit: every
-    /// choice does). "On system lock", "On app restart" and "Never" have no time limit: above every limit.
+    /// choice does). "On app restart" and "Never" have no time limit: above every limit.
     public static func timeoutWithin(_ t: VaultTimeout, max: Int) -> Bool {
         if max <= 0 || t == .immediately { return true }
         guard let m = t.minutes else { return false }
@@ -152,7 +152,7 @@ public enum PolicyRules {
 
     /// The choices to offer under the server's limit, short to long.
     public static func timeoutOptions(max: Int) -> [VaultTimeout] {
-        VaultTimeout.offered.filter { timeoutWithin($0, max: max) }
+        VaultTimeout.allCases.filter { timeoutWithin($0, max: max) }
     }
 
     /// The timeout that applies: the saved choice, or the longest choice within the limit.

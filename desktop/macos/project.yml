@@ -1,7 +1,7 @@
-# PassAuth for Mac: the native app (PassAuthMac) with its AutoFill credential provider extension
-# (PassAuth.app/Contents/PlugIns/PassAuthAutoFill.appex) and Safari extension. Generate the Xcode project with:
+# PassAuth AutoFill for macOS: the credential provider extension embedded in the desktop app
+# (PassAuth.app/Contents/PlugIns/PassAuthAutoFill.appex). Generate the Xcode project with:
 #   scripts/build-macos-core.sh && cd desktop/macos && xcodegen generate
-# Release package (universal, signed, notarized, dmg + zip + Sparkle feed): desktop/macos/build.sh.
+# Release build (universal, optionally signed): desktop/macos/build.sh.
 # (PassAuthAutoFill.xcodeproj and Version.xcconfig are generated and not committed.)
 # Sources are shared with iOS: ios/Shared (data layer), ios/AutoFill/AutofillModel.swift
 # (the AutoFill flow) and ios/UI/Theme.swift (colours, logo); macOS-only code is in AutoFill/.
@@ -13,14 +13,6 @@ options:
   createIntermediateGroups: true
   preGenCommand: scripts/version.sh
   groupSortPosition: top
-packages:
-  # App updates for the Mac app (global rule §15; App/Updater.swift). Pinned to the commit of tag 2.11.0, not the
-  # tag name: the release hands the update key to Sparkle's tools (build.sh checks their SHA-256
-  # too). To update: the new tag's commit from `git ls-remote https://github.com/sparkle-project/Sparkle
-  # refs/tags/<version>`, then the tools' new hashes in build.sh.
-  Sparkle:
-    url: https://github.com/sparkle-project/Sparkle
-    revision: bef2743ccad93e1c04e70c44cd80252d90d2637f # 2.11.0
 configFiles:
   Debug: Version.xcconfig
   Release: Version.xcconfig
@@ -42,14 +34,6 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     ENABLE_MODULE_VERIFIER: NO
     ENABLE_HARDENED_RUNTIME: YES
-    # Development builds (Debug) get their own bundle IDs, Keychain group and App Group
-    # (io.passauth.desktop.dev…), so they never touch the installed app's data. Release: none.
-    PA_BUNDLE_SUFFIX: ""
-    PA_BUNDLE_SUFFIX[config=Debug]: .dev
-    # The name the app and both extensions show (Safari → Settings → Extensions, System Settings → AutoFill):
-    # development builds say "PassAuth Dev", so they can't be mistaken for the installed app.
-    PA_DISPLAY_NAME: PassAuth
-    PA_DISPLAY_NAME[config=Debug]: PassAuth Dev
 targets:
   # UniFFI bindings of the Rust core (scripts/build-macos-core.sh), as a static library.
   PassAuthCore:
@@ -75,6 +59,10 @@ targets:
     platform: macOS
     sources:
       - path: ../../ios/Shared
+        excludes:
+          # iOS app only (QR codes from images; password health).
+          - QrDecoder.swift
+          - PasswordHealth.swift
     dependencies:
       - target: PassAuthCore
         link: false
@@ -105,7 +93,7 @@ targets:
     info:
       path: AutoFill/Info.plist
       properties:
-        CFBundleDisplayName: $(PA_DISPLAY_NAME)
+        CFBundleDisplayName: PassAuth
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
@@ -114,10 +102,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         # The extension's own Keychain group (entitlements; Shared/Keychain.swift).
-        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
-        # The App Group shared with the Mac app (Shared/Keychain.swift dataDirectory); used only
-        # when the signature carries it: the release and dev entitlements both do, ad hoc builds don't.
-        PAAppGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX)
+        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop.autofill
         NSExtension:
           NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CredentialProviderViewController
@@ -130,7 +115,7 @@ targets:
               ProvidesOneTimeCodes: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
+        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop.autofill
         PRODUCT_NAME: PassAuthAutoFill
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -155,19 +140,19 @@ targets:
     info:
       path: Safari/Info.plist
       properties:
-        CFBundleDisplayName: $(PA_DISPLAY_NAME)
+        CFBundleDisplayName: PassAuth
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHumanReadableCopyright: © Fahed Alhammadi
         # The AutoFill extension's Keychain group, where the desktop app leaves the hand-off.
-        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
+        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop.autofill
         NSExtension:
           NSExtensionPointIdentifier: com.apple.Safari.web-extension
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX).safari
+        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop.safari
         PRODUCT_NAME: PassAuthSafari
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
@@ -175,129 +160,6 @@ targets:
         PA_EXTENSION_DIST: $(SRCROOT)/../../extension/dist-safari
         # The build phase reads extension/dist-safari outside the project's declared inputs.
         ENABLE_USER_SCRIPT_SANDBOXING: NO
-
-  # The native Mac app (PassAuth.app): SwiftUI screens shared with iOS (ios/App, ios/UI) plus
-  # Mac-only code in App/. Embeds the AutoFill and Safari extensions and Sparkle (updates).
-  # Debug = development IDs (io.passauth.desktop.dev); Release = io.passauth.desktop.
-  PassAuthMac:
-    type: application
-    platform: macOS
-    sources:
-      - path: App
-        excludes:
-          - "*.entitlements"
-      # Screens shared with the iOS app (ios/UI/Platform.swift hides the iOS-only APIs).
-      - path: ../../ios/UI
-        group: Shared/UI
-      - path: ../../ios/App
-        group: Shared/App
-        excludes:
-          # The iOS app's entry point and bundle files.
-          - PassAuthApp.swift
-          # iOS-only: push comes in a later phase; background refresh is the Mac shell's own timer
-          # (App/MacShell.swift); permissions: App/MacPermissions.swift.
-          - PushNotifications.swift
-          - PushViews.swift
-          - BackgroundRefresh.swift
-          - PermissionsViews.swift
-          - Info.plist
-          - Assets.xcassets
-          - "*.entitlements"
-          - PrivacyInfo.xcprivacy
-      # AutoFill settings shared with the AutoFill extension (Settings → AutoFill on this Mac).
-      - path: AutoFill/DesktopSettings.swift
-        group: App
-      # About → Software license and Third-party licenses, readable offline.
-      - path: ../../LICENSE
-        group: Resources
-        buildPhase: resources
-      - path: ../../THIRD_PARTY_NOTICES.txt
-        group: Resources
-        buildPhase: resources
-    dependencies:
-      - target: PassAuthKit
-      - target: PassAuthCore
-      - framework: Core/PassAuthCoreFFI.xcframework
-        embed: false
-      - target: PassAuthAutoFill
-        embed: true
-        codeSign: false
-      # Needs extension/dist-safari (`cd extension && pnpm build:safari`) for Release builds; a Debug build
-      # without it gets an empty Safari extension and a warning (scripts/copy-safari-extension.sh).
-      - target: PassAuthSafari
-        embed: true
-        codeSign: false
-      - package: Sparkle
-      - sdk: LocalAuthentication.framework
-    info:
-      path: App/Info.plist
-      properties:
-        CFBundleDisplayName: $(PA_DISPLAY_NAME)
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
-        LSApplicationCategoryType: public.app-category.productivity
-        NSHumanReadableCopyright: © Fahed Alhammadi
-        # https only, except local development servers (VaultRepository.normalizeServer).
-        NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
-        PAKeychainGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX).autofill
-        PAAppGroup: $(DEVELOPMENT_TEAM).io.passauth.desktop$(PA_BUNDLE_SUFFIX)
-        # Sparkle (App/Updater.swift): the newest GitHub release's feed (never the GitHub API), the public half
-        # of the project's update key (`node scripts/sparkle-key.mjs public`, from tauri.conf.json's updater
-        # pubkey; the release refuses a key that doesn't match it), daily checks, and the installer launcher
-        # that a sandboxed app needs. The app starts the updater itself, so the "Update PassAuth automatically"
-        # switch decides; SUEnableAutomaticChecks false only stops Sparkle asking its own question.
-        SUFeedURL: https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/appcast.xml
-        SUPublicEDKey: 24BcvyzzRiwdLIbXo+XpHgUTD+O9NlANvG/VjM+yS6w=
-        SUEnableAutomaticChecks: false
-        SUScheduledCheckInterval: 86400
-        SUEnableInstallerLauncherService: true
-        # Authenticator links (QR codes, "Set Up Codes In", links in Safari) → Add verification code.
-        # Development builds register their own placeholder schemes, so they never take these
-        # links from the installed app.
-        CFBundleURLTypes:
-          - CFBundleURLName: io.passauth.desktop.otpauth
-            CFBundleURLSchemes: [$(PA_OTP_SCHEME), $(PA_APPLE_OTP_SCHEME)]
-    settings:
-      base:
-        PA_OTP_SCHEME: otpauth
-        PA_APPLE_OTP_SCHEME: apple-otpauth
-        PA_OTP_SCHEME[config=Debug]: io.passauth.desktop.dev.otpauth
-        PA_APPLE_OTP_SCHEME[config=Debug]: io.passauth.desktop.dev.apple-otpauth
-        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop$(PA_BUNDLE_SUFFIX)
-        PRODUCT_NAME: PassAuth
-        PRODUCT_MODULE_NAME: PassAuthMac
-        # The app icon (App/Assets.xcassets, the brand icon the Tauri Mac app shipped as icon.icns).
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # Shared iOS screens: parts the AutoFill extension leaves out (ios/UI inputs, prompts).
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) PA_MAC_APP
-        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks
-        # Signed builds are re-signed with App/PassAuthMac(-dev).entitlements and the profile.
-        CODE_SIGN_ENTITLEMENTS: App/PassAuthMac-adhoc.entitlements
-        # Hosted unit tests load into the ad hoc signed Debug app (no team ID to validate).
-        ENABLE_HARDENED_RUNTIME[config=Debug]: NO
-
-  # Tests that run inside the Mac app (Debug): its identifiers and Mac-only screens' logic.
-  PassAuthMacTests:
-    type: bundle.unit-test
-    platform: macOS
-    sources:
-      - path: MacTests
-    dependencies:
-      - target: PassAuthMac
-      # Modules only: the app links them.
-      - target: PassAuthKit
-        link: false
-      - target: PassAuthCore
-        link: false
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.passauth.desktop.dev.tests
-        GENERATE_INFOPLIST_FILE: YES
-        CODE_SIGN_ENTITLEMENTS: ""
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/PassAuth.app/Contents/MacOS/PassAuth
-        BUNDLE_LOADER: $(TEST_HOST)
 
   # Logic tests (no host): the macOS-only policy plus the shared data-layer tests from ios/Tests
   # that don't need the iOS app, run against the macOS build of ios/Shared.
@@ -308,14 +170,6 @@ targets:
       - path: Tests
       - path: AutoFill/TimedUnlockPolicy.swift
       - path: AutoFill/DesktopSettings.swift
-      # The Mac app's update setting (no Sparkle in it).
-      - path: App/UpdatePolicy.swift
-      - path: App/MacHandoff.swift
-      - path: App/MacTools.swift
-      - path: App/MacSettingsPane.swift
-      - path: App/MacTheme.swift
-      # The Mac shell's decisions: Dock icon, login item, vault timeout, background sync, menu bar search.
-      - path: App/MacShellPolicy.swift
       - path: ../../ios/Tests/UrlMatcherTests.swift
         group: Tests/Shared
       - path: ../../ios/Tests/ItemJsonTests.swift
@@ -389,19 +243,5 @@ schemes:
     build:
       targets:
         PassAuthSafari: all
-    archive:
-      config: Release
-  PassAuthMac:
-    build:
-      targets:
-        PassAuthMac: all
-        PassAuthMacTests: [test]
-    run:
-      config: Debug
-    test:
-      config: Debug
-      gatherCoverageData: false
-      targets:
-        - PassAuthMacTests
     archive:
       config: Release

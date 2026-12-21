@@ -88,29 +88,8 @@ struct EditSheet: View {
         case .edit(let id):
             if let e = model.repo.vault?.get(id) {
                 EditView(entry: e, kind: e.item.kind, onSaved: onSaved)
-            } else {
-                // Deleted, moved away or locked while the editor was open: say so instead of an
-                // empty sheet the user can't close.
-                ItemGoneSheet()
             }
         }
-    }
-}
-
-private struct ItemGoneSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: PA.Space.m) {
-            Image(systemName: "questionmark.folder").font(.largeTitle).foregroundStyle(Color.paMuted)
-            Text("This item isn't in your vault any more").font(.headline)
-            Text("It may have been deleted or moved on another device.")
-                .font(.subheadline).foregroundStyle(Color.paMuted).multilineTextAlignment(.center)
-            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-        }
-        .padding(PA.Space.l)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .paSheetSize()
     }
 }
 
@@ -140,7 +119,32 @@ private struct VaultList: View {
         // Every word in the name, user name, any website, tags or folder; name/website prefixes first.
         let found = ItemSearch.search(filtered, q, item: \.item, extra: { [$0.subtitle] })
         List {
-            VaultListNotices(trashed: filter.scope == .trash, quiet: q.isEmpty && !filter.active, target: $noticeTarget)
+            if v?.offline == true {
+                Section {
+                    // A server this app no longer uses (no signed sharing) is said as such.
+                    if let problem = model.repo.serverProblem {
+                        Notice(text: problem + " Showing the copy of your vault saved on this device.", kind: .error)
+                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                            .accessibilityIdentifier("vault.serverProblem")
+                    } else {
+                        Notice(text: "You're offline. Showing the copy of your vault saved on this device.")
+                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                    }
+                }
+            }
+            OfflineStatusSection()
+            ManifestWarnings()
+            UnopenableItems(trashed: filter.scope == .trash)
+            if let r = v?.rollback {
+                Section {
+                    Notice(text: r.notice, kind: .error)
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                        .accessibilityIdentifier("vault.rollbackNotice")
+                }
+            }
+            if q.isEmpty && !filter.active {
+                VaultNotices(target: $noticeTarget)
+            }
             if filter.active {
                 Section {
                     HStack {
@@ -181,19 +185,19 @@ private struct VaultList: View {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             }
         }
-        .paGroupedList()
+        .listStyle(.insetGrouped)
         .paList()
-        .paSearchable(text: $query, prompt: "Search vault")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search vault")
         .refreshable {
             do { try await model.repo.sync() } catch { model.notify("Sync failed: \(errorMessage(error))") }
         }
         .sheet(item: $noticeTarget) { VaultNoticeSheet(target: $0) }
         .navigationTitle(filter.scope == .trash ? "Trash" : "Vault")
-        .paInlineTitle()
+        .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .toolbar {
-            ToolbarItem(placement: .paLeading) { LogoMark(height: 26) }
-            ToolbarItemGroup(placement: .paTrailing) {
+            ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 FilterMenu(filter: $filter)
                 Menu {
                     ForEach(ItemKind.allCases) { k in
@@ -326,46 +330,6 @@ private struct VaultList: View {
                 } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
                 Button(role: .destructive) { askingIn = section; purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }
             }
-        }
-    }
-}
-
-/// The notices at the top of the vault list (the iOS vault list and the Mac window's item list):
-/// offline or a server problem, offline changes, vault record warnings, items that don't open, an
-/// older copy from the server, and (`quiet`: no search or filter) invitations, sharing and policies.
-struct VaultListNotices: View {
-    @Environment(AppModel.self) private var model
-    let trashed: Bool
-    let quiet: Bool
-    @Binding var target: VaultNoticeTarget?
-
-    var body: some View {
-        let v = model.repo.vault
-        if v?.offline == true {
-            Section {
-                // A server this app no longer uses (no signed sharing) is said as such.
-                if let problem = model.repo.serverProblem {
-                    Notice(text: problem + " Showing the copy of your vault saved on this device.", kind: .error)
-                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                        .accessibilityIdentifier("vault.serverProblem")
-                } else {
-                    Notice(text: "You're offline. Showing the copy of your vault saved on this device.")
-                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                }
-            }
-        }
-        OfflineStatusSection()
-        ManifestWarnings()
-        UnopenableItems(trashed: trashed)
-        if let r = v?.rollback {
-            Section {
-                Notice(text: r.notice, kind: .error)
-                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                    .accessibilityIdentifier("vault.rollbackNotice")
-            }
-        }
-        if quiet {
-            VaultNotices(target: $target)
         }
     }
 }

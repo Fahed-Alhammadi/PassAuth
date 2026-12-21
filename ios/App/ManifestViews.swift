@@ -112,13 +112,12 @@ private struct ServerCopySheet: View {
                     .accessibilityIdentifier("manifest.confirm")
             }
             .navigationTitle(vault.name)
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
         }
-        .paSheetSize()
         .interactiveDismissDisabled(busy)
     }
 

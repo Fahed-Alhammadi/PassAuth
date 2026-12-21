@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<!-- Release (Developer ID, Keys/MACOS_AUTOFILL_PROVISIONING_PROFILE): shares the app's Keychain group and App Group. The profile must carry the App Group (APP_GROUPS capability on io.passauth.desktop.autofill). -->
 <dict>
 	<key>com.apple.application-identifier</key>
 	<string>JEXQBK3SQ5.io.passauth.desktop.autofill</string>
@@ -16,10 +15,6 @@
 	<key>keychain-access-groups</key>
 	<array>
 		<string>JEXQBK3SQ5.io.passauth.desktop.autofill</string>
-	</array>
-	<key>com.apple.security.application-groups</key>
-	<array>
-		<string>JEXQBK3SQ5.io.passauth.desktop</string>
 	</array>
 </dict>
 </plist>

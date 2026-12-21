@@ -93,7 +93,7 @@ struct ChangePasswordPage: View {
         }
         .paList()
         .navigationTitle("Change master password")
-        .paInlineTitle()
+        .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .navigationBarBackButtonHidden(busy)
         .alert(change == .turnOff && newPassword.isEmpty ? "Turn off your Secret Key?" : "Change your master password?", isPresented: $confirming) {
@@ -141,7 +141,7 @@ struct ChangePasswordPage: View {
                                                         allowSame: kdfFix) {
             if p == .weak { weakAccepted = true }
             error = p.message(minLength: minLength)
-            Platform.announce(error)
+            UIAccessibility.post(notification: .announcement, argument: error)
             return
         }
         confirming = true
@@ -242,10 +242,9 @@ struct NewSecretKeySheet: View {
             }
             .paList()
             .navigationTitle("Save your new Secret Key")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
         }
-        .paSheetSize()
         .interactiveDismissDisabled(!saved)
         .onAppear {
             model.showsSecret = true
@@ -368,7 +367,7 @@ struct TwoStepPage: View {
         }
         .paList()
         .navigationTitle("Two-step login")
-        .paInlineTitle()
+        .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .task { await load() }
         .refreshable { await load() }
@@ -391,10 +390,9 @@ struct TwoStepPage: View {
                 }
                 .paList()
                 .navigationTitle("Save your recovery codes")
-                .paInlineTitle()
+                .navigationBarTitleDisplayMode(.inline)
                 .paNavBar()
             }
-            .paSheetSize()
             .interactiveDismissDisabled(!emailCodes.canClose)
         }
         .onChange(of: emailPassword) { emailHold.token = nil }
@@ -667,7 +665,7 @@ private struct TotpSetupSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var setup: TotpSetup?
-    @State private var qr: PlatformImage?
+    @State private var qr: UIImage?
     @State private var startError: String?
     @State private var code = ""
     @State private var busy = false
@@ -704,7 +702,7 @@ private struct TotpSetupSheet: View {
             .paList()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(codes.value.isEmpty ? "Authenticator app" : "Save your recovery codes")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar {
                 if codes.value.isEmpty {
@@ -712,7 +710,6 @@ private struct TotpSetupSheet: View {
                 }
             }
         }
-        .paSheetSize()
         // A typed code isn't thrown away by a stray swipe (Cancel still closes).
         .interactiveDismissDisabled(busy || !code.isEmpty || !password.isEmpty || !codes.value.isEmpty)
         .task { await start() }
@@ -734,7 +731,7 @@ private struct TotpSetupSheet: View {
     private func steps(_ setup: TotpSetup) -> some View {
         Section {
             if let qr {
-                Image(platformImage: qr)
+                Image(uiImage: qr)
                     .interpolation(.none)
                     .resizable()
                     .scaledToFit()
@@ -826,7 +823,7 @@ private struct TotpSetupSheet: View {
                 if let recovery { codes = ShownOnce(recovery) } else { dismiss() }
             } catch {
                 self.error = securityErrorMessage(error)
-                Platform.announce(self.error)
+                UIAccessibility.post(notification: .announcement, argument: self.error)
             }
             busy = false
         }
@@ -834,13 +831,13 @@ private struct TotpSetupSheet: View {
 }
 
 /// QR code for a text, made on the device with Core Image (black on white).
-func qrImage(_ text: String) -> PlatformImage? {
+func qrImage(_ text: String) -> UIImage? {
     let f = CIFilter.qrCodeGenerator()
     f.message = Data(text.utf8)
     f.correctionLevel = "M"
     guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)),
           let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
-    return PlatformImage.from(cgImage: cg)
+    return UIImage(cgImage: cg)
 }
 
 /// The master password (and the Secret Key when this device doesn't keep it) that turning a
@@ -949,7 +946,7 @@ private struct ReauthSheet: View {
                 }
             }
             .navigationTitle(codes.value.isEmpty ? title : "Save your recovery codes")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar {
                 if codes.value.isEmpty {
@@ -957,7 +954,6 @@ private struct ReauthSheet: View {
                 }
             }
         }
-        .paSheetSize()
         .interactiveDismissDisabled(busy || !password.isEmpty || !codes.value.isEmpty)
         .onDisappear {
             password = ""
