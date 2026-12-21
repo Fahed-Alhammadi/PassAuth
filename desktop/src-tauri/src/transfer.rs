@@ -1026,6 +1026,11 @@ mod tests {
         finish_save(&mut save).unwrap();
         assert_eq!(std::fs::read(&target.0).unwrap(), b"decrypted bytes");
         assert!(!temp.0.exists());
+        // The mark was set on the temporary file and moved with it.
+        #[cfg(target_os = "macos")]
+        crate::files::tests::assert_marked_now(
+            &crate::files::tests::quarantine_of(&target.0).unwrap(),
+        );
         // Finishing twice is refused, and touches nothing.
         assert!(finish_save(&mut save).is_err());
         assert!(target.0.exists());

@@ -688,6 +688,7 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
   );
 }
 
+/** Desktop app only: login item, Dock icon (macOS) and background sync. */
 /** The desktop app's own settings and its update check. */
 function DesktopAppCard({ desktop, hook }: { desktop: DesktopHooks; hook?: DesktopAppHook }) {
   return (
@@ -706,6 +707,10 @@ function DesktopAppCard({ desktop, hook }: { desktop: DesktopHooks; hook?: Deskt
 
 function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
   const s = useSyncExternalStore(hook.subscribe, hook.get);
+  // The AutoFill extension may have changed its setting since the app started.
+  useEffect(() => {
+    void hook.refresh?.();
+  }, [hook]);
   return (
     <>
       <Setting
@@ -713,8 +718,17 @@ function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
         title="Start PassAuth when you sign in to this computer"
         control={<input type="checkbox" role="switch" className="switch" checked={s.startAtLogin} onChange={(e) => void hook.set({ startAtLogin: e.target.checked })} />}
       >
-        It starts in the tray without opening the window.
+        It starts in the {hook.platform === "macos" ? "menu bar" : "tray"} without opening the window.
       </Setting>
+      {hook.platform === "macos" && (
+        <Setting
+          as="label"
+          title="Keep the Dock icon while the window is closed"
+          control={<input type="checkbox" role="switch" className="switch" checked={s.keepDock} onChange={(e) => void hook.set({ keepDock: e.target.checked })} />}
+        >
+          Closing the window leaves PassAuth running in the menu bar. When this is off, the Dock icon goes away until you open the window again.
+        </Setting>
+      )}
       {s.autoUpdate !== undefined && (
         <Setting
           as="label"
@@ -740,6 +754,56 @@ function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
         Changes reach this app as they happen while it's connected. On this schedule, and after the computer wakes, it also checks the server and reconnects,
         so the vault stays current if the connection dropped. Runs only while the vault is unlocked.
       </Setting>
+      {hook.autofillMatchOptions && s.autofillDefaultMatch !== undefined && (
+        <>
+          <h3>AutoFill on this Mac</h3>
+          <Setting
+            as="label"
+            title="Default URI match detection"
+            control={
+              <select className="select" value={s.autofillDefaultMatch} onChange={(e) => void hook.set({ autofillDefaultMatch: e.target.value })}>
+                {hook.autofillMatchOptions.map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            }
+          >
+            Used by AutoFill in Safari and apps for websites set to Default in a login.
+          </Setting>
+          {s.autofillSuggestAll !== undefined && (
+            <Setting
+              as="label"
+              title="Suggest every login in Safari's AutoFill list"
+              control={
+                <input type="checkbox" role="switch" className="switch" checked={s.autofillSuggestAll} onChange={(e) => void hook.set({ autofillSuggestAll: e.target.checked })} />
+              }
+            >
+              Each login is listed with its name, such as "admin · Portainer". When this is off, logins set to Host, Exact or Starts with are under
+              "PassAuth…". Logins on a domain where you have logins on several addresses (such as radarr.example.com and cloudy.example.com) are always
+              under "PassAuth…", with the login for the page first.
+            </Setting>
+          )}
+          {s.autofillFillSingleMatch !== undefined && (
+            <Setting
+              as="label"
+              title="Fill at once when one login matches"
+              control={
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="switch"
+                  checked={s.autofillFillSingleMatch}
+                  onChange={(e) => void hook.set({ autofillFillSingleMatch: e.target.checked })}
+                />
+              }
+            >
+              When you choose "PassAuth…" and only one login is saved for the page, it is filled without showing the list.
+            </Setting>
+          )}
+        </>
+      )}
     </>
   );
 }

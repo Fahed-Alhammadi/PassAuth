@@ -1,15 +1,15 @@
 //! Native shell around the web vault: window, menus, tray, and what a WebView can't do safely on its own:
 //! requests to the user's server (text in `api_fetch`, attachment files in `transfer`), the OS keychain, a
 //! self-clearing clipboard and file saving (`files`: safe names, the downloaded-from-the-internet mark).
-//! Windows and Linux only: macOS has the native SwiftUI app in `desktop/macos`.
 
+mod autofill_settings;
 mod files;
 mod offline;
 mod transfer;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -19,6 +19,8 @@ use tauri::menu::{
 };
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
+#[cfg(target_os = "macos")]
+use tauri::{ActivationPolicy, RunEvent};
 use tauri::{
     AppHandle, Emitter, Listener, Manager, State, Url, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
@@ -29,6 +31,7 @@ use tauri_plugin_window_state::StateFlags;
 
 const WINDOW: &str = "main";
 const KEYCHAIN_SERVICE: &str = "io.passauth.desktop";
+const WEBSITE: &str = "https://fahed-alhammadi.github.io/PassAuth/";
 const ISSUES: &str = "https://github.com/Fahed-Alhammadi/PassAuth/issues";
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
@@ -42,11 +45,26 @@ const LOCK: &str = "lock";
 const CHANGE_SERVER: &str = "change-server";
 const SETTINGS: &str = "settings";
 const CHECK_UPDATES: &str = "check-updates";
+const HELP: &str = "help";
 const REPORT: &str = "report";
 const QUIT: &str = "quit";
-/// Webview → shell: `true` while the vault is unlocked. Shell → webview: the window was hidden.
+/// macOS: the AutoFill extension's Keychain access group (its Info.plist `PAKeychainGroup`) and the
+/// hand-off item the desktop app writes there (`desktop/macos/AutoFill/MacSignIn.swift` reads it).
+#[cfg(target_os = "macos")]
+const HANDOFF_GROUP: &str = "JEXQBK3SQ5.io.passauth.desktop.autofill";
+#[cfg(target_os = "macos")]
+const HANDOFF_SERVICE: &str = "io.passauth.desktop.handoff";
+#[cfg(target_os = "macos")]
+const HANDOFF_ACCOUNT: &str = "handoff";
+/// Webview → shell: `true` while the vault is unlocked. Shell → webview: the window was hidden; the screen was
+/// locked, the computer is going to sleep or the user session was switched (vault timeout "On system lock").
 const VAULT_STATE: &str = "vault-state";
 const WINDOW_HIDDEN: &str = "window-hidden";
+#[cfg(target_os = "macos")]
+const SYSTEM_LOCK: &str = "system-lock";
+/// Shell → webview: the computer woke from sleep (the webview re-checks the server and reconnects).
+#[cfg(target_os = "macos")]
+const SYSTEM_WAKE: &str = "system-wake";
 /// Passed by the login item (autostart plugin): start in the tray without opening the window.
 const HIDDEN_ARG: &str = "--hidden";
 const SHELL_SETTINGS_FILE: &str = "shell.json";
@@ -63,9 +81,15 @@ struct Server {
 struct LockItems(Vec<MenuItem<tauri::Wry>>);
 
 /// What the shell must know before the webview loads, kept in `shell.json` in the app's config directory.
+/// `keep_dock` (macOS): keep the Dock icon while the window is closed; off, the app is only in the menu bar then.
+struct ShellSettings {
+    keep_dock: AtomicBool,
+}
+
 #[derive(Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ShellSettingsDto {
+    keep_dock: bool,
     /// One-shot: the next launch shows the window even with `--hidden`. Set before an update restarts the app
     /// (the updater re-executes with the same arguments, so an app started by the login item would come back
     /// tray-only and look as if the update had failed). Cleared when consumed.
@@ -106,6 +130,49 @@ fn prepare_relaunch(app: AppHandle, show: bool) -> Result<(), String> {
     dto.show_next_launch = show;
     save_shell_settings(&app, &dto)
 }
+
+#[tauri::command]
+fn shell_settings_get(settings: State<ShellSettings>) -> ShellSettingsDto {
+    ShellSettingsDto {
+        keep_dock: settings.keep_dock.load(Ordering::Relaxed),
+        show_next_launch: false,
+    }
+}
+
+#[tauri::command]
+fn shell_settings_set(app: AppHandle, keep_dock: bool) -> Result<(), String> {
+    app.state::<ShellSettings>()
+        .keep_dock
+        .store(keep_dock, Ordering::Relaxed);
+    let mut dto = load_shell_settings(&app);
+    dto.keep_dock = keep_dock;
+    save_shell_settings(&app, &dto)?;
+    // Applies at once if the window is closed right now.
+    let visible = app
+        .get_webview_window(WINDOW)
+        .is_some_and(|w| w.is_visible().unwrap_or(true));
+    apply_dock(&app, visible);
+    Ok(())
+}
+
+/// macOS: with the window closed and "keep Dock icon" off, the app becomes a menu-bar-only (accessory) app;
+/// showing the window makes it a regular app again (Dock icon, app menu, Cmd-Tab).
+#[cfg(target_os = "macos")]
+fn apply_dock(app: &AppHandle, window_visible: bool) {
+    let keep = app
+        .state::<ShellSettings>()
+        .keep_dock
+        .load(Ordering::Relaxed);
+    let policy = if window_visible || keep {
+        ActivationPolicy::Regular
+    } else {
+        ActivationPolicy::Accessory
+    };
+    let _ = app.set_activation_policy(policy);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apply_dock(_app: &AppHandle, _window_visible: bool) {}
 
 /// Response headers `api_fetch` hands to the webview: the body's type, `Retry-After` (how long a 429 waits) and the
 /// server's `x-request-id` (names the request in the server log). Nothing else (no cookies, no proxy details).
@@ -344,6 +411,167 @@ async fn secret_delete(app: AppHandle, name: String) -> Result<(), String> {
     .await
 }
 
+/// What the desktop app hands the macOS AutoFill extension so it can sign in as its own device without
+/// asking for the server, email and Secret Key again. Never tokens or vault keys: the extension gets its
+/// own session (a shared refresh token would be flagged as reuse by the server and end both sessions).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Handoff {
+    server: String,
+    email: String,
+    secret_key: Option<String>,
+}
+
+#[tauri::command]
+async fn autofill_handoff(
+    server: String,
+    email: String,
+    secret_key: Option<String>,
+) -> Result<(), String> {
+    let json = serde_json::to_vec(&Handoff {
+        server,
+        email,
+        secret_key,
+    })
+    .map_err(|e| e.to_string())?;
+    write_handoff(json).await
+}
+
+/// Change server / sign out of the desktop app: the extension keeps its own sign-in, but gets no hint.
+#[tauri::command]
+async fn autofill_handoff_clear() -> Result<(), String> {
+    write_handoff(b"{}".to_vec()).await
+}
+
+#[cfg(target_os = "macos")]
+async fn write_handoff(json: Vec<u8>) -> Result<(), String> {
+    write_group_item(HANDOFF_SERVICE, HANDOFF_ACCOUNT, json).await
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn write_handoff(_json: Vec<u8>) -> Result<(), String> {
+    Ok(())
+}
+
+/// macOS: write (update, else add) a generic-password item in the AutoFill extension's access group.
+#[cfg(target_os = "macos")]
+async fn write_group_item(
+    service: &'static str,
+    account: &'static str,
+    json: Vec<u8>,
+) -> Result<(), String> {
+    use core_foundation::data::CFData;
+    use security_framework::item::{
+        ItemAddOptions, ItemAddValue, ItemClass, ItemSearchOptions, ItemUpdateOptions,
+        ItemUpdateValue, Location, update_item,
+    };
+    blocking(move || {
+        let data = CFData::from_buffer(&json);
+        let mut search = ItemSearchOptions::new();
+        search
+            .class(ItemClass::generic_password())
+            .service(service)
+            .account(account)
+            .access_group(HANDOFF_GROUP)
+            .ignore_legacy_keychains();
+        let mut update = ItemUpdateOptions::new();
+        update.set_value(ItemUpdateValue::Data(data.clone()));
+        if update_item(&search, &update).is_ok() {
+            return Ok(());
+        }
+        let mut add = ItemAddOptions::new(ItemAddValue::Data {
+            class: ItemClass::generic_password(),
+            data,
+        });
+        add.set_service(service)
+            .set_account_name(account)
+            .set_access_group(HANDOFF_GROUP)
+            .set_location(Location::DataProtectionKeychain)
+            .set_label("PassAuth AutoFill");
+        add.add().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// macOS: the data of an item in the AutoFill extension's access group; None when it's missing or unreadable.
+#[cfg(target_os = "macos")]
+async fn read_group_item(
+    service: &'static str,
+    account: &'static str,
+) -> Result<Option<Vec<u8>>, String> {
+    use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
+    blocking(move || {
+        let mut search = ItemSearchOptions::new();
+        search
+            .class(ItemClass::generic_password())
+            .service(service)
+            .account(account)
+            .access_group(HANDOFF_GROUP)
+            .ignore_legacy_keychains()
+            .load_data(true);
+        Ok(search.search().ok().and_then(|found| {
+            found.into_iter().find_map(|r| match r {
+                SearchResult::Data(bytes) => Some(bytes),
+                _ => None,
+            })
+        }))
+    })
+    .await
+}
+
+/// macOS: tell the webview when the screen locks, the Mac goes to sleep or the user session is switched.
+/// Observers live as long as the process (the tokens are never removed).
+#[cfg(target_os = "macos")]
+fn watch_system_lock(app: AppHandle) {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2_app_kit::{
+        NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceSessionDidResignActiveNotification,
+        NSWorkspaceWillSleepNotification,
+    };
+    use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSString};
+
+    let woke = app.clone();
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        let _ = app.emit(SYSTEM_LOCK, ());
+    });
+    let wake_block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        let _ = woke.emit(SYSTEM_WAKE, ());
+    });
+    // SAFETY: the blocks capture only an `AppHandle` (Send + Sync) and are kept alive by the leaked observers.
+    unsafe {
+        let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+        std::mem::forget(workspace.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceDidWakeNotification),
+            None,
+            None,
+            &wake_block,
+        ));
+        for name in [
+            NSWorkspaceWillSleepNotification,
+            NSWorkspaceSessionDidResignActiveNotification,
+        ] {
+            std::mem::forget(workspace.addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                None,
+                &block,
+            ));
+        }
+        let screen_locked = NSString::from_str("com.apple.screenIsLocked");
+        std::mem::forget(
+            NSDistributedNotificationCenter::defaultCenter()
+                .addObserverForName_object_queue_usingBlock(
+                    Some(&screen_locked),
+                    None,
+                    None,
+                    &block,
+                ),
+        );
+    }
+}
+
 /// Copy a secret, kept out of clipboard history, and clear it after 30 s if it's still there and no later copy
 /// replaced it. A clipboard that can't be opened or written is reported, so the app never says "Copied" for nothing.
 #[tauri::command]
@@ -371,7 +599,6 @@ fn newest_copy(copy: u64) -> bool {
 
 #[cfg(not(target_os = "linux"))]
 fn write_clipboard(value: String) -> Result<(), String> {
-    // macOS: not shipped (the Mac has the native app); kept so the crate still builds there for local checks.
     #[cfg(target_os = "macos")]
     use arboard::SetExtApple;
     #[cfg(windows)]
@@ -421,6 +648,7 @@ async fn save_file(app: AppHandle, filename: String, content: String) -> Result<
 
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW) {
+        apply_dock(app, true);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -503,25 +731,71 @@ fn about_item(app: &AppHandle) -> tauri::Result<PredefinedMenuItem<tauri::Wry>> 
 fn build_menu(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<Menu<tauri::Wry>> {
     let check_updates = MenuItemBuilder::with_id(CHECK_UPDATES, "Check for Updates…").build(app)?;
     let change_server = MenuItemBuilder::with_id(CHANGE_SERVER, "Change Server…").build(app)?;
-    let settings = MenuItemBuilder::with_id(SETTINGS, "Settings…").build(app)?;
+    let settings = MenuItemBuilder::with_id(SETTINGS, "Settings…");
+    #[cfg(target_os = "macos")]
+    let settings = settings.accelerator("Cmd+,");
+    let settings = settings.build(app)?;
     let report = MenuItemBuilder::with_id(REPORT, "Report a Problem").build(app)?;
     let about = about_item(app)?;
 
-    let file = SubmenuBuilder::new(app, "File")
-        .item(lock)
-        .item(&change_server)
-        .separator()
-        .item(&settings)
-        .separator()
-        .item(&MenuItemBuilder::with_id(QUIT, "Exit").build(app)?)
-        .build()?;
-    let help = SubmenuBuilder::new(app, "Help")
-        .item(&check_updates)
-        .item(&report)
-        .separator()
-        .item(&about)
-        .build()?;
-    MenuBuilder::new(app).items(&[&file, &help]).build()
+    #[cfg(target_os = "macos")]
+    {
+        let app_menu = SubmenuBuilder::new(app, "PassAuth")
+            .item(&about)
+            .separator()
+            .item(&settings)
+            .item(&check_updates)
+            .separator()
+            .hide()
+            .hide_others()
+            .show_all()
+            .separator()
+            .quit()
+            .build()?;
+        let vault = SubmenuBuilder::new(app, "Vault")
+            .item(lock)
+            .item(&change_server)
+            .build()?;
+        let edit = SubmenuBuilder::new(app, "Edit")
+            .undo()
+            .redo()
+            .separator()
+            .cut()
+            .copy()
+            .paste()
+            .select_all()
+            .build()?;
+        let window = SubmenuBuilder::new(app, "Window")
+            .minimize()
+            .maximize()
+            .close_window()
+            .build()?;
+        let help = SubmenuBuilder::new(app, "Help")
+            .item(&MenuItemBuilder::with_id(HELP, "PassAuth Help").build(app)?)
+            .item(&report)
+            .build()?;
+        MenuBuilder::new(app)
+            .items(&[&app_menu, &vault, &edit, &window, &help])
+            .build()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let file = SubmenuBuilder::new(app, "File")
+            .item(lock)
+            .item(&change_server)
+            .separator()
+            .item(&settings)
+            .separator()
+            .item(&MenuItemBuilder::with_id(QUIT, "Exit").build(app)?)
+            .build()?;
+        let help = SubmenuBuilder::new(app, "Help")
+            .item(&check_updates)
+            .item(&report)
+            .separator()
+            .item(&about)
+            .build()?;
+        MenuBuilder::new(app).items(&[&file, &help]).build()
+    }
 }
 
 fn build_tray(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<()> {
@@ -539,6 +813,11 @@ fn build_tray(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<()>
         .tooltip("PassAuth")
         // Receives every menu event (app menu included), so this is the one menu handler.
         .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()));
+    #[cfg(target_os = "macos")]
+    let tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+        "../icons/tray-template.png"
+    ))?);
+    #[cfg(not(target_os = "macos"))]
     let tray = tray.icon(app.default_window_icon().cloned().expect("bundle icon"));
     tray.build(app)?;
     Ok(())
@@ -554,6 +833,7 @@ fn handle_menu(app: &AppHandle, id: &str) {
             show_window(app);
             let _ = app.emit(id, ());
         }
+        HELP => open_in_browser(WEBSITE),
         REPORT => open_in_browser(ISSUES),
         QUIT => app.exit(0),
         _ => {}
@@ -587,7 +867,7 @@ pub fn run() {
         // that launched the second instance (Windows, Linux) to the deep-link plugin before calling this.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A second launch brings the window up, unless it is the login item starting the app while a
-            // copy already runs.
+            // copy already runs (e.g. macOS "reopen windows at login" racing the login item).
             if !hidden_arg(&args[1.min(args.len())..]) {
                 show_window(app)
             }
@@ -620,7 +900,13 @@ pub fn run() {
             secret_delete,
             copy_secret,
             save_file,
+            shell_settings_get,
+            shell_settings_set,
             prepare_relaunch,
+            autofill_handoff,
+            autofill_handoff_clear,
+            autofill_settings::autofill_settings_get,
+            autofill_settings::autofill_settings_set,
             offline::offline_changes_get,
             offline::offline_changes_set,
             transfer::upload_start,
@@ -636,12 +922,20 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let hidden = launched_hidden(&handle);
+            app.manage(ShellSettings {
+                keep_dock: AtomicBool::new(load_shell_settings(&handle).keep_dock),
+            });
             let menu_lock = lock_item(&handle)?;
             let tray_lock = lock_item(&handle)?;
             app.set_menu(build_menu(&handle, &menu_lock)?)?;
             build_tray(&handle, &tray_lock)?;
             build_window(&handle, hidden)?;
+            if hidden {
+                apply_dock(&handle, false);
+            }
             app.manage(LockItems(vec![menu_lock, tray_lock]));
+            #[cfg(target_os = "macos")]
+            watch_system_lock(handle.clone());
             let shown = handle.clone();
             app.deep_link().on_open_url(move |_| show_window(&shown));
             // deb/rpm and the Windows installer register the schemes; an AppImage has to do it itself (once:
@@ -663,15 +957,24 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing hides the window; the app stays in the tray.
+            // Closing hides the window; the app stays in the tray (and, if the user keeps it, the macOS Dock).
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                apply_dock(window.app_handle(), false);
                 let _ = window.emit(WINDOW_HIDDEN, ());
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running PassAuth");
+        .build(tauri::generate_context!())
+        .expect("error while building PassAuth")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                show_window(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }
 
 #[cfg(test)]
