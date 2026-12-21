@@ -1,5 +1,5 @@
 //! Configuration from environment variables. Any variable can also be read
-//! from a file by setting `<NAME>_FILE` (Docker secrets).
+//! from a file by setting `<NAME>_FILE` (Docker secrets, see `secrets.rs`).
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -71,6 +71,10 @@ pub struct Config {
 }
 
 fn var(name: &str) -> Result<Option<String>> {
+    if let Some(v) = crate::secrets::get(name) {
+        return Ok(Some(v));
+    }
+    // Only reached when `secrets::load` didn't run (tests).
     if let Ok(path) = std::env::var(format!("{name}_FILE")) {
         let v = std::fs::read_to_string(&path).with_context(|| format!("reading {name}_FILE"))?;
         return Ok(Some(v.trim().to_owned()));

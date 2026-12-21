@@ -197,7 +197,33 @@ PassAuth keeps some state in the server process: sign-ins in progress (password 
 
 ## Configuration reference
 
-`.env` settings. Any secret can be read from a file instead by adding `_FILE` to its name, e.g. `PASSAUTH_ADMIN_PASSWORD_FILE=/run/secrets/admin`.
+`.env` settings. Any of them can be read from a file instead by adding `_FILE` to its name, e.g. `PASSAUTH_ADMIN_PASSWORD_FILE=/run/secrets/passauth_admin_password` (see [Docker secrets](#docker-secrets)).
+
+### Docker secrets
+
+Keep the admin password, the SMTP password or a database address out of `.env` by putting each in a file and giving its path in `<NAME>_FILE`. With Compose secrets:
+
+```yaml
+services:
+  passauth:
+    # ... as in docker-compose.yml
+    environment:
+      PASSAUTH_ADMIN_PASSWORD_FILE: /run/secrets/passauth_admin_password
+    secrets:
+      - passauth_admin_password
+
+secrets:
+  passauth_admin_password:
+    file: ./secrets/admin_password.txt
+```
+
+Then remove `PASSAUTH_ADMIN_PASSWORD` from `.env`. How it works:
+
+- PassAuth reads the files when it starts, while it is still root, so a file only root can read (`chmod 600`, owned by root) works. A file only `PUID` can read works too: it is read again after the switch to `PUID:PGID`.
+- One line ending at the end of the file is removed (also a Windows one), so `echo 'my password' > file` is fine.
+- PassAuth stops with a one-line error (exit code 64) when a setting and its `_FILE` form are both set, when the file can't be read and when it is empty. The value itself is never printed.
+- The `_FILE` variables are removed from the server's environment once read.
+
 
 | Setting | Default | Meaning |
 |---|---|---|

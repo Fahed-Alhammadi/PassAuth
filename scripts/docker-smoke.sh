@@ -5,6 +5,9 @@
 #   - admin sign-in with PASSAUTH_ADMIN_USERNAME/PASSWORD works over plain HTTP
 #   - an old compose file (`user:` and no cap_add) still runs
 #   - without the capabilities it stops with a clear error
+#   - the admin password from a root-only secret file (PASSAUTH_ADMIN_PASSWORD_FILE) works, and
+#     so does one only PUID can read; a variable set together with its _FILE form and a
+#     missing file are refused with exit code 64
 # Usage: scripts/docker-smoke.sh [image]   (default passauth:dev)
 set -euo pipefail
 
@@ -13,12 +16,13 @@ run="passauth-smoke-$$"
 port="${SMOKE_PORT:-18080}"
 base="http://127.0.0.1:${port}"
 env_file="$(mktemp)"
+secret_env="$(mktemp)"
 hardened=(--read-only --tmpfs /tmp --security-opt no-new-privileges:true --cap-drop ALL)
 
 cleanup() {
-  docker rm -f "$run" "$run-old" >/dev/null 2>&1 || true
-  docker volume rm "$run" "$run-old" >/dev/null 2>&1 || true
-  rm -f "$env_file"
+  docker rm -fv "$run" "$run-old" "$run-secret" >/dev/null 2>&1 || true
+  docker volume rm "$run" "$run-old" "$run-secret" "$run-secrets" >/dev/null 2>&1 || true
+  rm -f "$env_file" "$secret_env"
 }
 trap cleanup EXIT
 
@@ -50,19 +54,57 @@ ids="$(docker top "$run" -o pid,uid,gid | awk 'NR == 2 { print $2 ":" $3 }')"
 owner="$(docker run --rm -v "$run:/data" busybox:1.37 stat -c '%u:%g' /data /data/passauth.db | sort -u)"
 [ "$owner" = "1234:2345" ] || fail "data folder owned by $owner, expected 1234:2345"
 
+# Admin sign-in with the given password; a wrong one must be refused.
+admin_sign_in() {
+  local mode code token overview
+  mode="$(curl -fsS "$base/api/admin/login")"
+  case "$mode" in *'"mode":"password"'*) ;; *) fail "admin login mode: $mode" ;; esac
+  code="$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+    -d '{"username":"admin","password":"wrong-password-here"}' "$base/api/admin/login")"
+  [ "$code" = 401 ] || fail "wrong admin password answered $code"
+  token="$(curl -fsS -H 'content-type: application/json' \
+    -d "{\"username\":\"admin\",\"password\":\"$1\"}" "$base/api/admin/login" |
+    sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+  [ -n "$token" ] || fail "admin sign-in returned no token"
+  overview="$(curl -fsS -H "authorization: Bearer $token" "$base/api/admin/overview")" ||
+    fail "admin overview with the session token failed"
+  grep -q '"admin_login":"password"' <<<"$overview" || fail "admin overview: $overview"
+}
+
 echo "== admin sign-in over plain HTTP"
-mode="$(curl -fsS "$base/api/admin/login")"
-case "$mode" in *'"mode":"password"'*) ;; *) fail "admin login mode: $mode" ;; esac
-code="$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
-  -d '{"username":"admin","password":"wrong-password-here"}' "$base/api/admin/login")"
-[ "$code" = 401 ] || fail "wrong admin password answered $code"
-token="$(curl -fsS -H 'content-type: application/json' \
-  -d '{"username":"admin","password":"smoke-test-admin-password"}' "$base/api/admin/login" |
-  sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
-[ -n "$token" ] || fail "admin sign-in returned no token"
-curl -fsS -H "authorization: Bearer $token" "$base/api/admin/overview" | grep -q '"admin_login":"password"' ||
-  fail "admin overview with the session token failed"
-docker rm -f "$run" >/dev/null
+admin_sign_in smoke-test-admin-password
+docker rm -fv "$run" >/dev/null
+
+echo "== admin password from secret files"
+grep -v '^PASSAUTH_ADMIN_PASSWORD=' "$env_file" >"$secret_env"
+echo 'PASSAUTH_ADMIN_PASSWORD_FILE=/run/secrets/admin' >>"$secret_env"
+# owner:mode of the secret file. Root (no DAC_OVERRIDE) reads 0:0 itself; a file only
+# PUID may read is read after the switch to PUID:PGID.
+for owner in 0:0 1234:2345; do
+  echo "   secret file owned by $owner, mode 0400"
+  docker run --rm -v "$run-secrets:/s" busybox:1.37 sh -c \
+    "printf 'secret-file-admin-password\r\n' >/s/admin && chown $owner /s/admin && chmod 0400 /s/admin"
+  docker run -d --name "$run-secret" --env-file "$secret_env" -p "127.0.0.1:${port}:8080" \
+    -v "$run-secret:/data" -v "$run-secrets:/run/secrets:ro" "${hardened[@]}" \
+    --cap-add CHOWN --cap-add SETUID --cap-add SETGID "$image" >/dev/null
+  wait_healthy || { docker logs "$run-secret" 2>&1 | tail -n 30 >&2; fail "server with a secret file ($owner) did not become healthy"; }
+  admin_sign_in secret-file-admin-password
+  docker rm -fv "$run-secret" >/dev/null
+done
+
+refused() { # refused <what> <extra docker run args...>
+  local what="$1" out status=0
+  shift
+  out="$(docker run --rm --env-file "$secret_env" -v "$run-secrets:/run/secrets:ro" "${hardened[@]}" \
+    --cap-add CHOWN --cap-add SETUID --cap-add SETGID "$@" "$image" 2>&1)" || status=$?
+  [ "$status" = 64 ] || fail "$what: exit $status, expected 64: $out"
+  case "$out" in *PASSAUTH_ADMIN_PASSWORD*) ;; *) fail "$what: unclear error: $out" ;; esac
+  case "$out" in *secret-file-admin-password*) fail "$what: the error printed the secret" ;; esac
+}
+echo "== variable and its _FILE set together: refused"
+refused "both set" -e PASSAUTH_ADMIN_PASSWORD=another-long-password
+echo "== missing secret file: refused"
+refused "missing file" -e PASSAUTH_ADMIN_PASSWORD_FILE=/run/secrets/missing
 
 echo "== old compose: user: 1000:1000 and no cap_add"
 docker run -d --name "$run-old" --user 1000:1000 -p "127.0.0.1:${port}:8080" \

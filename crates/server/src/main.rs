@@ -17,6 +17,7 @@ mod passkeys;
 mod policies;
 mod privileges;
 mod push;
+mod secrets;
 mod sends;
 mod settings;
 mod signing;
@@ -47,27 +48,35 @@ use tower_http::trace::TraceLayer;
 use crate::config::Config;
 use crate::state::{App, AppState};
 
+/// Switch from root to PUID:PGID, then read the `_FILE` secrets root couldn't.
+fn drop_privileges(prepare_folders: bool) -> Result<()> {
+    privileges::drop_root(prepare_folders)?;
+    secrets::load(secrets::Stage::AfterSwitch);
+    Ok(())
+}
+
 /// Synchronous on purpose: switching from root to PUID:PGID happens before the
 /// async runtime starts any thread.
 fn main() -> Result<()> {
+    secrets::load(secrets::Stage::AsRoot);
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None | Some("serve") => {
-            privileges::drop_root(true)?;
+            drop_privileges(true)?;
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?
                 .block_on(serve())
         }
         Some("reset-sync") => {
-            privileges::drop_root(false)?;
+            drop_privileges(false)?;
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
                 .block_on(reset_sync())
         }
         Some("reset-admin-2fa") => {
-            privileges::drop_root(false)?;
+            drop_privileges(false)?;
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
@@ -79,18 +88,18 @@ fn main() -> Result<()> {
                     "usage: passauth-server backup <file>, e.g. /data/passauth-backup.db"
                 );
             };
-            privileges::drop_root(false)?;
+            drop_privileges(false)?;
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
                 .block_on(backup(target))
         }
         Some("hash-admin-token") => {
-            privileges::drop_root(false)?;
+            drop_privileges(false)?;
             hash_admin_token()
         }
         Some("healthcheck") => {
-            privileges::drop_root(false)?;
+            drop_privileges(false)?;
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
