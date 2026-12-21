@@ -2,7 +2,7 @@ import Foundation
 
 /// Refuses redirects: a PassAuth server never redirects API calls, and following one could
 /// send tokens elsewhere.
-final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? {
         nil
     }
@@ -53,11 +53,11 @@ public final class ApiClient {
     /// Sent with every request to a PassAuth server (API v2): which app and version is asking.
     public nonisolated static let clientHeaderName = "X-PassAuth-Client"
 
-    /// `ios/<version>` for the iOS app and its AutoFill extension; on the Mac `desktop/<version>`
-    /// for the native app and `macos-autofill/<version>` for its AutoFill extension (Info.plist version).
+    /// `ios/<version>` for the iOS app and its AutoFill extension, `macos-autofill/<version>` for
+    /// the desktop app's AutoFill extension (Info.plist version).
     public nonisolated static var clientHeader: String {
         #if os(macOS)
-        let app = SharedConfig.macClient(isApp: SharedConfig.isMacAppProcess).header
+        let app = "macos-autofill"
         #else
         let app = "ios"
         #endif

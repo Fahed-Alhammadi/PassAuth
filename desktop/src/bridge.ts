@@ -6,7 +6,7 @@ import { clearPersistedKeys } from "./timeout";
 import { checkForUpdates } from "./updater";
 
 /**
- * "Lock Vault" (menu, tray, Ctrl+L): always a lock, and the keys kept for "never" are removed from the keychain. Also
+ * "Lock Vault" (menu, tray, ⌘L): always a lock, and the keys kept for "never" are removed from the keychain. Also
  * behind the "requires two-step login" screen while it holds the keys (server policy).
  */
 const lockNow = async () => {

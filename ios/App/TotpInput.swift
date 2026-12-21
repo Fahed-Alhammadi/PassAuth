@@ -2,7 +2,6 @@ import AVFoundation
 import PassAuthKit
 import PhotosUI
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// The item editor's authenticator key: type it, scan its QR code (camera or an image from
 /// Photos) or paste it. The label sits above the box: no placeholder inside it.
@@ -13,7 +12,6 @@ struct TotpField: View {
     @State private var scanning = false
     @State private var denied = false
     @State private var photo: PhotosPickerItem?
-    @State private var choosingFile = false
 
     var body: some View {
         LabeledInput(label: "Authenticator key (TOTP)", text: $value, mono: true, autocap: .never, identifier: "edit.totp")
@@ -21,7 +19,7 @@ struct TotpField: View {
             Text(problem).font(.footnote).foregroundStyle(Color.paDanger)
         }
         VStack(alignment: .leading, spacing: 10) {
-            Text(Self.hint)
+            Text("Scan the QR code from the website's two-step login setup, or paste its key or otpauth:// link.")
                 .font(.footnote).foregroundStyle(Color.paMuted)
             // Wraps onto more lines when the buttons don't fit; one per line at accessibility sizes.
             if typeSize.isAccessibilitySize {
@@ -31,23 +29,17 @@ struct TotpField: View {
             }
         }
         .padding(.vertical, 2)
-        #if os(iOS)
         .fullScreenCover(isPresented: $scanning) {
             QrScanSheet { key in accept(key) }
         }
         .alert("Camera access is off", isPresented: $denied) {
-            Button("Open Settings") { Platform.openAppSettings() }
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
             Button("Type the key", role: .cancel) {}
         } message: {
             Text("PassAuth uses the camera only to read the QR code and never keeps pictures. Allow camera access in Settings, or type or paste the key instead: on the website, look for \"Can't scan?\" or \"Enter a setup key\".")
         }
-        #else
-        // A Mac keeps screenshots and saved QR codes as files: pick one from Finder.
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.image]) { result in
-            guard case .success(let url) = result else { return }
-            Task { await readFile(url) }
-        }
-        #endif
         .onChange(of: photo) { _, item in
             guard let item else { return }
             photo = nil
@@ -57,19 +49,10 @@ struct TotpField: View {
 
     @ViewBuilder
     private var buttons: some View {
-        #if os(iOS)
-        // The Mac reads QR codes from images (and screenshots) only.
         Button(action: scan) { ButtonLabel(title: "Scan QR code", symbol: "qrcode.viewfinder") }
             .buttonStyle(.bordered)
             .accessibilityIdentifier("totp.scan")
-        #endif
-        #if os(macOS)
-        Button { choosingFile = true } label: { ButtonLabel(title: "Choose file", symbol: "doc.viewfinder") }
-            .buttonStyle(.bordered)
-            .accessibilityHint("Reads a QR code from a picture or screenshot file")
-            .accessibilityIdentifier("totp.file")
-        #endif
-        PhotosPicker(selection: $photo, matching: .images) { ButtonLabel(title: Self.photosTitle, symbol: "photo") }
+        PhotosPicker(selection: $photo, matching: .images) { ButtonLabel(title: "Choose image", symbol: "photo") }
             .buttonStyle(.bordered)
             .accessibilityHint("Reads a QR code from a picture or screenshot")
             .accessibilityIdentifier("totp.image")
@@ -80,14 +63,6 @@ struct TotpField: View {
         .labelStyle(.titleAndIcon)
         .buttonBorderShape(.capsule)
     }
-
-    #if os(macOS)
-    private static let photosTitle = "Choose from Photos"
-    private static let hint = "Choose a picture or screenshot of the QR code from the website's two-step login setup, or paste its key or otpauth:// link."
-    #else
-    private static let hint = "Scan the QR code from the website's two-step login setup, or paste its key or otpauth:// link."
-    private static let photosTitle = "Choose image"
-    #endif
 
     private func scan() {
         guard AVCaptureDevice.default(for: .video) != nil else {
@@ -106,29 +81,12 @@ struct TotpField: View {
         }
     }
 
-    #if os(macOS)
-    /// A file the user chose (the sandbox gives access only for this read).
-    private func readFile(_ url: URL) async {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else {
-            model.notify("PassAuth couldn't open that image.")
-            return
-        }
-        await readData(data)
-    }
-    #endif
-
     /// The image is decoded in memory and dropped; it isn't stored anywhere.
     private func readImage(_ item: PhotosPickerItem) async {
         guard let data = try? await item.loadTransferable(type: Data.self) else {
             model.notify("PassAuth couldn't open that image.")
             return
         }
-        await readData(data)
-    }
-
-    private func readData(_ data: Data) async {
         let codes = await Task.detached(priority: .userInitiated) { QrDecoder.decode(data: data) }.value
         guard !codes.isEmpty else {
             model.notify("No QR code found in that image.")
@@ -165,7 +123,6 @@ private struct ButtonLabel: View {
     }
 }
 
-#if os(iOS)
 /// Full-screen camera preview that reads an authenticator QR code. The capture output decodes
 /// QR codes itself (`AVCaptureMetadataOutput`): PassAuth never sees, keeps or sends the frames.
 private struct QrScanSheet: View {
@@ -218,7 +175,7 @@ private struct QrScanSheet: View {
         case .invalid(let reason):
             if problem != reason {
                 problem = reason
-                Platform.announce(reason)
+                UIAccessibility.post(notification: .announcement, argument: reason)
             }
         }
     }
@@ -299,7 +256,6 @@ private final class QrCameraController: UIViewController, AVCaptureMetadataOutpu
         MainActor.assumeIsolated { onCode?(text) }
     }
 }
-#endif
 
 /// Lays its children out left to right, wrapping onto new lines (each child at its ideal size,
 /// never wider than the row).

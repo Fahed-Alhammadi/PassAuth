@@ -40,7 +40,6 @@ struct AuthRequestSheet: View {
             case .closed(let message): closed(message)
             }
         }
-        .paSheetSize()
         .interactiveDismissDisabled(true)
         .onAppear { latest = model.authRequests.shown.flatMap { $0.id == initial.id ? $0 : nil } }
         .onChange(of: model.authRequests.shown) { _, v in
@@ -188,7 +187,7 @@ struct AuthRequestSheet: View {
                 .accessibilityIdentifier("authRequest.done")
         }
         .promptBar()
-        .onAppear { Platform.screenChanged() }
+        .onAppear { UIAccessibility.post(notification: .screenChanged, argument: nil) }
     }
 
     // MARK: Closed without an answer from here
@@ -211,7 +210,7 @@ struct AuthRequestSheet: View {
         }
         .promptBar(closeLabel: DeviceApprovals.close) { close() }
         .accessibilityAction(.escape) { close() }
-        .onAppear { Platform.announce(message) }
+        .onAppear { UIAccessibility.post(notification: .announcement, argument: message) }
     }
 
     // MARK: Actions (each for this sheet's request only)

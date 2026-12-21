@@ -8,7 +8,7 @@ import SwiftUI
 //   5. actions (`PromptScaffold`'s bar): one filled button, quiet text buttons on a row
 //      beneath it, errors just above them. The bar stays put while the content scrolls.
 
-#if os(iOS) || PA_MAC_APP
+#if os(iOS)
 
 /// The brand bar of a prompt: logo and name leading, `close` trailing (when the prompt can be closed).
 struct PromptBar: ViewModifier {
@@ -20,12 +20,12 @@ struct PromptBar: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar {
                 brand
                 if let close {
-                    ToolbarItem(placement: .paTrailing) {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button(action: close) {
                             if let closeText {
                                 Text(closeText).fontWeight(.semibold)
@@ -42,10 +42,10 @@ struct PromptBar: ViewModifier {
 
     @ToolbarContentBuilder private var brand: some ToolbarContent {
         // A mark, not a button: no glass capsule around it.
-        if #available(iOS 26.0, macOS 26.0, *) {
-            ToolbarItem(placement: .paLeading) { BrandMark() }.sharedBackgroundVisibility(.hidden)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarLeading) { BrandMark() }.sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: .paLeading) { BrandMark() }
+            ToolbarItem(placement: .topBarLeading) { BrandMark() }
         }
     }
 }
@@ -72,9 +72,9 @@ struct PromptScaffold<Content: View, Actions: View>: View {
     @ViewBuilder let actions: Actions
 
     var body: some View {
-        PAGroupedList { content }
-            .paGroupedList()
-            .paCompactSections()
+        List { content }
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
             .contentMargins(.top, PA.Space.s, for: .scrollContent)
             .paList()
             .scrollDismissesKeyboard(.interactively)

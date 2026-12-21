@@ -1,8 +1,7 @@
 //! Files the app saves for the user. A suggested name is cleaned before the save dialog shows it, so it can't hide
 //! what the file is or point outside the folder the user picks. A saved attachment gets the system's "downloaded from
-//! the internet" mark on Windows, so opening it gets the checks a browser download gets (SmartScreen, Office Protected
-//! View). Linux has no standard mark, so nothing is set there. (This app runs on Windows and Linux; macOS has the
-//! native app in `desktop/macos`.)
+//! the internet" mark, so opening it gets the checks a browser download gets: Gatekeeper on macOS, SmartScreen and
+//! Office Protected View on Windows. Linux has no standard mark, so nothing is set there.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -129,13 +128,57 @@ fn zone_identifier_stream(path: &Path) -> PathBuf {
     stream.into()
 }
 
+/// macOS: the quarantine value LaunchServices writes for a download by an app that isn't sandboxed (what
+/// `NSURLQuarantinePropertiesKey`, used by browsers, leaves on the file): flags `0081` (downloaded, not yet approved
+/// by the user), the time in hexadecimal seconds, and the agent's name. The event id stays empty, because nothing is
+/// added to the system's download log.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn quarantine_value(unix_seconds: u64) -> String {
+    format!("0081;{unix_seconds:08x};PassAuth;")
+}
+
 /// Mark a saved attachment as downloaded from the internet. Fails on a file system without the mark (FAT, some
 /// network shares); the caller keeps the file then.
-/// Linux has no standard mark, so there this does nothing.
 pub fn mark_downloaded(path: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return std::fs::write(zone_identifier_stream(path), ZONE_IDENTIFIER);
     }
+    set_quarantine(path)
+}
+
+#[cfg(target_os = "macos")]
+fn set_quarantine(path: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let value = quarantine_value(now);
+    // SAFETY: `path` and the attribute's name are NUL-terminated and outlive the call, which reads `value.len()`
+    // bytes of `value`. XATTR_NOFOLLOW: a symbolic link put in the file's place is not followed.
+    let result = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Linux has no standard mark; Windows uses the zone stream above.
+#[cfg(not(target_os = "macos"))]
+fn set_quarantine(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -271,6 +314,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_marks_have_the_formats_the_systems_read() {
+        assert_eq!(quarantine_value(0x6afa_0db5), "0081;6afa0db5;PassAuth;");
+        assert_eq!(quarantine_value(1), "0081;00000001;PassAuth;");
         assert_eq!(
             zone_identifier_stream(Path::new(r"C:\Users\me\Downloads\.scan.pdf.42-7.part")),
             PathBuf::from(r"C:\Users\me\Downloads\.scan.pdf.42-7.part:Zone.Identifier")
@@ -298,5 +343,46 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+
+    /// The file's `com.apple.quarantine` attribute as `xattr -p` prints it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn quarantine_of(path: &Path) -> Option<String> {
+        let out = std::process::Command::new("xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(path)
+            .output()
+            .unwrap();
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).unwrap().trim_end().to_owned())
+    }
+
+    /// `value` is a quarantine value written by this app within the last minute.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn assert_marked_now(value: &str) {
+        let fields: Vec<&str> = value.split(';').collect();
+        assert_eq!(fields.len(), 4, "{value}");
+        assert_eq!(fields[0], "0081", "{value}");
+        assert_eq!(fields[2], "PassAuth", "{value}");
+        assert_eq!(fields[3], "", "{value}");
+        let stamped = u64::from_str_radix(fields[1], 16).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(now.abs_diff(stamped) <= 60, "{value}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_marked_file_carries_the_quarantine_attribute() {
+        let file = TempFile::new("quarantine");
+        std::fs::write(&file.0, b"attachment").unwrap();
+        assert_eq!(quarantine_of(&file.0), None);
+        mark_downloaded(&file.0).unwrap();
+        assert_marked_now(&quarantine_of(&file.0).unwrap());
+        // A file that isn't there: an error for the caller to log.
+        assert!(mark_downloaded(&file.0.with_extension("missing")).is_err());
     }
 }

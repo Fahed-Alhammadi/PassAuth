@@ -37,7 +37,7 @@ struct SendsPage: View {
     @State private var acting: OwnedSend?
 
     var body: some View {
-        PAGroupedList {
+        List {
             Section {
                 Text("Share a password or a note through a link that works for anyone, even without PassAuth. The text is encrypted on this device and the key is only in the link, so your server can't read it.")
                     .foregroundStyle(Color.paInk)
@@ -91,14 +91,14 @@ struct SendsPage: View {
                 .paRow()
             }
         }
-        .paGroupedList()
+        .listStyle(.insetGrouped)
         .paList()
         .navigationTitle("Send")
-        .paInlineTitle()
+        .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .toolbar {
             if config?.enabled == true {
-                ToolbarItem(placement: .paTrailing) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { sheet = .new } label: { Image(systemName: "plus") }
                         .accessibilityLabel("New Send")
                         .accessibilityIdentifier("send.new")
@@ -252,13 +252,12 @@ private struct SendEditor: View {
                 if loaded != nil { form } else if let error { PromptScaffold(error: error) { EmptyView() } actions: { EmptyView() } } else { ProgressView() }
             }
             .navigationTitle(isNew ? "New Send" : "Edit Send")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
         }
-        .paSheetSize()
         .interactiveDismissDisabled(busy || !text.isEmpty)
         .task { await open() }
         .onDisappear {
@@ -281,7 +280,7 @@ private struct SendEditor: View {
                     .font(.body.monospaced())
                     .frame(minHeight: 140)
                     .autocorrectionDisabled()
-                    .paInput(autocap: .never)
+                    .textInputAutocapitalization(.never)
                     .accessibilityLabel("Text")
                     .accessibilityIdentifier("send.text")
             } header: {
@@ -481,10 +480,9 @@ private struct SendCreatedSheet: View {
                 }
             }
             .navigationTitle("Send")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
         }
-        .paSheetSize()
     }
 }
 
@@ -523,16 +521,14 @@ private struct DeleteSendSheet: View {
                 .accessibilityIdentifier("send.delete")
             }
             .navigationTitle("Delete Send")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) } }
         }
-        .paSheetSize()
         .presentationDetents([.medium, .large])
     }
 }
 
-#if os(iOS)
 /// The system share sheet, from the window's top view controller. It never offers Copy: the app
 /// has its own copy, which stays on this device and clears itself (`AppModel.copy`). Closing the
 /// vault dismisses it (`dismissAll`): a decrypted file or a Send link isn't left on screen.
@@ -583,4 +579,3 @@ enum ShareSheet {
         done?()
     }
 }
-#endif

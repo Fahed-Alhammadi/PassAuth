@@ -21,28 +21,6 @@ extension VaultRepository {
         store.get().file.accounts[id ?? activeId]?.offlineChanges ?? 0
     }
 
-    /// How many changes wait for account `id` (the active one by default) as the shared files
-    /// have them now: another process (the Mac app, beside its AutoFill extension) may have added
-    /// some since this one read the state. Opened and counted while unlocked; locked, the stored
-    /// count, and at least 1 while a list is on disk (a list that can't be opened counts too).
-    public func offlineCountOnDisk(_ id: String? = nil) -> Int {
-        let id = id ?? activeId
-        store.reload()
-        let stored = offlineCount(id)
-        switch store.readOfflineChanges(id) {
-        case .missing:
-            return 0
-        case .unreadable:
-            return max(stored, 1)
-        case .sealed(let sealed):
-            if let session = sessions[id], let opened = try? session.account.openOfflineChanges(sealed: sealed),
-               let list = try? OfflineChangeList.decode(opened) {
-                return list.changes.count
-            }
-            return max(stored, 1)
-        }
-    }
-
     /// The changes that need the user's decision.
     public var offlineConflicts: [OfflineChange] { offlineChanges.filter { $0.state == .conflict } }
 
@@ -53,7 +31,7 @@ extension VaultRepository {
     /// file) is left as it is: `offlineUnreadable` says so, and `mutateOffline` refuses to write
     /// over it (in this process and in the AutoFill extension), so no waiting change is wiped.
     func loadOfflineChanges(_ id: String, _ session: Session) {
-        guard listsOffline else { return }
+        guard queuesOffline else { return }
         let list: [OfflineChange]
         switch store.readOfflineChanges(id) {
         case .missing: list = []

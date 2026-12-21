@@ -29,7 +29,7 @@ struct ItemView: View {
         let i = entry.item
         let canWrite = v.canWrite(entry)
         let trashed = entry.deletedAt != nil
-        PAGroupedList {
+        List {
             Section {
                 // Large text: icon above the name, folder and vault on their own lines.
                 let big = typeSize.isAccessibilitySize
@@ -189,15 +189,14 @@ struct ItemView: View {
                 }
             }
         }
-        .paGroupedList()
+        .listStyle(.insetGrouped)
         .paList()
-        // The Mac window keeps its own title (the sidebar's choice), which this would replace.
-        .paPageTitle("View \(i.kind.label.lowercased())")
-        .paInlineTitle()
+        .navigationTitle("View \(i.kind.label.lowercased())")
+        .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .toolbar {
             if canWrite && !trashed {
-                ToolbarItemGroup(placement: .paTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         model.run { try await model.repo.setFavorite(entry, !i.favorite) }
                     } label: { Image(systemName: i.favorite ? "star.fill" : "star") }
@@ -357,7 +356,7 @@ struct PasswordHistoryView: View {
     var body: some View {
         if let entry = model.repo.vault?.get(id) {
             let history = PasswordHistory.entries(entry.item.passwordHistory)
-            PAGroupedList {
+            List {
                 Section {
                     if history.isEmpty {
                         Text("This item has no previous passwords.").foregroundStyle(Color.paMuted).paRow()
@@ -371,10 +370,10 @@ struct PasswordHistoryView: View {
                     Text("Earlier passwords of \(entry.item.name.isEmpty ? "this item" : entry.item.name). PassAuth keeps the last 20.")
                 }
             }
-            .paGroupedList()
+            .listStyle(.insetGrouped)
             .paList()
             .navigationTitle("Password history")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
         } else {
             Color.paBackground.onAppear { if model.repo.vault != nil { dismiss() } }
@@ -452,7 +451,7 @@ private struct MoveSheet: View {
                     .accessibilityIdentifier("move.confirm")
             }
             .navigationTitle("Move item")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
@@ -460,7 +459,6 @@ private struct MoveSheet: View {
             .interactiveDismissDisabled(busy)
             .onAppear { if selected.isEmpty { selected = targets.first?.id ?? "" } }
         }
-        .paSheetSize()
     }
 
     private func move(_ target: VaultInfo?) {

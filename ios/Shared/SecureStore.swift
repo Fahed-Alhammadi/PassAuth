@@ -52,28 +52,13 @@ public final class SecureStore {
         if !fm.fileExists(atPath: stateURL.path) {
             // The extension never creates or wipes the app's state.
             guard role == .app else { return }
-            // A directory that can't be listed (a refused group container, permissions) says
-            // nothing about the state: try again later instead of wiping the Keychain.
-            guard (try? fm.contentsOfDirectory(atPath: dir.path)) != nil else {
-                loaded = false
-                return
-            }
-            // On the Mac the app and its AutoFill extension may both start with no state: only
-            // the process holding the lock creates it; the other reads what it wrote.
-            guard let lock = FileLock.acquireSync(lockURL) else {
-                loaded = false
-                return
-            }
-            defer { lock.release() }
-            if !fm.fileExists(atPath: stateURL.path) {
-                // Fresh install (or reset): Keychain items outlive an uninstall, so drop them.
-                Keychain.deleteAll()
-                try? fm.removeItem(at: cacheDir)
-                stored = Stored()
-                stored.file.deviceId = UUID().uuidString.lowercased()
-                persist(file: true, secrets: true)
-                return
-            }
+            // Fresh install (or reset): Keychain items outlive an uninstall, so drop them.
+            Keychain.deleteAll()
+            try? fm.removeItem(at: cacheDir)
+            stored = Stored()
+            stored.file.deviceId = UUID().uuidString.lowercased()
+            persist(file: true, secrets: true)
+            return
         }
         var s: Stored
         switch readState() {

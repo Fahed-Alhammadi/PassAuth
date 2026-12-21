@@ -1,8 +1,8 @@
 import Foundation
 import PassAuthKit
 
-/// AutoFill settings shared with the desktop app on this Mac (its AutoFill settings page,
-/// desktop/macos/App/MacAutofillPage.swift). One Keychain item in this
+/// AutoFill settings shared with the desktop app on this Mac (its Settings → This app → "AutoFill on this
+/// Mac"; `autofill_settings_*` in desktop/src-tauri/src/autofill_settings.rs). One Keychain item in this
 /// extension's access group holds `{"defaultMatch":"host","changedAt":<unix ms>,"fillSingleMatch":true,
 /// "suggestAllLogins":false}` (the two switches since 0.15.10; older items lack them); both sides write all of it
 /// when the user changes any of these there, and the newer change wins (`defaultMatchChangedAt` is its time). On every request the extension

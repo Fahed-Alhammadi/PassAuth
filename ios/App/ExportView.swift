@@ -44,7 +44,7 @@ struct ExportPage: View {
             Picker("File format", selection: $format) {
                 ForEach(ExportFormat.allCases) { Text($0.label).tag($0) }
             }
-            .paChoicePicker()
+            .pickerStyle(.navigationLink)
             .accessibilityIdentifier("export.format")
         }
         .paRow()

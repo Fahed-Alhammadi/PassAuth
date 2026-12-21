@@ -79,7 +79,7 @@ struct EmergencyPage: View {
     private var enabled: Bool { config?.enabled ?? false }
 
     var body: some View {
-        PAGroupedList {
+        List {
             Section {
                 Text("Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You're told at once and have the waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.")
                     .foregroundStyle(Color.paInk)
@@ -109,10 +109,10 @@ struct EmergencyPage: View {
                 .paRow()
             }
         }
-        .paGroupedList()
+        .listStyle(.insetGrouped)
         .paList()
         .navigationTitle("Emergency access")
-        .paInlineTitle()
+        .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .task { await load() }
         .refreshable { await load() }
@@ -424,11 +424,10 @@ private struct EmergencySheet: View {
                     .accessibilityIdentifier("emergency.confirm")
             }
             .navigationTitle("Emergency access")
-            .paInlineTitle()
+            .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) } }
         }
-        .paSheetSize()
         .interactiveDismissDisabled(busy || !password.isEmpty)
         .task {
             if case .wait(let g) = ask { days = g.waitDays }
@@ -737,7 +736,7 @@ private struct GrantorVaultPage: View {
 
     var body: some View {
         let who = Emergency.personName(grant.grantor)
-        PAGroupedList {
+        List {
             Section {
                 Text("View only. Nothing of it is saved on this device: it's gone when you leave this page or PassAuth locks.")
                     .font(.footnote).foregroundStyle(Color.paMuted)
@@ -797,11 +796,11 @@ private struct GrantorVaultPage: View {
                 .paRow()
             }
         }
-        .paGroupedList()
+        .listStyle(.insetGrouped)
         .paList()
         .searchable(text: $query, prompt: "Search \(who)'s items")
         .navigationTitle("\(who)'s vaults")
-        .paInlineTitle()
+        .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .task { await open() }
         .onChange(of: model.repo.vault == nil) { _, locked in if locked { opened = nil } }
@@ -830,7 +829,7 @@ private struct ReadOnlyItemPage: View {
 
     var body: some View {
         let i = entry.item
-        PAGroupedList {
+        List {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(i.name.isEmpty ? "Untitled" : i.name).font(.title3.weight(.semibold)).foregroundStyle(Color.paInk)
@@ -906,10 +905,10 @@ private struct ReadOnlyItemPage: View {
                 .paRow()
             }
         }
-        .paGroupedList()
+        .listStyle(.insetGrouped)
         .paList()
         .navigationTitle("View item")
-        .paInlineTitle()
+        .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
     }
 

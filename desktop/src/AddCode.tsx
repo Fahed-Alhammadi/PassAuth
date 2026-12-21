@@ -1,5 +1,5 @@
 /**
- * otpauth:// and apple-otpauth:// links (two-step login QR codes): pick the
+ * otpauth:// and apple-otpauth:// links (two-step login QR codes, "Set Up Codes In" on macOS): pick the
  * login the verification code belongs to, then the web vault's item editor opens with it filled in.
  * The key waits in memory until the vault is unlocked; nothing is saved until the user saves.
  */
