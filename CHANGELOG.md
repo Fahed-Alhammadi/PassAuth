@@ -4,15 +4,29 @@ Changes to the PassAuth server and web vault, newest first. Each version is publ
 
 The desktop app has its own releases on GitHub; the browser extension and the mobile apps show their changes in their stores.
 
-<!-- scripts/release.sh server X.Y.Z adds each new version below this line. -->
+Write the changes of the next server release under **Unreleased** as they land: a bold one-line summary first, a **Before you update** note when you must do something, then the details. `scripts/release.sh server X.Y.Z` turns it into the new version's entry.
+
+<!-- scripts/release.sh server X.Y.Z turns the Unreleased section below into the new version. -->
+
+## Unreleased
+
+**Docker secrets: every setting can come from a file, now also one only root can read.**
+
+- Docker image: `PASSAUTH_ADMIN_PASSWORD_FILE` and the other `<NAME>_FILE` settings are read when the container starts, while it is still root, so a secret file only root can read works. A file only `PUID` can read works too.
+- The server now stops with a one-line error (exit code 64) when a setting and its `_FILE` form are both set, when the file can't be read or when it is empty, and it removes the `_FILE` variables once read. One trailing line ending (also a Windows one) is removed from the file; spaces are kept.
+- `.env.example` and the self-hosting guide show how to use Compose secrets.
 
 ## 0.21.2 (2026-12-18)
+
+**Web vault: the browser extension leaves the item editor alone.**
 
 - Web vault: the browser extension no longer shows its fill icon in the item editor, and no longer offers to save a login you just saved in the vault for the vault's own address. The sign-in and unlock pages still fill as before.
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.21.1...server-0.21.2)
 
 ## 0.21.1 (2026-12-15)
+
+**Sign-in renewal fix and a note when the desktop app has no keychain.**
 
 - Sign-in: when saving the device's "last seen" time fails after a session renewal, the app still gets its new tokens. Before, the app kept its old token, and its next try ended the whole session.
 - Desktop app's web vault: Settings → Preferences → "This app" says when the computer has no keychain service and secrets are kept in memory only.
@@ -22,6 +36,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.21.0 (2026-12-14)
 
+**New About page in the web vault and email library security fixes.**
+
 - Web vault: new About page under Settings (version you can copy, help, feedback, website, source code, changelog, privacy policy). The MIT license and the third-party notices open inside the vault.
 - Docker image: the web vault build now includes the license texts.
 - Security: the email library is updated to lettre 0.11.26, which fixes SMTP command and header injection through line breaks, a slow line-ending conversion and other issues (RUSTSEC-2026-0665 to 0669). The P-521 library used by security-key checks is updated to 0.14.1 (RUSTSEC-2026-0662); the server never signs with it.
@@ -29,6 +45,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.20.2...server-0.21.0)
 
 ## 0.20.2 (2026-12-07)
+
+**Security updates for the JSON and RSA libraries.**
 
 - Security: the JSON library is updated to serde_json 1.0.157, which fixes a crash from deeply nested JSON sent to the server (RUSTSEC-2026-0650) and a validation gap (RUSTSEC-2026-0649).
 - Security: the RSA library used to check security keys is updated to 0.10.0, which fixes a timing weakness (RUSTSEC-2023-0071). The server never held an RSA private key, so nothing could be recovered.
@@ -39,17 +57,23 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.20.1 (2026-12-06)
 
+**Rebuild with no changes.**
+
 - Maintenance release.
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.20.0...server-0.20.1)
 
 ## 0.20.0 (2026-12-05)
 
+**Calmer web vault design in light and dark mode.**
+
 - Web vault: calmer design: neutral grey colours in light and dark mode (dark was navy), a grey sidebar instead of solid navy, lighter highlighting of the open item and section, steadier spacing and type (#78) (2ea3208)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.19.4...server-0.20.0)
 
 ## 0.19.4 (2026-12-01)
+
+**Library updates, including a fix for the curve25519 library.**
 
 - Rust deps: Bump the rust-minor group across 1 directory with 3 updates (#76) (1c7bbf9)
 - Rust deps: Bump uniffi from 0.32.2 to 0.33.0 (#70) (bcc0cd3)
@@ -63,6 +87,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.19.3...server-0.19.4)
 
 ## 0.19.3 (2026-11-25)
+
+**Better password strength checks and a large clean-up.**
 
 - Core: pattern-aware password strength estimate (8a9563c)
 - Rust deps: Bump zip from 9.7.3 to 9.8.0 in the rust-minor group (#53) (a621cb6)
@@ -80,12 +106,16 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.19.2 (2026-11-21)
 
+**Website matching tools in Password health.**
+
 - AutoFill matching: same-name logins by host, bulk Default, desktop setting (#40) (b6aac22)
 - Extension: Firefox build and addons.mozilla.org submission (#34) (fce93d8)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.19.1...server-0.19.2)
 
 ## 0.19.1 (2026-11-20)
+
+**Library and base image updates.**
 
 - Image: Bump rust (#19) (dbbfec1)
 - Image: Bump node from `add5c17` to `5df7998` (#20) (d8a9e46)
@@ -97,6 +127,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.19.0 (2026-11-20)
 
+**Duplicate logins in Password health; offline changes in the apps.**
+
 - Phone search covers every website; web vault Duplicate logins in Password health (458ba15)
 - Offline changes in iOS, Android, desktop and extension; Android identifier-first and Credential Manager saves (2514916)
 
@@ -104,11 +136,15 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.18.0 (2026-11-20)
 
+**Sign-in request notifications for Android.**
+
 - Android sign-in request notifications (FCM) through the push relay (26d6306)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.17.0...server-0.18.0)
 
 ## 0.17.0 (2026-11-20)
+
+**Sign-in request notifications for iPhone and iPad.**
 
 - Sign-in request push notifications (iOS first) via a push relay (d7f41de)
 
@@ -116,11 +152,15 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.16.1 (2026-11-19)
 
+**A device sign-in you approve on another device skips two-step login.**
+
 - Server: an approved device sign-in skips two-step login (e844c9a)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.16.0...server-0.16.1)
 
 ## 0.16.0 (2026-11-19)
+
+**Security keys for two-step login in every app.**
 
 - Web + desktop: two-step key page and desktop hand-off (7fd1afa)
 - Server: security-key key page for apps, sign-in context endpoint; WASM byte params only Uint8Array (b096101)
@@ -128,6 +168,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.15.0...server-0.16.0)
 
 ## 0.15.0 (2026-11-19)
+
+**Vault records that let the apps notice a server hiding changes.**
 
 - Last fixes before release: owners can delete newer-version items, longer log catch-up, sealed picture at rest in the extension (bab9a6b)
 - Security review round 3: warnings kept with the copy, honest handling of unopenable items, root sign-in (262dede)
@@ -140,6 +182,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.14.0 (2026-11-18)
 
+**Stronger account keys, password-protected Sends and item version checks.**
+
 - Apps: bound wraps, Send v2 and item rollback warnings (260e0ac)
 - Security: epoch-bound account wraps, password-keyed Sends, item edit counter (24282f5)
 
@@ -147,11 +191,15 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.13.1 (2026-11-18)
 
+**Fix: profile pictures could not be uploaded in 0.13.0.**
+
 - Server: allow blob: images in the web vault CSP (profile pictures) (2cfc7ae)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.13.0...server-0.13.1)
 
 ## 0.13.0 (2026-11-18)
+
+**Profile pictures.**
 
 - Apps: profile pictures and a globe tile when website icons are off (107d7ea)
 - Profile pictures: sealed avatar in core, server storage and sync version (84c5010)
@@ -160,13 +208,17 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.12.1 (2026-11-17)
 
+**Settings and the admin page sorted into sections.**
+
 - Web vault: reorganize Settings and the admin page into sections (8c73bd9)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.12.0...server-0.12.1)
 
 ## 0.12.0 (2026-11-16)
 
-- Apps: adopt core round 5 — authenticated session restore, last-known pin merges, safe declines, unsent pins kept (fa84a4b)
+**Signed vault sharing.**
+
+- Apps: adopt core round 5: authenticated session restore, last-known pin merges, safe declines, unsent pins kept (fa84a4b)
 - Core, server: pinned rosters always carry their hash, first signatures need consent, no merge across own identities (20c162d)
 - Apps: accept what was shown, never offer Decline for unsigned vaults, tombstone only confirmed removals (a30a2ff)
 - Core, server: key pins never un-retire a key, re-joins are explicit, keys first signed by an unknown account need consent (ad22a28)
@@ -177,12 +229,16 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.11.0 (2026-11-16)
 
+**Emergency access with its own key per contact.**
+
 - Web vault, desktop: emergency access with a key per contact, a sealed contact list and new keys on removal (1a2e06d)
 - Core, server: emergency contacts get a key to the personal vaults only, and removing one replaces those keys (8545515)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.10.0...server-0.11.0)
 
 ## 0.10.0 (2026-11-16)
+
+**Send, attachments, emergency access, sign-in approval and much more.**
 
 - Web vault, desktop: Send, attachments, emergency access, sign-in approval, password health, invitations, activity log and item history (1fcef6b)
 - Server: delta sync, vault invitations, activity log, item history, Send, attachments, emergency access, sign-in approval, policies and limits on the admin page (ce04bb0)
@@ -192,11 +248,15 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.9.0 (2026-11-14)
 
+**Two-step login and allowed networks for the admin page.**
+
 - Server: two-step login and allowed networks for the admin page (2c7ddc8)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.8.0...server-0.9.0)
 
 ## 0.8.0 (2026-11-14)
+
+**Short docker-compose.yml and .env, admin sign-in with a password.**
 
 - Server: short docker-compose.yml + .env, admin sign-in with user name and password, settings on the admin page (d7feb17)
 - Bump vite from 8.3.5 to 8.3.6 in /web (f897e0c)
@@ -209,11 +269,15 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.7.0 (2026-11-10)
 
+**Redesigned dialogs, sign-in and settings.**
+
 - Web vault and desktop: redesigned dialogs, sign-in and settings; changing the master password keeps this device signed in (f4526f7)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.6.4...server-0.7.0)
 
 ## 0.6.4 (2026-11-10)
+
+**Admins can reset two-step login; removing a vault member changes the keys in one step.**
 
 - Admin 2FA reset, remove member with key change in one step, doc fixes (6b89ffa)
 
@@ -221,11 +285,15 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.6.3 (2026-11-10)
 
+**Delete saved passkeys and two-step security keys.**
+
 - Delete saved passkeys and two-step security keys in every app (095d97f)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.6.2...server-0.6.3)
 
 ## 0.6.2 (2026-11-10)
+
+**Security fix: bundled SQLite 3.54.1.**
 
 - server: bundle SQLite 3.54.1 (fixes RUSTSEC-2026-0459) (f8843d6)
 - ci: ignore RUSTSEC-2026-0459 until sqlx allows libsqlite3-sys 0.39 (10e82ad)
@@ -234,6 +302,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.6.1 (2026-11-09)
 
+**Fill and save logins on the web vault like on any site.**
+
 - Fill and save logins on the PassAuth web vault like on any site (bd361b2)
 - Review round: AutoFill efficiency, desktop resource use, docs (1144623)
 - Desktop: AutoFill host entitlement, start at login, Dock, background sync; Android background sync (93568c6)
@@ -241,6 +311,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.6.0...server-0.6.1)
 
 ## 0.6.0 (2026-11-08)
+
+**Security keys as a two-step login method.**
 
 - Security keys as a two-step method; desktop vault timeout (daab5bd)
 - Desktop: macOS AutoFill extension + verification-code links (47687d8)
@@ -253,6 +325,8 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.5.1 (2026-11-05)
 
+**Node 26 base image.**
+
 - Node 26: install pnpm with npm in the image, build CI on Node 26 (1d9faf7)
 - Bump node from 24-bookworm-slim to 26-bookworm-slim (9b4f54c)
 
@@ -260,12 +334,16 @@ The desktop app has its own releases on GitHub; the browser extension and the mo
 
 ## 0.5.0 (2026-11-04)
 
+**Review fixes for sharing, concurrency and hardening.**
+
 - Web vault and website: review fixes, accessibility and phone layout (267f41d)
 - Server and core: review fixes for sharing, concurrency and hardening (e79d195)
 
 [All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-v0.4.5...server-v0.5.0)
 
 ## 0.4.5 (2026-11-03)
+
+**Rebuild with no changes.**
 
 - Maintenance release.
 
