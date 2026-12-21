@@ -81,36 +81,34 @@ PassAuth is a password manager you run on your own server. Your logins, verifica
 |---|---|---|
 | Web vault | Manage items, share vaults, import, two-step login, admin page | Built into every server |
 | Browser extension | Menu under login fields and autofill, codes copied for you, saves new logins, passkeys, offline copy, up to five accounts, badge with the logins for the open site | [Chrome Web Store](https://chromewebstore.google.com/detail/passauth/pnofinkalfnjjgofaikljeikjaoogaan) (Chrome, Edge, Brave and other Chromium browsers), [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/passauth/) |
-| Desktop | Your vault on your computer: a native Mac app, and an app for Windows and Linux; lives in the menu bar or tray, syncs in the background, updates itself; on macOS: Touch ID, AutoFill for Safari and apps, and the PassAuth extension in Safari | [Downloads](#desktop-app) below |
+| Desktop | Your vault on your computer, on macOS, Windows and Linux; lives in the menu bar or tray, syncs in the background, updates itself; on macOS: Touch ID, AutoFill for Safari and apps, and the PassAuth extension in Safari | [Downloads](#desktop-app) below |
 | Android | Autofill in apps and browsers, passkey provider, verification codes (scan or paste), password history, live and background sync | <a href="https://play.google.com/store/apps/details?id=io.passauth.app&hl=en"><img src="website/assets/google-play-badge.png" alt="Get it on Google Play" height="54"></a> |
 | iPhone and iPad | AutoFill for passwords, codes and passkeys; saves new logins and suggests strong passwords; password history, live and background sync | Beta: [join the test on TestFlight](https://testflight.apple.com/join/MGBhGbhp) |
 
-Browsers: the extension runs in Chrome, Edge, Brave and other Chromium browsers, and in Firefox ([Firefox Add-ons](https://addons.mozilla.org/firefox/addon/passauth/)). On a Mac, the PassAuth Mac app also brings it to Safari. On iPhone and iPad, the PassAuth app fills logins in Safari through AutoFill.
+Browsers: the extension runs in Chrome, Edge, Brave and other Chromium browsers, and in Firefox ([Firefox Add-ons](https://addons.mozilla.org/firefox/addon/passauth/)). On a Mac, the PassAuth desktop app also brings it to Safari. On iPhone and iPad, the PassAuth app fills logins in Safari through AutoFill.
 
 The Android app is on [Google Play](https://play.google.com/store/apps/details?id=io.passauth.app&hl=en). The iPhone and iPad app isn't in the App Store yet: to try it before the official release, join the beta on TestFlight from the link above; you'll get updates automatically. Feedback is welcome in [GitHub Issues](https://github.com/Fahed-Alhammadi/PassAuth/issues).
 
 ### Desktop app
 
-There are two desktop apps: a native Mac app, and an app for Windows and Linux that shows the web vault in its own window. Both remember your server's address, your email and your Secret Key on the computer, never your master password. The vault locks after the time you choose; if you choose "Never", the key material is kept in the system keychain (Windows: Credential Manager) so the vault opens without the master password.
+The desktop app is the web vault in its own window, the same app on macOS, Windows and Linux. It remembers your server's address, your email and your Secret Key on the computer, never your master password. The vault locks after the time you choose (on macOS also "On system lock": when the screen locks, the Mac sleeps or you switch user); if you choose "Never", the key material is kept in the system keychain (Windows: Credential Manager) so the vault opens without the master password.
 
-- Lives in the menu bar (macOS) or system tray (Windows, Linux), can start at login and keeps running when you close the window. On macOS the Dock icon is optional, and the menu bar icon has a search to copy a user name, password or code.
-- Syncs in the background every 2 hours by default.
+- Lives in the menu bar (macOS) or system tray (Windows, Linux), can start at login and keeps running when you close the window. On macOS the Dock icon is optional.
+- Syncs in the background every 2 hours by default; change it in Settings → Preferences → "This app".
 - Opens `otpauth://` links ("Set Up Codes In" on macOS) to add a verification code to a login.
 - Checks for updates once a day, downloads a new version in the background and offers "Restart to update" (a switch in Settings turns the daily check off).
 
-**The Mac app** (macOS 14 or later, Apple silicon and Intel) is built with SwiftUI and shares its code with the iPhone app. One window holds the sidebar (items, types, folders, vaults, trash and tools such as the generator, Send, password health, sharing and emergency access), the list and the item. The Tools menu has import, the activity log, item history, duplicate logins, website matching and opening a Send link you received. Settings (Command+comma) has your account, account security with Touch ID, AutoFill on this Mac, vault options, This Mac (start at login, Dock icon), appearance and software updates. The vault can also lock when the screen locks or the Mac sleeps ("On system lock"). Copied passwords and codes are cleared from the clipboard after the delay you choose. The admin page and adding a security key for two-step login stay in the web vault.
+**AutoFill on macOS** (macOS 14 or later). The app includes an AutoFill extension for Safari and apps: turn on PassAuth in System Settings → General → AutoFill & Passwords. It fills passwords, passkeys and one-time codes, and unlocks with your master password or Touch ID for the time you choose. It signs in once on its own; the server address, email and Secret Key come from the desktop app, so you only type the master password. Its settings (also in the app: Settings → Preferences → "This app" → AutoFill on this Mac) include "Default URI match detection". A code it copies stays on the clipboard until you copy something else, because macOS ends the extension right after it fills.
 
-**AutoFill on macOS.** The Mac app includes an AutoFill extension for Safari and apps: turn on PassAuth in System Settings → General → AutoFill & Passwords (Settings → AutoFill on this Mac in the app shows the way). It fills passwords, passkeys and one-time codes. It uses the Mac app's sign-in, so there's nothing to set up again: it unlocks on its own with your master password or Touch ID, for the time you choose. A code it copies stays on the clipboard until you copy something else, because macOS ends the extension right after it fills.
-
-**Safari extension on macOS.** The Mac app also brings the PassAuth browser extension to Safari: open Safari → Settings → Extensions and turn on PassAuth. It adds the menu under login fields, the right-click menu and keyboard shortcuts (fill: Shift+Command+P), saves new logins and adds a site to a login you already have. Your server, email and Secret Key come from the Mac app, so you only type the master password. Passkeys stay with AutoFill.
+**Safari extension on macOS.** The app also brings the PassAuth browser extension to Safari: open Safari → Settings → Extensions and turn on PassAuth. It adds the menu under login fields, the right-click menu and keyboard shortcuts (fill: Shift+Command+P), saves new logins and adds a site to a login you already have. Your server, email and Secret Key come from the desktop app, so you only type the master password. Passkeys stay with AutoFill.
 
 - macOS (Apple silicon and Intel): [PassAuth-macOS.dmg](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-macOS.dmg)
 - Windows (64-bit): [PassAuth-Windows-x64-setup.exe](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Windows-x64-setup.exe)
 - Linux (x86_64): [PassAuth-Linux-x86_64.AppImage](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-x86_64.AppImage), or [.deb](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-amd64.deb) for Debian and Ubuntu and [.rpm](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-x86_64.rpm) for Fedora and openSUSE
 
-Updates: the apps check GitHub for new versions once a day, download a new one in the background, and install it when you choose "Restart to update" (they never restart by themselves; on a Mac, an update you haven't installed yet is installed when you quit PassAuth). Every update is signed with the project's update key, and the apps install only updates with a valid signature. The Mac app updates through Sparkle and the Windows and Linux app through the Tauri updater. Every version is on the [releases page](https://github.com/Fahed-Alhammadi/PassAuth/releases). The Mac app is signed and notarized, so it opens without warnings. Windows shows a SmartScreen warning on first run until the builds are code-signed; choose "More info" → "Run anyway".
+Updates: the app checks GitHub for new versions once a day, downloads a new one in the background, and installs it when you choose "Restart to update" (it never restarts by itself). Every update is signed with the project's update key, and the app installs only updates with a valid signature. Every version is on the [releases page](https://github.com/Fahed-Alhammadi/PassAuth/releases). The macOS app is signed and notarized, so it opens without warnings. Windows shows a SmartScreen warning on first run until the builds are code-signed; choose "More info" → "Run anyway".
 
-Moving from an earlier macOS version: versions before the native Mac app don't update to it. Download the new app once from the link above, replace the old one in Applications and sign in again.
+Moving from desktop 0.19 on macOS: versions 0.19.0 to 0.19.5 were a separate native Mac app and don't update to 0.20. Quit it, move it to the Trash, download the app once from the link above and sign in again (also once in AutoFill).
 
 ## Install the server
 
@@ -222,13 +220,13 @@ More in [`screenshots/`](screenshots/). All of them use made-up demo data.
 - **Core:** Rust (Argon2id, OPAQUE, XChaCha20-Poly1305, X25519, Ed25519), shared by every app: WebAssembly in the browser, UniFFI for Swift and Kotlin.
 - **Server:** Rust with axum and sqlx, SQLite or PostgreSQL, one distroless container image for amd64 and arm64.
 - **Web vault and extension:** React, TypeScript and Vite; Manifest V3 for Chrome, Firefox and Safari.
-- **Desktop:** SwiftUI with Sparkle on Mac; Tauri 2 on Windows and Linux.
+- **Desktop:** Tauri 2 on macOS, Windows and Linux; the macOS AutoFill and Safari extensions in Swift.
 - **Phones:** SwiftUI on iPhone and iPad, Kotlin with Jetpack Compose on Android.
 - **Push relay:** a small Cloudflare Worker (`relay/`) that forwards sign-in notifications and stores nothing.
 
 ## Project structure
 
-The Rust core (crypto and importers) is shared by every client: compiled to WebAssembly for the web vault, the extension and the Windows and Linux app, and bound through UniFFI for the mobile apps and the Mac app.
+The Rust core (crypto and importers) is shared by every client: compiled to WebAssembly for the web vault, the extension and the desktop app, and bound through UniFFI for the mobile apps and the macOS AutoFill extension.
 
 | Path | What |
 |---|---|
@@ -236,8 +234,8 @@ The Rust core (crypto and importers) is shared by every client: compiled to WebA
 | `crates/server` | API server (axum, sqlx) that also serves the web vault |
 | `web/` | Web vault (React, Vite) |
 | `extension/` | Browser extension for Chrome, Firefox and Safari (Manifest V3, TypeScript) |
-| `desktop/` | Desktop app for Windows and Linux (Tauri: Rust shell + the web vault) |
-| `desktop/macos/` | Mac app (SwiftUI, shares `ios/` code) with its AutoFill and Safari extensions |
+| `desktop/` | Desktop app for macOS, Windows and Linux (Tauri: Rust shell + the web vault) |
+| `desktop/macos/` | The desktop app's macOS AutoFill and Safari extensions (Swift, share `ios/` code) |
 | `android/`, `ios/` | Mobile apps (Kotlin/Compose, SwiftUI) |
 | `relay/` | Push relay for sign-in notifications (Cloudflare Worker) |
 | `website/` | The project website (GitHub Pages) |
@@ -250,12 +248,12 @@ The Rust core (crypto and importers) is shared by every client: compiled to WebA
 cargo test --workspace                       # crypto, importers and server API tests
 scripts/build-wasm.sh web/src/wasm && (cd web && pnpm install && pnpm build)
 scripts/build-wasm.sh extension/src/wasm && (cd extension && pnpm install && pnpm build)
-scripts/build-wasm.sh web/src/wasm && (cd web && pnpm install) && (cd desktop && pnpm install && pnpm tauri dev)   # Windows and Linux app
-scripts/build-macos-core.sh && (cd desktop/macos && xcodegen generate)   # Mac app: then open PassAuthAutoFill.xcodeproj, scheme PassAuthMac
+scripts/build-wasm.sh web/src/wasm && (cd web && pnpm install) && (cd desktop && pnpm install && pnpm tauri dev)   # desktop app
+desktop/macos/build.sh                      # macOS AutoFill and Safari extensions (embedded by the release build)
 docker build -t ghcr.io/fahed-alhammadi/passauth:latest . && docker compose up -d   # build and run the image locally
 ```
 
-Requires Rust (stable, with the `wasm32-unknown-unknown` target), `wasm-bindgen-cli` matching the version in `Cargo.lock`, Node.js 26 and pnpm. The Windows and Linux app also needs the Tauri 2 system dependencies: WebView2 on Windows and webkit2gtk on Linux (`pnpm tauri dev` also runs on a Mac for development). The Mac app needs Xcode 27 and XcodeGen. A Debug build is called "PassAuth Dev" and has its own identifiers, so it never touches an installed PassAuth. Unsigned, it runs without AutoFill and without the shared sign-in; `desktop/macos/scripts/sign-dev.sh` signs it with the project's Developer ID certificate and development profiles, which aren't in the repository. For the Safari extension inside it, build `extension/dist-safari` first (`cd extension && pnpm build:safari`).
+Requires Rust (stable, with the `wasm32-unknown-unknown` target), `wasm-bindgen-cli` matching the version in `Cargo.lock`, Node.js 26 and pnpm. The desktop app also needs the Tauri 2 system dependencies: WebView2 on Windows and webkit2gtk on Linux. The macOS extensions need Xcode 27 and XcodeGen; build `extension/dist-safari` first (`cd extension && pnpm build:safari`). Unsigned, they build and load but macOS doesn't offer them for AutoFill: the signed release build embeds them in the app.
 
 To try an extension build, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose `extension/dist`.
 
