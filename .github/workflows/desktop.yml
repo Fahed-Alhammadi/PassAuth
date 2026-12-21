@@ -1,7 +1,7 @@
 # Desktop app: the native Mac app (SwiftUI, desktop/macos, reuses ios/Shared + ios/App + ios/UI, with its
 # AutoFill and Safari extensions) and the Windows/Linux app (Tauri, desktop/src-tauri, reuses web/src).
-# - Push to main / pull request: checks the Tauri app (typecheck, frontend build, clippy), audits
-#   desktop/src-tauri, and builds + unit-tests the Mac app and its extensions, when the desktop app or
+# - Push to main / pull request: checks the Tauri app (typecheck, frontend build, clippy, Rust tests on Linux
+#   and Windows), audits desktop/src-tauri, and builds + unit-tests the Mac app and its extensions, when the desktop app or
 #   code it is built from changes.
 # Release: one GitHub release per desktop version for all three systems.
 # - Push a tag vX.Y.Z (scripts/release.sh desktop X.Y.Z; version in desktop/package.json, which the Mac
@@ -126,7 +126,7 @@ jobs:
             desktop/src-tauri
       - name: Install wasm-bindgen CLI (version from Cargo.lock)
         run: |
-          v="$(grep -A3 'name = "wasm-bindgen"' Cargo.lock | grep -m1 version | cut -d'"' -f2)"
+          v="$(awk '$0 == "name = \"wasm-bindgen\"" { f = 1; next } f && /^version/ { gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
           cargo install wasm-bindgen-cli --version "$v" --locked
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -146,6 +146,51 @@ jobs:
           TAURI_BIN: desktop/node_modules/.bin/tauri
       # The Rust shell embeds the built frontend, so it is checked after `pnpm build`.
       - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+        working-directory: desktop/src-tauri
+      - run: cargo test --locked
+        working-directory: desktop/src-tauri
+
+  # The same Rust tests on Windows, where paths, file locks and line endings differ (global rule 2a).
+  windows:
+    name: desktop app (Windows tests)
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            desktop/src-tauri
+      - name: Install wasm-bindgen CLI (version from Cargo.lock)
+        run: |
+          v="$(awk '$0 == "name = \"wasm-bindgen\"" { f = 1; next } f && /^version/ { gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
+          cargo install wasm-bindgen-cli --version "$v" --locked
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.9
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      # The Rust shell embeds the built frontend, so the frontend is built first.
+      - run: scripts/build-wasm.sh web/src/wasm
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - run: pnpm install --frozen-lockfile && pnpm build
+        working-directory: desktop
+      - run: cargo test --locked
         working-directory: desktop/src-tauri
 
   # The desktop app is its own Cargo workspace with its own lockfile.
@@ -189,7 +234,7 @@ jobs:
       - name: Install XcodeGen and the wasm-bindgen CLI (version from Cargo.lock)
         run: |
           brew install xcodegen
-          v="$(grep -A3 'name = "wasm-bindgen"' Cargo.lock | grep -m1 version | cut -d'"' -f2)"
+          v="$(awk '$0 == "name = \"wasm-bindgen\"" { f = 1; next } f && /^version/ { gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
           cargo install wasm-bindgen-cli --version "$v" --locked
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -320,7 +365,7 @@ jobs:
             desktop/src-tauri
       - name: Install wasm-bindgen CLI (version from Cargo.lock)
         run: |
-          v="$(grep -A3 'name = "wasm-bindgen"' Cargo.lock | grep -m1 version | cut -d'"' -f2)"
+          v="$(awk '$0 == "name = \"wasm-bindgen\"" { f = 1; next } f && /^version/ { gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
           cargo install wasm-bindgen-cli --version "$v" --locked
       - name: Linux build dependencies
         if: runner.os == 'Linux'
@@ -405,7 +450,7 @@ jobs:
       - name: Install XcodeGen and the wasm-bindgen CLI (version from Cargo.lock)
         run: |
           brew install xcodegen
-          v="$(grep -A3 'name = "wasm-bindgen"' Cargo.lock | grep -m1 version | cut -d'"' -f2)"
+          v="$(awk '$0 == "name = \"wasm-bindgen\"" { f = 1; next } f && /^version/ { gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
           cargo install wasm-bindgen-cli --version "$v" --locked
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:

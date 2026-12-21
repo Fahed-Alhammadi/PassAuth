@@ -68,7 +68,20 @@ if [ -n "$notes" ]; then
     exit 1
   fi
 fi
-[ "$part" != server ] || grep -q '^<!-- scripts/release.sh' CHANGELOG.md || { echo "CHANGELOG.md has no insertion marker" >&2; exit 1; }
+# The Unreleased section of CHANGELOG.md, without its heading and surrounding blank lines.
+unreleased() {
+  awk '/^## Unreleased[[:space:]]*$/ { s = 1; next } s && /^## / { exit } s { print }' CHANGELOG.md |
+    sed -e '/./,$!d' | awk '{ a[NR] = $0 } END { n = NR; while (n > 0 && a[n] == "") n--; for (i = 1; i <= n; i++) print a[i] }'
+}
+if [ "$part" = server ]; then
+  grep -q '^## Unreleased[[:space:]]*$' CHANGELOG.md || { echo "CHANGELOG.md has no '## Unreleased' section" >&2; exit 1; }
+  first=$(unreleased | head -n 1)
+  [ -n "$first" ] || { echo "write this release's changes under '## Unreleased' in CHANGELOG.md first" >&2; exit 1; }
+  case "$first" in
+    '**'*'**') ;;
+    *) echo "the Unreleased section must start with a bold one-line summary (**...**)" >&2; exit 1 ;;
+  esac
+fi
 if ! git diff --quiet -- "${files[@]}" CHANGELOG.md || ! git diff --cached --quiet; then
   echo "commit or stash changes to ${files[*]} (and anything staged) first" >&2
   exit 1
@@ -98,17 +111,23 @@ git add -- "${files[@]}"
 git commit -q -m "Release $part $version"
 git tag "$tag"
 
-# Server: add this version's changes (commits since the previous server tag touching server
-# paths) to CHANGELOG.md, in the same release commit.
+# Server: the Unreleased section of CHANGELOG.md becomes this version's entry (with a link to the
+# commits since the previous server tag), and a new empty Unreleased section goes on top, in the
+# same release commit.
 if [ "$part" = server ]; then
   entry=$(mktemp)
   {
     echo "## $version ($(date -u +%F))"
     echo
-    scripts/release-notes.sh "$tag" crates web Dockerfile Cargo.toml Cargo.lock .cargo docker-compose.yml |
-      sed '1,2d; s/^\*\*Full changelog:\*\* \(.*\)$/[All changes](\1)/'
+    unreleased
+    link=$(scripts/release-notes.sh "$tag" crates | sed -n 's/^\*\*Full changelog:\*\* \(.*\)$/[All changes](\1)/p')
+    if [ -n "$link" ]; then echo; echo "$link"; fi
+    echo
   } > "$entry"
-  awk -v f="$entry" '{ print } /^<!-- scripts\/release.sh/ { print ""; while ((getline l < f) > 0) print l }' CHANGELOG.md > CHANGELOG.md.tmp
+  awk -v f="$entry" '
+    /^## Unreleased[[:space:]]*$/ { print; print ""; while ((getline l < f) > 0) print l; skip = 1; next }
+    skip && /^## / { skip = 0 }
+    !skip { print }' CHANGELOG.md > CHANGELOG.md.tmp
   mv CHANGELOG.md.tmp CHANGELOG.md
   rm -f "$entry"
   git add CHANGELOG.md

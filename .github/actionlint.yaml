@@ -1,0 +1,4 @@
+# actionlint settings. xcode-27 is GitHub's hosted runner image with Xcode 27 (ios.yml, desktop.yml).
+self-hosted-runner:
+  labels:
+    - xcode-27
