@@ -10,6 +10,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
+## 0.22.0 (2026-12-21)
+
 **Docker secrets: every setting can come from a file, now also one only root can read.**
 
 **Before you update:** if your `.env` (or compose file) sets a setting both directly and with `_FILE`, for example `PASSAUTH_ADMIN_PASSWORD` and `PASSAUTH_ADMIN_PASSWORD_FILE`, remove one of them: the server now refuses to start with both. Before, the file silently won. A secret file must not be empty, and spaces at its start or end now count as part of the value.
@@ -17,6 +19,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 - Docker image: `PASSAUTH_ADMIN_PASSWORD_FILE` and the other `<NAME>_FILE` settings are read when the container starts, while it is still root, so a secret file only root can read works. A file only `PUID` can read works too.
 - The server now stops with a one-line error (exit code 64) when a setting and its `_FILE` form are both set, when the file can't be read or when it is empty, and it removes the `_FILE` variables once read. One trailing line ending (also a Windows one) is removed from the file; spaces are kept.
 - `.env.example` and the self-hosting guide show how to use Compose secrets.
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.21.2...server-0.22.0)
 
 ## 0.21.2 (2026-12-18)
 
