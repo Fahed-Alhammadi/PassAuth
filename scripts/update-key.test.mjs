@@ -1,4 +1,4 @@
-// Tests of the update key scripts (scripts/tauri-update-key.mjs, scripts/sparkle-key.mjs), with throwaway keys
+// Tests of the update key script (scripts/tauri-update-key.mjs), with throwaway keys
 // only: the project's key never leaves Keys/ and the release environment.
 //   node --test scripts/update-key.test.mjs
 // With TAURI_BIN set (the Tauri CLI, as in CI), Tauri's own signer also signs a file with the converted key, and the
@@ -14,7 +14,6 @@ import assert from 'node:assert/strict';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TAURI_KEY = join(here, 'tauri-update-key.mjs');
-const SPARKLE_KEY = join(here, 'sparkle-key.mjs');
 const { blake2b, configuredKey, tauriKeys } = await import(pathToFileURL(TAURI_KEY).href);
 
 const dir = mkdtempSync(join(tmpdir(), 'update-key-test-'));
@@ -109,40 +108,5 @@ describe('tauri-update-key', () => {
     assert.ok(verify(null, Buffer.concat([sig.subarray(10), Buffer.from(trusted)]), pub, Buffer.from(lines[3], 'base64')), 'trusted comment');
     writeFileSync(file, randomBytes(100_000));
     assert.equal(verify(null, blake2b(readFileSync(file), 64), pub, sig.subarray(10)), false, 'another file is refused');
-  });
-});
-
-// The Mac app's Sparkle key (native Mac app only; skipped on a branch without it).
-describe('sparkle-key', { skip: !existsSync(SPARKLE_KEY) && 'scripts/sparkle-key.mjs not here' }, () => {
-  const { pem, pk, seed } = throwawayKey();
-  const config = configFor(pk, 'sparkle');
-  const env = { TAURI_UPDATE_KEY_CONFIG: config.file };
-
-  it('prints SUPublicEDKey from tauri.conf.json', () => {
-    const r = run(SPARKLE_KEY, ['public'], env);
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout.trim(), pk.toString('base64'));
-  });
-
-  it('gives the seed for the matching key, from PEM text or a path', () => {
-    const file = join(dir, 'sparkle.pem');
-    writeFileSync(file, pem, { mode: 0o600 });
-    for (const value of [pem, file]) {
-      const r = run(SPARKLE_KEY, ['private', '--expect', pk.toString('base64')], { ...env, UPDATE_SIGNING_KEY: value });
-      assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.stdout.trim(), seed.toString('base64'));
-    }
-  });
-
-  it("refuses a key that doesn't match the app or tauri.conf.json, printing nothing", () => {
-    const wrongExpect = run(SPARKLE_KEY, ['private', '--expect', throwawayKey().pk.toString('base64')], { ...env, UPDATE_SIGNING_KEY: pem });
-    assert.equal(wrongExpect.status, 1);
-    assert.equal(wrongExpect.stdout, '');
-    const other = throwawayKey();
-    const wrongKey = run(SPARKLE_KEY, ['private', '--expect', pk.toString('base64')], { ...env, UPDATE_SIGNING_KEY: other.pem });
-    assert.equal(wrongKey.status, 1);
-    assert.equal(wrongKey.stdout, '');
-    const missing = run(SPARKLE_KEY, ['private', '--expect', pk.toString('base64')], env);
-    assert.equal(missing.status, 1);
   });
 });

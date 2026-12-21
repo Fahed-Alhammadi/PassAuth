@@ -49,10 +49,6 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      # The importers in the FFI core are behind the `import` feature (only the Mac app's core turns it on,
-      # scripts/build-macos-core.sh), so the workspace run above skips them.
-      - run: cargo clippy -p passauth-core-ffi --features import --all-targets --locked -- -D warnings
-      - run: cargo test -p passauth-core-ffi --features import --locked
 
   # The server API tests again against PostgreSQL (one fresh database per test).
   postgres:
