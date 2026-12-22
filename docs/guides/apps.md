@@ -1,0 +1,104 @@
+# The apps
+
+Every PassAuth server has a web vault built in. The apps add what a website can't do: they fill your logins, work offline and
+unlock with your fingerprint or face. Set up a [server](../SELF_HOSTING.md) first, or ask the person who runs yours for its address.
+
+- [Which app for what](#which-app-for-what)
+- [Sign in](#sign-in)
+- [Browser extension](#browser-extension)
+- [Desktop app](#desktop-app): [AutoFill on macOS](#autofill-on-macos), [Safari on macOS](#safari-on-macos), [updates](#updates)
+- [Android](#android)
+- [iPhone and iPad](#iphone-and-ipad)
+
+## Which app for what
+
+| App | What it does | Runs on | Get it |
+| --- | --- | --- | --- |
+| Web vault | Manage items, share vaults, import, two-step login, admin page | Any current browser | Built into every server |
+| Browser extension | Menu under login fields, autofill, codes copied for you, saves new logins, passkeys, offline copy, up to five accounts, badge with the logins for the open site | Chrome 120 or later, Edge, Brave and other Chromium browsers; Firefox 140 or later | [Chrome Web Store](https://chromewebstore.google.com/detail/passauth/pnofinkalfnjjgofaikljeikjaoogaan), [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/passauth/) |
+| Desktop | Your vault in its own window, in the menu bar or tray, synced in the background. On a Mac also Touch ID, AutoFill for Safari and apps, and the PassAuth extension in Safari | macOS 14 or later, Windows (64-bit), Linux (x86_64) | [Downloads](#desktop-app) |
+| Android | Autofill in apps and browsers, passkeys, verification codes (scan or paste), password history, live and background sync | Android 14 or later | [Google Play](https://play.google.com/store/apps/details?id=io.passauth.app&hl=en) |
+| iPhone and iPad | AutoFill for passwords, codes and passkeys, saves new logins, suggests strong passwords, password history, live and background sync | iOS and iPadOS 17 or later | Beta: [TestFlight](https://testflight.apple.com/join/MGBhGbhp) |
+
+## Sign in
+
+Every app asks for the same things: your server's address (it must start with `https://`), your email and your master password. If
+you turned on the Secret Key, a new device asks for that too. It is in your
+[Emergency Kit](everyday-use.md#the-emergency-kit).
+
+If you're already signed in on another device, you can approve the new one from there: compare a short phrase, then type a code on
+the new device.
+
+## Browser extension
+
+- Click into a login field and choose a login from the menu under it. The menu also offers verification codes, cards, identities
+  and new passwords where they fit.
+- Fill with the keyboard: Ctrl+Shift+L (⌘+Shift+L on a Mac). Press it again within five seconds for the next login. Open the
+  extension with Ctrl+Shift+Y (⌘+Shift+Y), and copy a new password with Ctrl+Shift+9 (⌘+Shift+9).
+- After you sign in somewhere new, it offers to save the login, or to add the site to a login you already have.
+- To stop the browser from offering to save passwords itself, turn on **Make PassAuth your default password manager** in the
+  extension's settings.
+
+On a Mac, the desktop app also brings the extension to [Safari](#safari-on-macos). On iPhone and iPad, the PassAuth app fills logins in
+Safari through AutoFill.
+
+## Desktop app
+
+- **macOS** (Apple silicon and Intel): [PassAuth-macOS.dmg](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-macOS.dmg)
+- **Windows** (64-bit): [PassAuth-Windows-x64-setup.exe](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Windows-x64-setup.exe)
+- **Linux** (x86_64): [PassAuth-Linux-x86_64.AppImage](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-x86_64.AppImage),
+  [.deb](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-amd64.deb) for Debian and Ubuntu, or
+  [.rpm](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-x86_64.rpm) for Fedora and openSUSE
+
+The macOS app is signed and notarized, so it opens without warnings. The Windows installer isn't code-signed: SmartScreen warns on
+the first run. If you downloaded it from the link above, choose **More info**, then **Run anyway**.
+
+The desktop app is the web vault in its own window, the same app on all three systems. It remembers your server's address, your email
+and your Secret Key on the computer, never your master password.
+
+- **Locking.** The vault locks after the time you choose. On macOS you can also choose "On system lock": when the screen locks, the Mac
+  sleeps or you switch user. If you choose "Never", the key material is kept in the system keychain (on Windows the Credential
+  Manager), so the vault opens without the master password.
+- **In the background.** It lives in the menu bar (macOS) or system tray (Windows, Linux), can start at login, and keeps running when
+  you close the window. On macOS the Dock icon is optional. It syncs every 2 hours by default; change that in **Settings →
+  Preferences → This app**.
+- **Verification codes.** It opens `otpauth://` links (on macOS "Set Up Codes In") to add a code to a login.
+
+### AutoFill on macOS
+
+The app includes an AutoFill extension for Safari and other apps. Turn on PassAuth in **System Settings → General → AutoFill &
+Passwords**. It fills passwords, passkeys and one-time codes, and unlocks with your master password or Touch ID for the time you
+choose.
+
+It signs in once on its own. The server address, email and Secret Key come from the desktop app, so you only type the master password.
+Its settings, such as "Default URI match detection", are also in the app: **Settings → Preferences → This app → AutoFill on this
+Mac**.
+
+A code it copies stays on the clipboard until you copy something else, because macOS ends the extension right after it fills.
+
+### Safari on macOS
+
+The app also brings the PassAuth browser extension to Safari: open **Safari → Settings → Extensions** and turn on PassAuth. It adds the
+menu under login fields, the right-click menu and keyboard shortcuts (fill: Shift+⌘+P), saves new logins, and adds a site to a login
+you already have. Your server, email and Secret Key come from the desktop app, so you only type the master password. Passkeys stay
+with AutoFill.
+
+### Updates
+
+The app checks GitHub for a new version once a day, downloads it in the background and offers **Restart to update**. It never restarts
+by itself, and a switch in Settings turns the daily check off. Every update is signed with the project's update key, and the app
+installs only updates with a valid signature. Every version is on the
+[releases page](https://github.com/Fahed-Alhammadi/PassAuth/releases).
+
+**Coming from desktop 0.19 on a Mac:** versions 0.19.0 to 0.19.5 were a separate native Mac app and don't update to 0.20. Quit the app,
+move it to the Trash, download the new one once from the link above and sign in again (also once in AutoFill).
+
+## Android
+
+Install PassAuth from [Google Play](https://play.google.com/store/apps/details?id=io.passauth.app&hl=en), sign in, then open
+**Settings → Autofill** in the app. It takes you to the system setting where you choose PassAuth. Updates come through Google Play.
+
+## iPhone and iPad
+
+The app isn't in the App Store yet. To use it now, [join the beta on TestFlight](https://testflight.apple.com/join/MGBhGbhp); updates
+arrive by themselves. Sign in, then turn on PassAuth in the iPhone's **Settings → General → AutoFill & Passwords**.

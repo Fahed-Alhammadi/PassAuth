@@ -1,0 +1,88 @@
+# Everyday use
+
+- [Create your account](#create-your-account)
+- [Fill and save logins](#fill-and-save-logins)
+- [Verification codes and passkeys](#verification-codes-and-passkeys)
+- [Import](#import) and [export](#export)
+- [Share a vault](#share-a-vault)
+- [Send a secret to anyone](#send-a-secret-to-anyone)
+- [Find weak passwords](#find-weak-passwords)
+- [The Emergency Kit](#the-emergency-kit) and [emergency access](#emergency-access)
+- [Lock and unlock](#lock-and-unlock)
+- [When the server is out of reach](#when-the-server-is-out-of-reach)
+
+## Create your account
+
+Open your server's address in a browser and create the account in the web vault. Then sign in to each [app](apps.md) with the same
+server, email and master password.
+
+**Nobody can recover your master password**, also not the person who runs the server. Print the
+[Emergency Kit](#the-emergency-kit) on the first day and keep it somewhere safe.
+
+## Fill and save logins
+
+- **In a browser:** click into a login field and choose from the menu under it.
+- **On a Mac, iPhone and iPad:** through the system's AutoFill.
+- **On Android:** through Android's autofill.
+
+After you sign in somewhere new, the extension or the phone asks whether to save the login. You can also add one by hand in any app.
+A login fills only on the site it was saved for. If you use one account on several sites, add the site to the login you already have.
+
+## Verification codes and passkeys
+
+Add a code by scanning or pasting it in a login. It counts down next to the password, and is copied for you after you fill. Keep the
+recovery codes a website gives you as well.
+
+Passkeys are offered in the same menus as passwords. They sync to your devices with the rest of your vault.
+
+## Import
+
+In the web vault or the desktop app, open **Import** and choose the export file from your old password manager. JSON (including
+password-protected), CSV, `.1pux` and KDBX exports are supported. The file is read and encrypted on your device; nothing unencrypted
+reaches the server. Which field goes where is in [Import formats](../IMPORT_FORMATS.md).
+
+Delete the export file afterwards: it holds all your passwords, readable by anyone.
+
+## Export
+
+**Export** in the sidebar of the web vault and the desktop app saves your vault as a file: encrypted (PassAuth JSON), or readable by other
+programs (JSON or CSV). Keep an encrypted one as a backup of your own. The server's admin can hide export in the apps.
+
+## Share a vault
+
+Create a vault and invite people in **Settings → Vaults & sharing** in the web vault or the desktop app. The phone apps show
+invitations and shared vaults, but open the web vault to create and share them.
+
+Compare fingerprints with the other person once, over the phone or in person. After that, the apps remember their key and warn you if
+the server shows a different one.
+
+## Send a secret to anyone
+
+**Send** shares a text through an encrypted link that expires, also with people who don't use PassAuth. The key is in the part of the
+link the server never sees. With a password, the link alone isn't enough: tell them the password another way.
+
+## Find weak passwords
+
+**Password health** lists weak and reused passwords. That happens on your device. **Check for exposed passwords** compares them with
+known data breaches at Have I Been Pwned: only the first five characters of each password's hash are sent, and only when you ask.
+
+## The Emergency Kit
+
+The Emergency Kit is a page with your server's address, your email and your Secret Key, and room to write your master password. In the
+web vault it is in **Settings → Account → Emergency Kit**. Print it or save it as a PDF, and keep it offline together with the recovery
+codes of your two-step login.
+
+## Emergency access
+
+You can let someone you trust, with an account on the same server, ask for view-only access to your personal vaults. You choose how
+many days they wait (1 to 90), and you can say no in that time. The waiting period is kept by the server, not by encryption.
+
+## Lock and unlock
+
+Unlock with the master password, or with Touch ID, Face ID, a fingerprint or a PIN where the app offers it. How long the vault stays
+open is in each app's settings.
+
+## When the server is out of reach
+
+The extension and the apps keep an encrypted copy of your vault on the device. You can unlock it and fill logins without the server.
+The web vault needs the server.

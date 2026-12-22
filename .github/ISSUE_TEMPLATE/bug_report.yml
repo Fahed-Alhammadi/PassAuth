@@ -1,0 +1,59 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. This page is public: please leave out passwords, codes, Secret Keys, vault exports and your server's address.
+        **For a security problem, do not go on here:** [report it privately](https://github.com/Fahed-Alhammadi/PassAuth/security/advisories/new).
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where is it?
+      options:
+        - Server or admin page
+        - Web vault
+        - Browser extension
+        - Desktop app
+        - Android app
+        - iPhone or iPad app
+        - Installing or updating
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of that part
+      description: In the apps, open Settings, then About. The server's version is on the admin page.
+      placeholder: "X.Y.Z"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you get instead? A picture helps, with your own data covered.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      placeholder: |
+        1. Open the extension on ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: around
+    attributes:
+      label: What is around it?
+      description: System and its version, browser, phone model. For the server also the reverse proxy, and SQLite or PostgreSQL. For a login that does not fill, the public website where it happens.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: For server problems, the lines around it from "docker compose logs passauth". Remove email addresses and IP addresses.
+      render: text
