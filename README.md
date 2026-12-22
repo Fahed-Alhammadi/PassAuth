@@ -1,167 +1,168 @@
-<p align="center"><img src="assets/passauth-logo.svg" alt="" width="88"></p>
+<h1 align="center">
+  <a href="https://fahed-alhammadi.github.io/PassAuth/"><img src="docs/assets/header.png" alt="PassAuth: you can read it, your server can't. One login, readable on the phone and sealed on the server." width="100%"></a>
+</h1>
 
-<h1 align="center">PassAuth</h1>
-
-<p align="center">A password manager you host yourself.<br>Logins, verification codes and passkeys, encrypted on your devices and synced through your own server.</p>
+<p align="center">
+  <b>The password manager that doesn't trust its own server.</b><br>
+  You host it yourself. Logins, verification codes and passkeys, with apps for your browser, computer and phone.
+</p>
 
 <p align="center">
   <a href="CHANGELOG.md"><img src="https://img.shields.io/github/v/tag/Fahed-Alhammadi/PassAuth?filter=server-*&label=server&color=0866ED" alt="Latest server version"></a>
   <a href="https://github.com/Fahed-Alhammadi/PassAuth/releases/latest"><img src="https://img.shields.io/github/v/release/Fahed-Alhammadi/PassAuth?label=desktop&color=0866ED" alt="Latest desktop app release"></a>
-  <a href="https://github.com/Fahed-Alhammadi/PassAuth/pkgs/container/passauth"><img src="https://img.shields.io/badge/image-ghcr.io-0866ED?logo=docker&logoColor=white" alt="Container image on GHCR"></a>
-  <a href="https://chromewebstore.google.com/detail/passauth/pnofinkalfnjjgofaikljeikjaoogaan"><img src="https://img.shields.io/chrome-web-store/v/pnofinkalfnjjgofaikljeikjaoogaan?label=Chrome%20Web%20Store&color=0866ED" alt="Chrome Web Store"></a>
-  <a href="https://addons.mozilla.org/firefox/addon/passauth/"><img src="https://img.shields.io/amo/v/passauth?label=Firefox%20Add-ons&color=0866ED" alt="Firefox Add-ons"></a>
+  <a href="https://chromewebstore.google.com/detail/passauth/pnofinkalfnjjgofaikljeikjaoogaan"><img src="https://img.shields.io/chrome-web-store/v/pnofinkalfnjjgofaikljeikjaoogaan?label=extension&color=0866ED" alt="Extension version in the Chrome Web Store"></a>
+  <a href="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/core.yml"><img src="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/core.yml/badge.svg?branch=main" alt="Core and server checks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-082052" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/core.yml"><img src="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/core.yml/badge.svg?branch=main" alt="Core and server checks"></a>
-  <a href="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/server.yml"><img src="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/server.yml/badge.svg?branch=main" alt="Server image checks"></a>
-  <a href="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/extension.yml"><img src="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/extension.yml/badge.svg?branch=main" alt="Extension checks"></a>
-  <a href="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/desktop.yml"><img src="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/desktop.yml/badge.svg?branch=main" alt="Desktop app checks"></a>
-  <a href="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/android.yml"><img src="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/android.yml/badge.svg?branch=main" alt="Android app checks"></a>
-  <a href="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/ios.yml"><img src="https://github.com/Fahed-Alhammadi/PassAuth/actions/workflows/ios.yml/badge.svg?branch=main" alt="iPhone and iPad app checks"></a>
-</p>
-
-<p align="center">
-  <a href="https://play.google.com/store/apps/details?id=io.passauth.app&hl=en"><img src="website/assets/google-play-badge.png" alt="Get it on Google Play" height="80"></a>
-  <br>
-  iPhone and iPad: <a href="https://testflight.apple.com/join/MGBhGbhp"><b>join the beta on TestFlight</b></a> to test the app before it's in the App Store.
-</p>
-
-<p align="center">
+  <a href="#quick-start"><b>Quick start</b></a> ·
   <a href="https://fahed-alhammadi.github.io/PassAuth/">Website</a> ·
-  <a href="#install-the-server">Install</a> ·
-  <a href="#features">Features</a> ·
+  <a href="docs/README.md">Documentation</a> ·
   <a href="CHANGELOG.md">What's new</a> ·
-  <a href="SECURITY.md">Security</a> ·
-  <a href="https://fahed-alhammadi.github.io/PassAuth/support.html">Support</a>
+  <a href="SUPPORT.md">Get help</a>
 </p>
 
-<p align="center"><img src="assets/screenshot-extension.png" alt="The PassAuth extension open on a sign-in page, showing the saved login for the site." width="860"></p>
+---
 
-PassAuth is a password manager you run on your own server. Your logins, verification codes, passkeys, cards and notes are encrypted on your devices before they are synced, so the server stores only data it can't read. One small container serves the API and the web vault; apps for browsers, Mac, Windows, Linux, Android, iPhone and iPad fill your logins everywhere.
+Your passwords open everything you have, and most password managers keep them on a company's computers. PassAuth keeps them on yours.
+You run one small container at home or on a rented server, and your devices sync through it. Everything is encrypted before it leaves a
+device, so somebody who breaks into that server can't read a single login.
 
-> **Status:** every part is before version 1.0. PassAuth is in daily use and gets regular releases, but it has had no independent security audit yet, and the iPhone and iPad app is in beta on TestFlight. Keep an export of your vault (Export in the web vault sidebar) as a backup of your own.
-
-## Why PassAuth
-
-- **Your server, your data.** One small container with the web vault built in. SQLite by default, PostgreSQL if you prefer.
-- **Zero knowledge.** Items are encrypted on your device. The server never sees your master password and can't read your vault, including item names and website addresses.
-- **Notices a dishonest server.** Shares are signed and every vault keeps a record of its items, so your apps warn you when a server adds a member, hides a change or serves an older copy.
-- **Every platform.** Browser extension for Chrome, Firefox and Safari, apps for Mac, Windows, Linux, Android, iPhone and iPad, with system autofill and passkeys.
-- **Open and portable.** MIT licensed, imports from other password managers and exports at any time.
+> **Status:** every part is before version 1.0. PassAuth is in daily use and gets regular releases, but it has had no independent security
+> audit yet, and the iPhone and iPad app is in beta on TestFlight. Keep an export of your vault as a backup of your own.
 
 ## Contents
 
-- [Features](#features) · [Apps](#apps) · [Desktop app](#desktop-app)
-- [Install the server](#install-the-server) · [Everyday use](#everyday-use) · [Updating](#updating) · [Backup and restore](#backup-and-restore) · [Configuration](#configuration)
-- [Screenshots](#screenshots) · [Tech stack](#tech-stack) · [Project structure](#project-structure) · [Build from source](#build-from-source)
-- [Known limitations](#known-limitations) · [Security](#security) · [Support](#support) · [Contributing](#contributing) · [License](#license)
+- [Why PassAuth](#why-passauth)
+- [Quick start](#quick-start): [install the server](#install-the-server), [get the apps](#get-the-apps), [desktop app](#desktop-app)
+- [Features](#features) and [how it works](#how-it-works)
+- [Updating](#updating) and [backup](#backup-and-restore)
+- [Documentation](#documentation), [screenshots](#screenshots) and [development](#development)
+- [Security](#security), [support](#support), [contributing](#contributing) and [license](#license)
 
-## Features
+## Why PassAuth
 
-- **Your server, your data.** One small container with the web vault built in. SQLite by default, PostgreSQL if you prefer.
-- **Zero knowledge.** Items are encrypted on your device. The server never sees your master password and can't read your vault, including item names and website addresses.
-- **Everything in one place.** Logins, verification codes, passkeys, cards, identities and notes.
-- **Made for sharing.** Share vaults with family or a team. Each share is signed by the person who made it and checked by your apps, so your server can't add people or slip in a vault of its own.
-- **Notices tampering.** Your apps keep a record of every vault's items and check the server against it. If a server hides a change, brings back a deleted item or serves an older copy of a vault or an item, you get a warning.
-- **Files and Send.** Attach files to items, and share text through encrypted links that expire. A Send with a password can only be opened with that password, not with the link alone.
-- **Profile pictures.** Add a picture to your account. It's encrypted like your items, so the server can't see it.
-- **Emergency access.** Let someone you trust ask for view-only access to your personal vaults after a waiting period you choose.
-- **Password health.** Find weak and reused passwords, and check them against known breaches without sending the passwords anywhere.
-- **Sign in with another device.** Approve a new device from one where you're already signed in, with a matching phrase and code.
-- **Easy to switch.** Import exports from other password managers, read and encrypted in your browser.
-- **Works offline.** The extension and the apps keep an encrypted copy of your vault on the device, so you can unlock it and fill logins when your server is out of reach.
-- **Yours to take with you.** Export your vault at any time, and print an Emergency Kit (Settings → Account) with what you need to get back in: your server's address, your email and your Secret Key.
-- **Strong passwords.** A generator for passwords and passphrases, with the EFF word list, in every app.
+- **The server can't read your vault.** Items are sealed on your device, including their names and website addresses. Your master password
+  is never sent.
+- **It notices a dishonest server.** Shares are signed and every vault keeps a record of its items. Your apps warn you when a server adds a
+  member, hides a change or serves an older copy.
+- **It fills everywhere.** An extension for Chrome, Firefox and Safari, and apps for Mac, Windows, Linux, Android, iPhone and iPad.
+- **It is small.** One container with the web vault built in, two short files to set up, SQLite by default and PostgreSQL if you prefer.
+- **You can leave.** Import from other password managers, export at any time, and read all of the code. MIT licensed, nothing to pay.
 
-### Apps
+## Quick start
 
-| App | What it does | Get it |
-|---|---|---|
-| Web vault | Manage items, share vaults, import, two-step login, admin page | Built into every server |
-| Browser extension | Menu under login fields and autofill, codes copied for you, saves new logins, passkeys, offline copy, up to five accounts, badge with the logins for the open site | [Chrome Web Store](https://chromewebstore.google.com/detail/passauth/pnofinkalfnjjgofaikljeikjaoogaan) (Chrome, Edge, Brave and other Chromium browsers), [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/passauth/) |
-| Desktop | Your vault on your computer, on macOS, Windows and Linux; lives in the menu bar or tray, syncs in the background, updates itself; on macOS: Touch ID, AutoFill for Safari and apps, and the PassAuth extension in Safari | [Downloads](#desktop-app) below |
-| Android | Autofill in apps and browsers, passkey provider, verification codes (scan or paste), password history, live and background sync | <a href="https://play.google.com/store/apps/details?id=io.passauth.app&hl=en"><img src="website/assets/google-play-badge.png" alt="Get it on Google Play" height="54"></a> |
-| iPhone and iPad | AutoFill for passwords, codes and passkeys; saves new logins and suggests strong passwords; password history, live and background sync | Beta: [join the test on TestFlight](https://testflight.apple.com/join/MGBhGbhp) |
+### Install the server
 
-Browsers: the extension runs in Chrome, Edge, Brave and other Chromium browsers, and in Firefox ([Firefox Add-ons](https://addons.mozilla.org/firefox/addon/passauth/)). On a Mac, the PassAuth desktop app also brings it to Safari. On iPhone and iPad, the PassAuth app fills logins in Safari through AutoFill.
+You need a machine with Docker and Docker Compose. Get the two files:
 
-The Android app is on [Google Play](https://play.google.com/store/apps/details?id=io.passauth.app&hl=en). The iPhone and iPad app isn't in the App Store yet: to try it before the official release, join the beta on TestFlight from the link above; you'll get updates automatically. Feedback is welcome in [GitHub Issues](https://github.com/Fahed-Alhammadi/PassAuth/issues).
-
-### Desktop app
-
-The desktop app is the web vault in its own window, the same app on macOS, Windows and Linux. It remembers your server's address, your email and your Secret Key on the computer, never your master password. The vault locks after the time you choose (on macOS also "On system lock": when the screen locks, the Mac sleeps or you switch user); if you choose "Never", the key material is kept in the system keychain (Windows: Credential Manager) so the vault opens without the master password.
-
-- Lives in the menu bar (macOS) or system tray (Windows, Linux), can start at login and keeps running when you close the window. On macOS the Dock icon is optional.
-- Syncs in the background every 2 hours by default; change it in Settings → Preferences → "This app".
-- Opens `otpauth://` links ("Set Up Codes In" on macOS) to add a verification code to a login.
-- Checks for updates once a day, downloads a new version in the background and offers "Restart to update" (a switch in Settings turns the daily check off).
-
-**AutoFill on macOS** (macOS 14 or later). The app includes an AutoFill extension for Safari and apps: turn on PassAuth in System Settings → General → AutoFill & Passwords. It fills passwords, passkeys and one-time codes, and unlocks with your master password or Touch ID for the time you choose. It signs in once on its own; the server address, email and Secret Key come from the desktop app, so you only type the master password. Its settings (also in the app: Settings → Preferences → "This app" → AutoFill on this Mac) include "Default URI match detection". A code it copies stays on the clipboard until you copy something else, because macOS ends the extension right after it fills.
-
-**Safari extension on macOS.** The app also brings the PassAuth browser extension to Safari: open Safari → Settings → Extensions and turn on PassAuth. It adds the menu under login fields, the right-click menu and keyboard shortcuts (fill: Shift+Command+P), saves new logins and adds a site to a login you already have. Your server, email and Secret Key come from the desktop app, so you only type the master password. Passkeys stay with AutoFill.
-
-- macOS (Apple silicon and Intel): [PassAuth-macOS.dmg](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-macOS.dmg)
-- Windows (64-bit): [PassAuth-Windows-x64-setup.exe](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Windows-x64-setup.exe)
-- Linux (x86_64): [PassAuth-Linux-x86_64.AppImage](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-x86_64.AppImage), or [.deb](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-amd64.deb) for Debian and Ubuntu and [.rpm](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-x86_64.rpm) for Fedora and openSUSE
-
-Updates: the app checks GitHub for new versions once a day, downloads a new one in the background, and installs it when you choose "Restart to update" (it never restarts by itself). Every update is signed with the project's update key, and the app installs only updates with a valid signature. Every version is on the [releases page](https://github.com/Fahed-Alhammadi/PassAuth/releases). The macOS app is signed and notarized, so it opens without warnings. Windows shows a SmartScreen warning on first run until the builds are code-signed; choose "More info" → "Run anyway".
-
-Moving from desktop 0.19 on macOS: versions 0.19.0 to 0.19.5 were a separate native Mac app and don't update to 0.20. Quit it, move it to the Trash, download the app once from the link above and sign in again (also once in AutoFill).
-
-## Install the server
-
-You need a machine with Docker and Docker Compose, and a domain with HTTPS to use PassAuth from other devices. You only edit two short files.
-
-`docker-compose.yml`:
-
-```yaml
-services:
-  passauth:
-    image: ghcr.io/fahed-alhammadi/passauth:latest
-    container_name: passauth
-    restart: unless-stopped
-    ports:
-      - "8080:8080"                 # behind a reverse proxy on this host: "127.0.0.1:8080:8080"
-    env_file: .env
-    volumes:
-      - ./data:/data                # PassAuth's database, icon cache and attachments
-    read_only: true
-    tmpfs: [/tmp]
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    cap_add: [CHOWN, SETUID, SETGID]  # used only at startup to switch to PUID/PGID
+```bash
+mkdir passauth && cd passauth
+curl -fsSLO https://raw.githubusercontent.com/Fahed-Alhammadi/PassAuth/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/Fahed-Alhammadi/PassAuth/main/.env.example -o .env
 ```
 
-`.env` (copy [`.env.example`](.env.example); `id -u` and `id -g` give your PUID and PGID):
-
-```env
-PUID=1000
-PGID=1000
-PASSAUTH_ADMIN_USERNAME=admin
-PASSAUTH_ADMIN_PASSWORD=change-me-to-a-long-password
-```
-
-Then start it:
+Open `.env` and set your own admin password, at least 12 characters long. `PUID` and `PGID` are the numbers that `id -u` and `id -g`
+print. Then start PassAuth:
 
 ```bash
 docker compose up -d
 ```
 
-Put it behind HTTPS (the apps require it), open your domain and create your account. The admin page is at `/admin`: users, invitations, sign-ups, email and server settings, plus two-step login for the admin page itself. The [self-hosting guide](docs/SELF_HOSTING.md) covers every step: HTTPS with a reverse proxy, email, push notifications and all settings.
+Open `http://localhost:8080` on the same machine and create your account. The admin page, for users, invitations and email, is at
+`/admin`.
 
-## Everyday use
+> [!IMPORTANT]
+> The apps connect only over HTTPS, so your server needs a domain and a reverse proxy before you use it from other devices. The
+> [HTTPS part of the guide](docs/SELF_HOSTING.md#https) shows a setup of three lines. And write your master password down somewhere safe:
+> nobody can recover it for you.
 
-- **Sign in** in the web vault at your server's address, then in each app with the same server, email and master password (and Secret Key, if you turned it on).
-- **Fill logins** from the menu under login fields in your browser, from system AutoFill on Mac, iPhone and iPad, and from Android's autofill. Passkeys are offered by the same menus.
-- **Save logins** when the extension or the phone asks after you sign in somewhere new, or add them in any app.
-- **Share** a vault with family or a team from the web vault, desktop or phone apps (Sharing), and compare fingerprints once.
-- **Lock and unlock** with the master password, or with Touch ID, Face ID, fingerprint or a PIN where the app offers it.
+### Get the apps
 
-### Import
+| Where | Get PassAuth |
+| --- | --- |
+| **Chrome, Edge, Brave** and other Chromium browsers | [Chrome Web Store](https://chromewebstore.google.com/detail/passauth/pnofinkalfnjjgofaikljeikjaoogaan) |
+| **Firefox** | [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/passauth/) |
+| **Android** 14 or later | [Google Play](https://play.google.com/store/apps/details?id=io.passauth.app&hl=en) |
+| **iPhone and iPad**, version 17 or later | [TestFlight beta](https://testflight.apple.com/join/MGBhGbhp). Not in the App Store yet |
+| **Mac, Windows, Linux** | The desktop app, below |
 
-In the web vault, open **Import** and choose the export file from your old password manager. JSON (including password-protected), CSV, `.1pux` and KDBX exports are supported. Files are read and encrypted in your browser; nothing unencrypted reaches the server. Supported formats: [docs/IMPORT_FORMATS.md](docs/IMPORT_FORMATS.md).
+Sign in with your server's address, your email and your master password. [The apps](docs/guides/apps.md) shows how to turn on autofill on each
+system.
+
+### Desktop app
+
+| System | Download |
+| --- | --- |
+| **macOS** 14 or later | [PassAuth-macOS.dmg](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-macOS.dmg). Brings Touch ID, AutoFill and the Safari extension |
+| **Windows**, 64-bit | [PassAuth-Windows-x64-setup.exe](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Windows-x64-setup.exe). Not code-signed: on the first run choose **More info**, then **Run anyway** |
+| **Linux**, x86_64 | [AppImage](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-x86_64.AppImage), [.deb](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-amd64.deb) or [.rpm](https://github.com/Fahed-Alhammadi/PassAuth/releases/latest/download/PassAuth-Linux-x86_64.rpm) |
+
+Using version 0.19 on a Mac? It doesn't find updates any more: [download the new one once](docs/guides/apps.md#updates).
+
+## Features
+
+### Sign in without typing
+
+<img src="docs/assets/fill.png" alt="The email field of a shop's sign-in page with the PassAuth menu open under it, offering the saved login Copperleaf" width="100%">
+
+- Choose a login from the menu under the field, with a keyboard shortcut or from the right-click menu
+- Logins fill only on the site they were saved for, so a fake page gets nothing
+- Verification codes are copied after you fill, ready to paste
+- Create passkeys and sign in with them, and save new logins as you go
+
+### Keep everything in one place
+
+<img src="docs/assets/vault.png" alt="The desktop app with a list of logins, and Northwind Mail open: username, hidden password, a one-time code with six seconds left, website and attachments" width="100%">
+
+- Logins, cards, identities, secure notes and SSH keys, sorted in folders
+- Files attached to the item they belong to, encrypted before they are uploaded
+- Earlier versions of an item, to look back at an old password
+- Import from other password managers: JSON, CSV, `.1pux` and KDBX
+
+### Take it with you
+
+<p align="center">
+  <img src="docs/assets/iphone-vault.png" width="260" alt="The vault on an iPhone, with favorites and the list of all items">
+  <img src="docs/assets/iphone-generator.png" width="260" alt="The password generator on an iPhone">
+  <img src="docs/assets/android-vault.png" width="260" alt="The vault on Android, with two favorites and the list of all items">
+</p>
+
+- Unlock with your fingerprint or face, and fill through the phone's own autofill
+- Open your vault and fill logins when the server is out of reach
+- Approve a new device from one you're already signed in on
+
+### Share it, check it, get back in
+
+<img src="docs/assets/health.png" alt="Password health: two reused and two weak passwords among nine logins, and a button to check for exposed passwords" width="100%">
+
+- Share a vault with family or a team. Every share is signed, so the server can't add anybody
+- Send a text to anyone through an encrypted link that expires
+- Find weak, reused and exposed passwords without sending them anywhere
+- Print an Emergency Kit, and choose somebody who may ask for access in an emergency
+
+[**See the full list of features**](docs/features.md), with the [known limitations](docs/features.md#known-limitations).
+
+## How it works
+
+```mermaid
+flowchart LR
+    devices["<b>Your devices</b><br>browser, computer, phone<br>readable after you unlock"]
+    server[("<b>Your server</b><br>stores what<br>it can't read")]
+    push["<b>Push relay</b><br>wakes your phones for<br>a sign-in request"]
+    devices <-->|"sealed items"| server
+    server -.-> push
+```
+
+Your master password makes the keys on your device, and proves who you are without being sent. Every item is sealed with its own key before
+it goes to the server. The server passes sealed items on to your other devices, and each app checks what comes back against signatures and
+the vault's own record.
+
+What goes out to others: your server fetches website icons, sends email if you set it up, and asks a small push relay run by this project to
+wake your phones for a sign-in request. The relay never learns your account or anything in your vault. The desktop app looks on GitHub for
+updates, and the breach check asks Have I Been Pwned when you press the button. You can turn each of these off.
+[What the server can see](docs/features.md#what-the-server-can-see).
 
 ## Updating
 
@@ -169,139 +170,84 @@ In the web vault, open **Import** and choose the export file from your old passw
 docker compose pull && docker compose up -d
 ```
 
-Database changes apply on start. Update the server before the apps: current apps need server 0.12 or later and tell you when a server is too old. Read [CHANGELOG.md](CHANGELOG.md) first: an entry says **Before you update** when you must do something. Going back to an older server doesn't work once a newer one has upgraded the database. The apps update through their stores, and the desktop apps update themselves (see [Desktop app](#desktop-app)). Servers installed before 0.8 can move to the short files: [Move to the short files](docs/SELF_HOSTING.md#move-to-the-short-files).
+Read [CHANGELOG.md](CHANGELOG.md) first: an entry says **Before you update** when you have to do something. Update the server before the apps.
+Going back to an older server doesn't work once a newer one has upgraded the database. The apps update through their stores, and the desktop
+app updates itself.
 
 ## Backup and restore
 
-All data is in `./data`. Make a consistent copy while PassAuth keeps running:
+Everything is in the `data` folder. This makes a consistent copy while PassAuth keeps running:
 
 ```bash
 docker compose exec passauth passauth-server backup /data/passauth-backup-$(date +%F).db
 ```
 
-It holds every account's encrypted vault and the server's sign-in key, so store it as carefully as the server. To restore, stop the container, put the copy back as `data/passauth.db` (and its `.attachments` folder as `data/attachments`) and start it again. Each device then asks once per changed vault to accept the server's copy. PostgreSQL, copied folders and `reset-sync`: [Back up](docs/SELF_HOSTING.md#back-up).
+Copy the file and the `.attachments` folder next to it, if there is one, to another machine, and keep them as safe as the server: they hold
+every encrypted vault and the server's sign-in key. [Back up](docs/SELF_HOSTING.md#back-up) explains how to restore, and what to do with
+PostgreSQL.
 
-## Configuration
+## Documentation
 
-Only `PUID`, `PGID` and the admin user name and password are needed in `.env`. Optional settings are listed, commented out, in [`.env.example`](.env.example): `DOMAIN` (needed for email links and security keys), `DATABASE_URL` for PostgreSQL, `IP_HEADER` and `TRUSTED_PROXIES` behind a reverse proxy, `PASSAUTH_ADMIN_ALLOWED_NETWORKS`, attachment storage and push notifications. Sign-ups, email, website icons, limits and policies are set on the admin page and apply without a restart. Every setting is described in the [configuration reference](docs/SELF_HOSTING.md#configuration-reference).
-
-### Docker secrets
-
-Any setting can be read from a file instead of `.env`: add `_FILE` to its name. With Compose secrets:
-
-```yaml
-services:
-  passauth:
-    # ... as above
-    environment:
-      PASSAUTH_ADMIN_PASSWORD_FILE: /run/secrets/passauth_admin_password
-    secrets:
-      - passauth_admin_password
-
-secrets:
-  passauth_admin_password:
-    file: ./secrets/admin_password.txt
-```
-
-Remove `PASSAUTH_ADMIN_PASSWORD` from `.env` then. The file is read at start while the container is still root, so a file only root can read works. PassAuth refuses a setting and its `_FILE` form together, a missing file and an empty file. Details: [Docker secrets](docs/SELF_HOSTING.md#docker-secrets).
+| | |
+| --- | --- |
+| [Self-hosting](docs/SELF_HOSTING.md) | Install, HTTPS, email, push notifications, updates, backups, [every setting](docs/SELF_HOSTING.md#configuration-reference) and [Docker secrets](docs/SELF_HOSTING.md#docker-secrets) |
+| [The apps](docs/guides/apps.md) | What each app does, how to turn on autofill, AutoFill and Safari on a Mac |
+| [Everyday use](docs/guides/everyday-use.md) | Fill, save, share, export, the Emergency Kit, and [import](docs/IMPORT_FORMATS.md) field by field |
+| [All features](docs/features.md) | The full list, security in short, and the known limitations |
+| [What was tested](docs/tested.md) | What runs on every change, what is tried by hand, and what isn't tested |
+| [Architecture](docs/ARCHITECTURE.md) | The complete design: cryptography, protocol and every client |
 
 ## Screenshots
 
-| | |
-|---|---|
-| <img src="screenshots/macos/vault.png" alt="The PassAuth desktop app on a Mac: sidebar, item list and an open login with its one-time code." width="420"> | <img src="screenshots/windows/vault.png" alt="The same app on Windows." width="420"> |
-| <img src="screenshots/macos/password-health.png" alt="Password health in the desktop app, showing reused and weak passwords." width="420"> | <img src="website/assets/popup-vault.png" alt="The browser extension popup with the logins for the open site." width="420"> |
-| <img src="screenshots/ios/iphone-6.3/01-vault.png" alt="The vault on iPhone." width="200"> <img src="screenshots/ios/iphone-6.3/06-password-health.png" alt="Password health on iPhone." width="200"> | <img src="website/assets/android-vault.png" alt="The vault on Android." width="200"> <img src="screenshots/android/about-light.png" alt="The About screen on Android." width="200"> |
+<details>
+<summary><b>Show more of PassAuth</b></summary>
 
-More in [`screenshots/`](screenshots/). All of them use made-up demo data.
+<img src="screenshots/windows/vault-dark.png" alt="The desktop app on Windows in dark mode" width="100%">
 
-## Tech stack
+<p align="center">
+  <img src="website/assets/popup-vault.png" alt="The browser extension's popup with the login for the open site, favorites and all items" width="260">
+  <img src="screenshots/ios/iphone-6.3/02-login.png" alt="A login on an iPhone with its username, hidden password and verification code" width="260">
+  <img src="screenshots/ios/iphone-6.3/06-password-health.png" alt="Password health on an iPhone" width="260">
+</p>
 
-- **Core:** Rust (Argon2id, OPAQUE, XChaCha20-Poly1305, X25519, Ed25519), shared by every app: WebAssembly in the browser, UniFFI for Swift and Kotlin.
-- **Server:** Rust with axum and sqlx, SQLite or PostgreSQL, one distroless container image for amd64 and arm64.
-- **Web vault and extension:** React, TypeScript and Vite; Manifest V3 for Chrome, Firefox and Safari.
-- **Desktop:** Tauri 2 on macOS, Windows and Linux; the macOS AutoFill and Safari extensions in Swift.
-- **Phones:** SwiftUI on iPhone and iPad, Kotlin with Jetpack Compose on Android.
-- **Push relay:** a small Cloudflare Worker (`relay/`) that forwards sign-in notifications and stores nothing.
+</details>
 
-## Project structure
+The pictures of the desktop app are from version 0.20, those of the iPhone from 0.18, those of the browser and Android from November and December
+2026. All of them use made-up logins. More are in [`screenshots/`](screenshots/).
 
-The Rust core (crypto and importers) is shared by every client: compiled to WebAssembly for the web vault, the extension and the desktop app, and bound through UniFFI for the mobile apps and the macOS AutoFill extension.
+## Development
 
-| Path | What |
-|---|---|
-| `crates/core` | Crypto, item format, importers |
-| `crates/server` | API server (axum, sqlx) that also serves the web vault |
-| `web/` | Web vault (React, Vite) |
-| `extension/` | Browser extension for Chrome, Firefox and Safari (Manifest V3, TypeScript) |
-| `desktop/` | Desktop app for macOS, Windows and Linux (Tauri: Rust shell + the web vault) |
-| `desktop/macos/` | The desktop app's macOS AutoFill and Safari extensions (Swift, share `ios/` code) |
-| `android/`, `ios/` | Mobile apps (Kotlin/Compose, SwiftUI) |
-| `relay/` | Push relay for sign-in notifications (Cloudflare Worker) |
-| `website/` | The project website (GitHub Pages) |
-| `docs/` | Architecture, self-hosting guide, import formats |
-| `scripts/` | Build, release and test helpers |
+Rust for the shared core and the server, React and TypeScript for the web vault and the extension, Tauri 2 for the desktop app, SwiftUI for
+iPhone and iPad, Kotlin with Jetpack Compose for Android. `cargo test --workspace` runs the tests of the core and the server.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup of every part, the checks and a map of the code.
 
-## Build from source
-
-```bash
-cargo test --workspace                       # crypto, importers and server API tests
-scripts/build-wasm.sh web/src/wasm && (cd web && pnpm install && pnpm build)
-scripts/build-wasm.sh extension/src/wasm && (cd extension && pnpm install && pnpm build)
-scripts/build-wasm.sh web/src/wasm && (cd web && pnpm install) && (cd desktop && pnpm install && pnpm tauri dev)   # desktop app
-desktop/macos/build.sh                      # macOS AutoFill and Safari extensions (embedded by the release build)
-docker build -t ghcr.io/fahed-alhammadi/passauth:latest . && docker compose up -d   # build and run the image locally
-```
-
-Requires Rust (stable, with the `wasm32-unknown-unknown` target), `wasm-bindgen-cli` matching the version in `Cargo.lock`, Node.js 26 and pnpm. The desktop app also needs the Tauri 2 system dependencies: WebView2 on Windows and webkit2gtk on Linux. The macOS extensions need Xcode 27 and XcodeGen; build `extension/dist-safari` first (`cd extension && pnpm build:safari`). Unsigned, they build and load but macOS doesn't offer them for AutoFill: the signed release build embeds them in the app.
-
-To try an extension build, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose `extension/dist`.
-
-The server, the extension, the desktop app and the two mobile apps each have their own version (five parts). Server versions are published as the Docker image `ghcr.io/fahed-alhammadi/passauth`, with their changes in [CHANGELOG.md](CHANGELOG.md); the desktop app as [GitHub releases](https://github.com/Fahed-Alhammadi/PassAuth/releases) tagged `vX.Y.Z`, which the installed app updates from; the extension and the mobile apps through their stores.
-
-## Known limitations
-
-- **No independent security audit yet.** The design is documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), including the limits it accepts on purpose.
-- **iPhone and iPad:** beta on TestFlight, not in the App Store yet.
-- **Windows:** the installer isn't code-signed, so SmartScreen warns on first run ("More info" → "Run anyway").
-- **English only.** The apps and the web vault aren't translated yet.
-- **Web vault only:** the admin page, and adding a security key for two-step login (every app can use one).
-- **One server instance per database.** Sign-ins in progress, rate limits and live sync live in the server process, so PassAuth can't run behind a load balancer.
-- **Safari and Firefox:** the extension can't detect a fully transparent layer placed over its in-page menu (Chrome can); it still fills only logins saved for that site.
-- **Tests:** every test suite runs in CI on every push. AutoFill and passkey flows inside real Safari, Chrome and on real phones are tested by hand before releases, not in CI.
+Thank you to the people behind [RustCrypto](https://github.com/RustCrypto), [opaque-ke](https://github.com/facebook/opaque-ke),
+[axum](https://github.com/tokio-rs/axum), [sqlx](https://github.com/launchbadge/sqlx), [React](https://react.dev) and [Tauri](https://tauri.app).
 
 ## Security
 
-- **Sign-in:** OPAQUE, so your master password is never sent to the server. Guessing it from stolen server data is slowed by Argon2id, and blocked if you turn on the Secret Key. Two-step login by authenticator app, email code, security key or passkey (WebAuthn; added in the web vault, used in every app), or recovery code.
-- **Keys:** Argon2id from your master password, optionally mixed with a 128-bit Secret Key that never leaves your devices.
-- **Encryption:** every item has its own key and is sealed with XChaCha20-Poly1305, bound to its item and vault.
-- **Sharing:** vault keys are sealed to each member's X25519 key, and every share and member list is signed (Ed25519, bound to the X25519 key). Apps check the signatures, remember the keys they've seen and refuse an older vault key, so a server can't plant a vault, add a member or roll a key back. Fingerprints let you confirm who you share with.
-- **Vault records:** every vault carries an encrypted record of its items, chained by hashes from one version to the next. Apps check each answer from the server against it and warn when items are missing, deleted items come back, or a vault or an item is older than one they've already seen. After you restore your server from a backup, each device asks you once per changed vault to accept the server's copy.
-- **Filling in web pages:** the extension's menu inside a page closes if the page covers, hides or moves it. Logins fill only on the site they were saved for; cards and identities fill only after your browser's own dialog asks you to confirm, which a page can't fake or hide.
-- **Server:** runs as your PUID:PGID user on a read-only filesystem with no Linux capabilities (it starts as root only to prepare its data folder).
-- **Admin page:** user name and password, optional two-step login with an authenticator app and recovery codes, and optionally reachable only from your own networks (`PASSAUTH_ADMIN_ALLOWED_NETWORKS`).
-
-The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+Found a weak spot? Please [report it privately](https://github.com/Fahed-Alhammadi/PassAuth/security/advisories/new), not in an issue.
+[SECURITY.md](SECURITY.md) says what happens then, and how to run your server safely.
 
 ## Support
 
-Questions and bug reports: [GitHub Issues](https://github.com/Fahed-Alhammadi/PassAuth/issues). Please don't include passwords, codes or other vault contents. Security problems go privately through [SECURITY.md](SECURITY.md). More help: [support page](https://fahed-alhammadi.github.io/PassAuth/support.html).
+Questions and problems go to [GitHub Issues](https://github.com/Fahed-Alhammadi/PassAuth/issues). [SUPPORT.md](SUPPORT.md) has a few things to
+look at first, which often solve it. Please never post passwords, codes or other vault contents.
 
 ## Contributing
 
-Bug reports and ideas are welcome in [GitHub Issues](https://github.com/Fahed-Alhammadi/PassAuth/issues). For a change, open an issue first so we can agree on it, then a pull request: keep it focused, add tests for what it changes, and make sure `cargo test --workspace` and the checks of the parts you touched pass (see [Build from source](#build-from-source)). Crypto and protocol changes need a description in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). By contributing you agree that your work is released under the MIT License.
+Bug reports, ideas and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and please keep to the
+[code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
-PassAuth is released under the [MIT License](LICENSE).
+PassAuth is free and open source under the [MIT License](LICENSE), and comes without warranty of any kind. What it is built with keeps its own
+license: the [EFF Large Wordlist](https://www.eff.org/dice) by the Electronic Frontier Foundation
+([CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/)), the [Public Suffix List](https://publicsuffix.org/) by Mozilla and contributors
+([MPL 2.0](https://mozilla.org/MPL/2.0/), unchanged in `crates/core/src/site/public_suffix_list.dat`), the
+[IBM Plex](https://github.com/IBM/plex) fonts ([OFL 1.1](https://openfontlicense.org)), and the libraries in `Cargo.lock` and the
+`pnpm-lock.yaml` files, mostly MIT or Apache-2.0.
 
-Third-party components keep their own licenses:
-
-- The passphrase word list is the [EFF Large Wordlist](https://www.eff.org/dice) by the Electronic Frontier Foundation, licensed under [CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/).
-- Site matching uses the [Public Suffix List](https://publicsuffix.org/) maintained by Mozilla and contributors, licensed under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/) (kept unchanged in `crates/core/src/site/public_suffix_list.dat`).
-- The web vault, extension and website use the [IBM Plex](https://github.com/IBM/plex) fonts, licensed under the [SIL Open Font License 1.1](https://openfontlicense.org).
-- Rust and JavaScript dependencies are under their own licenses (mostly MIT or Apache-2.0); see `Cargo.lock` and the `pnpm-lock.yaml` files.
-
-Google Play and the Google Play logo are trademarks of Google LLC.
+---
 
 © 2026 Fahed Alhammadi. All rights reserved.

@@ -1,0 +1,27 @@
+name: Suggestion
+description: Something PassAuth should do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Tell us about the situation, not only about the solution. Often there is more than one way.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you manage today?
+      description: Another tool, a workaround, or not at all.
+  - type: input
+    id: where
+    attributes:
+      label: Where would you use it?
+      description: For example the browser extension, the Android app or the admin page.
