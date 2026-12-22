@@ -115,7 +115,7 @@ try {
   for (const [file, shot] of [
     ["iphone-vault.png", "screenshots/ios/iphone-6.3/01-vault.png"],
     ["iphone-generator.png", "screenshots/ios/iphone-6.3/04-generator.png"],
-    ["android-vault.png", "website/assets/android-vault.png"],
+    ["android-vault.png", "screenshots/android/vault.png"],
   ]) {
     await draw(
       file,
