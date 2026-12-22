@@ -27,6 +27,10 @@ public final class SecureStore {
     private let dir: URL
     public let role: Role
     @ObservationIgnored private var key: SymmetricKey?
+    /// The Keychain refused the last write of the secrets (the device was just locked): `stored`
+    /// has newer ones, rotated tokens above all, than the Keychain. Written again before anything
+    /// is read from there, so the old ones never come back.
+    @ObservationIgnored private var secretsUnsaved = false
 
     private var stateURL: URL { dir.appendingPathComponent("state.bin") }
     private var cacheDir: URL { dir.appendingPathComponent("vault", isDirectory: true) }
@@ -111,6 +115,7 @@ public final class SecureStore {
         guard loaded else { return load() }
         let lock = FileLock.acquireSync(lockURL)
         defer { lock?.release() }
+        guard saveSecretsAgain() else { return }
         if let s = readDisk(), s != stored { stored = s }
     }
 
@@ -127,7 +132,7 @@ public final class SecureStore {
         // change is still made from the freshest state read.
         let lock = FileLock.acquireSync(lockURL)
         defer { lock?.release() }
-        if loaded, let disk = readDisk(), disk != stored { stored = disk }
+        if loaded, saveSecretsAgain(), let disk = readDisk(), disk != stored { stored = disk }
         var next = stored
         transform(&next)
         let fileChanged = next.file != stored.file
@@ -156,8 +161,14 @@ public final class SecureStore {
             write(blob, to: stateURL)
         }
         if secrets, let d = try? JSONEncoder().encode(stored.secrets) {
-            Keychain.write("secrets", d)
+            secretsUnsaved = !Keychain.write("secrets", d)
         }
+    }
+
+    /// False while the Keychain still refuses secrets it hasn't got.
+    private func saveSecretsAgain() -> Bool {
+        if secretsUnsaved { persist(file: false, secrets: true) }
+        return !secretsUnsaved
     }
 
     // MARK: Offline copy of the last sync
@@ -478,7 +489,9 @@ public final class SecureStore {
         guard next != stored else { return }
         guard let blob = seal(Data(next.utf8), aad: "offline:\(id)") else { throw UserError(OfflineText.unreadable) }
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true, attributes: SharedConfig.directoryAttributes)
-        write(blob, to: url)
+        // Not `write`: a save that didn't reach the disk (full) must not be reported as saved.
+        do { try blob.write(to: url, options: SharedConfig.writeOptions) } catch { throw UserError(OfflineText.notSaved) }
+        excludeFromBackup(url)
     }
 
     /// Log out, Change server, removal, account deletion: the list goes (after the warning).
@@ -524,6 +537,10 @@ public final class SecureStore {
 
     private func write(_ data: Data, to url: URL) {
         try? data.write(to: url, options: SharedConfig.writeOptions)
+        excludeFromBackup(url)
+    }
+
+    private func excludeFromBackup(_ url: URL) {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         var u = url

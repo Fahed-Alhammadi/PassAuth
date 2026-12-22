@@ -89,6 +89,8 @@ final class PushRegistrar {
     private(set) var registered: [String: String] = [:]
     private var syncing = false
     private var again = false
+    /// What the latest call asked for (a call made while one runs is picked up by its next pass).
+    private var wanted: (token: String?, ids: [String]) = (nil, [])
 
     init(environment: String = PushRules.environment, send: @escaping Send, features: @escaping Features) {
         self.environment = environment
@@ -99,18 +101,18 @@ final class PushRegistrar {
     /// Register `token` with each signed-in account not registered with it yet; accounts no
     /// longer signed in are forgotten (their server dropped the row with the session).
     func sync(token: String?, signedIn: [String]) async {
+        wanted = (token, signedIn)
         if syncing {
             again = true
             return
         }
         syncing = true
         defer { syncing = false }
-        var token = token
-        var ids = signedIn
         repeat {
             again = false
+            let (token, ids) = wanted
             registered = registered.filter { ids.contains($0.key) }
-            guard let t = token, PushRules.validToken(t) else { return }
+            guard let t = token, PushRules.validToken(t) else { continue }
             for id in ids where registered[id] != t {
                 guard PushRules.offered(features: await features(id)) else { continue }
                 do {
@@ -120,9 +122,6 @@ final class PushRegistrar {
                     // Offline, signed out meanwhile, push turned off by the admin (409): try at the next start.
                 }
             }
-            // Asked again meanwhile: one more pass with what it had (the caller passes the latest next time).
-            token = t
-            ids = signedIn
         } while again
     }
 
@@ -237,13 +236,6 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         await registrar.unregister(id)
-    }
-
-    /// Before signing every account out (vault timeout "Log out").
-    func unregisterAll() async {
-        let ids = signedIn
-        let work = ids.map { id in Task { await self.unregister(id) } }
-        for w in work { await w.value }
     }
 
     // MARK: UNUserNotificationCenterDelegate

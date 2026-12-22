@@ -16,12 +16,13 @@ final class PermissionCenter {
 
     /// Connecting to a server on the local network (such as http://192.168.1.20): iOS asks
     /// for the local network the first time. Ask now, so the connection doesn't fail while
-    /// the prompt is up. False when PassAuth isn't allowed to use the local network.
-    func ensureLocalNetwork(for server: String) async -> Bool {
+    /// the prompt is up. False when PassAuth isn't allowed to use the local network. `recheck`:
+    /// look again although it was allowed before (it can be turned off in the Settings app).
+    func ensureLocalNetwork(for server: String, recheck: Bool = false) async -> Bool {
         guard let origin = try? VaultRepository.normalizeServer(server),
               let host = UrlMatcher.parse(origin)?.hostname,
               VaultRepository.isLocalHost(host), !VaultRepository.isLoopback(host) else { return true }
-        if repo.state.settings.permissions.localNetwork == .allowed { return true }
+        if !recheck, repo.state.settings.permissions.localNetwork == .allowed { return true }
         let status = await LocalNetworkProbe.run(promptExpected: true)
         await repo.updateSettings { $0.permissions.localNetwork = status }
         return status != .denied

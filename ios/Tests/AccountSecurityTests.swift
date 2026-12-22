@@ -1,5 +1,5 @@
 import PassAuthCore
-import PassAuthKit
+@testable import PassAuthKit
 import XCTest
 
 /// A fake server for account security: `/sync` from fixed data, the OPAQUE registration
@@ -20,6 +20,8 @@ final class SecurityServer: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var requests: [Request] = []
     nonisolated(unsafe) static var totpSecret = "JBSWY3DPEHPK3PXP"
     nonisolated(unsafe) static var recovery: [String]? = ["aaaa-bbbb", "cccc-dddd"]
+    /// Paths whose answer is lost (the request itself arrived).
+    nonisolated(unsafe) static var lost: Set<String> = []
     /// Paths answered with HTTP 429.
     nonisolated(unsafe) static var rateLimited: Set<String> = []
     /// Reauth tokens the fake server takes (as if issued by `login/finish` with `purpose: "reauth"`).
@@ -32,6 +34,7 @@ final class SecurityServer: URLProtocol, @unchecked Sendable {
         lock.lock()
         requests = []
         rateLimited = []
+        lost = []
         reauthTokens = []
         config = nil
         recovery = ["aaaa-bbbb", "cccc-dddd"]
@@ -107,7 +110,12 @@ final class SecurityServer: URLProtocol, @unchecked Sendable {
                 break
             }
         }
+        let lost = Self.lost.contains(path)
         Self.lock.unlock()
+        if lost {
+            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
         let body = (try? JSONSerialization.data(withJSONObject: out)) ?? Data("{}".utf8)
         let res = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
@@ -233,6 +241,91 @@ final class AccountSecurityRepoTests: XCTestCase {
         XCTAssertFalse(repo.state.secretKeyRequired)
         await repo.lockActive()
         try await repo.unlock(password: newPassword, secretKey: nil)
+    }
+
+    /// The server took the change but its answer, and the check after it, are lost: the new Secret
+    /// Key is kept (also when the app ends), and the next sync finds it in use and hands it over.
+    func testNewSecretKeySurvivesALostAnswer() async throws {
+        let (repo, store, _) = try await unlockedRepo()
+        repo.isApp = true
+        SecurityServer.reset()
+        SecurityServer.lost = ["/api/account/keys/finish", "/api/sync"]
+        do {
+            _ = try await repo.changeKeys(reauthToken: "t", newPassword: oldPassword, secretKeyChange: .turnOn)
+            XCTFail("no answer")
+        } catch {
+            XCTAssertEqual(errorMessage(error), newKeyUnconfirmedMessage)
+        }
+        let pending = try XCTUnwrap(store.get().secrets.pendingSecretKeys?["\(server)|\(email)"])
+        XCTAssertNil(store.get().secrets.secretKeys[email])
+        XCTAssertEqual(store.get().secrets.secretKey(server: server, email: email), pending.key, "tried at the next sign-in")
+        let again = SecureStore(directory: dir, role: .app)
+        again.load()
+        XCTAssertEqual(again.get().secrets.pendingSecretKeys?.count, 1, "on the device, not only in memory")
+
+        let sent = try XCTUnwrap(SecurityServer.recorded.last { $0.path == "/api/account/keys/finish" }?.body["bundle"])
+        var sync = try XCTUnwrap(JSONSerialization.jsonObject(with: SecurityServer.syncBody) as? [String: Any])
+        sync["bundle"] = sent
+        SecurityServer.syncBody = try JSONSerialization.data(withJSONObject: sync)
+        SecurityServer.lost = []
+        try await repo.sync()
+        XCTAssertEqual(repo.recoveredSecretKey?.key, pending.key)
+        XCTAssertEqual(store.get().secrets.secretKeys[email], pending.key)
+        repo.secretKeySaved(pending.key)
+        XCTAssertNil(repo.recoveredSecretKey)
+        XCTAssertNil(store.get().secrets.pendingSecretKeys)
+        await repo.lockActive()
+        try await repo.unlock(password: oldPassword, secretKey: nil)
+        XCTAssertTrue(repo.isUnlocked)
+    }
+
+    /// A refused change leaves no key behind.
+    func testRefusedSecretKeyIsForgotten() async throws {
+        let (repo, store, _) = try await unlockedRepo()
+        SecurityServer.reset()
+        SecurityServer.rateLimited = ["/api/account/keys/finish"]
+        _ = try? await repo.changeKeys(reauthToken: "t", newPassword: oldPassword, secretKeyChange: .turnOn)
+        XCTAssertNil(store.get().secrets.pendingSecretKeys)
+    }
+
+    /// Log out confirmed for one account does nothing once another one is active.
+    func testLogOutOnlyTheAccountItWasConfirmedFor() async throws {
+        let (repo, store, _) = try await unlockedRepo()
+        await repo.logout(only: "another")
+        XCTAssertNotNil(store.get().tokens("acc"))
+        XCTAssertTrue(repo.isUnlocked)
+        await repo.logout(only: "acc")
+        XCTAssertNil(store.get().tokens("acc"))
+    }
+
+    /// The timeout's "Log out" forgets this device's copy before any server is asked.
+    func testTimeoutLogOutForgetsFirst() async throws {
+        let (repo, store, _) = try await unlockedRepo()
+        SecurityServer.lost = ["/api/auth/logout"]
+        await repo.logoutAll()
+        XCTAssertNil(store.get().tokens("acc"))
+        XCTAssertNil(store.get().secrets.persistedKeys["acc"])
+        XCTAssertEqual(repo.state.status, .loggedOut)
+    }
+
+    /// Locking shows at once, while a request in progress still has the keys to finish with.
+    func testLockShowsBeforeARequestInProgressEnds() async throws {
+        let (repo, _, _) = try await unlockedRepo()
+        let running = expectation(description: "running")
+        let work = Task { @MainActor in
+            await repo.lock.run {
+                running.fulfill()
+                try? await Task.sleep(for: .milliseconds(600))
+                XCTAssertTrue(repo.isUnlocked, "its keys are still there")
+            }
+        }
+        await fulfillment(of: [running], timeout: 5)
+        let locking = Task { @MainActor in await repo.lockAll() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(repo.state.status, .locked)
+        _ = await (work.value, locking.value)
+        XCTAssertFalse(repo.isUnlocked)
+        XCTAssertEqual(repo.state.status, .locked)
     }
 
     /// New keys follow the server's key-derivation policy as it is now (`rewrapWithKdf`), also

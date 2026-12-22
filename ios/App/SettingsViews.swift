@@ -122,20 +122,22 @@ struct SettingsTab: View {
                     NavigationLink(value: SettingsPage.account) { AccountCard() }
                         .accessibilityIdentifier("settings.account")
                         .paRow()
-                    // Vaults shared with the user and waiting for an answer (only while there are any).
-                    if let waiting = model.repo.vault?.invitations.count, waiting > 0 {
+                    // Vaults shared with the user and waiting for an answer.
+                    if let waiting = model.repo.vault?.invitations.count {
                         NavigationLink {
                             InvitationsPage()
                         } label: {
                             TileLabel(title: InvitationText.pageTitle, symbol: "envelope.badge.fill", tint: Color.Tile.blue) {
-                                Text("\(waiting)")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 8).padding(.vertical, 2)
-                                    .background(Color.paAccentFill, in: Capsule())
+                                if waiting > 0 {
+                                    Text("\(waiting)")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 8).padding(.vertical, 2)
+                                        .background(Color.paAccentFill, in: Capsule())
+                                }
                             }
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("\(InvitationText.pageTitle), \(waiting) waiting")
+                            .accessibilityLabel(waiting > 0 ? "\(InvitationText.pageTitle), \(waiting) waiting" : InvitationText.pageTitle)
                         }
                         .accessibilityIdentifier("settings.invitations")
                         .paRow()
@@ -150,8 +152,8 @@ struct SettingsTab: View {
                         TileLabel(title: "Send", symbol: "paperplane.fill", tint: Color.Tile.teal)
                     }
                     .accessibilityIdentifier("settings.send")
-                    // Signed sharing: the shared vaults and who signed them (only while there are any).
-                    if let v = model.repo.vault, v.vaults.contains(where: { !$0.personal }) || !v.refused.isEmpty {
+                    // Signed sharing: the shared vaults and who signed them.
+                    if let v = model.repo.vault {
                         NavigationLink { SharedVaultsPage() } label: {
                             TileLabel(title: SharingText.sharedVaultsTitle, symbol: "person.2.fill", tint: Color.Tile.indigo) {
                                 if !v.refused.isEmpty { AttentionMark() }
@@ -360,28 +362,37 @@ private struct AccountPage: View {
 
 // MARK: Security
 
-/// Items and storage against the server's limits (`GET /account`), shown only when the server's
-/// admin set a limit.
+/// Items and storage against the server's limits (`GET /account`).
 private struct StorageSection: View {
     @Environment(AppModel.self) private var model
     @State private var usage: AccountUsage?
+    @State private var failed = false
 
     var body: some View {
-        Group {
-            if let u = usage, u.limited {
-                Section {
-                    if let line = u.itemsLine, let used = u.itemsUsed { row("Items", line, used) }
-                    if let line = u.storageLine, let used = u.storageUsed { row("Storage", line, used) }
-                    if u.full { Notice(text: quotaExceededMessage, kind: .error) }
-                } header: {
-                    Text("Storage")
-                } footer: {
-                    Text("Limits set by your server's admin. Items in the vaults you own count, including the trash.")
-                }
-                .paRow()
+        Section {
+            if let u = usage {
+                if let line = u.itemsLine, let used = u.itemsUsed { row("Items", line, used) }
+                if let line = u.storageLine, let used = u.storageUsed { row("Storage", line, used) }
+                if !u.limited { Text("Your server's admin set no limits.").foregroundStyle(Color.paMuted) }
+                if u.full { Notice(text: quotaExceededMessage, kind: .error) }
+            } else if failed {
+                Text("Couldn't load your storage use.").foregroundStyle(Color.paMuted)
+                Button("Try again") { Task { await load() } }
+            } else {
+                Text("Loading…").foregroundStyle(Color.paMuted)
             }
+        } header: {
+            Text("Storage")
+        } footer: {
+            if usage?.limited == true { Text("Limits set by your server's admin. Items in the vaults you own count, including the trash.") }
         }
-        .task(id: model.state.activeId) { usage = try? await model.repo.accountUsage() }
+        .paRow()
+        .task(id: model.state.activeId) { await load() }
+    }
+
+    private func load() async {
+        failed = false
+        do { usage = try await model.repo.accountUsage() } catch { failed = usage == nil }
     }
 
     private func row(_ title: String, _ value: String, _ used: Double) -> some View {
@@ -396,10 +407,14 @@ private struct StorageSection: View {
 
 private struct SecurityPage: View {
     @Environment(AppModel.self) private var model
+    /// Read so the page looks at the biometrics permission again when back from the Settings app.
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let s = model.state.settings
+        let _ = scenePhase
         let bio = BiometryKind.current
+        let denied = BiometryKind.denied
         // The servers' longest allowed timeout (policy; the strictest of the signed-in accounts).
         let limit = model.state.timeoutLimit
         Section {
@@ -437,12 +452,16 @@ private struct SecurityPage: View {
             }
             .disabled(!bio.available && !model.state.biometricEnabled)
             .accessibilityIdentifier("biometricToggle")
+            if denied != nil {
+                Button("Open Settings") { Task { await PermissionCenter.openAppSettings() } }
+                    .accessibilityIdentifier("biometric.openSettings")
+            }
             Button { model.run { await model.repo.lockActive() } } label: { Label("Lock now", systemImage: "lock") }
                 .accessibilityIdentifier("lockNow")
         } footer: {
             Text(bio.available
                  ? "Unlock this account with \(bio.name). It turns off by itself if the \(bio.name) set-up on this device changes."
-                 : "Set up Face ID or Touch ID in the Settings app to use this.")
+                 : denied.map(BiometryKind.deniedNote) ?? "Set up Face ID or Touch ID in the Settings app to use this.")
         }
         .paRow()
         PushSettingsSection()
@@ -473,7 +492,7 @@ private struct SecurityPage: View {
             return
         }
         guard bio.available else {
-            model.notify("Set up Face ID or Touch ID in the Settings app first.")
+            model.notify(BiometryKind.denied.map(BiometryKind.deniedNote) ?? "Set up Face ID or Touch ID in the Settings app first.")
             return
         }
         model.run {
@@ -921,7 +940,7 @@ private struct AboutTextPage: View {
 
 /// The App Store's in-app account deletion: warning, master password (server
 /// re-authentication), `DELETE /api/account`, then the account is forgotten on this device.
-private struct DeleteAccountPage: View {
+struct DeleteAccountPage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
@@ -966,12 +985,14 @@ private struct DeleteAccountPage: View {
     private func submit() {
         guard !busy else { return }
         if password.isEmpty { error = "Enter your master password."; return }
+        let account = model.state.activeId
         busy = true
         error = nil
         Task {
             do {
                 try await model.repo.deleteAccount(password: password, secretKey: secretKey.isEmpty ? nil : secretKey)
                 password = ""
+                model.forgetUnfinished(account)
                 dismiss()
                 model.notify("Your account has been deleted.")
             } catch {

@@ -10,6 +10,10 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
+**An account can be deleted before setting up two-step login.**
+
+- When the server requires two-step login, someone without a method can now delete their account (after confirming the master password) without setting one up first. Before, they could only set one up or sign out.
+
 ## 0.22.0 (2026-12-21)
 
 **Docker secrets: every setting can come from a file, now also one only root can read.**

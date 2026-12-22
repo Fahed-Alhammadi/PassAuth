@@ -367,6 +367,8 @@ private struct NoticeRow: View {
 struct VaultNoticeSheet: View {
     @Environment(\.dismiss) private var dismiss
     let target: VaultNoticeTarget
+    /// The password change is running: closing now would hide its result (a new Secret Key).
+    @State private var busy = false
 
     var body: some View {
         NavigationStack {
@@ -374,13 +376,14 @@ struct VaultNoticeSheet: View {
                 switch target {
                 case .invitations: InvitationsPage()
                 case .twoStep: TwoStepPage()
-                case .changePassword: ChangePasswordPage()
+                case .changePassword: ChangePasswordPage(onBusy: { busy = $0 })
                 case .sharedVaults: SharedVaultsPage()
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy) }
             }
         }
+        .interactiveDismissDisabled(busy)
     }
 }

@@ -424,7 +424,7 @@ public enum DeviceApprovals {
 
     /// "Just now", "1 minute ago", "3 minutes ago", "2 hours ago".
     public static func requested(createdAt: Int64, now: Double) -> String {
-        let s = max(0, Int64(now.rounded(.down)) - createdAt)
+        let s = max(0, Int64(now.rounded(.down)) - max(createdAt, 0))
         if s < 60 { return "Just now" }
         if s < 3600 { let m = s / 60; return "\(m) minute\(m == 1 ? "" : "s") ago" }
         let h = s / 3600

@@ -250,6 +250,24 @@ public enum BiometryKind: Sendable {
         }
     }
 
+    /// The device has it set up, but the user turned it off for PassAuth in the Settings app.
+    public static var denied: BiometryKind? {
+        let c = LAContext()
+        var error: NSError?
+        guard !c.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error),
+              PermissionRules.biometrics(canEvaluate: false, errorCode: error?.code, hasHardware: c.biometryType != .none, allowedBefore: false) == .denied else { return nil }
+        switch c.biometryType {
+        case .faceID: return .faceID
+        case .touchID: return .touchID
+        case .opticID: return .opticID
+        default: return nil
+        }
+    }
+
+    public static func deniedNote(_ kind: BiometryKind) -> String {
+        "\(kind.name) is turned off for PassAuth. Turn it on for PassAuth in the Settings app to unlock with it."
+    }
+
     public var name: String {
         switch self {
         case .faceID: "Face ID"

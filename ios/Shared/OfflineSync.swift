@@ -235,18 +235,20 @@ extension VaultRepository {
                 try await updateLocked(entry, item, targetVaultId: nil)
             case .keepBoth:
                 guard let item = c.decodedItem else { throw UserError(OfflineText.unreadable) }
-                try await createLocked(OfflineQueue.copyItem(item), vaultId: c.vaultId, id: nil)
+                _ = try await createLocked(OfflineQueue.copyItem(item), vaultId: c.vaultId, id: nil)
             case .saveAsNew:
                 guard var item = c.decodedItem else { throw UserError(OfflineText.unreadable) }
                 item.rev = 0
-                try await createLocked(item, vaultId: c.vaultId, id: nil)
+                _ = try await createLocked(item, vaultId: c.vaultId, id: nil)
             case .trashAnyway:
                 guard let entry = served?.get(c.itemId) else { break }
                 try await changeState(entry, .trash)
             case .keepOther, .discardMine:
                 break
             }
-            try removeOfflineChange(id, c.id)
+            // Not a newer save the AutoFill extension merged into it meanwhile: that one stays.
+            try finishSent(id, c)
+            if offlineChanges.contains(where: { $0.id == c.id }) { syncForOfflineChanges() }
         }
     }
 

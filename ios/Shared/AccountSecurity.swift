@@ -268,6 +268,17 @@ public func securityErrorMessage(_ error: Error) -> String {
     return errorMessage(error)
 }
 
+/// A new Secret Key was sent and nothing says whether the server took it.
+let newKeyUnconfirmedMessage = "Your server didn't answer, so it isn't clear whether the change was made. PassAuth kept the new Secret Key: if your server uses it, PassAuth shows it after the next sync."
+
+/// A new Secret Key the server turned out to use, to be shown to the user.
+public struct RecoveredSecretKey: Equatable, Sendable {
+    public let accountId: String
+    public let key: String
+    public let email: String
+    public let server: String
+}
+
 extension VaultRepository {
     private func requireOnline() throws {
         // While the server asks for two-step setup first, the copy shown may be marked offline
@@ -332,14 +343,26 @@ extension VaultRepository {
         let message = resp.str("message")
         let upload = try await core { try opaqueRegisterFinish(state: start.state, master: master, response: message) }
         let newBundle = try JSON.parse(next.bundleJson)
+        // Before the server is asked: from here on it may use the new Secret Key (`settlePendingKey`).
+        let pending = next.secretKey.map { PendingSecretKey(key: $0, wrapped: newBundle.str("wrapped_account_key")) }
+        store.update { $0.secrets.setPending(pending, server: a.server, email: email) }
+        keyChanges += 1
+        defer { keyChanges -= 1 }
         do {
             _ = try await api.call(id, "/account/keys/finish", body: ["upload": .string(upload), "bundle": newBundle], headers: ["x-reauth-token": reauthToken])
-        } catch let e as ApiError {
+        } catch let e as ApiError where e.status < 500 {
+            // Refused: nothing changed.
+            store.update { $0.secrets.setPending(nil, server: a.server, email: email) }
             throw e
         } catch {
-            // No answer: the change may still have reached the server. If the server has the
-            // new bundle, finish here (otherwise a new Secret Key would be lost).
-            guard await serverHas(id, bundle: newBundle) else { throw error }
+            // No answer (or a proxy's): the change may still have reached the server. If the server
+            // has the new bundle, finish here. If that can't be told now, the pending key stays and
+            // the next sync settles it.
+            switch await serverHas(id, bundle: newBundle) {
+            case true?: break
+            case false?: throw error
+            case nil: throw pending == nil ? error : UserError(newKeyUnconfirmedMessage)
+            }
         }
         // Everything on this device that depends on the password: the bundle (unlock in the
         // app and in AutoFill derive from it), the Secret Key, and the two-step "remember this
@@ -366,9 +389,34 @@ extension VaultRepository {
         return next.secretKey
     }
 
-    /// Whether the server already has this bundle (after a lost `/account/keys/finish` answer).
-    private func serverHas(_ id: String, bundle: JSON) async -> Bool {
-        guard let j = try? await api.call(id, "/sync"), let b = j["bundle"] else { return false }
+    /// The server uses a new Secret Key this device made but never had confirmed (its bundle is the
+    /// one made with it): keep the key for sign-in, and have the app show it (`recoveredSecretKey`).
+    func settlePendingKey(_ id: String, bundle: String) {
+        let s = store.get()
+        guard let a = s.file.accounts[id], let p = s.secrets.pendingSecretKeys?["\(a.server)|\(a.email.lowercased())"],
+              let wrapped = (try? JSON.parse(bundle))?["wrapped_account_key"]?.string, !wrapped.isEmpty, wrapped == p.wrapped else { return }
+        if s.secrets.secretKeys[a.email.lowercased()] != p.key {
+            store.update { $0.secrets.secretKeys[a.email.lowercased()] = p.key }
+        }
+        // While the change itself runs, its own answer shows the key.
+        if isApp, keyChanges == 0, recoveredSecretKey?.key != p.key {
+            recoveredSecretKey = RecoveredSecretKey(accountId: id, key: p.key, email: a.email, server: a.server)
+        }
+    }
+
+    /// The user has saved the new Secret Key: it is no longer pending.
+    public func secretKeySaved(_ key: String) {
+        recoveredSecretKey = nil
+        store.update { st in
+            let left = (st.secrets.pendingSecretKeys ?? [:]).filter { $0.value.key != key }
+            st.secrets.pendingSecretKeys = left.isEmpty ? nil : left
+        }
+    }
+
+    /// Whether the server already has this bundle (after a lost `/account/keys/finish` answer);
+    /// nil when it doesn't answer.
+    private func serverHas(_ id: String, bundle: JSON) async -> Bool? {
+        guard let j = try? await api.call(id, "/sync"), let b = j["bundle"] else { return nil }
         return b["wrapped_account_key"]?.string == bundle["wrapped_account_key"]?.string && b["kdf"] == bundle["kdf"]
     }
 

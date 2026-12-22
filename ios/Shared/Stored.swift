@@ -232,6 +232,14 @@ public struct StoredFile: Codable, Equatable, Sendable {
 }
 
 /// Secrets kept in the Keychain (this device only, never backed up).
+/// A new Secret Key on its way: kept from before the server is asked to use it until the user says
+/// it is saved, so a lost answer (or the app ending) never leaves an account whose key nobody has.
+public struct PendingSecretKey: Codable, Equatable, Sendable {
+    public var key: String
+    /// `wrapped_account_key` of the bundle made with it: the server has the key once it has this.
+    public var wrapped: String
+}
+
 public struct Secrets: Codable, Equatable, Sendable {
     public var tokens: [String: Tokens] = [:]
     /// Two-step "remember this device" tokens, keyed `server|email`.
@@ -240,6 +248,20 @@ public struct Secrets: Codable, Equatable, Sendable {
     public var secretKeys: [String: String] = [:]
     /// Unlocked keys (base64 session bytes), only while the vault timeout is "never".
     public var persistedKeys: [String: String] = [:]
+    /// New Secret Keys not confirmed as saved, keyed `server|email` (nil: none, and older files).
+    public var pendingSecretKeys: [String: PendingSecretKey]?
+
+    /// The Secret Key to try for an account: the one stored, else a new one still pending.
+    func secretKey(server: String, email: String) -> String? {
+        let mail = email.lowercased()
+        return secretKeys[mail] ?? pendingSecretKeys?["\(server)|\(mail)"]?.key
+    }
+
+    mutating func setPending(_ p: PendingSecretKey?, server: String, email: String) {
+        var all = pendingSecretKeys ?? [:]
+        all["\(server)|\(email.lowercased())"] = p
+        pendingSecretKeys = all.isEmpty ? nil : all
+    }
 }
 
 /// Everything the app keeps, as one value (split between file and Keychain on disk).

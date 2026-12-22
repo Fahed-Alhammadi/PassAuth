@@ -63,13 +63,6 @@ struct RootView: View {
                 .id(state.activeId + "|\(state.status)|\(state.twoStepRequired)")
             }
         }
-        .overlay(alignment: .bottom) { NoticeView().padding(.bottom, state.status == .unlocked ? 40 : 0) }
-        .overlay {
-            // App switcher snapshot and other apps on top: hide the vault.
-            if scenePhase != .active && (state.status == .unlocked || model.showsSecret) {
-                PrivacyCover()
-            }
-        }
         .background(WindowReader { w in
             guard window !== w else { return }
             window = w
@@ -77,14 +70,34 @@ struct RootView: View {
             let lock = model.lockManager
             r.onTouch = { lock?.touch() }
             w.addGestureRecognizer(r)
+            // Notices and the privacy cover, above sheets too.
+            if let scene = w.windowScene { model.overlay.attach(to: scene, model: model) }
             applyTheme(state.settings.theme)
         })
         .onOpenURL { model.open($0) }
+        // A new Secret Key whose change got no answer, or that was never confirmed as saved.
+        .onChange(of: model.repo.recoveredSecretKey, initial: true) { _, r in
+            guard let r else { return }
+            if case .secretKey(r.key, _, _)? = model.unsavedSecret?.kind { return }
+            model.unsavedSecret = UnsavedSecret(accountId: r.accountId, kind: .secretKey(r.key, email: r.email, server: r.server))
+        }
+        .onChange(of: model.repo.pendingNotice) { _, text in
+            guard let text else { return }
+            model.notify(text)
+            model.repo.pendingNotice = nil
+        }
+        // Typing happens in the keyboard's window, which the activity recognizer doesn't see:
+        // every edit counts as activity for the vault timeout.
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { _ in model.lockManager.touch() }
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidChangeNotification)) { _ in model.lockManager.touch() }
         .task {
             ExportFile.removeTemporaryCopies()
             await model.repo.start()
         }
         .onChange(of: scenePhase) { _, phase in
+            // App switcher snapshot and other apps on top: hide the vault. The cover stays until the
+            // app is back, also when the vault locks meanwhile (an open sheet is still closing then).
+            if phase == .active { model.covered = false } else if state.status == .unlocked || model.showsSecret { model.covered = true }
             model.lockManager.scenePhaseChanged(phase)
             if phase == .active {
                 // The AutoFill extension may have rotated tokens or saved a passkey meanwhile.
@@ -191,5 +204,6 @@ struct MainView: View {
         .sheet(item: Binding(get: { model.authRequests.shown }, set: { _ in })) { shown in
             AuthRequestSheet(initial: shown)
         }
+        .unsavedSecretSheet()
     }
 }

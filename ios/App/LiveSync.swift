@@ -77,9 +77,10 @@ final class LiveSync {
     private func session(_ id: String) async -> Ended {
         let s = repo.store.get()
         guard let a = s.file.accounts[id], let tokens = s.tokens(id),
-              let url = LiveSyncProtocol.socketURL(server: a.server, accessToken: tokens.access) else { return .failed }
+              let url = LiveSyncProtocol.socketURL(server: a.server) else { return .failed }
         var request = URLRequest(url: url)
         request.setValue(ApiClient.clientHeader, forHTTPHeaderField: ApiClient.clientHeaderName)
+        request.setValue("Bearer \(tokens.access)", forHTTPHeaderField: "Authorization")
         let socket = sockets.webSocketTask(with: request)
         let open = events.opened(socket)
         socket.resume()

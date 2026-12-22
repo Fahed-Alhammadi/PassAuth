@@ -235,7 +235,7 @@ struct HealthView: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: PA.Space.s) {
                 if health.results != nil {
                     Stat(value: exposed.formatted(), label: "Exposed", tone: exposed > 0 ? .bad : nil)
-                } else if health.availability != .off && health.availability != .unknown {
+                } else {
                     Stat(value: "–", label: "Exposed: not checked yet", tone: nil)
                 }
                 Stat(value: reusedLogins.formatted(), label: "Reused", tone: reusedLogins > 0 ? .warn : nil)
@@ -277,12 +277,14 @@ struct HealthView: View {
                 .font(.footnote).foregroundStyle(Color.paMuted)
                 .paRow()
             }
-            if allowed && health.results == nil {
+            // Always shown; off while the server doesn't allow the check (the text above says why).
+            if health.results == nil {
                 Button { health.check() } label: {
                     Label(checking ? "Checking…" : health.status == .failed ? "Try again" : "Check for exposed passwords", systemImage: "checkmark.shield")
                         .fontWeight(.semibold)
+                        .fadedWhenOff()
                 }
-                .disabled(checking)
+                .disabled(checking || !allowed)
                 .accessibilityIdentifier("health.check")
                 .paRow()
             }
@@ -308,12 +310,10 @@ struct HealthView: View {
                 } else if unchecked < total {
                     AllClear(title: "No exposed passwords found", text: "None of the checked passwords appear in known data breaches.").paRow()
                 }
-                if allowed {
-                    Button(checking ? "Checking…" : "Check again") { health.check() }
-                        .disabled(checking)
-                        .accessibilityIdentifier("health.checkAgain")
-                        .paRow()
-                }
+                Button(checking ? "Checking…" : "Check again") { health.check() }
+                    .disabled(checking || !allowed)
+                    .accessibilityIdentifier("health.checkAgain")
+                    .paRow()
                 let when = health.checkedAt.map { "Last checked at \($0.formatted(date: .omitted, time: .shortened)). " } ?? ""
                 let changed = unchecked > 0 ? "\(HealthText.count(unchecked, "login was", "logins were")) added or changed since then; check again to include them." : ""
                 if !(when + changed).isEmpty {

@@ -48,9 +48,6 @@ final class SessionsTests: XCTestCase {
         XCTAssertTrue(list.canRevokeOthers)
         XCTAssertEqual(list.sessions.map(SessionText.app), ["iPhone app 0.6.0", "Chrome extension 0.6.0", "Web vault"])
         XCTAssertNil(list.sessions[2].client)
-        // The feature check is sent without the session.
-        let config = try XCTUnwrap(ScriptedServer.recorded().first { $0.path == "/api/config" })
-        XCTAssertNil(config.headers["Authorization"])
 
         ScriptedServer.reset()
         try await repo.revokeSession("s 2")
@@ -62,21 +59,22 @@ final class SessionsTests: XCTestCase {
         XCTAssertTrue(calls.allSatisfy { $0.headers["Authorization"] == "Bearer A" })
     }
 
-    func testSignOutOthersOnlyWithTheServersSettings() async throws {
+    /// The actions never disappear with an unreadable `/api/config` (guideline 2.5.19).
+    func testActionsStayWithoutTheServersSettings() async throws {
         let repo = repo()
-        // An answer that isn't a server's settings (no features at all).
-        for config in [#"{"name":"PassAuth"}"#] {
-            ScriptedServer.answer("GET /api/account/sessions", 200, sessionsJSON)
-            ScriptedServer.answer("GET /api/config", 200, config)
-            let list = try await repo.accountSessions()
-            XCTAssertFalse(list.canRevokeOthers, config)
-        }
-        // The check failing doesn't fail the list.
         ScriptedServer.answer("GET /api/account/sessions", 200, sessionsJSON)
         ScriptedServer.answer("GET /api/config", 502, "<html>Bad gateway</html>", headers: ["Content-Type": "text/html"])
         let list = try await repo.accountSessions()
         XCTAssertEqual(list.sessions.count, 3)
-        XCTAssertFalse(list.canRevokeOthers)
+        XCTAssertTrue(list.canRevokeOthers)
+        XCTAssertTrue(list.canForget(list.sessions[1]))
+    }
+
+    /// A number from the server that makes no sense is shown, not a crash.
+    func testAbsurdTimes() {
+        XCTAssertFalse(SessionText.ago(.min).isEmpty)
+        XCTAssertEqual(SessionText.ago(.max), "Just now")
+        XCTAssertFalse(DeviceApprovals.requested(createdAt: .min, now: 1_700_000_000).isEmpty)
     }
 
     func testSessionWordingLikeTheWebVault() {
@@ -119,8 +117,8 @@ final class SessionsTests: XCTestCase {
 
     // MARK: Forget a device (`forget_device`)
 
-    /// Sessions carry their device; "Forget…" is offered only while the server's settings can be read.
-    func testDevicesCanBeForgottenWithTheServersSettings() async throws {
+    /// Sessions carry their device, which "Forget…" is about.
+    func testDevicesCanBeForgotten() async throws {
         let repo = repo()
         ScriptedServer.answer("GET /api/account/sessions", 200, sessionsJSON)
         ScriptedServer.answer("GET /api/config", 200, #"{"name":"PassAuth","features":["revoke_others","forget_device"]}"#)
@@ -132,10 +130,6 @@ final class SessionsTests: XCTestCase {
         XCTAssertFalse(list.isThisDevice("d2"))
         XCTAssertEqual(list.sessionCount(device: "d2"), 1)
 
-        ScriptedServer.answer("GET /api/account/sessions", 200, sessionsJSON)
-        ScriptedServer.answer("GET /api/config", 502, "<html>Bad gateway</html>", headers: ["Content-Type": "text/html"])
-        let unknown = try await repo.accountSessions()
-        XCTAssertFalse(unknown.canForget(unknown.sessions[1]))
         // A session without its device can't be forgotten.
         let noDevice = SessionList(json: try JSON.parse(#"{"current":"s1","sessions":[{"id":"s1"},{"id":"s2","device_id":"d2"}]}"#), canRevokeOthers: true, canForget: true)
         XCTAssertFalse(noDevice.canForget(noDevice.sessions[0]))

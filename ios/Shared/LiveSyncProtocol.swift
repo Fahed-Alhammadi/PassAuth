@@ -79,8 +79,9 @@ public enum LiveSyncProtocol {
         code == 1008 && reason.map { String(decoding: $0, as: UTF8.self) } == TwoStepGate.code
     }
 
-    /// `ws(s)://server/api/ws?access_token=…` (sockets can't always send headers; the server accepts the query).
-    public static func socketURL(server: String, accessToken: String) -> URL? {
+    /// `ws(s)://server/api/ws`. The access token goes in the `Authorization` header, never in the
+    /// address, which reverse proxies write to their logs.
+    public static func socketURL(server: String) -> URL? {
         let base: String
         if server.hasPrefix("https://") {
             base = "wss://" + server.dropFirst("https://".count)
@@ -89,12 +90,7 @@ public enum LiveSyncProtocol {
         } else {
             return nil
         }
-        guard var c = URLComponents(string: base + "/api/ws") else { return nil }
-        c.queryItems = [URLQueryItem(name: "access_token", value: accessToken)]
-        // URLComponents leaves "+" alone in queries; the server would read it as a space.
-        let query = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        c.percentEncodedQuery = query
-        return c.url
+        return URL(string: base + "/api/ws")
     }
 
     /// Reconnect delay in milliseconds: 1 s, 2 s, 4 s … up to a minute, plus up to 20% jitter (0…1).

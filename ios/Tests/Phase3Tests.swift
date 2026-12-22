@@ -39,9 +39,9 @@ final class LiveSyncTests: XCTestCase {
     }
 
     func testSocketURL() {
-        XCTAssertEqual(LiveSyncProtocol.socketURL(server: "https://vault.example.com", accessToken: "abc")?.absoluteString, "wss://vault.example.com/api/ws?access_token=abc")
-        XCTAssertEqual(LiveSyncProtocol.socketURL(server: "http://127.0.0.1:8091/pa", accessToken: "a+b/c=")?.absoluteString, "ws://127.0.0.1:8091/pa/api/ws?access_token=a%2Bb/c%3D")
-        XCTAssertNil(LiveSyncProtocol.socketURL(server: "ftp://x", accessToken: "a"))
+        XCTAssertEqual(LiveSyncProtocol.socketURL(server: "https://vault.example.com")?.absoluteString, "wss://vault.example.com/api/ws")
+        XCTAssertEqual(LiveSyncProtocol.socketURL(server: "http://127.0.0.1:8091/pa")?.absoluteString, "ws://127.0.0.1:8091/pa/api/ws")
+        XCTAssertNil(LiveSyncProtocol.socketURL(server: "ftp://x"))
     }
 }
 

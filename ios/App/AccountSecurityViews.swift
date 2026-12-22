@@ -15,6 +15,8 @@ import SwiftUI
 struct ChangePasswordPage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// Told when the change starts and ends (a sheet around this page stays open meanwhile).
+    var onBusy: (Bool) -> Void = { _ in }
     @State private var current = ""
     @State private var typedKey = ""
     @State private var newPassword = ""
@@ -96,6 +98,7 @@ struct ChangePasswordPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .navigationBarBackButtonHidden(busy)
+        .onChange(of: busy) { _, b in onBusy(b) }
         .alert(change == .turnOff && newPassword.isEmpty ? "Turn off your Secret Key?" : "Change your master password?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             Button(change == .turnOff && newPassword.isEmpty ? "Turn off Secret Key" : "Change master password") { run(change) }
@@ -104,7 +107,10 @@ struct ChangePasswordPage: View {
         }
         .sheet(isPresented: $showKey, onDismiss: finishNewKey) {
             if let newKey {
-                NewSecretKeySheet(secretKey: newKey, email: s.email, server: s.server) { showKey = false }
+                NewSecretKeySheet(secretKey: newKey, email: s.email, server: s.server) {
+                    model.secretSaved()
+                    showKey = false
+                }
             }
         }
         .onDisappear { clear() }
@@ -152,12 +158,15 @@ struct ChangePasswordPage: View {
         error = nil
         let c = current, n = newPassword.isEmpty ? nil : newPassword, k = typedKey.isEmpty ? nil : typedKey
         let samePassword = n == nil || n == c
+        let account = model.state.activeId, email = model.state.email, server = model.state.server
         Task {
             do {
                 let sk = try await model.repo.changeMasterPassword(current: c, typedSecretKey: k, newPassword: n, secretKeyChange: change)
                 clear()
                 useKey = nil
                 if let sk {
+                    // Kept until the user has saved it, also if this page is gone by now (vault locked).
+                    model.unsavedSecret = UnsavedSecret(accountId: account, kind: .secretKey(sk, email: email, server: server))
                     newKey = sk
                     showKey = true
                 } else {
@@ -213,7 +222,6 @@ struct NewSecretKeySheet: View {
                     Text(secretKey)
                         .font(.body.monospaced())
                         .foregroundStyle(Color.paInk)
-                        .textSelection(.enabled)
                         .privacySensitive()
                         .padding(.vertical, 4)
                         .accessibilityLabel("Secret Key: \(secretKey.map(String.init).joined(separator: " "))")
@@ -361,6 +369,11 @@ struct TwoStepPage: View {
                     }
                     .disabled(continuing)
                     .accessibilityIdentifier("twoStepGate.signOut")
+                    NavigationLink { DeleteAccountPage() } label: {
+                        Label("Delete account", systemImage: "trash").foregroundStyle(Color.paDanger)
+                    }
+                    .disabled(continuing)
+                    .accessibilityIdentifier("twoStepGate.delete")
                 }
                 .paRow()
             }
@@ -386,7 +399,7 @@ struct TwoStepPage: View {
         .sheet(isPresented: $showEmailCodes, onDismiss: { emailCodes = ShownOnce([]); Task { await load() } }) {
             NavigationStack {
                 Form {
-                    RecoveryCodesView(once: $emailCodes) { if emailCodes.close() { showEmailCodes = false } }
+                    RecoveryCodesView(once: $emailCodes) { if emailCodes.close() { model.unsavedSecret = nil; showEmailCodes = false } }
                 }
                 .paList()
                 .navigationTitle("Save your recovery codes")
@@ -447,8 +460,11 @@ struct TwoStepPage: View {
         loading = true
         defer { loading = false }
         do {
-            status = try await model.repo.twoFactorStatus()
+            let s = try await model.repo.twoFactorStatus()
+            status = s
             loadError = nil
+            // Back from the mail app after the vault locked: the code sent before still counts.
+            if !s.emailOn, let at = model.emailCodesSent[model.state.activeId], Date().timeIntervalSince(at) < AppModel.setupKept { emailSent = true }
         } catch {
             if status == nil { loadError = securityErrorMessage(error) } else { model.notify(securityErrorMessage(error)) }
         }
@@ -496,6 +512,7 @@ struct TwoStepPage: View {
                 .accessibilityIdentifier("email.enable")
                 Button("Send a new code", action: sendEmail).disabled(emailBusy)
                 Button("Cancel") {
+                    model.emailCodesSent[model.state.activeId] = nil
                     emailSent = false
                     emailCode = ""
                     emailError = nil
@@ -587,11 +604,13 @@ struct TwoStepPage: View {
     }
 
     private func sendEmail() {
+        let account = model.state.activeId
         emailBusy = true
         emailError = nil
         Task {
             do {
                 try await model.repo.sendEmailSetupCode()
+                model.emailCodesSent[account] = Date()
                 emailSent = true
                 emailCode = ""
                 model.notify("Code sent to \(status?.email ?? model.state.email).")
@@ -614,14 +633,17 @@ struct TwoStepPage: View {
         emailBusy = true
         emailError = nil
         let code = emailCode, pw = emailPassword, key = emailKey.isEmpty ? nil : emailKey
+        let account = model.state.activeId
         Task {
             do {
                 let codes = try await model.repo.enableTwoFactor(.email, code: code, password: pw, typedSecretKey: key, hold: emailHold)
+                model.emailCodesSent[account] = nil
                 emailSent = false
                 emailCode = ""
                 forgetEmailPassword()
                 model.notify("Email codes turned on.")
                 if let codes {
+                    model.unsavedSecret = UnsavedSecret(accountId: account, kind: .recoveryCodes(codes))
                     emailCodes = ShownOnce(codes)
                     showEmailCodes = true
                 } else {
@@ -680,7 +702,7 @@ private struct TotpSetupSheet: View {
         NavigationStack {
             Form {
                 if !codes.value.isEmpty {
-                    RecoveryCodesView(once: $codes) { if codes.close() { dismiss() } }
+                    RecoveryCodesView(once: $codes) { if codes.close() { model.unsavedSecret = nil; dismiss() } }
                 } else if let setup {
                     steps(setup)
                 } else if let startError {
@@ -706,7 +728,13 @@ private struct TotpSetupSheet: View {
             .paNavBar()
             .toolbar {
                 if codes.value.isEmpty {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            model.totpSetups[model.state.activeId] = nil
+                            dismiss()
+                        }
+                        .disabled(busy)
+                    }
                 }
             }
         }
@@ -761,7 +789,6 @@ private struct TotpSetupSheet: View {
             Text(AccountSecurityLogic.groupedSecret(setup.secret))
                 .font(.body.monospaced())
                 .foregroundStyle(Color.paInk)
-                .textSelection(.enabled)
                 .privacySensitive()
                 .accessibilityLabel("Setup key: \(setup.secret.map(String.init).joined(separator: " "))")
                 .accessibilityIdentifier("totp.secret")
@@ -790,8 +817,16 @@ private struct TotpSetupSheet: View {
 
     private func start() async {
         startError = nil
+        let account = model.state.activeId
+        // Back from the authenticator app after the vault locked: go on with the key it was given.
+        if let kept = model.totpSetups[account], Date().timeIntervalSince(kept.at) < AppModel.setupKept {
+            qr = qrImage(kept.setup.uri)
+            setup = kept.setup
+            return
+        }
         do {
             let s = try await model.repo.startTotpSetup()
+            model.totpSetups[account] = (s, Date())
             qr = qrImage(s.uri)
             setup = s
         } catch {
@@ -811,9 +846,12 @@ private struct TotpSetupSheet: View {
         busy = true
         error = nil
         let c = code, pw = password, key = typedKey.isEmpty ? nil : typedKey
+        let account = model.state.activeId
         Task {
             do {
                 let recovery = try await model.repo.enableTwoFactor(.totp, code: c, password: pw, typedSecretKey: key, hold: hold)
+                model.totpSetups[account] = nil
+                if let recovery { model.unsavedSecret = UnsavedSecret(accountId: account, kind: .recoveryCodes(recovery)) }
                 code = ""
                 password = ""
                 typedKey = ""
@@ -919,7 +957,7 @@ private struct ReauthSheet: View {
             Group {
                 if !codes.value.isEmpty {
                     Form {
-                        RecoveryCodesView(once: $codes) { if codes.close() { dismiss() } }
+                        RecoveryCodesView(once: $codes) { if codes.close() { model.unsavedSecret = nil; dismiss() } }
                     }
                     .paList()
                 } else {
@@ -967,6 +1005,7 @@ private struct ReauthSheet: View {
         busy = true
         error = nil
         let pw = password, k = typedKey.isEmpty ? nil : typedKey
+        let account = model.state.activeId
         Task {
             do {
                 switch action {
@@ -978,6 +1017,7 @@ private struct ReauthSheet: View {
                 case .regenerate:
                     let next = try await model.repo.regenerateRecoveryCodes(password: pw, typedSecretKey: k)
                     password = ""
+                    model.unsavedSecret = UnsavedSecret(accountId: account, kind: .recoveryCodes(next))
                     codes = ShownOnce(next)
                 case .removeKey(let key):
                     try await model.repo.removeSecurityKey(key.id, password: pw, typedSecretKey: k)
@@ -1040,6 +1080,28 @@ private struct RecoveryCodesView: View {
     }
 }
 
+/// Recovery codes that weren't confirmed as saved before the vault locked, shown again.
+struct RecoveryCodesSheet: View {
+    @State private var once: ShownOnce
+    let onDone: () -> Void
+
+    init(codes: [String], onDone: @escaping () -> Void) {
+        _once = State(initialValue: ShownOnce(codes))
+        self.onDone = onDone
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form { RecoveryCodesView(once: $once) { if once.close() { onDone() } } }
+                .paList()
+                .navigationTitle("Save your recovery codes")
+                .navigationBarTitleDisplayMode(.inline)
+                .paNavBar()
+        }
+        .interactiveDismissDisabled(!once.canClose)
+    }
+}
+
 /// Stands in for the vault while the server requires two-step login and the account has no
 /// method yet (`TwoStepGate`): the two-step setup page in gate mode.
 struct TwoStepRequiredView: View {
@@ -1047,5 +1109,6 @@ struct TwoStepRequiredView: View {
         NavigationStack {
             TwoStepPage(gate: true)
         }
+        .unsavedSecretSheet()
     }
 }

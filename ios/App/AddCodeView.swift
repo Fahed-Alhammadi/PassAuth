@@ -15,6 +15,8 @@ struct AddCodeSheet: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var target: EditTarget?
+    /// A chosen login that already has a code: asked before the new one takes its place.
+    @State private var replacing: ItemSummary?
 
     var body: some View {
         switch target {
@@ -73,7 +75,16 @@ struct AddCodeSheet: View {
                             .font(.subheadline).foregroundStyle(Color.paMuted)
                     }
                     ForEach(items) { s in
-                        Button { target = .edit(s.id) } label: { ItemRow(summary: s) }
+                        let hasCode = !(s.item.login?.totp ?? "").isEmpty
+                        Button { if hasCode { replacing = s } else { target = .edit(s.id) } } label: {
+                            HStack {
+                                ItemRow(summary: s)
+                                if hasCode {
+                                    Spacer(minLength: 8)
+                                    Text("Has a code").font(.footnote).foregroundStyle(Color.paMuted)
+                                }
+                            }
+                        }
                     }
                 } header: {
                     Text("Add to")
@@ -88,6 +99,12 @@ struct AddCodeSheet: View {
             .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("addcode.cancel") }
+            }
+            .alert("Replace its verification code?", isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }), presenting: replacing) { s in
+                Button("Replace", role: .destructive) { target = .edit(s.id) }
+                Button("Cancel", role: .cancel) {}
+            } message: { s in
+                Text("\(s.name) already has an authenticator key. Saving puts the new one in its place, and codes from the old one are gone.")
             }
         }
     }

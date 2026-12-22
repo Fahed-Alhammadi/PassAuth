@@ -305,6 +305,41 @@ final class OfflineQueueRepoTests: XCTestCase {
         XCTAssertEqual(repo.offlineCount("acc"), 0)
     }
 
+    /// What AutoFill saved while offline shows although the server can't be reached.
+    func testAutoFillSavesShowWhileOffline() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f), try syncBody(f)]
+        let app = try await repo(f)
+        let store = SecureStore(directory: dir, role: .app)
+        store.load()
+        let autofill = VaultRepository(store: store, api: ApiClient(store: store) { $0.protocolClasses = [ScriptedServer.self] }).allowingOlderServers()
+        try await autofill.unlock(password: password, secretKey: nil)
+        autofill.networkAvailable = false
+        _ = try await autofill.createItem(Item(name: "From AutoFill"), vaultId: nil)
+        XCTAssertTrue(app.offlineChanges.isEmpty)
+        ScriptedServer.answer("GET /api/sync/revision", 503, "")
+        await app.refreshIfStale()
+        XCTAssertEqual(app.offlineChanges.map { $0.decodedItem?.name }, ["From AutoFill"])
+    }
+
+    /// A save that can't be written on this device fails; it isn't reported as saved.
+    func testAFailedWriteIsReported() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let vaultDir = dir.appendingPathComponent("vault")
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: vaultDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: vaultDir.path) }
+        do {
+            _ = try await repo.createItem(Item(name: "Lost"), vaultId: nil)
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual(errorMessage(error), OfflineText.notSaved)
+        }
+        XCTAssertTrue(repo.offlineChanges.isEmpty)
+    }
+
     /// Product review 2026-12-15, "persistence under interruption": the app is killed with changes waiting. A new
     /// process (new store and repository on the same files) keeps them, shows them after unlock and sends them, in
     /// the account's own vault.

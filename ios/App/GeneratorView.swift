@@ -54,7 +54,6 @@ struct GeneratorTab: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .textSelection(.enabled)
                         .accessibilityIdentifier("generated")
                     StrengthMeter(password: value)
                     VStack(spacing: PA.Space.xs) { actions }

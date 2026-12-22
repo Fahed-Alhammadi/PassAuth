@@ -8,40 +8,20 @@ public enum PermissionStatus: String, Codable, Equatable, Sendable {
 /// What the app remembers about permissions (device-wide, in the shared settings): iOS has
 /// no API for the local network permission and none for "was Face ID asked".
 public struct PermissionMemory: Codable, Equatable, Sendable {
-    /// The first-launch "Set up PassAuth" screen was shown (continued or skipped).
-    public var introShown = false
     /// Last result of the local network check (nil: never checked).
     public var localNetwork: PermissionStatus?
-    /// Face ID / Touch ID worked once from the permissions list.
-    public var biometricsAllowed = false
-    /// The "Turn on Face ID unlock?" offer after the first sign-in was made.
-    public var biometricOffered = false
 
     public init() {}
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PermissionMemory()
-        introShown = c.lenient(.introShown, d.introShown)
         localNetwork = c.lenient(.localNetwork, d.localNetwork)
-        biometricsAllowed = c.lenient(.biometricsAllowed, d.biometricsAllowed)
-        biometricOffered = c.lenient(.biometricOffered, d.biometricOffered)
     }
 }
 
-/// Pure rules behind the permissions screen (unit-tested).
+/// Pure rules for reading permissions (unit-tested).
 public enum PermissionRules {
-    /// `AVAuthorizationStatus` raw value: 0 not determined, 1 restricted, 2 denied, 3 authorized.
-    public static func camera(_ raw: Int) -> PermissionStatus {
-        switch raw {
-        case 0: .notAsked
-        case 1: .unavailable
-        case 2: .denied
-        case 3: .allowed
-        default: .unknown
-        }
-    }
-
     /// Face ID / Touch ID from `LAContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics)`:
     /// its result, the `LAError` code when it failed, whether the device has the hardware
     /// (`biometryType` is set even when the check fails), and whether it worked from the list.
@@ -55,15 +35,6 @@ public enum PermissionRules {
         case -8: return allowedBefore ? .allowed : .notAsked
         // biometryNotEnrolled, passcodeNotSet and anything else: nothing to allow yet.
         default: return .unavailable
-        }
-    }
-
-    /// AutoFill from `ASCredentialIdentityStore` state (nil: no answer).
-    public static func autofill(_ enabled: Bool?) -> PermissionStatus {
-        switch enabled {
-        case true?: .allowed
-        case false?: .notAsked
-        case nil: .unknown
         }
     }
 
@@ -90,8 +61,4 @@ public enum PermissionRules {
         return .unknown
     }
 
-    /// The status shown for the local network: the last check, or "not asked" before any.
-    public static func localNetworkShown(_ memory: PermissionMemory) -> PermissionStatus {
-        memory.localNetwork ?? .notAsked
-    }
 }

@@ -209,6 +209,9 @@ private final class QrCameraController: UIViewController, AVCaptureMetadataOutpu
     var onError: ((String) -> Void)?
     private let box = CaptureBox()
     private var preview: AVCaptureVideoPreviewLayer?
+    /// Keeps the picture upright in landscape and upside down.
+    private var rotation: AVCaptureDevice.RotationCoordinator?
+    private var rotationWatch: NSKeyValueObservation?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -231,6 +234,16 @@ private final class QrCameraController: UIViewController, AVCaptureMetadataOutpu
         layer.videoGravity = .resizeAspectFill
         view.layer.addSublayer(layer)
         preview = layer
+        let turn = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: layer)
+        rotation = turn
+        rotationWatch = turn.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor in self?.applyRotation() }
+        }
+    }
+
+    private func applyRotation() {
+        guard let angle = rotation?.videoRotationAngleForHorizonLevelPreview, let c = preview?.connection, c.isVideoRotationAngleSupported(angle) else { return }
+        c.videoRotationAngle = angle
     }
 
     override func viewDidLayoutSubviews() {

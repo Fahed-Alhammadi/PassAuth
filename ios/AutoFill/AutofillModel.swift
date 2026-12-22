@@ -219,6 +219,10 @@ final class AutofillModel {
             Self.log.notice("provideWithoutUserInteraction: the copy is warned, interface required")
             return model.cancel(.userInteractionRequired)
         }
+        // Nothing can be said without the interface: ask for it when there is nothing to fill.
+        guard let login = entry.item.login, request.type == .password || Clipboard.totp(login.totp) != nil else {
+            return model.cancel(.userInteractionRequired)
+        }
         if request.type == .password {
             model.fill(entry)
         } else {
@@ -604,8 +608,10 @@ final class AutofillModel {
         let c = LAContext()
         var err: NSError?
         guard c.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
-            // No passcode on the device: the explicit tap in PassAuth's sheet is the consent.
-            return true
+            // No passcode on the device, so nothing to check with: choosing the passkey is the
+            // consent. Any other reason is not a verified user.
+            Self.log.notice("verifyUser: can't evaluate, \(err?.code ?? 0, privacy: .public)")
+            return err?.code == LAError.passcodeNotSet.rawValue
         }
         do {
             return try await c.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)

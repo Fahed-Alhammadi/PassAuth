@@ -62,6 +62,8 @@ struct EmergencyPage: View {
     @State private var roster: RosterState?
     @State private var config: (enabled: Bool, keys: Bool)?
     @State private var loadError: String?
+    /// The server's settings couldn't be read: nothing says whether emergency access is on.
+    @State private var configFailed = false
     @State private var ask: EmergencyAsk?
     @State private var busy: String?
     @State private var viewing: Grant?
@@ -154,6 +156,8 @@ struct EmergencyPage: View {
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
             .paRow()
+        } else if config == nil, configFailed {
+            ServerSettingsUnknown { Task { await load() } }
         }
         if let problem = roster?.problem {
             Section {
@@ -197,7 +201,7 @@ struct EmergencyPage: View {
             }
             ForEach(lists.asGrantor) { g in grantorRow(g) }
             // Always shown; off while the server can't do it (the notice at the top says why).
-            Button { ask = .add } label: { Label("Add a trusted contact", systemImage: "person.badge.plus") }
+            Button { ask = .add } label: { Label("Add a trusted contact", systemImage: "person.badge.plus").fadedWhenOff() }
                 .disabled(!(enabled && config?.keys == true))
                 .accessibilityIdentifier("emergency.add")
         } header: {
@@ -222,9 +226,10 @@ struct EmergencyPage: View {
                     .font(.footnote).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
             }
             ActionBar {
-                if enabled && unlisted { ActionButton(title: "Confirm again…", primary: true) { ask = .confirm(g, again: true) } }
-                if enabled && !removed && actions.contains(.confirm) {
+                if unlisted { ActionButton(title: "Confirm again…", primary: true) { ask = .confirm(g, again: true) }.disabled(!enabled) }
+                if !removed && actions.contains(.confirm) {
                     ActionButton(title: g.reconfirm ? "Check and confirm again…" : "Check and confirm…", primary: true) { ask = .confirm(g, again: false) }
+                        .disabled(!enabled)
                 }
                 if actions.contains(.approve) { ActionButton(title: "Approve now…") { ask = .approve(g) } }
                 if actions.contains(.reject) {
@@ -268,12 +273,12 @@ struct EmergencyPage: View {
             GrantHeader(name: g.grantor.name.trimmingCharacters(in: .whitespaces).isEmpty ? g.grantor.email : "\(who) (\(g.grantor.email))",
                         label: status.label, text: status.text, tone: status.tone)
             ActionBar {
-                if enabled && actions.contains(.accept) {
-                    ActionButton(title: busy == g.id ? "Accepting…" : "Accept", primary: true) { accept(g) }
+                if actions.contains(.accept) {
+                    ActionButton(title: busy == g.id ? "Accepting…" : "Accept", primary: true) { accept(g) }.disabled(!enabled)
                 }
                 if actions.contains(.decline) { ActionButton(title: "Decline…", destructive: true) { ask = .leave(g, decline: true) } }
-                if enabled && actions.contains(.request) { ActionButton(title: "Ask for access…") { ask = .request(g) } }
-                if enabled && actions.contains(.view) { ActionButton(title: "View \(who)'s vaults", primary: true) { viewing = g } }
+                if actions.contains(.request) { ActionButton(title: "Ask for access…") { ask = .request(g) }.disabled(!enabled) }
+                if actions.contains(.view) { ActionButton(title: "View \(who)'s vaults", primary: true) { viewing = g }.disabled(!enabled) }
                 if actions.contains(.remove) { ActionButton(title: "Stop being their contact…", destructive: true) { ask = .leave(g, decline: false) } }
             }
         }
@@ -285,6 +290,7 @@ struct EmergencyPage: View {
 
     private func load() async {
         config = await model.repo.emergencyConfig() ?? config
+        configFailed = config == nil
         do {
             let l = try await model.repo.emergency.listGrants()
             roster = try? await model.repo.emergency.rosterState()
@@ -388,10 +394,11 @@ private struct ActionButton: View {
     var primary = false
     var destructive = false
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(title, action: action)
-            .foregroundStyle(destructive ? Color.paDanger : primary ? Color.paAccent : Color.paInk)
+            .foregroundStyle(!isEnabled ? Color.paMuted : destructive ? Color.paDanger : primary ? Color.paAccent : Color.paInk)
             .fontWeight(primary ? .semibold : .medium)
             .frame(minHeight: 44)
             .contentShape(Rectangle())

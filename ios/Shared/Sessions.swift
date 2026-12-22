@@ -138,7 +138,7 @@ public enum SessionText {
 
     /// "Just now", "5 min ago", "3 hours ago", "2 days ago", else the date.
     public static func ago(_ ts: Int64, now: Date = Date()) -> String {
-        let s = max(0, Int64(now.timeIntervalSince1970) - ts)
+        let s = max(0, Int64(now.timeIntervalSince1970) - max(ts, 0))
         if s < 60 { return "Just now" }
         if s < 3600 { return "\(s / 60) min ago" }
         if s < 86_400 {
@@ -195,10 +195,8 @@ extension VaultRepository {
     public func accountSessions() async throws -> SessionList {
         let id = activeId
         let j = try await api.call(id, "/account/sessions")
-        // The server's settings must be readable now; a failed check just hides these actions.
-        let config = try? await api.call(id, "/config", auth: false)
-        let known = config?["features"]?.array != nil
-        return SessionList(json: j, canRevokeOthers: known, canForget: known)
+        // Every server this app works with (0.12 and later) has both; a request it refuses says why.
+        return SessionList(json: j, canRevokeOthers: true, canForget: true)
     }
 
     /// Forget one of the account's devices: every session it holds ends at once and its next

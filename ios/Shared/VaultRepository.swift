@@ -445,6 +445,15 @@ public final class VaultRepository {
     @ObservationIgnored let lock = AsyncLock()
     @ObservationIgnored var sessions: [String: Session] = [:]
     private var sessionIds: Set<String> = []
+    /// Accounts being locked: shown as locked at once, while a request in progress (which needs
+    /// their keys to finish, or to queue an unsent save) is waited for. `closingAll`: every account.
+    private var closing: Set<String> = []
+    private var closingAll = 0
+    /// A new Secret Key found in use after its change got no answer: the app shows it.
+    public internal(set) var recoveredSecretKey: RecoveredSecretKey?
+    @ObservationIgnored var keyChanges = 0
+    /// Something the user should know that no screen asked for (the app shows it as a notice).
+    public var pendingNotice: String?
     @ObservationIgnored var vaultKeys: [String: VaultKey] = [:]
     /// The vault headers `vaultKeys` were opened from (a changed header opens the key again).
     @ObservationIgnored private var vaultHeaders: [String: SyncVault] = [:]
@@ -617,7 +626,7 @@ public final class VaultRepository {
     private func statusOf(_ id: String, _ s: Stored) -> Status {
         guard let a = s.file.accounts[id], !a.server.isEmpty else { return .setup }
         if s.tokens(id) == nil { return .loggedOut }
-        return sessionIds.contains(id) ? .unlocked : .locked
+        return sessionIds.contains(id) && closingAll == 0 && !closing.contains(id) ? .unlocked : .locked
     }
 
     public var state: AppState {
@@ -733,7 +742,7 @@ public final class VaultRepository {
             let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
             let key = mail.lowercased()
             let typed = secretKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let sk = (typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKeys[key]
+            let sk = (typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKey(server: s.active?.server ?? "", email: key)
             // Part S: no sign-in is started with a server without signed sharing.
             try await requireSupportedServer(id, ask: true)
             let pre = try await api.call(id, "/auth/prelogin", body: ["email": .string(mail)], auth: false)
@@ -843,6 +852,13 @@ public final class VaultRepository {
         let email = result.str("email")
         let before = store.get()
         let server = before.file.accounts[id]?.server
+        // Someone else signed in on this record before (signed out by the timeout, or their session
+        // ended): their changes waiting here can't be opened or sent by this account.
+        if let earlier = before.file.accounts[id]?.accountId, !earlier.isEmpty, earlier != Self.authenticatedId(account),
+           store.readOfflineChanges(id) != .missing {
+            store.deleteOfflineChanges(id)
+            pendingNotice = OfflineText.otherAccount
+        }
         // The bundle opened under the Account Key: its account id is authenticated (round 5, iOS H).
         let authenticated = Self.authenticatedId(account)
         // Another account's device memory on this server under this local record (signed out,
@@ -909,13 +925,26 @@ public final class VaultRepository {
                 let meta = try nv.key.encryptMeta(vaultId: vaultId, metaJson: #"{"name":"Personal"}"#)
                 return (vaultId, nv.wrapped, meta)
             }
-            let done = try await api.call(id, "/auth/register/finish", body: [
-                "registration_id": .string(registrationId),
-                "upload": .string(upload),
-                "bundle": try JSON.parse(created.bundleJson),
-                "name": .string(name.trimmingCharacters(in: .whitespacesAndNewlines)),
-                "vault": ["id": .string(vaultId), "meta": .string(meta), "wrapped_key": .string(wrapped)],
-            ], auth: false)
+            let newBundle = try JSON.parse(created.bundleJson)
+            let server = store.get().file.accounts[id]?.server ?? ""
+            // Kept from before the server makes the account (`settlePendingKey`).
+            let pending = created.secretKey.map { PendingSecretKey(key: $0, wrapped: newBundle.str("wrapped_account_key")) }
+            store.update { $0.secrets.setPending(pending, server: server, email: mail) }
+            let done: JSON
+            do {
+                done = try await api.call(id, "/auth/register/finish", body: [
+                    "registration_id": .string(registrationId),
+                    "upload": .string(upload),
+                    "bundle": newBundle,
+                    "name": .string(name.trimmingCharacters(in: .whitespacesAndNewlines)),
+                    "vault": ["id": .string(vaultId), "meta": .string(meta), "wrapped_key": .string(wrapped)],
+                ], auth: false)
+            } catch let e as ApiError where e.status < 500 {
+                store.update { $0.secrets.setPending(nil, server: server, email: mail) }
+                throw e
+            } catch {
+                throw pending == nil ? error : UserError("Your server didn't answer, so it isn't clear whether your account was made. Try signing in: PassAuth kept your new Secret Key and shows it once you're in.")
+            }
             if let sk = created.secretKey { store.update { $0.secrets.secretKeys[mail.lowercased()] = sk } }
             return Registered(secretKey: created.secretKey, emailVerificationRequired: done["email_verification_required"]?.bool ?? false)
         }
@@ -942,7 +971,7 @@ public final class VaultRepository {
             let b = try JSON.parse(bundle)
             let skEnabled = b["secret_key_enabled"]?.bool ?? false
             let typed = secretKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let sk = (typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKeys[a.email.lowercased()]
+            let sk = (typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKey(server: a.server, email: a.email)
             if skEnabled && sk == nil { throw UserError(secretKeyRequiredMessage) }
             let accountId = b.str("account_id")
             let kdf = (b["kdf"] ?? .null).text
@@ -1086,11 +1115,27 @@ public final class VaultRepository {
 
     /// Lock the active account.
     public func lockActive() async {
-        await lock.run { closeSession(activeId) }
+        let id = activeId
+        let endWork = api.beginBackgroundWork?()
+        closing.insert(id)
+        defer {
+            closing.remove(id)
+            endWork?()
+        }
+        onVaultClosed?()
+        await lock.run { closeSession(id) }
     }
 
-    /// Vault timeout: lock every account.
+    /// Vault timeout: lock every account. The app shows them as locked at once; the keys go as soon
+    /// as a request in progress has ended (with time to do so when the app left the screen).
     public func lockAll() async {
+        let endWork = api.beginBackgroundWork?()
+        closingAll += 1
+        defer {
+            closingAll -= 1
+            endWork?()
+        }
+        onVaultClosed?()
         await lock.run {
             for id in Array(sessions.keys) { closeSession(id) }
             unloadVault()
@@ -1099,13 +1144,19 @@ public final class VaultRepository {
 
     public var anyUnlocked: Bool { !sessionIds.isEmpty }
 
-    /// Vault timeout with the "log out" action: sign every account out (they stay listed).
+    /// Vault timeout with the "log out" action: sign every account out (they stay listed). This
+    /// device forgets first, without waiting for a server; ending the sessions there follows
+    /// (which also drops this device's notification token).
     public func logoutAll() async {
+        let endWork = api.beginBackgroundWork?()
+        defer { endWork?() }
         await lockAll()
         let s = store.get()
+        var ended: [(server: String, tokens: Tokens)] = []
         for (id, a) in s.file.accounts {
             guard let t = s.tokens(id) else { continue }
-            await api.logoutRemote(server: a.server, tokens: t)
+            ended.append((a.server, t))
+            closeSession(id)
             store.update { st in
                 st.secrets.tokens[id] = nil
                 st.file.accounts[id]?.biometric = false
@@ -1117,20 +1168,24 @@ public final class VaultRepository {
             violations[id] = nil
         }
         identities.clear()
+        let work = ended.map { e in Task { await api.logoutRemote(server: e.server, tokens: e.tokens) } }
+        for w in work { await w.value }
     }
 
     /// Log out of the active account and remove it from this device; the next one becomes active.
-    public func logout() async {
-        await signOut(remote: true, forgetRememberToken: false)
+    /// `only`: the account the user confirmed it for; nothing happens when another one is active by now.
+    public func logout(only: String? = nil) async {
+        await signOut(remote: true, forgetRememberToken: false, only: only)
     }
 
     /// Sign the active account out on this device (Log out). `remote: false` when the server
     /// already ended the session (this device was forgotten); `forgetRememberToken` drops the
     /// two-step "remember this device" token the server no longer knows.
-    func signOut(remote: Bool, forgetRememberToken: Bool) async {
+    func signOut(remote: Bool, forgetRememberToken: Bool, only: String? = nil) async {
         await lock.run {
             let s = store.get()
             let id = s.activeId
+            if let only, only != id { return }
             if remote, let a = s.active { await api.logoutRemote(server: a.server, tokens: s.tokens(id)) }
             if forgetRememberToken, let a = s.active {
                 let key = "\(a.server)|\(a.email.lowercased())"
@@ -1243,8 +1298,13 @@ public final class VaultRepository {
 
     // MARK: Profile picture
 
-    /// The active account's server has profile pictures (`/api/config` feature `avatar`, as last asked).
-    public var avatarsSupported: Bool { cachedFeatures.contains(AvatarImage.feature) }
+    /// The active account's server has profile pictures (`/api/config` feature `avatar`, as last asked;
+    /// never asked: assume so, the server's own answer says otherwise).
+    public var avatarsSupported: Bool { offers(AvatarImage.feature) }
+
+    /// Whether the active account's server offers a feature, as last asked. True while its settings
+    /// were never read, so the app doesn't claim the server lacks something it hasn't asked about.
+    public func offers(_ feature: String) -> Bool { store.get().active?.features?.contains(feature) ?? true }
 
     /// The active account's picture (JPEG), nil: initials.
     public var activeAvatar: Data? { avatars[activeId] }
@@ -1374,6 +1434,8 @@ public final class VaultRepository {
     public func refreshIfStale() async {
         guard vault != nil, let have = syncPosition else { return }
         let id = activeId
+        // What the AutoFill extension saved while offline shows also when the server can't be reached.
+        if queuesOffline, isApp, let session = sessions[id] { loadOfflineChanges(id, session) }
         // Part S: a server this app doesn't use is only asked for its config again (by the sync).
         if requiresSignedSharing, ServerSupport.refused(features: store.get().file.accounts[id]?.features) {
             try? await sync()
@@ -1806,6 +1868,7 @@ public final class VaultRepository {
                 }
                 let bundle = snapshot.bundle?.text
                 let storeBundle = bundle.map { Self.bundleMayBeStored($0, account: account, authenticatedId: session.meId) } ?? false
+                if storeBundle, let bundle { settlePendingKey(id, bundle: bundle) }
                 store.updateAccount(id) { a in
                     a.lastSync = Date().timeIntervalSince1970
                     if let name = snapshot.user?["name"]?.string { a.name = name }
@@ -3522,7 +3585,7 @@ public final class VaultRepository {
         let s = store.get()
         guard let a = s.file.accounts[id], s.tokens(id) != nil else { throw UserError("Sign in first.") }
         let typed = secretKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sk = (typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKeys[a.email.lowercased()]
+        let sk = (typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKey(server: a.server, email: a.email)
         let pre = try await api.call(id, "/auth/prelogin", body: ["email": .string(a.email)], auth: false)
         let skRequired = pre["secret_key_required"]?.bool ?? false
         if skRequired && sk == nil { throw UserError(secretKeyRequiredMessage) }
@@ -3572,6 +3635,7 @@ public final class VaultRepository {
             store.update { st in
                 if !sameEmailElsewhere { st.secrets.secretKeys[email] = nil }
                 st.secrets.rememberTokens["\(a.server)|\(email)"] = nil
+                st.secrets.setPending(nil, server: a.server, email: email)
             }
             let listed = s.file.accounts.filter { $0.value.isListed }
             if listed.count > 1 || listed[id] == nil {
@@ -3636,14 +3700,6 @@ public final class VaultRepository {
     }
 
     // MARK: Queries (AutoFill, phase 2)
-
-    /// Logins of the unlocked active account that match a web page (default match from settings;
-    /// regular expressions only from the account's own vaults).
-    public func loginsFor(_ pageUrl: String) -> [Entry] {
-        let fallback = store.get().settings.defaultMatch
-        guard let v = vault else { return [] }
-        return v.entries.filter { e in e.item.login.map { UrlMatcher.matchesAny(pageUrl, $0, fallback: fallback, allowRegex: v.isPersonal(e)) } ?? false }
-    }
 
     /// Passkeys saved for a relying party.
     public func passkeysFor(_ rpId: String) -> [(Entry, Passkey)] {

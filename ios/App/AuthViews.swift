@@ -66,7 +66,7 @@ struct SetupView: View {
             // A server on the local network: iOS asks for the local network now.
             guard await model.permissions.ensureLocalNetwork(for: url) else {
                 localNetworkDenied = true
-                error = "PassAuth isn't allowed to use your local network, so it can't reach this server. Turn on Local Network for PassAuth in the Settings app."
+                error = Self.localNetworkOff
                 busy = false
                 return
             }
@@ -77,23 +77,33 @@ struct SetupView: View {
                 return
             } catch let e as PlainHttpConfirmation {
                 lanHost = e.host
-            } catch { self.error = errorMessage(error) }
+            } catch {
+                self.error = errorMessage(error)
+                // Local Network may have been turned off in the Settings app since it was allowed.
+                if await !model.permissions.ensureLocalNetwork(for: url, recheck: true) {
+                    localNetworkDenied = true
+                    self.error = Self.localNetworkOff
+                }
+            }
             busy = false
         }
     }
+
+    private static let localNetworkOff = "PassAuth isn't allowed to use your local network, so it can't reach this server. Turn on Local Network for PassAuth in the Settings app."
 }
 
 // MARK: Login
 
 struct LoginView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @State private var changingServer = false
     /// Offline changes of this account wait on the device: Change server says they will be lost.
     @State private var confirmChangeServer = false
     @State private var creating = false
     @State private var withDevice = false
-    /// The server offers signing in with another device (`login_with_device`); hidden while unknown.
-    /// nil until the server answered (or when it can't be reached).
+    /// The server offers signing in with another device (`login_with_device`); nil until it
+    /// answered or when it can't be reached (the button then works and says what went wrong).
     @State private var deviceLoginOffered: Bool?
     @State private var email = ""
     @State private var password = ""
@@ -163,7 +173,7 @@ struct LoginView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
-                    .disabled(busy || deviceLoginOffered != true)
+                    .disabled(busy || deviceLoginOffered == false)
                     .accessibilityIdentifier("signInWithDevice")
                     if deviceLoginOffered == false { ServerFeatureNote(text: ServerFeatureText.deviceLogin) }
                 }
@@ -174,7 +184,11 @@ struct LoginView: View {
                 OtherAccounts()
             }
             .onAppear { if email.isEmpty { email = state.email } }
-            .task(id: state.server) { deviceLoginOffered = await model.repo.deviceLoginOffered() }
+            // Asked again when the app is back on screen (the network may be back too).
+            .task(id: state.server + "|\(scenePhase == .active)") {
+                guard scenePhase == .active else { return }
+                deviceLoginOffered = await model.repo.deviceLoginOffered() ?? deviceLoginOffered
+            }
             .confirmationDialog("Change server?", isPresented: $confirmChangeServer, titleVisibility: .visible) {
                 Button("Change server", role: .destructive) { changingServer = true }
                 Button("Cancel", role: .cancel) {}
@@ -387,7 +401,6 @@ struct TwoStepView: View {
         return known.isEmpty ? ["totp"] : known
     }
 
-
     var body: some View {
         AuthFrame(title: "Two-step login") {
             if choices.count > 1 {
@@ -453,7 +466,7 @@ struct TwoStepView: View {
                 .accessibilityIdentifier("twoStep.keyWarning")
             QuietActions { QuietButton(title: "Cancel") { keyTask?.cancel() } }
         } else {
-            PrimaryButton(title: SecurityKeyHandoff.button, busy: busy, enabled: keyPage == true, action: useSecurityKey)
+            PrimaryButton(title: SecurityKeyHandoff.button, busy: busy, action: useSecurityKey)
                 .accessibilityIdentifier("twoStep.useSecurityKey")
             QuietActions { QuietButton(title: "Back", action: onCancel) }
         }
@@ -584,7 +597,6 @@ struct RegisterView: View {
                     Text(sk)
                         .font(.body.monospaced())
                         .multilineTextAlignment(.center)
-                        .textSelection(.enabled)
                         .padding(14)
                         .frame(maxWidth: .infinity)
                         .background(Color.paSurface2, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
@@ -601,6 +613,7 @@ struct RegisterView: View {
                 }
                 PrimaryButton(title: d.emailVerificationRequired ? "Go to sign in" : "Open my vault", enabled: d.secretKey == nil || saved) {
                     model.showsSecret = false
+                    if let sk = d.secretKey { model.repo.secretKeySaved(sk) }
                     onSignIn(email, d.emailVerificationRequired ? nil : password, d.secretKey)
                 }
             }
@@ -690,6 +703,13 @@ struct UnlockView: View {
                     QuietButton(title: "Use \(bio.name)", symbol: bio.symbol, action: biometric).disabled(busy)
                 }
                 QuietButton(title: "Log out") { confirmLogout = true }
+            }
+            // Biometric unlock is on, but iOS doesn't let PassAuth use it: say so, with the way back.
+            if state.biometricEnabled, let off = BiometryKind.denied {
+                VStack(spacing: 6) {
+                    ServerFeatureNote(text: BiometryKind.deniedNote(off))
+                    QuietActions { QuietButton(title: "Open Settings") { Task { await PermissionCenter.openAppSettings() } } }
+                }
             }
             OtherAccounts()
         }

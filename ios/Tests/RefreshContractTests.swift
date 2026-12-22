@@ -53,6 +53,10 @@ final class RefreshContractTests: XCTestCase {
             ("null", 200, #"{"access_token":"A2","refresh_token":null}"#),
             ("array", 200, "[]"),
             ("not json", 200, "<html>"),
+            // A proxy or firewall in front of the server, not the server refusing the session.
+            ("proxy 401", 401, "<html>Sign in</html>"),
+            ("proxy 403", 403, "<html>Blocked</html>"),
+            ("proxy 403 json", 403, #"{"message":"Forbidden"}"#),
         ]
         for (name, status, body) in cases {
             ScriptedServer.reset()
@@ -80,6 +84,18 @@ final class RefreshContractTests: XCTestCase {
         XCTAssertEqual(store.get().tokens(id), Tokens(access: "A2", refresh: "R2"))
         let retried = ScriptedServer.recorded().filter { $0.path == "/api/sync/revision" }.last
         XCTAssertEqual(retried?.headers["Authorization"], "Bearer A2")
+    }
+
+    /// Logging out with an access token that ran out: refreshed once, so the session really ends.
+    func testLogoutRefreshesAnExpiredToken() async {
+        let (_, api) = signedIn()
+        ScriptedServer.answer("POST /api/auth/logout", 401, #"{"error":"unauthorized"}"#)
+        ScriptedServer.answer("POST /api/auth/refresh", 200, #"{"access_token":"A2","refresh_token":"R2"}"#)
+        ScriptedServer.answer("POST /api/auth/logout", 200, "{}")
+        await api.logoutRemote(server: "https://fake.passauth.test", tokens: start)
+        let calls = ScriptedServer.recorded()
+        XCTAssertEqual(calls.map(\.path), ["/api/auth/logout", "/api/auth/refresh", "/api/auth/logout"])
+        XCTAssertEqual(calls.last?.headers["Authorization"], "Bearer A2")
     }
 
     func testExplicitRefusalSignsOut() async {

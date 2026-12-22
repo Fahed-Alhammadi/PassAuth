@@ -317,7 +317,7 @@ struct FieldRow: View {
                     .font(mono ? .body.monospaced() : .body)
                     .foregroundStyle(Color.paInk)
                     .lineLimit(secret && !reveal ? 1 : (reveal ? nil : lines))
-                    .textSelection(.enabled)
+                    .selectable(!secret)
                     .accessibilityLabel(secret && !reveal ? "hidden" : value)
             }
             .accessibilityElement(children: .combine)
@@ -393,7 +393,6 @@ private struct HistoryRow: View {
                 Text(reveal ? change.password : "••••••••")
                     .font(.body.monospaced())
                     .foregroundStyle(Color.paInk)
-                    .textSelection(.enabled)
                     .accessibilityLabel(reveal ? change.password : "Password \(n), hidden")
                 Text(change.changedAt > 0 ? "Changed \(formatDate(change.changedAt))" : "Date unknown")
                     .font(.caption).foregroundStyle(Color.paMuted)

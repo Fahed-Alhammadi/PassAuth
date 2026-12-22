@@ -5,7 +5,7 @@
 //! Enforced by the server:
 //! - `require_two_step`: a signed-in account without any two-step method gets 403
 //!   `two_step_required` on every request except reading the account, setting a
-//!   method up and signing out ([`TWO_STEP_SETUP`]), and can't turn off its last
+//!   method up, deleting the account and signing out ([`TWO_STEP_SETUP`]), and can't turn off its last
 //!   method while the policy is on.
 //! - `require_secret_key`: new account keys (registration, master password or
 //!   Secret Key change) must use a Secret Key (400 `secret_key_required`). The
@@ -113,12 +113,13 @@ pub fn violations(
 
 /// What an account without two-step login may still do while the server requires
 /// it: read the account, set a method up (its recovery codes come with the first
-/// one) and sign out. Re-authentication (`/auth/login/finish` with `purpose:
+/// one), delete the account (after re-authentication) and sign out. Re-authentication (`/auth/login/finish` with `purpose:
 /// "reauth"`, before adding a security key) and token refresh don't need a session
 /// check, so they keep working too. Everything else, the live-sync socket included,
 /// answers 403 `two_step_required`.
 const TWO_STEP_SETUP: &[(&str, &str)] = &[
     ("GET", "/api/account"),
+    ("DELETE", "/api/account"),
     ("POST", "/api/auth/logout"),
     ("POST", "/api/account/2fa/totp/setup"),
     ("POST", "/api/account/2fa/totp/enable"),

@@ -33,6 +33,8 @@ struct SendsPage: View {
     @State private var names: [String: String?] = [:]
     @State private var config: (enabled: Bool, maxDays: Int, maxBytes: Int)?
     @State private var loadError: String?
+    /// The server's settings couldn't be read: nothing says whether Send is on.
+    @State private var configFailed = false
     @State private var sheet: SendSheet?
     @State private var acting: OwnedSend?
 
@@ -50,6 +52,8 @@ struct SendsPage: View {
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 }
                 .paRow()
+            } else if config == nil, configFailed {
+                ServerSettingsUnknown { Task { await load() } }
             }
             if let sends {
                 if sends.isEmpty {
@@ -115,8 +119,9 @@ struct SendsPage: View {
                 Button("Copy link") { copyLink(s) }
                 Button("Share link…") { shareLink(s) }
             }
-            if readable && enabled { Button("Edit") { sheet = .edit(s) } }
-            if enabled { Button(s.disabled ? "Turn on link" : "Turn off link") { toggle(s) } }
+            // Always listed; when the server has Send off, they say so.
+            if readable { Button("Edit") { if enabled { sheet = .edit(s) } else { model.notify(offText) } } }
+            Button(s.disabled ? "Turn on link" : "Turn off link") { if enabled { toggle(s) } else { model.notify(offText) } }
             Button("Delete…", role: .destructive) { sheet = .delete(s) }
             Button("Cancel", role: .cancel) {}
         } message: { s in
@@ -143,8 +148,11 @@ struct SendsPage: View {
         }
     }
 
+    private var offText: String { config == nil ? ServerFeatureText.unknown : ServerFeatureText.send }
+
     private func load() async {
         config = await model.repo.sendConfig() ?? config
+        configFailed = config == nil
         do {
             let list = try await model.repo.listSends()
             // Names are decrypted once per Send (their key is unwrapped with the account key).

@@ -101,6 +101,20 @@ final class PushTests: XCTestCase {
         XCTAssertEqual(fake.sent.map(\.account), ["a", "b"])
     }
 
+    /// An account signed in while a registration runs is part of its next pass.
+    func testAccountAddedMeanwhileIsRegistered() async {
+        var sent: [String] = []
+        var r: PushRegistrar!
+        let token = token1
+        r = PushRegistrar(environment: "sandbox", send: { id, _, _ in
+            sent.append(id)
+            if id == "a" { await r.sync(token: token, signedIn: ["a", "b"]) }
+        }, features: { _ in ["push"] })
+        await r.sync(token: token, signedIn: ["a"])
+        XCTAssertEqual(sent, ["a", "b"])
+        XCTAssertEqual(r.registered, ["a": token, "b": token])
+    }
+
     func testNewTokenRegistersAgain() async {
         let fake = Fake()
         fake.features = ["a": ["push"]]

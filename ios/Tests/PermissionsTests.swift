@@ -6,27 +6,16 @@ import XCTest
 final class PermissionsTests: XCTestCase {
     func testMemoryIsSharedSettingsAndSurvivesOldFiles() throws {
         var s = Settings()
-        s.permissions.introShown = true
         s.permissions.localNetwork = .denied
-        s.permissions.biometricsAllowed = true
         let back = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s))
         XCTAssertEqual(back.permissions, s.permissions)
-        // Settings written before the screen existed, and junk values, fall back to the defaults.
+        // Settings from before, junk values and what older versions kept fall back to the defaults.
         let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"theme":"dark"}"#.utf8))
         XCTAssertEqual(old.permissions, PermissionMemory())
         XCTAssertEqual(old.theme, .dark)
         let junk = try JSONDecoder().decode(Settings.self, from: Data(#"{"permissions":{"introShown":"yes","localNetwork":"maybe","biometricOffered":true}}"#.utf8))
-        XCTAssertFalse(junk.permissions.introShown)
         XCTAssertNil(junk.permissions.localNetwork)
-        XCTAssertTrue(junk.permissions.biometricOffered)
-    }
-
-    func testCamera() {
-        XCTAssertEqual(PermissionRules.camera(0), .notAsked)
-        XCTAssertEqual(PermissionRules.camera(1), .unavailable)
-        XCTAssertEqual(PermissionRules.camera(2), .denied)
-        XCTAssertEqual(PermissionRules.camera(3), .allowed)
-        XCTAssertEqual(PermissionRules.camera(9), .unknown)
+        XCTAssertEqual(junk.permissions, PermissionMemory())
     }
 
     func testBiometrics() {
@@ -45,13 +34,6 @@ final class PermissionsTests: XCTestCase {
         XCTAssertEqual(f(false, -8, true, false), .notAsked)
     }
 
-    func testAutofill() {
-        XCTAssertEqual(PermissionRules.autofill(true), .allowed)
-        XCTAssertEqual(PermissionRules.autofill(false), .notAsked)
-        // The identity store didn't answer (iOS 27.0 simulator).
-        XCTAssertEqual(PermissionRules.autofill(nil), .unknown)
-    }
-
     func testLocalNetwork() {
         let f = PermissionRules.localNetwork
         XCTAssertEqual(PermissionRules.probeEvent(dnsError: -65570, failed: false), .policyDenied)
@@ -65,9 +47,5 @@ final class PermissionsTests: XCTestCase {
         XCTAssertEqual(f([.ready], false), .unknown)
         XCTAssertEqual(f([.ready, .failed], true), .unknown)
         XCTAssertEqual(f([], true), .unknown)
-        var m = PermissionMemory()
-        XCTAssertEqual(PermissionRules.localNetworkShown(m), .notAsked)
-        m.localNetwork = .unknown
-        XCTAssertEqual(PermissionRules.localNetworkShown(m), .unknown)
     }
 }

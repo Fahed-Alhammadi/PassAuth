@@ -8653,6 +8653,23 @@ async fn required_two_step_login_leaves_only_its_setup() {
     let (s, l) = login(&app, "2s-a@example.com", "pw-two-step-1", "dev-2").await;
     assert_eq!(s, StatusCode::OK, "{l}");
     refused(l["access_token"].as_str().unwrap().to_owned()).await;
+    // Deleting the account does too, once the master password is confirmed: nobody has to set a
+    // method up first only to leave.
+    register(&app, "2s-d@example.com", "pw-two-step-4").await;
+    let td = token(&app, "2s-d@example.com", "pw-two-step-4").await;
+    let (s, v) = call(&app, Method::DELETE, "/api/account", Some(&td), json!(null)).await;
+    assert_eq!(v["error"], "reauth_required", "{s} {v}");
+    let reauth = reauth_token(&app, "2s-d@example.com", "pw-two-step-4", &td).await;
+    let (s, v) = call_with(
+        &app,
+        Method::DELETE,
+        "/api/account",
+        Some(&td),
+        &[("x-reauth-token", &reauth)],
+        json!(null),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
     // Signing out works without a method.
     let (s, _) = call(
         &app,

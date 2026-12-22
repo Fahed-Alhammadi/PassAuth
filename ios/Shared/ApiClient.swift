@@ -284,7 +284,10 @@ public final class ApiClient {
             req.httpBody = (["refresh_token": .string(tokens.refresh)] as JSON).data
             guard let (data, res) = try? await execute(req) else { return .unavailable }
             guard res.statusCode == 200 else {
-                return res.statusCode == 401 || res.statusCode == 400 || res.statusCode == 403 ? .rejected : .unavailable
+                // Only the server's own refusal signs out: a proxy or firewall in front of it answers
+                // with a page (or JSON) of its own.
+                let refused = [400, 401, 403].contains(res.statusCode) && (try? JSON.parse(data))?["error"]?.string != nil
+                return refused ? .rejected : .unavailable
             }
             // A malformed success isn't a refusal: keep the session and try again later.
             guard let tokens = Self.refreshedTokens(data) else { return .unavailable }
@@ -299,12 +302,24 @@ public final class ApiClient {
 
     /// Best-effort sign-out with an account's own server and token.
     public func logoutRemote(server: String, tokens: Tokens?) async {
-        guard let tokens, !server.isEmpty, let url = URL(string: server + "/api/auth/logout") else { return }
-        var req = URLRequest(url: url)
+        guard let tokens, !server.isEmpty, let url = URL(string: server + "/api/auth/logout"),
+              let refreshURL = URL(string: server + "/api/auth/refresh") else { return }
+        func logout(_ access: String) async -> Int? {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 10
+            req.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+            return (try? await execute(req))?.1.statusCode
+        }
+        guard await logout(tokens.access) == 401 else { return }
+        // The access token ran out (15 minutes): a fresh one, or the session would stay signed in there.
+        var req = URLRequest(url: refreshURL)
         req.httpMethod = "POST"
         req.timeoutInterval = 10
-        req.setValue("Bearer \(tokens.access)", forHTTPHeaderField: "Authorization")
-        _ = try? await execute(req)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = (["refresh_token": .string(tokens.refresh)] as JSON).data
+        guard let (data, res) = try? await execute(req), res.statusCode == 200, let fresh = Self.refreshedTokens(data) else { return }
+        _ = await logout(fresh.access)
     }
 
     private func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {

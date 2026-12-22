@@ -74,7 +74,8 @@ public enum IdentityMapper {
                 }
                 return (svc, type)
             }
-            let hasTotp = !(l.totp ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+            // Only a key that gives codes: the system fills a suggestion without asking PassAuth's interface.
+            let hasTotp = Clipboard.totp(l.totp) != nil
             for (svc, type) in services {
                 if !l.password.isEmpty || !l.username.isEmpty {
                     add(IdentityRecord(kind: .password, service: svc, serviceType: type, user: label, recordId: e.id, rank: rank))
@@ -121,7 +122,8 @@ public enum IdentityMapper {
         var hosts: [String: Set<String>] = [:]
         for e in entries {
             guard let l = e.item.login else { continue }
-            let hasTotp = !(l.totp ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+            // Only a key that gives codes: the system fills a suggestion without asking PassAuth's interface.
+            let hasTotp = Clipboard.totp(l.totp) != nil
             guard !l.password.isEmpty || !l.username.isEmpty || hasTotp else { continue }
             for u in l.urls {
                 guard service(u, defaultMatch: defaultMatch) != nil, let p = UrlMatcher.parse(u.url) else { continue }
@@ -222,7 +224,10 @@ public final class CredentialIdentitySync {
         last = key
         if let sink { sink(records); onWritten?(key); return }
         let identities = IdentityMapper.identities(records)
+        // One write after the other: an older list must not land after a later clear.
+        let earlier = pending
         pending = Task {
+            await earlier?.value
             guard await Self.isEnabled() else {
                 Self.log.notice("identity store: PassAuth not enabled for AutoFill, \(records.count) records not written")
                 return
@@ -233,6 +238,7 @@ public final class CredentialIdentitySync {
                 onWritten?(key)
             } catch {
                 Self.log.error("identity store: write failed: \(error.localizedDescription, privacy: .public)")
+                if last == key { last = nil }
             }
         }
     }
@@ -271,12 +277,15 @@ public final class CredentialIdentitySync {
         guard last != "" else { return }
         last = ""
         if let sink { sink(nil); onWritten?(""); return }
+        let earlier = pending
         pending = Task {
+            await earlier?.value
             do {
                 try await ASCredentialIdentityStore.shared.removeAllCredentialIdentities()
                 onWritten?("")
             } catch {
                 Self.log.error("identity store: clear failed: \(error.localizedDescription, privacy: .public)")
+                if last == "" { last = nil }
             }
         }
     }

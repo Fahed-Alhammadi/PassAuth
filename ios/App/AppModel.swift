@@ -29,11 +29,38 @@ final class AppModel {
     let downloads = AttachmentDownloads()
 
     /// The current notice (toast) text.
-    private(set) var notice: String?
+    private(set) var notice: String? { didSet { overlay.update(self) } }
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     /// A screen shows a secret outside the unlocked vault (the new Secret Key): cover it in the app switcher.
     var showsSecret = false
+    /// The privacy cover is up (the app isn't on screen).
+    var covered = false { didSet { overlay.update(self) } }
+    /// How much of the screen's bottom the keyboard covers (`OverlayWindow`: notices go above it).
+    var keyboardHeight: CGFloat = 0
+    /// The window notices and the privacy cover are shown in, above sheets.
+    @ObservationIgnored let overlay = OverlayWindow()
+
+    /// A new Secret Key or recovery codes the user hasn't confirmed as saved.
+    var unsavedSecret: UnsavedSecret?
+    /// Two-step setups under way, by account: leaving for the authenticator or mail app may lock
+    /// the vault, and the setup then goes on where it was (for ten minutes).
+    @ObservationIgnored var totpSetups: [String: (setup: TotpSetup, at: Date)] = [:]
+    @ObservationIgnored var emailCodesSent: [String: Date] = [:]
+    static let setupKept: TimeInterval = 600
+
+    /// The user confirmed they saved it.
+    func secretSaved() {
+        if case .secretKey(let key, _, _)? = unsavedSecret?.kind { repo.secretKeySaved(key) }
+        unsavedSecret = nil
+    }
+
+    /// Forget what the account's screens had under way (signed out, deleted).
+    func forgetUnfinished(_ accountId: String) {
+        if unsavedSecret?.accountId == accountId { unsavedSecret = nil }
+        totpSetups[accountId] = nil
+        emailCodesSent[accountId] = nil
+    }
 
     /// An authenticator key from an opened otpauth link, waiting for the vault to be unlocked.
     var pendingOtp: PendingOtp?
@@ -105,8 +132,6 @@ final class AppModel {
             AttachmentTransfer.cleanUp()
         }
         push.attach(repo)
-        // Vault timeout "Log out": the servers forget this device's notification token first.
-        lockManager.beforeLogout = { [push] in await push.unregisterAll() }
     }
 
     var state: AppState { repo.state }
@@ -114,8 +139,10 @@ final class AppModel {
     /// Log out of the active account (Log out buttons): its server forgets this device's
     /// notification token first (best effort; the server also drops it with the session).
     func logOut() async {
-        await push.unregister(state.activeId)
-        await repo.logout()
+        let id = state.activeId
+        await push.unregister(id)
+        await repo.logout(only: id)
+        forgetUnfinished(id)
     }
 
     func notify(_ text: String) {
@@ -222,8 +249,6 @@ final class LockManager {
     private var lastActivity = LockManager.now()
     private var lastScheduled: UInt64 = 0
     private var timer: Task<Void, Never>?
-    /// Runs before the "Log out" timeout action signs every account out.
-    var beforeLogout: (@MainActor () async -> Void)?
 
     init(repo: VaultRepository) { self.repo = repo }
 
@@ -286,14 +311,8 @@ final class LockManager {
         timer?.cancel()
         guard repo.anyUnlocked else { return }
         let action = repo.state.settings.timeoutAction
-        let before = beforeLogout
         Task {
-            if action == .logout {
-                // Lock first (nothing stays open while the servers are asked), then sign out.
-                await repo.lockAll()
-                await before?()
-                await repo.logoutAll()
-            } else { await repo.lockAll() }
+            if action == .logout { await repo.logoutAll() } else { await repo.lockAll() }
         }
     }
 }

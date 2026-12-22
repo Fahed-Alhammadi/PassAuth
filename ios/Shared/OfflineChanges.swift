@@ -175,6 +175,9 @@ public enum OfflineText {
     public static let unreadable = "The changes waiting on this device can't be read now. Try again in a moment."
     /// The stored list can't be opened (saved by a newer version of PassAuth, or damaged).
     public static let cantOpen = "Changes waiting on this device can't be read. Update PassAuth to send them. Until then, changes can't wait on this device."
+    public static let notSaved = "This change couldn't be saved on this device. Free up some storage, then try again."
+    /// The list belongs to another account that was signed in here before.
+    public static let otherAccount = "Changes another account left waiting on this device were removed."
     public static let discardTitle = "Discard this change?"
     public static let discardMessage = "Your change to this item will be lost."
     public static let discard = "Discard this change"

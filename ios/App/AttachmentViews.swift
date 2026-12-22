@@ -211,7 +211,7 @@ struct AttachmentsSection: View {
     var body: some View {
         let files = AttachmentList.read(entry.item)
         let uploads = model.uploads.uploads(for: entry.id)
-        let feature = config?.enabled ?? model.repo.cachedFeatures.contains(attachmentsFeature)
+        let feature = config?.enabled ?? model.repo.offers(attachmentsFeature)
         let canAttach = feature && canWrite
         let missing = stored.map { AttachmentList.missingOnServer(files, $0) } ?? []
         let extra = unlisted
@@ -232,7 +232,7 @@ struct AttachmentsSection: View {
                 }
                 ForEach(uploads) { UploadRow(upload: $0) { id in model.uploads.cancel(id) } }
                 if canWrite {
-                    Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip") }
+                    Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip").fadedWhenOff() }
                         .accessibilityIdentifier("attachments.add")
                         .disabled(!canAttach)
                         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
@@ -241,7 +241,7 @@ struct AttachmentsSection: View {
                             case .failure(let e): error = fileErrorMessage(e)
                             }
                         }
-                    Button { pickingPhotos = true } label: { Label("Attach a photo or video", systemImage: "photo.on.rectangle") }
+                    Button { pickingPhotos = true } label: { Label("Attach a photo or video", systemImage: "photo.on.rectangle").fadedWhenOff() }
                         .accessibilityIdentifier("attachments.addPhoto")
                         .photosPicker(isPresented: $pickingPhotos, selection: $photo, matching: .any(of: [.images, .videos]), photoLibrary: .shared())
                         .onChange(of: photo) { _, picked in
