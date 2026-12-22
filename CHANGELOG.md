@@ -10,9 +10,13 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
+## 0.22.1 (2026-12-22)
+
 **An account can be deleted before setting up two-step login.**
 
 - When the server requires two-step login, someone without a method can now delete their account (after confirming the master password) without setting one up first. Before, they could only set one up or sign out.
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.22.0...server-0.22.1)
 
 ## 0.22.0 (2026-12-21)
 
