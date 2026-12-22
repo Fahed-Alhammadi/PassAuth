@@ -57,6 +57,12 @@ extension VaultRepository {
         await publicConfig()?.features.contains(DeviceLogin.feature) ?? false
     }
 
+    /// Like `deviceLoginAvailable`, but nil when the server can't be asked, so the sign-in screen
+    /// says "this server doesn't offer it" only when the server really answered without it.
+    public func deviceLoginOffered() async -> Bool? {
+        await publicConfig()?.features.contains(DeviceLogin.feature)
+    }
+
     /// Ask to sign in to `email` with another device's approval: a key pair made for this request
     /// (`LoginRequestKey`), a random access code only this device knows, `POST /auth/requests`.
     /// Returns what the waiting screen shows; then `awaitDeviceLogin`.

@@ -1,7 +1,7 @@
-New in 0.17.3
-• Saving a login in PassAuth no longer makes iOS offer to save it in Apple's Passwords app too.
+New in 0.18.0
+• Every feature is now visible on every server. If your PassAuth server doesn't offer something (an older server version, or the admin turned it off), its button stays on screen, turned off, with a short note saying so, instead of disappearing. This covers attachments, Send, emergency contacts, sign in with another device, security keys and profile pictures.
 
 Please test:
-1. Create a new login with a user name and password and tap Save: no "Save Password?" pop-up from iOS appears.
-2. Edit an existing login, change its password (or tap Generate) and save: again no pop-up.
-3. AutoFill still works: sign in on a website in Safari and fill a login from PassAuth.
+1. On a current server: open a login → Attachments → attach a file; Settings → Send → +; Settings → Emergency access → Add a trusted contact; tap your profile picture. All work as before.
+2. On the sign-in screen, "Sign in with another device" is shown and works when the server supports it.
+3. If you can, connect to an older server: the same buttons are visible but turned off, each with a note.

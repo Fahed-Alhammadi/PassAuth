@@ -46,7 +46,7 @@ struct SendsPage: View {
             .paRow()
             if let config, !config.enabled {
                 Section {
-                    Notice(text: "Send is turned off on this server, so links you made don't open now. Ask the server's admin if you need it.")
+                    Notice(text: ServerFeatureText.send + " Links you made don't open while it's off.")
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 }
                 .paRow()
@@ -97,12 +97,12 @@ struct SendsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .toolbar {
-            if config?.enabled == true {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { sheet = .new } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("New Send")
-                        .accessibilityIdentifier("send.new")
-                }
+            // Always shown; off while the server has Send turned off (the notice above says why).
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { sheet = .new } label: { Image(systemName: "plus") }
+                    .disabled(config?.enabled != true)
+                    .accessibilityLabel("New Send")
+                    .accessibilityIdentifier("send.new")
             }
         }
         .task { await load() }

@@ -150,7 +150,7 @@ struct EmergencyPage: View {
             .paRow()
         } else if config != nil && !enabled {
             Section {
-                Notice(text: "Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. Ask the server's admin if you need it.")
+                Notice(text: ServerFeatureText.emergency + " While it's off, nobody can be named, accept or ask for access.")
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
             .paRow()
@@ -196,10 +196,10 @@ struct EmergencyPage: View {
                 Text("You haven't named anyone yet.").foregroundStyle(Color.paMuted)
             }
             ForEach(lists.asGrantor) { g in grantorRow(g) }
-            if enabled && config?.keys == true {
-                Button { ask = .add } label: { Label("Add a trusted contact", systemImage: "person.badge.plus") }
-                    .accessibilityIdentifier("emergency.add")
-            }
+            // Always shown; off while the server can't do it (the notice at the top says why).
+            Button { ask = .add } label: { Label("Add a trusted contact", systemImage: "person.badge.plus") }
+                .disabled(!(enabled && config?.keys == true))
+                .accessibilityIdentifier("emergency.add")
         } header: {
             Text("Your trusted contacts")
         }

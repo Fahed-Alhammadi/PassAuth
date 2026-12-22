@@ -215,7 +215,9 @@ struct AttachmentsSection: View {
         let canAttach = feature && canWrite
         let missing = stored.map { AttachmentList.missingOnServer(files, $0) } ?? []
         let extra = unlisted
-        if feature || !files.isEmpty || !uploads.isEmpty {
+        // Shown for every writable item, also when the server doesn't offer attachments (then the
+        // buttons are off and a note says why), so the feature never disappears with the server.
+        if canWrite || !files.isEmpty || !uploads.isEmpty {
             Section {
                 ForEach(files) { f in
                     FileRow(file: f, missing: missing.contains(f.id), busy: downloading == f.id,
@@ -229,9 +231,10 @@ struct AttachmentsSection: View {
                         }
                 }
                 ForEach(uploads) { UploadRow(upload: $0) { id in model.uploads.cancel(id) } }
-                if canAttach {
+                if canWrite {
                     Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip") }
                         .accessibilityIdentifier("attachments.add")
+                        .disabled(!canAttach)
                         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                             switch result {
                             case .success(let urls): add(urls.map { ($0, true) })
@@ -246,6 +249,8 @@ struct AttachmentsSection: View {
                             photo = nil
                             Task { await addPhotos([picked]) }
                         }
+                        .disabled(!canAttach)
+                    if !feature { ServerFeatureNote(text: ServerFeatureText.attachments) }
                 }
                 if !extra.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {

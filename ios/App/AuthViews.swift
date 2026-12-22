@@ -93,7 +93,8 @@ struct LoginView: View {
     @State private var creating = false
     @State private var withDevice = false
     /// The server offers signing in with another device (`login_with_device`); hidden while unknown.
-    @State private var deviceLoginOffered = false
+    /// nil until the server answered (or when it can't be reached).
+    @State private var deviceLoginOffered: Bool?
     @State private var email = ""
     @State private var password = ""
     @State private var secretKey = ""
@@ -152,7 +153,8 @@ struct LoginView: View {
                 }
                 ErrorText(text: error)
                 PrimaryButton(title: busy ? "Signing in…" : "Sign in", busy: busy, enabled: !email.trimmingCharacters(in: .whitespaces).isEmpty && !password.isEmpty, action: submit)
-                if deviceLoginOffered {
+                // Always shown; off with a note when the server doesn't offer it.
+                VStack(spacing: 6) {
                     Button {
                         error = nil
                         withDevice = true
@@ -161,8 +163,9 @@ struct LoginView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
-                    .disabled(busy)
+                    .disabled(busy || deviceLoginOffered != true)
                     .accessibilityIdentifier("signInWithDevice")
+                    if deviceLoginOffered == false { ServerFeatureNote(text: ServerFeatureText.deviceLogin) }
                 }
                 LinkRow(text: hostOf(state.server), action: "Change server") {
                     if model.repo.offlineCount() > 0 { confirmChangeServer = true } else { changingServer = true }
@@ -171,7 +174,7 @@ struct LoginView: View {
                 OtherAccounts()
             }
             .onAppear { if email.isEmpty { email = state.email } }
-            .task(id: state.server) { deviceLoginOffered = await model.repo.deviceLoginAvailable() }
+            .task(id: state.server) { deviceLoginOffered = await model.repo.deviceLoginOffered() }
             .confirmationDialog("Change server?", isPresented: $confirmChangeServer, titleVisibility: .visible) {
                 Button("Change server", role: .destructive) { changingServer = true }
                 Button("Cancel", role: .cancel) {}
@@ -371,26 +374,22 @@ struct TwoStepView: View {
     @State private var error: String?
     @State private var note: String?
     /// The server has the key page for apps (`/api/config` `features`), so a security key works here.
-    @State private var keyPage = false
+    @State private var keyPage: Bool?
     /// The browser hand-off of a security key sign-in while it runs (Cancel stops it).
     @State private var keyTask: Task<Void, Never>?
     @Environment(\.webAuthenticationSession) private var webAuth
 
     private var choices: [String] {
-        var usable = ["totp", "email", "recovery"]
-        if keyPage { usable.append(SecurityKeyHandoff.provider) }
+        // The security key is always listed when the account has one; without the server's key
+        // page its step says so instead of the option disappearing.
+        let usable = ["totp", "email", "recovery", SecurityKeyHandoff.provider]
         let known = providers.filter { usable.contains($0) }
         return known.isEmpty ? ["totp"] : known
     }
 
-    /// Only a security key (no key page on this server) besides recovery codes.
-    private var securityKeyOnly: Bool {
-        !keyPage && providers.contains(SecurityKeyHandoff.provider) && choices.allSatisfy { $0 == "recovery" }
-    }
 
     var body: some View {
         AuthFrame(title: "Two-step login") {
-            if securityKeyOnly { Notice(text: securityKeyUnsupportedMessage) }
             if choices.count > 1 {
                 Group {
                     // The security key's long name doesn't fit a segmented control.
@@ -415,7 +414,7 @@ struct TwoStepView: View {
         }
         .onAppear { if provider.isEmpty { provider = choices[0] } }
         .task {
-            keyPage = await model.repo.publicConfig()?.features.contains(SecurityKeyHandoff.feature) ?? false
+            keyPage = await model.repo.publicConfig()?.features.contains(SecurityKeyHandoff.feature)
             if !choices.contains(provider) { provider = choices[0] }
         }
         .onDisappear { keyTask?.cancel() }
@@ -442,7 +441,10 @@ struct TwoStepView: View {
             .fixedSize(horizontal: false, vertical: true)
         rememberToggle.disabled(keyTask != nil)
         ErrorText(text: error)
-        if keyTask != nil {
+        if keyPage == false {
+            Notice(text: securityKeyUnsupportedMessage)
+            QuietActions { QuietButton(title: "Back", action: onCancel) }
+        } else if keyTask != nil {
             Notice(text: SecurityKeyHandoff.waiting)
             Text(SecurityKeyHandoff.warning)
                 .font(.footnote).foregroundStyle(Color.paMuted)
@@ -451,7 +453,7 @@ struct TwoStepView: View {
                 .accessibilityIdentifier("twoStep.keyWarning")
             QuietActions { QuietButton(title: "Cancel") { keyTask?.cancel() } }
         } else {
-            PrimaryButton(title: SecurityKeyHandoff.button, busy: busy, action: useSecurityKey)
+            PrimaryButton(title: SecurityKeyHandoff.button, busy: busy, enabled: keyPage == true, action: useSecurityKey)
                 .accessibilityIdentifier("twoStep.useSecurityKey")
             QuietActions { QuietButton(title: "Back", action: onCancel) }
         }

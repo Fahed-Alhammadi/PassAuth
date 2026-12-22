@@ -67,6 +67,15 @@ struct AccountPageAvatar: View {
                 picked = nil
                 upload(item)
             }
+        } else if s.status == .unlocked {
+            // The server doesn't offer profile pictures: say so instead of hiding the option.
+            VStack(spacing: 6) {
+                AccountAvatar(id: s.activeId, name: s.name, email: s.email, size: size)
+                Text(ServerFeatureText.avatar)
+                    .font(.footnote).foregroundStyle(Color.paMuted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } else {
             AccountAvatar(id: s.activeId, name: s.name, email: s.email, size: size)
         }
