@@ -102,7 +102,7 @@ The iPhone and iPad tests run in Xcode, in the simulator.
 | `relay/` | Push relay for sign-in notifications (Cloudflare Worker) |
 | `testdata/` | Test values that every client has to reproduce |
 | `website/` | The project website (GitHub Pages) |
-| `docs/`, `screenshots/` | Guides and pictures. `node scripts/readme-pictures.mjs` cuts the pictures in `docs/assets/` from the screenshots |
+| `docs/`, `screenshots/` | Guides and pictures. Three scripts make them: `browser-pictures.mjs` (web vault and extension), `website-pictures.mjs`, and last `readme-pictures.mjs`, which cuts the pictures in `docs/assets/`. Each says at its top what it needs |
 | `scripts/` | Build, release and test helpers |
 
 ## License

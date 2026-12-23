@@ -212,8 +212,7 @@ PostgreSQL.
 
 </details>
 
-The pictures of the desktop app are from version 0.20, those of the iPhone from 0.18, those of the browser and Android from November and December
-2026. All of them use made-up logins. More are in [`screenshots/`](screenshots/).
+All pictures show real screens with made-up logins. More are in [`screenshots/`](screenshots/).
 
 ## Development
 
