@@ -51,7 +51,9 @@ if [ "$part" = desktop ]; then tag="v$version"; else tag="$part-$version"; fi
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && { echo "tag $tag already exists" >&2; exit 1; }
 
 # Mobile releases carry "What's new" notes (TestFlight "What to Test", Play release notes):
-# committed, non-empty, within the store limit, and changed since the previous release.
+# committed, non-empty, within the store limit, and changed since the previous release. Releases
+# with only fixes all use the same standard line, so that one may repeat.
+fixes_only='Bug fixes and performance improvements.'
 case "$part" in
   ios) notes=ios/whatsnew/en-US.txt max=4000 ;;
   android) notes=android/whatsnew/whatsnew-en-US max=500 ;;
@@ -63,7 +65,7 @@ if [ -n "$notes" ]; then
   [ "$len" -le "$max" ] || { echo "$notes is $len characters; the store limit is $max" >&2; exit 1; }
   git diff --quiet HEAD -- "$notes" || { echo "commit $notes first" >&2; exit 1; }
   prev=$(scripts/release-notes.sh --tags "$part" | tail -1)
-  if [ -n "$prev" ] && git cat-file -e "$prev:$notes" 2>/dev/null && git diff --quiet "$prev" HEAD -- "$notes"; then
+  if [ "$(cat "$notes")" != "$fixes_only" ] && [ -n "$prev" ] && git cat-file -e "$prev:$notes" 2>/dev/null && git diff --quiet "$prev" HEAD -- "$notes"; then
     echo "$notes is unchanged since $prev: update it for $version" >&2
     exit 1
   fi
