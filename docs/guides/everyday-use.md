@@ -69,7 +69,7 @@ in the apps.
 ## Share a vault
 
 You share a whole vault, not a single item. Create a vault with **+** next to **Vaults** in the sidebar and invite people in
-**Settings → Vaults & sharing**, in the web vault or the desktop app. **Share** on an item moves it to such a vault. The phone apps show
+**Settings → Vaults**, in the web vault or the desktop app. **Share** on an item moves it to such a vault. The phone apps show
 invitations and shared vaults, but open the web vault to create and share them.
 
 Compare fingerprints with the other person once, over the phone or in person. After that, the apps remember their key and warn you if
@@ -88,8 +88,10 @@ known data breaches at Have I Been Pwned: only the first five characters of each
 ## The Emergency Kit
 
 The Emergency Kit is a page with your server's address, your email and your Secret Key, and room to write your master password. In the
-web vault it is in **Settings → Account → Emergency Kit**. Print it or save it as a PDF, and keep it offline together with the recovery
+web vault it is in **Settings → Password and keys → Emergency Kit**. Print it or save it as a PDF, and keep it offline together with the recovery
 codes of your two-step login.
+
+The desktop app has the kit in the same place and saves it as a file, which you can print.
 
 When you turn on a Secret Key, PassAuth keeps showing the new key until you confirm that you saved it, also if the connection dropped
 in the middle or the vault locked first.
@@ -107,5 +109,5 @@ open is in each app's settings.
 
 ## When the server is out of reach
 
-The extension and the apps keep an encrypted copy of your vault on the device. You can unlock it and fill logins without the server.
-The web vault needs the server.
+The extension and the phone apps keep an encrypted copy of your vault on the device, and so does AutoFill on a Mac. You can unlock it and
+fill logins without the server. The web vault and the desktop app need the server.
