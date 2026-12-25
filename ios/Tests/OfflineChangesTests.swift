@@ -113,6 +113,16 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertNil(out[0].item)
     }
 
+    /// A create that was told to have failed before it waited may be there as well.
+    func testCreateWithAnEarlierTryThenTrashBecomesTrash() throws {
+        var c = change(.create)
+        c.tried = [OfflineQueue.mark("d")]
+        let out = try OfflineQueue.merge([c], change(.trash, at: 2))
+        XCTAssertEqual(out.map(\.kind), [.trash])
+        XCTAssertNil(out[0].baseRevision)
+        XCTAssertTrue(out[0].sentHere("d"))
+    }
+
     func testTrashedItemCantBeEditedOffline() {
         XCTAssertThrowsError(try OfflineQueue.merge([change(.trash)], change(.edit, at: 2))) {
             XCTAssertEqual($0 as? OfflineQueue.MergeError, .trashed)

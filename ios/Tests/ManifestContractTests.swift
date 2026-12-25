@@ -893,6 +893,121 @@ final class ManifestContractTests: XCTestCase {
         }
     }
 
+    /// A save the user was told had failed (500, 524) although it arrived; then the phone is offline and
+    /// the item is saved again, by the same editor or from elsewhere in the app, or moved to the trash.
+    private enum Next { case sameEditor, otherEditor, favorite, trash }
+
+    func testAFailedSaveThatArrivedThenSavedOffline() async throws { try await failedThenOffline([.sameEditor, .otherEditor]) }
+    func testAFailedSaveThatArrivedThenStarredOffline() async throws { try await failedThenOffline([.favorite]) }
+    func testAFailedSaveThatArrivedThenTrashedOffline() async throws { try await failedThenOffline([.trash]) }
+
+    private func failedThenOffline(_ steps: [Next]) async throws {
+        for (status, manifest) in [(500, true), (500, false), (524, true)] {
+            for next in steps {
+                let what = "edit, \(status), manifest \(manifest), \(next)"
+                let (w, v, repo, itemId) = try await lossy(status, manifest: manifest)
+                let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                let tries = OwnTries()
+                var mine = entry.item
+                mine.login?.password = "pw-2"
+                w.loseAnswers = 1
+                let first: Void? = try? await repo.updateItem(entry, mine, tries: tries)
+                XCTAssertNil(first, what)
+                repo.networkAvailable = false
+                mine.login?.password = "pw-3"
+                switch next {
+                case .sameEditor: try await repo.updateItem(entry, mine, tries: tries)
+                case .otherEditor: try await repo.updateItem(entry, mine)
+                case .favorite: try await repo.setFavorite(entry, true)
+                case .trash: try await repo.trashItem(entry)
+                }
+                XCTAssertTrue(repo.lastWriteQueued, what)
+                repo.networkAvailable = true
+                try await assertSent(repo, what)
+                XCTAssertEqual(v.rows.count, 1, what)
+                XCTAssertEqual(!(v.rows[0]["deleted_at"] is NSNull), next == .trash, what)
+                if next == .sameEditor || next == .otherEditor {
+                    XCTAssertEqual(try stored(v, itemId).login?.password, "pw-3", what)
+                    XCTAssertEqual(try stored(v, itemId).passwordHistory.map(\.password), ["pw-2", "pw-1"], what)
+                }
+                if next == .favorite {
+                    XCTAssertEqual(try stored(v, itemId).favorite, true, what)
+                    XCTAssertTrue(try stored(v, itemId).passwordHistory.contains { $0.password == "pw-2" }, "the password that arrived isn't lost: \(what)")
+                }
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
+    /// The same for a new item: saved again, or saved again and thrown away.
+    func testAFailedNewItemThatArrivedThenSavedOrTrashedOffline() async throws {
+        for (status, manifest) in [(500, true), (500, false), (524, true)] {
+            for trash in [false, true] {
+                let what = "new, \(status), manifest \(manifest), trash \(trash)"
+                let (w, v, repo, itemId) = try await lossy(status, manifest: manifest)
+                let id = try newId()
+                w.loseAnswers = 1
+                let first = try? await repo.createItem(named("New"), vaultId: v.id, id: id)
+                XCTAssertNil(first, what)
+                repo.networkAvailable = false
+                _ = try await repo.createItem(named("New, more"), vaultId: v.id, id: id)
+                if trash { try await repo.trashItem(try XCTUnwrap(repo.vault?.get(id))) }
+                repo.networkAvailable = true
+                try await assertSent(repo, what)
+                XCTAssertEqual(v.rows.compactMap { $0["id"] as? String }.sorted(), [itemId, id].sorted(), "added once: \(what)")
+                let row = try XCTUnwrap(v.rows.first { $0["id"] as? String == id })
+                XCTAssertEqual(!(row["deleted_at"] is NSNull), trash, what)
+                if !trash { XCTAssertEqual(try stored(v, id).name, "New, more", what) }
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
+    /// What such a change must not hide: another device's change made since still asks, and so does a
+    /// file whose listing arrived although it seemed to have failed (it would drop out of the list).
+    func testAFailedSaveThatArrivedHidesNothingElse() async throws {
+        for file in [false, true] {
+            for manifest in [true, false] {
+                let what = "file \(file), manifest \(manifest)"
+                let (w, v, repo, itemId) = try await lossy(500, manifest: manifest)
+                let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                var mine = entry.item
+                mine.notes = "failed"
+                if file {
+                    mine = AttachmentList.set(entry.item, [["id": "11111111-1111-4111-8111-111111111111", "name": "scan.pdf", "size": 10, "key": "k"]])
+                }
+                w.loseAnswers = 1
+                let first: Void? = try? await repo.updateItem(entry, mine)
+                XCTAssertNil(first, what)
+                if !file {
+                    let enc = try v.key.encryptItem(itemJson: ItemCodec.encode(named("Theirs")), id: itemId, vaultId: v.id)
+                    v.rows[0]["item_key"] = enc.key
+                    v.rows[0]["data"] = enc.data
+                    v.rows[0]["revision"] = 90
+                    v.manifestSeq += 1
+                    v.seq += 1
+                }
+                repo.networkAvailable = false
+                mine = entry.item
+                mine.notes = "mine"
+                try await repo.updateItem(entry, mine)
+                repo.networkAvailable = true
+                try await repo.sync()
+                await settled(repo)
+                let c = try XCTUnwrap(repo.offlineChanges.first, what)
+                XCTAssertEqual(c.state, .conflict, what)
+                if file {
+                    try await repo.resolveOffline(c.id, .keepMine)
+                    XCTAssertEqual(AttachmentList.read(try stored(v, itemId)).count, 1, what)
+                    XCTAssertEqual(try stored(v, itemId).notes, "mine", what)
+                } else {
+                    XCTAssertEqual(try stored(v, itemId).name, "Theirs", what)
+                }
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
     /// The first try is still on its way when the next one goes out, so no sync can show it yet: the
     /// server then refuses the second, and the first is this change's all the same.
     func testAFirstTryThatArrivesLateIsNoSecondItemAndNoConflict() async throws {

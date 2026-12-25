@@ -170,7 +170,7 @@ extension VaultRepository {
         next.updatedAt = now
         let attempt = lastAttempt.flatMap { $0.itemId == id ? $0.sent : nil }
         try addOffline(OfflineChange(kind: .create, vaultId: target.id, itemId: id, item: try JSON.parse(ItemCodec.encode(next)),
-                                     sent: attempt, createdAt: nowMs, tried: createTries[id]?.marks))
+                                     sent: attempt, createdAt: nowMs, tried: knownTries(id)))
         return id
     }
 
@@ -187,7 +187,7 @@ extension VaultRepository {
         let attempt = lastAttempt.flatMap { $0.itemId == entry.id ? $0.sent : nil }
         let kind: OfflineKind = entry.pending?.kind == .create ? .create : .edit
         try addOffline(OfflineChange(kind: kind, vaultId: entry.vaultId, itemId: entry.id, baseRevision: kind == .create ? nil : entry.revision,
-                                     item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs, tried: tries?.marks))
+                                     item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs, tried: knownTries(entry.id, tries)))
     }
 
     /// Moving `entry` (as shown) to the trash, into the list.
@@ -198,7 +198,8 @@ extension VaultRepository {
             throw UserError("You can only view items in this vault.")
         }
         try addOffline(OfflineChange(kind: .trash, vaultId: entry.vaultId, itemId: entry.id,
-                                     baseRevision: entry.pending?.kind == .create ? nil : entry.revision, createdAt: nowMs))
+                                     baseRevision: entry.pending?.kind == .create ? nil : entry.revision, createdAt: nowMs,
+                                     tried: knownTries(entry.id)))
     }
 
     /// AutoFill saves: sync first, but a server that can't be reached leaves the copy on the

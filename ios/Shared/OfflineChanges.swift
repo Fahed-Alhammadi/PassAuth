@@ -177,7 +177,7 @@ public final class OwnTries {
 
     public init(_ marks: [String] = []) { self.marks = marks }
 
-    func add(_ data: String) { marks = Array((marks + [OfflineQueue.mark(data)]).suffix(16)) }
+    func add(_ data: String) { if !has(data) { marks = Array((marks + [OfflineQueue.mark(data)]).suffix(16)) } }
     func has(_ data: String) -> Bool { !data.isEmpty && marks.contains(OfflineQueue.mark(data)) }
 }
 
@@ -378,7 +378,7 @@ public enum OfflineQueue {
     /// `list` with `new` added: one change per item, a new change merged into the item's
     /// existing one (create + edit = create with the new item; edit + edit = edit with the first
     /// `base_revision` and the newest item; edit + trash = trash with the first `base_revision`;
-    /// create + trash = removed, or a trash with `base_revision` null when `sent` is set). A
+    /// create + trash = removed, or a trash with `base_revision` null when any try went out). A
     /// merged change waits again. A trashed item can't be edited. At most `limit` changes.
     public static func merge(_ list: [OfflineChange], _ new: OfflineChange) throws -> [OfflineChange] {
         guard let i = list.firstIndex(where: { $0.itemId == new.itemId }) else {
@@ -393,9 +393,8 @@ public enum OfflineQueue {
             // It was tried with the server before it came here (this device didn't know that a
             // change waited): that try may be stored.
             if let sent = new.sent { old.sending(sent) }
-            old.addTried(new.tried ?? [])
         case (.create, .trash):
-            guard old.sent != nil else {
+            guard old.sent != nil || old.tried != nil || new.tried != nil else {
                 out.remove(at: i)
                 return out
             }
@@ -410,6 +409,7 @@ public enum OfflineQueue {
         case (.trash, _):
             throw MergeError.trashed
         }
+        old.addTried(new.tried ?? [])
         old.state = .waiting
         old.reason = nil
         // Another content: a copy made of the earlier one isn't this change's.

@@ -127,6 +127,8 @@ switch too: the same page has a button for it. Updates come through Google Play.
   to another account on the same phone asks before it deletes changes that still wait.
 - **If you changed your Secret Key** on another device, sign in or unlock with your master password. When the key on the phone no
   longer fits, a field for the new one appears.
+- **Signing out:** the phone keeps your Secret Key so that signing in again is easy. Turn on **Also forget the Secret Key on this phone**
+  in the sign-out question to remove it; you then need your Emergency Kit to sign in there again.
 - **Emergency access:** when a contact asks for access, a notice stays above your items until you answer it.
 
 When an app shows a web page inside itself, PassAuth offers the app's login there only if the page is on the app's own website, or if the
@@ -148,6 +150,8 @@ active in the app.
 - **On which pages a login is suggested:** **Settings → AutoFill → Website matching**. A single website can have its own choice in the
   item.
 - **Verification codes at a glance:** choose **With verification code** in the vault's filter menu.
+- **Without a connection** you can add, change and delete items. They wait on the device and go out when the server answers.
+- **Emergency access:** when a contact asks for access, a notice stays above your items until you answer it.
 - **Your Secret Key again:** **Settings → Account security → Emergency Kit**, on a device that has the key.
 - **Signing out:** the phone keeps your Secret Key so that signing in again is easy. Turn on **Also forget the Secret Key on this phone**
   in the sign-out question to remove it; you then need your Emergency Kit to sign in there again.
