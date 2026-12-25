@@ -273,6 +273,74 @@ async fn history_makes_room_at_the_storage_limit() {
     assert_eq!(stored_versions(&state, &x).await, versions_before);
 }
 
+/// An item's own old versions make room for its growth, whether or not they grew with
+/// this edit; what doesn't fit without any of them is refused and changes nothing.
+#[tokio::test]
+async fn an_items_old_versions_make_room_for_its_growth() {
+    let (app, state) = app_with_state().await;
+    let c = register(&app, "hg@example.com", "pw-history-12").await;
+    let t = token(&app, "hg@example.com", "pw-history-12").await;
+    let v = (c.vault_id.as_str(), &c.vault_key);
+    let used = || async {
+        ok(&app, Method::GET, "/api/account", &t, json!(null)).await["usage"]["storage_bytes"]
+            .as_i64()
+            .unwrap()
+    };
+    let mb = 1024 * 1024;
+    let set = |body: Value| admin_set(&app, body);
+    assert_eq!(
+        set(json!({ "max_storage_mb_per_user": 1 })).await.0,
+        StatusCode::OK
+    );
+    // About 4/3 of the text once encrypted: the item and two versions, 800 KB.
+    let (x, body) = new_item(v, &"0".repeat(200_000));
+    ok(&app, Method::POST, "/api/items", &t, body).await;
+    for n in 1..=2 {
+        edit_item(&app, &t, &x, v, &n.to_string().repeat(200_000)).await;
+    }
+    assert_eq!(stored_versions(&state, &x).await, 2);
+    // Grows by more than the free space: only the old versions make it fit.
+    edit_item(&app, &t, &x, v, &"3".repeat(420_000)).await;
+    assert!(used().await <= mb);
+    assert_eq!(stored_versions(&state, &x).await, 1, "no more than needed");
+    // Larger than the limit by itself: refused, history kept.
+    let before = used().await;
+    let path = format!("/api/items/{x}");
+    let body = item_body(&x, v, &"4".repeat(800_000));
+    let (s, e) = call(&app, Method::PUT, &path, Some(&t), body).await;
+    assert_eq!(
+        (s, &e["error"]),
+        (StatusCode::FORBIDDEN, &json!("quota_exceeded"))
+    );
+    assert_eq!(
+        (used().await, stored_versions(&state, &x).await),
+        (before, 1)
+    );
+}
+
+/// The same when the item already has all the versions the admin lets it keep: saving
+/// one then drops one of the same size, so its history doesn't grow at all.
+#[tokio::test]
+async fn a_full_history_makes_room_too() {
+    let (app, state) = app_with_state().await;
+    let c = register(&app, "hf@example.com", "pw-history-12").await;
+    let t = token(&app, "hf@example.com", "pw-history-12").await;
+    let v = (c.vault_id.as_str(), &c.vault_key);
+    let set = |body: Value| admin_set(&app, body);
+    let limits = json!({ "max_storage_mb_per_user": 1, "item_versions_kept": 2 });
+    assert_eq!(set(limits).await.0, StatusCode::OK);
+    let (x, body) = new_item(v, &"0".repeat(200_000));
+    ok(&app, Method::POST, "/api/items", &t, body).await;
+    for n in 1..=3 {
+        edit_item(&app, &t, &x, v, &n.to_string().repeat(200_000)).await;
+    }
+    assert_eq!(stored_versions(&state, &x).await, 2);
+    edit_item(&app, &t, &x, v, &"4".repeat(420_000)).await;
+    assert_eq!(stored_versions(&state, &x).await, 1);
+    let account = ok(&app, Method::GET, "/api/account", &t, json!(null)).await;
+    assert!(account["usage"]["storage_bytes"].as_i64().unwrap() <= 1024 * 1024);
+}
+
 /// Bob deletes his account while an invitation for him is being written: the first
 /// look found him, but no membership may be left behind.
 #[tokio::test]
