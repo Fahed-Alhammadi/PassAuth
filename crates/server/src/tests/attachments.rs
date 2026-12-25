@@ -1049,3 +1049,44 @@ async fn backups_carry_the_files_of_ready_attachments() {
     assert!(!again.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A database error while an upload is made ready can come from a commit that did happen,
+/// so the file stays; a refused upload leaves none.
+#[tokio::test]
+async fn a_database_error_keeps_the_uploaded_file() {
+    let (app, state, dir) = files_app().await;
+    let c = register(&app, "at-err@example.com", "pw-aterr-123").await;
+    let t = token(&app, "at-err@example.com", "pw-aterr-123").await;
+    let item = item_in_vault(&app, &t, (&c.vault_id, &c.vault_key)).await;
+    let (_, v) = pending(&app, &t, &item, 3).await;
+    let id = v["attachment"]["id"].as_str().unwrap().to_owned();
+    let postgres = std::env::var("PASSAUTH_TEST_DATABASE_URL").is_ok();
+    let (break_it, mend_it): (&[&'static str], &'static str) = if postgres {
+        (
+            &[
+                "CREATE FUNCTION fail_events() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$ LANGUAGE plpgsql",
+                "CREATE TRIGGER fail_events BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION fail_events()",
+            ],
+            "DROP TRIGGER fail_events ON events",
+        )
+    } else {
+        (
+            &[
+                "CREATE TRIGGER fail_events BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'injected'); END",
+            ],
+            "DROP TRIGGER fail_events",
+        )
+    };
+    for sql in break_it {
+        sqlx::query(*sql).execute(&state.db).await.unwrap();
+    }
+    let (s, v) = upload(&app, &t, &id, b"abc").await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert!(file_path(&dir, &id).exists(), "the row may say ready");
+    // It is still pending here: the next try replaces the file.
+    sqlx::query(mend_it).execute(&state.db).await.unwrap();
+    let (s, v) = upload(&app, &t, &id, b"xyz").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(download(&app, &t, &id).await.2, b"xyz");
+    let _ = std::fs::remove_dir_all(&dir);
+}
