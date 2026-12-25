@@ -94,7 +94,7 @@ On a new server the **Overview** lists what is left to set up (address, sign-ups
   ```bash
   docker compose exec passauth passauth-server reset-admin-2fa
   ```
-- **Allowed networks:** set `PASSAUTH_ADMIN_ALLOWED_NETWORKS` in `.env` to the networks the admin page may be opened from, e.g. `192.168.1.0/24` for your home network or your VPN's range (several separated by commas), then run `docker compose up -d`. Visitors from anywhere else get "not allowed". Behind a reverse proxy, also set `IP_HEADER` (see [HTTPS](#https)), or every visitor looks like the proxy, and set `TRUSTED_PROXIES` to exactly your proxies.
+- **Allowed networks:** set `PASSAUTH_ADMIN_ALLOWED_NETWORKS` in `.env` to the networks the admin page may be opened from, e.g. `192.168.1.0/24` for your home network or your VPN's range (several separated by commas), then run `docker compose up -d`. Visitors from anywhere else are told that the page can only be opened from those networks. Behind a reverse proxy, also set `IP_HEADER` (see [HTTPS](#https)), or every visitor looks like the proxy, and set `TRUSTED_PROXIES` to exactly your proxies.
 
 To change the admin password, edit `.env` and run `docker compose up -d`; anyone signed in to the admin page is signed out. To turn the admin page off, remove both admin lines from `.env` and run `docker compose up -d`.
 

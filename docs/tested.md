@@ -9,7 +9,7 @@ GitHub Actions runs the tests of each part that a change touches, on every pull 
 - **Core:** the cryptography, item format and importers, with fixed test values that every client has to reproduce
 - **Server:** its API tests, on SQLite and on PostgreSQL
 - **Server image:** built for `linux/amd64` and `linux/arm64`. The `amd64` image is started with only the settings of `.env.example`: it
-  has to run as your user, let the admin sign in, read secrets from files and refuse a wrong setup
+  has to run as your user, show the web vault, let the admin sign in, read secrets from files and refuse a wrong setup
 - **Web vault and browser extension:** unit tests, type check, and builds for Chrome, Firefox and Safari
 - **Desktop app:** tests on Linux, Windows and macOS, and the tests of the macOS AutoFill extension
 - **Android app:** unit tests and a debug build
