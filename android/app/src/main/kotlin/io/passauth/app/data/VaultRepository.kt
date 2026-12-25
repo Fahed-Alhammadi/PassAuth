@@ -394,10 +394,10 @@ class VaultRepository(
     /** Accounts being signed out: signed out for the screens at once, never "locked" in between (that page would ask for a fingerprint). */
     private val leaving = MutableStateFlow<Set<String>>(emptySet())
 
-    /** Unlocks under way (also one that waits for [mutex]): [unlocking]. */
+    /** Unlocks and sign-ins under way (also one that waits for [mutex]): [unlocking]. */
     private val unlocks = java.util.concurrent.atomic.AtomicInteger()
 
-    /** An unlock was asked for and isn't done: a lock that comes now must still win, although nothing is unlocked yet ([LockManager]). */
+    /** An unlock or a sign-in was asked for and isn't done: a lock that comes now must still win, although nothing is unlocked yet ([LockManager]). */
     val unlocking: Boolean get() = unlocks.get() > 0
     private var vaultKeys = mapOf<String, VaultKey>()
 
@@ -713,7 +713,7 @@ class VaultRepository(
         put("kind", "mobile")
     }
 
-    suspend fun login(email: String, password: String, secretKey: String?): LoginResult = mutex.withLock {
+    suspend fun login(email: String, password: String, secretKey: String?): LoginResult = opening {
         // A password sign-in replaces any device sign-in in progress.
         dropPendingDeviceLogin()
         val s = store.get()
@@ -736,7 +736,7 @@ class VaultRepository(
                 pendingProof?.close()
                 pendingProof = proof
                 pendingRemember = rememberKey
-                return@withLock LoginResult.TwoFactor(
+                return@opening LoginResult.TwoFactor(
                     result.str("two_factor_token"),
                     result["providers"]?.jsonArray?.map { it.toString().trim('"') }.orEmpty(),
                 )
@@ -823,7 +823,7 @@ class VaultRepository(
 
     /** A two-step answer ([path] with [body]) that ends in a session: the same for every method. */
     private suspend fun completeTwoFactor(path: String, body: JsonObject) {
-        mutex.withLock {
+        opening {
             val device = pendingDeviceLogin
             val id = device?.record ?: activeId()
             val result = api.call(id, path, auth = false, body = body).jsonObject
@@ -836,7 +836,7 @@ class VaultRepository(
                 } finally {
                     device.close()
                 }
-                return@withLock
+                return@opening
             }
             val proof = pendingProof ?: throw UserException("Sign-in expired. Start again.")
             pendingProof = null
@@ -1162,7 +1162,7 @@ class VaultRepository(
      * here ([DeviceLogin.keepSecretKey]), and the session is stored like any sign-in's. The third
      * wrong code stops the sign-in: its session is signed out (best effort) and its keys dropped.
      */
-    suspend fun confirmDeviceCode(pending: DeviceCodeRequest, code: String): CodeCheck = mutex.withLock {
+    suspend fun confirmDeviceCode(pending: DeviceCodeRequest, code: String): CodeCheck = opening {
         if (_deviceCode.value !== pending) throw UserException(DeviceLogin.GONE)
         val check = core { DeviceLogin.check(pending.approved, code) }
         when (check) {
@@ -1220,10 +1220,10 @@ class VaultRepository(
 
     // ------------------------------------------------------------- unlock
 
-    /** [block], an unlock, counted from when it was asked for ([unlocking]). */
-    private suspend fun opening(block: suspend () -> Unit) {
+    /** [block], an unlock or a sign-in, counted from when it was asked for ([unlocking]). */
+    private suspend fun <T> opening(block: suspend () -> T): T {
         unlocks.incrementAndGet()
-        try {
+        return try {
             mutex.withLock { block() }
         } finally {
             unlocks.decrementAndGet()
@@ -1674,6 +1674,9 @@ class VaultRepository(
                 val used = mutex.withLock {
                     if (sessions[id] !== session || activeId() != id || id in closing.value) return
                     if (copy?.takeIf { it.first == id }?.second !== base) return@withLock false
+                    // Marked offline, so it is asked again ([retryWhileOffline]): a save that didn't wait for this answer would stay
+                    // behind otherwise. Not for a background worker: nobody would ask again before its next run.
+                    if (upkeep && answer.exceptionOrNull()?.let(::serverFailed) == true) markUnreached()
                     useAnswer(id, session, answer, fallbackToCache = false, upkeep = upkeep)
                     true
                 }
@@ -1685,6 +1688,9 @@ class VaultRepository(
         }
         mutex.withLock { if (isOpen(activeId())) syncLocked(upkeep = upkeep) }
     }
+
+    /** The server gave no answer, or failed itself: worth asking again. */
+    private fun serverFailed(e: Throwable) = OfflineChanges.shouldWait(e) || (e is ApiException && e.status >= 500)
 
     /** What the server has for account [id] on top of [base] (the copy shown; null: the one on this phone), or why it couldn't be asked. */
     private suspend fun fetchAnswer(id: String, base: SyncSnapshot?): Result<SyncSnapshot> = try {
@@ -3299,7 +3305,13 @@ class VaultRepository(
                 return
             }
             // An entry shown from a change that was sent meanwhile: the item as the server has it now.
-            if (start.revision < 0) base = v.get(start.id) ?: throw UserException(ItemWrites.DELETED_ELSEWHERE)
+            if (start.revision < 0) {
+                base = v.get(start.id) ?: throw UserException(ItemWrites.DELETED_ELSEWHERE)
+            } else {
+                // The same for an edit sent while the item was open, or a new vault key: other revision, same content. No conflict.
+                // Not for a kept copy of an item the server rolled back: its content isn't what the server has.
+                v.get(start.id)?.takeIf { it.id !in v.rolledBack && it.revision != start.revision && it.vaultId == start.vaultId && OfflineChanges.sameContent(it.item, start.item) }?.let { base = it }
+            }
         }
         val json = ItemCodec.encode(next)
         var sent: EncryptedItem? = null
@@ -3547,6 +3559,8 @@ class VaultRepository(
     private suspend fun queue(next: OfflineChange) {
         val id = activeId()
         saveOffline(id, OfflineChanges.add(offlineOf(id), next))
+        // The server answers (the item only had a change already): sent now. A sync still waiting for its answer sends it when it comes.
+        if (fetching?.id != id && _vault.value?.let(::knownOffline) == false) requestSend()
     }
 
     /** The sender saves the body of an attempt before it is sent. */
@@ -3622,6 +3636,9 @@ class VaultRepository(
     private var sending = false
     private var sendAgain = false
 
+    /** The sender works on a change: a sync it makes on the way doesn't start another round, or one that stays held would go round for ever. */
+    private var senderAtWork = false
+
     /** Send the waiting changes (one sender at a time; a request while one runs makes it go round once more). */
     private fun requestSend() {
         synchronized(sendLock) {
@@ -3664,7 +3681,7 @@ class VaultRepository(
 
     /** After a sync whose checks passed: send what waits. */
     private fun afterCheckedSync(id: String) {
-        if (offlineList?.first == id && offlineList?.second?.changes?.any { it.state != ChangeState.Conflict } == true) requestSend()
+        if (!senderAtWork && offlineList?.first == id && offlineList?.second?.changes?.any { it.state != ChangeState.Conflict } == true) requestSend()
     }
 
     /** Oldest first, one at a time under the lock; stops at the first request without an answer. */
@@ -3674,7 +3691,13 @@ class VaultRepository(
         val items = offlineList?.takeIf { it.first == id }?.second?.changes?.map { it.itemId } ?: return
         for (itemId in items) {
             val stop = mutex.withLock {
-                if (sessions[id] !== session || activeId() != id || id in closing.value || _vault.value == null) true else sendOne(id, itemId)
+                if (sessions[id] !== session || activeId() != id || id in closing.value || _vault.value == null) return@withLock true
+                senderAtWork = true
+                try {
+                    sendOne(id, itemId)
+                } finally {
+                    senderAtWork = false
+                }
             }
             if (stop) return
         }

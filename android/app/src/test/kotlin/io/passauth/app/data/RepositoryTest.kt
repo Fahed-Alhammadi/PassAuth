@@ -396,6 +396,92 @@ class RepositoryTest {
         retry.cancel()
     }
 
+    /** A save that didn't wait for a silent sync: when that sync fails in the end, the change is still sent without anything else happening. */
+    @Test
+    fun aSaveBesideASyncThatFailsIsSentLater() = phone().run {
+        val (a, _, _) = server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        until("the vault") { repo.vault.value?.offline == false }
+        silence("/sync")
+        coroutineScope {
+            val asked = server.log.size
+            val sync = launch { runCatching { repo.sync() } }
+            until("asked") { server.log.size > asked }
+            repo.createItem(login("Mail"), null)
+            assertEquals(1, repo.vault.value!!.changes.waiting)
+            blocked.countDown()
+            sync.join()
+        }
+        assertTrue("known to be offline", repo.vault.value!!.offline)
+        server.on = { _, _ -> }
+        coroutineScope {
+            val retry = launch { repo.retryWhileOffline { delay(20) } }
+            until("sent") { a.items.size == 1 && repo.vault.value!!.changes.changes.isEmpty() }
+            retry.cancel()
+        }
+    }
+
+    /** An edit that joins a change held back earlier goes out while the server answers; a refusal that needs a sync doesn't send for ever. */
+    @Test
+    fun anEditOfAHeldChangeIsSentAtOnceAndAHeldOneDoesNotGoRound() = phone().run {
+        val (a, account, _) = server.addAccount(EMAIL, PASSWORD)
+        val id = newId()
+        server.elsewhere(a, account, id, login("Mail", "old"))
+        signIn(server, EMAIL, PASSWORD)
+        until("the item") { repo.vault.value?.get(id) != null }
+        drop("/items")
+        repo.updateItem(repo.vault.value!!.get(id)!!, login("Mail", "first"))
+        server.on = { _, _ -> }
+        server.refuse = { p -> if (p.startsWith("/items/")) Refusal(409, "vault_key_changed") else null }
+        repo.sync()
+        until("held") { repo.vault.value!!.change(id)?.state == ChangeState.Held }
+        delay(300)
+        val sent = server.count("PUT /items/$id")
+        delay(500)
+        assertEquals("no more tries by itself", sent, server.count("PUT /items/$id"))
+
+        server.refuse = { null }
+        repo.updateItem(repo.vault.value!!.get(id)!!, login("Mail", "second"))
+        until("sent") { repo.vault.value!!.changes.changes.isEmpty() }
+        assertEquals("second", server.item(a, account, id)!!.login!!.password)
+    }
+
+    /** The editor was opened while the item's own change still waited; the change goes out before Save. */
+    @Test
+    fun ourOwnSentChangeIsNoConflictForAnOpenEditor() = phone().run {
+        val (a, account, _) = server.addAccount(EMAIL, PASSWORD)
+        val id = newId()
+        server.elsewhere(a, account, id, login("Mail", "old"))
+        signIn(server, EMAIL, PASSWORD)
+        until("the item") { repo.vault.value?.get(id) != null }
+        drop("/items")
+        repo.updateItem(repo.vault.value!!.get(id)!!, login("Mail", "first"))
+        val opened = repo.vault.value!!.get(id)!!
+        server.on = { _, _ -> }
+        repo.sync()
+        until("sent") { repo.vault.value!!.changes.changes.isEmpty() }
+        repo.updateItem(opened, login("Mail", "second"))
+        assertEquals("second", server.item(a, account, id)!!.login!!.password)
+
+        // An older version put back on the server: this phone's copy is shown, but the server has other content.
+        val stale = repo.vault.value!!.get(id)!!
+        server.elsewhere(a, account, id, login("Mail", "elsewhere"))
+        repo.sync()
+        assertEquals(setOf(id), repo.vault.value!!.rolledBack)
+        refused<ConflictException> { repo.updateItem(stale, login("Mail", "third")) }
+        assertEquals("elsewhere", server.item(a, account, id)!!.login!!.password)
+
+        // Another device's edit in between is still a conflict.
+        val other = newId()
+        server.elsewhere(a, account, other, login("Bank", "old"))
+        repo.sync()
+        val open = repo.vault.value!!.get(other)!!
+        server.elsewhere(a, account, other, login("Bank", "elsewhere"))
+        repo.sync()
+        refused<ConflictException> { repo.updateItem(open, login("Bank", "mine")) }
+        assertEquals("elsewhere", server.item(a, account, other)!!.login!!.password)
+    }
+
     @Test
     fun aSaveDuringASyncIsNotUndoneByItsAnswer() = phone().run {
         val (a, account, _) = server.addAccount(EMAIL, PASSWORD)

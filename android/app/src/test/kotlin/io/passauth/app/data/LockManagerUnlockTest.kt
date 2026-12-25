@@ -21,6 +21,39 @@ class LockManagerUnlockTest {
     }
 
     @Test
+    fun leavingDuringASignInLeavesTheVaultLocked() {
+        val server = FakeVaultServer()
+        val phone = TestPhone(server)
+        val blocked = CountDownLatch(1)
+        try {
+            phone.run {
+                server.addAccount("alex@example.com", "correct horse battery")
+                repo.setServer(server.url)
+                repo.updateSettings { it.copy(vaultTimeout = VaultTimeout.Immediately) }
+                until("the setting counts") { repo.state.value.settings.vaultTimeout == VaultTimeout.Immediately }
+                val scope = CoroutineScope(main)
+                val manager = LockManager(repo, scope)
+                server.on = { _, p -> if (p == "/auth/login/finish") blocked.await() }
+                coroutineScope {
+                    val signIn = launch { repo.login("alex@example.com", "correct horse battery", null) }
+                    until("the sign-in is on its way") { server.count("POST /auth/login/finish") == 1 }
+                    manager.onStop(owner)
+                    blocked.countDown()
+                    signIn.join()
+                }
+                until("locked") { repo.vault.value == null && repo.state.value.status == Status.Locked }
+                delay(200)
+                scope.cancel()
+                assertNull(repo.vault.value)
+                assertEquals(Status.Locked, repo.state.value.status)
+            }
+        } finally {
+            blocked.countDown()
+            phone.stop()
+        }
+    }
+
+    @Test
     fun leavingDuringAnUnlockLeavesTheVaultLocked() {
         val server = FakeVaultServer()
         val phone = TestPhone(server)
