@@ -46,7 +46,7 @@ restrictLocal();
 // Data stored by older versions is moved once (reads wait for it); after that this is one read per worker start.
 void migrate();
 
-// Quick unlock copies of accounts that are signed out or gone (a worker stopped halfway through a sign-out).
+// Quick unlock copies that should be gone (a worker stopped halfway through a sign-out or a change of the settings).
 void deviceUnlocks.prune().catch(logged("Removing old quick unlock copies"));
 
 // "On system lock" in a browser that never says so: a timed lock instead, with its timer (policies.ts).

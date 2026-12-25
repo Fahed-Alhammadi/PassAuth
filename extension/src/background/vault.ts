@@ -1082,6 +1082,9 @@ export async function sealForDevice(who: { id: string; generation: number }, sec
   return { sealed, wrappedAccountKey: serverText(bundle.wrapped_account_key) };
 }
 
+/** The copy (its `sealed`) a sync removed last because the server has new account keys (`dropStaleDevice`). */
+let staleCopy = "";
+
 const sameCopy = (a: DeviceUnlock | null, b: DeviceUnlock) => !!a && a.sealed === b.sealed && a.credentialId === b.credentialId;
 
 /**
@@ -1091,6 +1094,7 @@ const sameCopy = (a: DeviceUnlock | null, b: DeviceUnlock) => !!a && a.sealed ==
  */
 export async function unlockWithDevice(id: string, copy: DeviceUnlock, secret: Uint8Array, since: number): Promise<boolean> {
   await initCore();
+  staleCopy = "";
   const drop = async () => {
     await deviceUnlocks.update(id, (now) => (sameCopy(now, copy) ? null : undefined));
     return false;
@@ -1120,7 +1124,10 @@ export async function unlockWithDevice(id: string, copy: DeviceUnlock, secret: U
     const [now, l] = await Promise.all([deviceUnlocks.get(id), local.get()]);
     return sameCopy(now, copy) && l.activeId === id && !!l.tokens && quickUnlockAllowed(l.settings);
   };
-  const ok = await usable();
+  const ok = await usable().catch((e: unknown) => {
+    acct.free();
+    throw e;
+  });
   if (!ok || since !== generation) {
     acct.free();
     throw lockedError();
@@ -1133,9 +1140,9 @@ export async function unlockWithDevice(id: string, copy: DeviceUnlock, secret: U
   const opened = fresh ? acceptFull(fresh, id) : openVault(id, cached);
   await persistUnlocked();
   // A sign-out that was on its way before this began (its removals were queued before the write just made): it wins too.
-  // (A copy that only this unlock's own sync removed, because the server has new account keys, is no reason to lock.)
-  const rekeyed = () => stillOwner(mine) && bundle?.wrapped_account_key !== copy.wrappedAccountKey;
-  if (!(await usable()) && !((await local.account(id)).data?.tokens && rekeyed()) && stillOwner(mine)) await clearUnlocked(id);
+  // (A copy that this unlock's own sync removed itself, because the server has new account keys, is no reason to lock.
+  // New keys alone say nothing: a sign-out may have removed the copy before that sync could.)
+  if (!(await usable()) && !((await local.account(id)).data?.tokens && staleCopy === copy.sealed) && stillOwner(mine)) await clearUnlocked(id);
   if (!stillOwner(mine)) {
     opened.catch(() => {});
     // An account switch leaves an unlocked account's keys in the session; this unlock didn't get that far.
@@ -1151,7 +1158,11 @@ export async function unlockWithDevice(id: string, copy: DeviceUnlock, secret: U
 async function dropStaleDevice(id: string, b: Bundle) {
   const copy = await deviceUnlocks.get(id);
   if (!copy || copy.wrappedAccountKey === b.wrapped_account_key) return;
-  await deviceUnlocks.update(id, (now) => (sameCopy(now, copy) ? null : undefined));
+  await deviceUnlocks.update(id, (now) => {
+    if (!sameCopy(now, copy)) return undefined;
+    staleCopy = copy.sealed;
+    return null;
+  });
   log.debug("The account's master password or Secret Key changed: quick unlock was turned off.");
 }
 
@@ -1551,7 +1562,7 @@ export async function anyUnlocked() {
 export async function logoutAll() {
   const { accounts } = await local.get();
   // Queued with the lock, before the sessions go one by one (see `clearUnlocked`).
-  const gone = deviceUnlocks.removeAll();
+  const gone = Promise.all([deviceUnlocks.removeAll(), pinCopies.remove(Object.keys(accounts))]);
   await lockAll();
   await gone;
   keysDropped();
@@ -1559,7 +1570,6 @@ export async function logoutAll() {
   // once: a server that doesn't answer never holds up the sign-out).
   for (const [id, a] of Object.entries(accounts)) if (a.tokens) await local.set({ tokens: null }, id);
   for (const a of Object.values(accounts)) void logoutRemote(a.server, a.tokens);
-  await pinCopies.remove(Object.keys(accounts));
   await forgetPolicyState(Object.keys(accounts));
   for (const id of Object.keys(accounts)) {
     await syncCache.clear(id);

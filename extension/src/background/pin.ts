@@ -39,10 +39,12 @@ export async function setPin(pin: string, password: string): Promise<void> {
   if (!validPin(pin)) throw new AppError("bad_pin", `Use ${PIN_MIN_DIGITS} or more digits, numbers only.`);
   if ((await getSettings()).vaultTimeout === "never") throw new AppError("bad_pin", 'PIN unlock isn\'t used when "Lock after" is "Never".');
   if (!(await vault.ensureUnlocked())) throw lockedError();
+  const who = vault.owner();
   // Throws "Wrong master password or Secret Key." (and records a master-password entry when it is right).
   await vault.verifyMasterPassword(password);
   const { wrapped, base, owner } = await vault.wrapForPin(pin);
-  if (!vault.stillOwner(owner)) throw lockedError();
+  // The account whose master password was checked, still open since then.
+  if (!vault.stillOwner(who) || !vault.stillOwner(owner)) throw lockedError();
   await pinCopies.update(owner.id, () => ({ wrapped, base, failures: 0 }));
   // Signed out or switched while it was written: take it back.
   if (!vault.stillOwner(owner)) {

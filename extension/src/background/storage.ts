@@ -446,13 +446,13 @@ export const deviceUnlocks = {
   remove: (ids: string[]): Promise<void> => serial(() => chrome.storage.local.remove(ids.filter(Boolean).map(deviceUnlockKey))),
   /** For every account (the timeout "Never" or the action "Sign out" was chosen). */
   removeAll: (): Promise<void> => serial(async () => chrome.storage.local.remove(await deviceUnlockKeys())),
-  /** At worker start: the copies of accounts that are gone or signed out. */
+  /** At worker start (the worker may have stopped halfway): the copies of accounts that are gone or signed out, and all of them with a setting that ends quick unlock. */
   prune: (): Promise<void> =>
     serial(async () => {
       const keys = await deviceUnlockKeys();
       if (!keys.length) return;
-      const { accounts } = await read();
-      const old = keys.filter((k) => !accounts[k.slice(DEVICE_UNLOCK_PREFIX.length)]?.tokens);
+      const { accounts, settings } = await read();
+      const old = keys.filter((k) => !quickUnlockAllowed(settings) || !accounts[k.slice(DEVICE_UNLOCK_PREFIX.length)]?.tokens);
       if (old.length) await chrome.storage.local.remove(old);
     }),
 };

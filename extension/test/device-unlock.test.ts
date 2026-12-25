@@ -356,6 +356,58 @@ test("a sign-out that began before the unlock, its removals still waiting in the
   }
 });
 
+test("the same when the server has new account keys too: that is no reason to stay open", async () => {
+  await on();
+  await vault.lockAll();
+  rekey();
+  const held = deferred();
+  void serial(() => held.promise);
+  const ending = vault.clearUnlocked("a1");
+  await settle();
+  const opening = opens().catch(() => "refused");
+  // Long enough for the unlock's own sync to bring the new keys.
+  await settle(60);
+  held.resolve();
+  expect(await opening).toBe("refused");
+  await ending;
+  await nothingOpen("rekeyed");
+});
+
+test("a quick unlock or a PIN unlock that begins at any moment of a sign-out leaves nothing open", async () => {
+  const unlocks = { quick: opens, pin: () => unlockWithPin("246810") };
+  for (const [name, begin] of Object.entries(unlocks)) {
+    for (const [what, end] of Object.entries({ "sign out": () => vault.logout(), "the timeout's sign-out": () => vault.logoutAll() })) {
+      let k = 1;
+      for (; ; k++) {
+        await on();
+        await setPin("246810", "pw");
+        await vault.lockAll();
+        const { reached } = await interrupted(k, end, begin);
+        if (!reached) break;
+        await nothingOpen(`${name}, ${what}, ${k}`);
+        expect(copy(), `${name}, ${what}, ${k}`).toBeUndefined();
+      }
+      expect(k).toBeGreaterThan(5);
+    }
+  }
+}, 60_000);
+
+test("a PIN is only ever set for the account whose master password was checked", async () => {
+  await signedIn(twoAccounts());
+  const set = fake.session.set;
+  fake.session.set = (async (v: Record<string, unknown>) => {
+    await set.call(fake.session, v);
+    if (!("verified:a1" in v)) return;
+    // Right after a1's password was right: another account is opened.
+    fake.session.set = set;
+    await vault.switchAccount("a2");
+    await vault.unlock("pw");
+  }) as never;
+  await expectReject(setPin("246810", "pw"), (e) => e.code === "locked");
+  expect(vault.owner().id).toBe("a2");
+  expect([...fake.session.data.keys()].filter((k) => k.startsWith("pin:"))).toStrictEqual([]);
+});
+
 test("signing out, or a setting that ends quick unlock, at every moment of its setup leaves no copy", async () => {
   const set = (patch: object) => popupHandlers.settings.run({ type: "settings", patch } as never) as Promise<unknown>;
   const ends = { ...ENDS, never: () => set({ vaultTimeout: "never" }), action: () => set({ timeoutAction: "logout" }) };
@@ -401,6 +453,13 @@ test("worker start: copies of accounts that are gone or signed out are removed, 
   await deviceUnlocks.prune();
   expect([...fake.local.data.keys()].filter((k) => k.startsWith("deviceUnlock:"))).toStrictEqual([KEY]);
   expect(fake.local.data.get("other")).toBe(1);
+  // Stopped after the setting was written and before the copies went: they must not come back with another setting.
+  for (const settings of [{ timeoutAction: "logout" }, { vaultTimeout: "never" }]) {
+    await on();
+    await fake.local.set({ settings });
+    await deviceUnlocks.prune();
+    expect(copy()).toBeUndefined();
+  }
 });
 
 test('"Immediately": the toolbar popup may close for the quick unlock window without locking the vault first', async () => {

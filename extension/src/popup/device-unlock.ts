@@ -131,7 +131,15 @@ export async function setUpDeviceUnlock(password: string): Promise<void> {
     if (cancelled(e)) throw new Error(made ? `${NOTHING_ON} ${DELETE_HINT}` : NOTHING_ON);
     throw new Error(made ? unusableText() : `This browser couldn't create a passkey for PassAuth. ${NOTHING_ON}`);
   }
-  await callPopup("device:set", { password, credentialId: toBase64Url(new Uint8Array(made.rawId)), prf: secret });
+  const credentialId = toBase64Url(new Uint8Array(made.rawId));
+  try {
+    await callPopup("device:set", { password, credentialId, prf: secret });
+  } catch (e) {
+    // The answer can get lost after the copy was kept (the worker was stopped): what is stored now decides what is said.
+    const now = await callPopup("state", { check: "none" }).catch(() => null);
+    if (now?.deviceUnlock?.credentialId === credentialId) return;
+    throw new Error(`${e instanceof Error ? e.message : String(e)}${now ? ` ${NOTHING_ON} ${DELETE_HINT}` : ""}`);
+  }
 }
 
 /** Unlock with the passkey: true, or what to say. `gone`: quick unlock is off now, so the button goes. */

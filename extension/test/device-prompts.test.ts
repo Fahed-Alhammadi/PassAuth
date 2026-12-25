@@ -133,6 +133,22 @@ test("cancelled: at the first prompt nothing exists; at the second the passkey c
   expect(types()).not.toContain("device:set");
 });
 
+test("the answer to the last step got lost: what is stored decides whether it is on", async () => {
+  reply["device:set"] = () => {
+    throw Object.assign(new Error("PassAuth is not responding."), { code: "no_answer" });
+  };
+  reply.state = () => ({ deviceUnlock: { accountId: "a1", credentialId: ID } });
+  await setup();
+  // Not stored (or an older passkey's copy is): said so, with the passkey that is left over.
+  for (const state of [{}, { deviceUnlock: { accountId: "a1", credentialId: "b3RoZXI" } }]) {
+    reply.state = () => state;
+    await expectReject(setup(), (e) => e.message === 'PassAuth is not responding. Nothing was turned on. You can delete the passkey "PassAuth quick unlock".');
+  }
+  // Nobody knows: no claim either way.
+  reply.state = reply["device:set"]!;
+  await expectReject(setup(), (e) => e.message === "PassAuth is not responding.");
+});
+
 test("no prompt before the window has the focus", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   const done = unlockByDevice({ accountId: "a1", credentialId: ID });
