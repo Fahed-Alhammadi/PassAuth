@@ -199,7 +199,8 @@ object DeviceLogin {
         val key = received?.takeIf { it.isNotBlank() } ?: return kept
         val email = typedEmail.trim().lowercase()
         if (email.isEmpty() || email != sessionEmail.trim().lowercase()) return kept
-        val old = kept.secretKey(server, email)
+        // One kept by the email alone (up to 0.17.1) may be another server's: it stays beside this one.
+        val old = kept.ownSecretKey(server, email)
         return if (old == null || old == key) kept.withSecretKey(server, email, key) else kept
     }
 }

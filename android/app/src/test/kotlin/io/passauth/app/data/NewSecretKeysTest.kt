@@ -32,7 +32,13 @@ class NewSecretKeysTest {
         val s = AppJson.decodeFromString(Stored.serializer(), json).migrated()
         assertEquals("KEY", s.secretKey(home, mail))
         assertEquals("KEY", s.secretKey(work, mail))
-        assertFalse(mail in s.secretKeys)
+        // The entry itself stays until the key opened an account: it may be the only copy for a server without a record here.
+        assertEquals("KEY", s.secretKeys[mail])
+        assertEquals("the migration is done once", s, s.migrated())
+        assertFalse(mail in s.withSecretKey(home, mail, "KEY").secretKeys)
+        // Another key typed for one server replaces only that server's copy.
+        val typed = s.withSecretKey(home, mail, "HOME")
+        assertEquals(listOf("HOME", "KEY", "KEY"), listOf(typed.secretKey(home, mail), typed.secretKey(work, mail), typed.secretKey("https://third.example.com", mail)))
         assertEquals("OTHER", s.secretKey(work, "gone@example.com"))
         // Again: a key turned off since then doesn't come back, one replaced stays replaced.
         val later = s.withoutSecretKey(home, mail).withSecretKey(work, mail, "NEW").migrated()

@@ -271,20 +271,20 @@ class DeltaSyncTest {
         val base = snapshot(listOf(vault("A", 3)), listOf(item("1", "A")))
         val server = ScriptedServer()
         server.answer("/sync", """{"revision":11,"cursor":"c2",$bundleJson,"vaults":[],"items":[]}""")
-        DeltaSync.fetch(base, delta = false, trashSummary = false) { server.get(it) }
+        DeltaSync.fetch(base, delta = false, trashSummary = false) { server.get(it).byteInputStream() }
         assertEquals("no delta sync on this server: everything, as before", listOf("/sync"), server.paths)
 
         server.answer(
             "/sync?since=c1&trash=summary",
             """{"delta":true,"revision":11,"cursor":"c2",$bundleJson,"vaults":[${vaultJson("A", 4)}],"items":[{"id":"2","vault_id":"A","item_key":"k","data":"d","revision":2}],"deleted":[],"reset":[]}""",
         )
-        val next = DeltaSync.fetch(base, delta = true, trashSummary = true) { server.get(it) }
+        val next = DeltaSync.fetch(base, delta = true, trashSummary = true) { server.get(it).byteInputStream() }
         assertEquals("/sync?since=c1&trash=summary", server.paths.last())
         assertEquals(listOf("A/1", "A/2"), ids(next))
 
         // An unreadable answer: an error, nothing to store (the caller keeps its copy and cursor).
         server.answer("/sync", "<html>proxy</html>")
-        val e = assertThrows(UserException::class.java) { runBlocking { DeltaSync.fetch(base, delta = true, trashSummary = false) { server.get(it) } } }
+        val e = assertThrows(UserException::class.java) { runBlocking { DeltaSync.fetch(base, delta = true, trashSummary = false) { server.get(it).byteInputStream() } } }
         assertEquals("The server's answer couldn't be read.", e.message)
     }
 
@@ -300,13 +300,13 @@ class DeltaSyncTest {
 
         val server = ScriptedServer()
         server.answer("/sync", """{"revision":11,"cursor":"c2",$bundleJson,"vaults":[${vaultJson("A", 3)}],"items":[{"id":"2","vault_id":"A","item_key":"k","data":"d","revision":2,"deleted_at":5}]}""")
-        val next = DeltaSync.fetch(old, delta = true, trashSummary = false) { server.get(it) }
+        val next = DeltaSync.fetch(old, delta = true, trashSummary = false) { server.get(it).byteInputStream() }
         assertEquals("no cursor: everything, trashed rows whole", listOf("/sync"), server.paths)
         assertEquals("d", next.items.single().data)
 
         // A locked refresh skips the revision shortcut too.
         server.answer("/sync", """{"revision":11,"cursor":"c2",$bundleJson,"vaults":[],"items":[]}""")
-        assertTrue(DeltaSync.refresh(old, delta = true, trashSummary = false) { server.get(it) } is DeltaSync.CacheRefresh.Write)
+        assertTrue(DeltaSync.refresh(old, delta = true, trashSummary = false) { server.get(it).byteInputStream() } is DeltaSync.CacheRefresh.Write)
         assertEquals("/sync", server.paths.last())
     }
 
@@ -316,7 +316,7 @@ class DeltaSyncTest {
         val server = ScriptedServer()
         // Current: only the revision poll.
         server.answer("/sync/revision", """{"revision":10,"vaults":{"A":3}}""")
-        assertEquals(DeltaSync.CacheRefresh.Current, DeltaSync.refresh(cached, delta = true, trashSummary = true) { server.get(it) })
+        assertEquals(DeltaSync.CacheRefresh.Current, DeltaSync.refresh(cached, delta = true, trashSummary = true) { server.get(it).byteInputStream() })
         assertEquals(listOf("/sync/revision"), server.paths)
 
         // A vault moved on: the changes since the cursor, merged; nothing decrypted.
@@ -325,22 +325,22 @@ class DeltaSyncTest {
             "/sync",
             """{"delta":true,"revision":11,"cursor":"c2",$bundleJson,"vaults":[${vaultJson("A", 4)}],"items":[{"id":"2","vault_id":"A","item_key":"k","data":"d","revision":2}],"deleted":[{"id":"1","vault_id":"A"}],"reset":[]}""",
         )
-        val next = (DeltaSync.refresh(cached, delta = true, trashSummary = true) { server.get(it) } as DeltaSync.CacheRefresh.Write).snapshot
+        val next = (DeltaSync.refresh(cached, delta = true, trashSummary = true) { server.get(it).byteInputStream() } as DeltaSync.CacheRefresh.Write).snapshot
         assertEquals(listOf("/sync/revision", "/sync?since=c1&trash=summary"), server.paths.takeLast(2))
         assertEquals(listOf("A/2"), ids(next))
         assertEquals("c2", next.cursor)
 
         // Without delta sync: the whole answer, never older than the copy.
         server.answer("/sync", """{"revision":12,"cursor":"c3",$bundleJson,"vaults":[],"items":[]}""")
-        assertEquals(12L, (DeltaSync.refresh(cached, delta = false, trashSummary = true) { server.get(it) } as DeltaSync.CacheRefresh.Write).snapshot.revision)
+        assertEquals(12L, (DeltaSync.refresh(cached, delta = false, trashSummary = true) { server.get(it).byteInputStream() } as DeltaSync.CacheRefresh.Write).snapshot.revision)
         server.answer("/sync", """{"revision":9,$bundleJson,"vaults":[],"items":[]}""")
-        assertEquals("never downgrade", DeltaSync.CacheRefresh.Keep, DeltaSync.refresh(cached, delta = false, trashSummary = true) { server.get(it) })
+        assertEquals("never downgrade", DeltaSync.CacheRefresh.Keep, DeltaSync.refresh(cached, delta = false, trashSummary = true) { server.get(it).byteInputStream() })
         // No copy yet: everything.
         server.answer("/sync", """{"revision":1,$bundleJson,"vaults":[],"items":[]}""")
-        assertTrue(DeltaSync.refresh(null, delta = true, trashSummary = true) { server.get(it) } is DeltaSync.CacheRefresh.Write)
+        assertTrue(DeltaSync.refresh(null, delta = true, trashSummary = true) { server.get(it).byteInputStream() } is DeltaSync.CacheRefresh.Write)
         assertEquals("/sync?trash=summary", server.paths.last())
         // Offline: the error ends the refresh.
-        assertThrows(UserException::class.java) { runBlocking { DeltaSync.refresh(cached, delta = true, trashSummary = true) { server.get(it) } } }
+        assertThrows(UserException::class.java) { runBlocking { DeltaSync.refresh(cached, delta = true, trashSummary = true) { server.get(it).byteInputStream() } } }
     }
 
     /**
@@ -353,7 +353,7 @@ class DeltaSyncTest {
     fun clientSequenceAgainstAServerWithDeltaSync(): Unit = runBlocking {
         val server = ScriptedServer()
         server.answer("/sync", """{"revision":5,"cursor":"c1",$bundleJson,"vaults":[${vaultJson("A", 3)}],"items":[{"id":"1","vault_id":"A","item_key":"k","data":"d","revision":3}]}""")
-        var copy = DeltaSync.fetch(null, delta = true, trashSummary = true) { server.get(it) }
+        var copy = DeltaSync.fetch(null, delta = true, trashSummary = true) { server.get(it).byteInputStream() }
         assertEquals("/sync?trash=summary", server.paths.last())
 
         // Own create answered with the vault's next number: applied, no request.
@@ -373,7 +373,7 @@ class DeltaSyncTest {
             "/sync",
             """{"delta":true,"revision":8,"cursor":"c2",$bundleJson,"vaults":[${vaultJson("A", 6)}],"items":[{"id":"2","vault_id":"A","item_key":"k2b","data":"d2b","revision":10},{"id":"3","vault_id":"A","item_key":"k","data":"d","revision":5}],"deleted":[],"reset":[]}""",
         )
-        copy = DeltaSync.fetch(copy, delta = true, trashSummary = true) { server.get(it) }
+        copy = DeltaSync.fetch(copy, delta = true, trashSummary = true) { server.get(it).byteInputStream() }
         assertEquals("/sync?since=c1&trash=summary", server.paths.last())
         assertEquals(listOf("A/1", "A/2", "A/3"), ids(copy))
         assertEquals(SyncPosition(8, mapOf("A" to 6L)), copy.position)

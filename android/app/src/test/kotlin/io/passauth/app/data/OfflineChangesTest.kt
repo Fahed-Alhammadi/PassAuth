@@ -140,7 +140,7 @@ class OfflineChangesTest {
     fun createDecisions() {
         val c = change(ChangeKind.Create, sent = sent)
         assertEquals(SendDecision.Send, OfflineChanges.decide(c, null))
-        assertEquals(SendDecision.Done, OfflineChanges.decide(c, ServerRow(3, "data-1", false)))
+        assertEquals(SendDecision.Done, OfflineChanges.decide(c, ServerRow(3, "data-1", false), same = true))
         assertEquals(SendDecision.NewId, OfflineChanges.decide(c, ServerRow(3, "other", false)))
         assertEquals(SendDecision.NewId, OfflineChanges.decide(c.copy(sent = null), ServerRow(3, "data-1", false)))
     }
@@ -151,7 +151,7 @@ class OfflineChangesTest {
         assertEquals(SendDecision.Conflict(deleted = true), OfflineChanges.decide(c, null))
         assertEquals(SendDecision.Conflict(deleted = true), OfflineChanges.decide(c, ServerRow(5, null, true)))
         assertEquals(SendDecision.Send, OfflineChanges.decide(c, ServerRow(4, "x", false)))
-        assertEquals(SendDecision.Done, OfflineChanges.decide(c, ServerRow(5, "data-1", false)))
+        assertEquals(SendDecision.Done, OfflineChanges.decide(c, ServerRow(5, "data-1", false), same = true))
         assertEquals(SendDecision.Conflict(deleted = false), OfflineChanges.decide(c, ServerRow(5, "other", false)))
         assertEquals(SendDecision.Conflict(deleted = false), OfflineChanges.decide(c.copy(sent = null), ServerRow(5, "data-1", false)))
     }
@@ -180,9 +180,9 @@ class OfflineChangesTest {
         val mine = ItemCodec.decodeJson(merged.item!!)
         val matches = OfflineChanges.sameContent(mine, theirs)
         assertFalse(matches)
-        assertEquals(SendDecision.EditOver, OfflineChanges.decide(merged, row, sentMatches = matches))
+        assertEquals(SendDecision.EditOver, OfflineChanges.decide(merged, row, same = matches))
         // Nothing merged since: the landed attempt is the change.
-        assertEquals(SendDecision.Done, OfflineChanges.decide(first, row, sentMatches = OfflineChanges.sameContent(ItemCodec.decodeJson(first.item!!), theirs)))
+        assertEquals(SendDecision.Done, OfflineChanges.decide(first, row, same = OfflineChanges.sameContent(ItemCodec.decodeJson(first.item!!), theirs)))
     }
 
     @Test
@@ -191,9 +191,9 @@ class OfflineChangesTest {
         val merged = OfflineChanges.add(list(first), change(ChangeKind.Edit, name = "Shop 2")).of("i1")!!
         assertEquals(ChangeKind.Create, merged.kind)
         val matches = OfflineChanges.sameContent(ItemCodec.decodeJson(merged.item!!), ItemCodec.decodeJson(item("Shop")))
-        assertEquals(SendDecision.EditOver, OfflineChanges.decide(merged, ServerRow(1, "data-1", false), sentMatches = matches))
+        assertEquals(SendDecision.EditOver, OfflineChanges.decide(merged, ServerRow(1, "data-1", false), same = matches))
         // Other content under the id: still a new id.
-        assertEquals(SendDecision.NewId, OfflineChanges.decide(merged, ServerRow(1, "other", false), sentMatches = matches))
+        assertEquals(SendDecision.NewId, OfflineChanges.decide(merged, ServerRow(1, "other", false), same = matches))
     }
 
     @Test

@@ -199,7 +199,14 @@ object Manifests {
         }
     }
 
-    fun rows(items: List<SyncItem>): String = buildJsonArray { items.forEach { add(row(it)) } }.toString()
+    /** [items] for the core, each with the hash of its data instead of the data (the core counts them alike): a large vault would be in memory several times over. */
+    fun rows(items: List<SyncItem>): String {
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+        val text = java.util.Base64.getUrlEncoder().withoutPadding()
+        return buildJsonArray {
+            for (i in items) add(row(if (i.servedSha256 != null || i.data == null) i else i.copy(data = null, dataSha256 = text.encodeToString(sha.digest(i.data.encodeToByteArray())))))
+        }.toString()
+    }
 
     private fun epoch(v: SyncVault) = (v.keyEpoch ?: 0).toULong()
 

@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.modules.SerializersModule
 
 /**
  * The decrypted item, in exactly the JSON shape of `passauth_core::item` and the
@@ -230,6 +231,8 @@ val AppJson = Json {
     encodeDefaults = true
     explicitNulls = true
     coerceInputValues = true
+    // The rows of a sync answer have a reader of their own while one is read ([DeltaSync.parse]).
+    serializersModule = SerializersModule { contextual(SyncItem::class, SyncItem.serializer()) }
 }
 
 val EMPTY_EXTRA = JsonObject(emptyMap())

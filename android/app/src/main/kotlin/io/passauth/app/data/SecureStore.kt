@@ -85,15 +85,15 @@ class SecureStore internal constructor(
 
     private val copies = CopyFiles(File(noBackupDir, "vault"), seal, open)
 
-    /** The offline copy this phone checked with the account's keys ([CopyFiles.writeChecked]). */
-    fun writeCache(id: String, json: String) = copies.writeChecked(id, json)
+    /** The offline copy this phone checked with the account's keys ([CopyFiles.saveChecked]). */
+    fun saveCache(id: String, write: (OutputStream) -> Unit) = copies.saveChecked(id, write)
 
-    fun readCache(id: String): String? = copies.readChecked(id)
+    fun openCache(id: String): InputStream? = copies.openChecked(id)
 
     /** What a locked background refresh fetched, kept beside the checked copy until an unlock checks it ([CopyFiles]). */
-    fun writeRefreshed(id: String, json: String) = copies.writeRefreshed(id, json)
+    fun saveRefreshed(id: String, write: (OutputStream) -> Unit) = copies.saveRefreshed(id, write)
 
-    fun readRefreshed(id: String): String? = copies.readRefreshed(id)
+    fun openRefreshed(id: String): InputStream? = copies.openRefreshed(id)
 
     fun dropRefreshed(id: String) = copies.dropRefreshed(id)
 
@@ -211,34 +211,24 @@ class SealedFile(private val file: File, private val seal: (ByteArray) -> ByteAr
  *   locked. Nothing can be checked without the keys, so it never replaces the checked copy; the
  *   next unlock judges it with the keys and takes it or drops it ([Manifests.adoptable]).
  *
- * Writing the checked copy drops the refreshed one (it was made from an older checked copy).
+ * Writing the checked copy drops the refreshed one (it was made from an older checked copy). Both are written and
+ * read piece by piece ([SealedChunks]).
  */
 class CopyFiles(private val dir: File, private val seal: (ByteArray) -> ByteArray, private val open: (ByteArray) -> ByteArray) {
     private fun checked(id: String) = File(dir, "$id.bin")
     private fun refreshed(id: String) = File(dir, "$id.next")
 
-    private fun write(f: File, text: String): Boolean {
-        dir.mkdirs()
-        val tmp = File(dir, "${f.name}.tmp")
-        tmp.writeBytes(seal(text.encodeToByteArray()))
-        if (tmp.renameTo(f)) return true
-        tmp.delete()
-        return false
+    fun saveChecked(id: String, write: (OutputStream) -> Unit) {
+        if (SealedChunks.save(checked(id), seal, write)) dropRefreshed(id)
     }
 
-    private fun read(f: File): String? = runCatching { if (!f.exists()) null else open(f.readBytes()).decodeToString() }.getOrNull()
+    fun openChecked(id: String): InputStream? = SealedChunks.open(checked(id), open)
 
-    fun writeChecked(id: String, json: String) {
-        if (write(checked(id), json)) dropRefreshed(id)
+    fun saveRefreshed(id: String, write: (OutputStream) -> Unit) {
+        SealedChunks.save(refreshed(id), seal, write)
     }
 
-    fun readChecked(id: String): String? = read(checked(id))
-
-    fun writeRefreshed(id: String, json: String) {
-        write(refreshed(id), json)
-    }
-
-    fun readRefreshed(id: String): String? = read(refreshed(id))
+    fun openRefreshed(id: String): InputStream? = SealedChunks.open(refreshed(id), open)
 
     fun dropRefreshed(id: String) {
         refreshed(id).delete()

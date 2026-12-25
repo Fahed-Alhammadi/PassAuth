@@ -79,11 +79,49 @@ class EmailChangeTest {
     }
 
     @Test
-    fun nothingMovesToAnAddressAnotherRecordUses() {
-        for (other in listOf(home, work)) {
-            val s = kept("2" to AccountData(server = other, email = "ALEX@new.example"))
-            assertEquals(other, s, s.adoptingEmail("1", NEW))
+    fun nothingMovesToAnAddressAnotherRecordOfTheServerUses() {
+        for (same in listOf(home, "$home/", "HTTPS://Vault.Example.com:443")) {
+            val s = kept("2" to AccountData(server = same, email = "ALEX@new.example"))
+            assertEquals(same, s, s.adoptingEmail("1", NEW))
         }
+    }
+
+    /** The same address on another server is another account: the new address is taken over, and nothing of that account changes. */
+    @Test
+    fun anAddressUsedOnAnotherServerIsTakenOver() {
+        val theirs = PendingSecretKey("WORK-PENDING", "w2", 2)
+        val s = kept("2" to AccountData(server = work, email = NEW, bundle = bundle("u2"))).let {
+            it.withSecretKey(work, NEW, "WORK").addingPendingKey(work, NEW, theirs).copy(rememberTokens = it.rememberTokens + ("$work|$NEW" to "WORK-TOKEN"))
+        }
+        val next = s.adoptingEmail("1", NEW)
+        assertEquals(NEW, next.accounts["1"]!!.email)
+        assertEquals(s.accounts["2"], next.accounts["2"])
+        assertEquals(mapOf("$home|$NEW" to "KEY", "$work|$NEW" to "WORK"), next.secretKeys)
+        assertEquals(mapOf("$home|$NEW" to "TOKEN", "$work|$NEW" to "WORK-TOKEN"), next.rememberTokens)
+        assertEquals(mapOf("$home|$NEW" to listOf(pending), "$work|$NEW" to listOf(theirs)), next.pendingSecretKeys)
+        // The other account changes to the same address too.
+        val both = kept("2" to AccountData(server = work, email = OLD)).withSecretKey(work, OLD, "WORK").adoptingEmail("1", NEW).adoptingEmail("2", NEW)
+        assertEquals(mapOf("$home|$NEW" to "KEY", "$work|$NEW" to "WORK"), both.secretKeys)
+        assertEquals(listOf(NEW, NEW), both.accounts.values.map { it.email })
+    }
+
+    /** Entries of versions up to 0.17.1 name no server: whatever is taken over, each one stays readable for the server it may belong to. */
+    @Test
+    fun anOldEntryOfAnotherServerIsNeverOverwrittenOrLost() {
+        val other = kept("2" to AccountData(server = work, email = NEW)).copy(secretKeys = mapOf(OLD to "HOME", NEW to "WORK")).migrated()
+        val s = other.adoptingEmail("1", NEW)
+        assertEquals(NEW, s.accounts["1"]!!.email)
+        assertEquals("HOME", s.secretKey(home, NEW))
+        assertEquals("WORK", s.secretKey(work, NEW))
+        assertEquals("WORK", s.secretKeys[NEW])
+        // The other server's account isn't listed any more; its key was the last one used with the address in 0.17.1.
+        val gone = kept().copy(secretKeys = mapOf(OLD to "WORK")).migrated().withSecretKey(home, OLD, "HOME").adoptingEmail("1", NEW)
+        assertEquals("HOME", gone.secretKey(home, NEW))
+        assertEquals("WORK", gone.secretKey(work, OLD))
+        // Without a key of its own the account takes a copy along, which goes once a key opened the account.
+        val copied = kept().copy(secretKeys = mapOf(OLD to "KEY")).adoptingEmail("1", NEW)
+        assertEquals(listOf("KEY", "KEY"), listOf(copied.secretKey(home, NEW), copied.secretKey(work, OLD)))
+        assertEquals(mapOf("$home|$NEW" to "KEY"), copied.withSecretKey(home, NEW, "KEY").secretKeys)
     }
 
     @Test
@@ -99,11 +137,11 @@ class EmailChangeTest {
         assertNull(two.secretKey(work, NEW))
     }
 
-    /** A key that versions up to 0.17.1 kept by the email alone moves too, and stays for another server's record with that email. */
+    /** A key that versions up to 0.17.1 kept by the email alone goes along too, and stays as it was: it may be another server's. */
     @Test
     fun aKeyKeptByTheEmailAloneMoves() {
         val s = kept().copy(secretKeys = mapOf(OLD to "KEY"))
-        assertEquals(mapOf("$home|$NEW" to "KEY"), s.adoptingEmail("1", NEW).secretKeys)
+        assertEquals(mapOf(OLD to "KEY", "$home|$NEW" to "KEY"), s.adoptingEmail("1", NEW).secretKeys)
         val shared = kept("2" to AccountData(server = work, email = OLD)).copy(secretKeys = mapOf(OLD to "KEY")).adoptingEmail("1", NEW)
         assertEquals(mapOf(OLD to "KEY", "$home|$NEW" to "KEY"), shared.secretKeys)
     }

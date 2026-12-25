@@ -492,6 +492,30 @@ class VaultRepository(
     private val _vault = CheckedVault()
     private val _shown = MutableStateFlow<VaultData?>(null)
 
+    /** Item writes sent so far, with or without an answer: a sync's answer asked for before one of them says nothing about it ([syncFetched]). */
+    private var itemWrites = 0
+
+    /**
+     * The data of writes of this unlock that may have reached the server although the caller was told they failed, by item
+     * id ([SentBody.hash]): found on the server, it is this phone's own, not another device's change.
+     */
+    private val unanswered = mutableMapOf<String, Set<String>>()
+
+    /** [body] of a write of [itemId] that failed with [e], kept in [unanswered] unless the server refused it. */
+    private fun rememberUnanswered(itemId: String, body: SentBody?, e: Throwable) {
+        if (body == null || !(e is UnreachableException || (e is ApiException && e.status >= 500))) return
+        unanswered[itemId] = unanswered[itemId].orEmpty() + body.hash
+    }
+
+    /** Whether the server's [row] of an item is a write of this unlock that was thought to have failed. */
+    private fun isOwnTry(itemId: String, data: String): Boolean = unanswered[itemId]?.contains(SentBody.hashOf(data)) == true
+
+    /** The account whose vault didn't fit in the memory at its last sync, and the server's revision then (null: not known yet); null: it fit. */
+    private var tooLarge: Pair<String, Long?>? = null
+
+    /** What the list says instead of "You're offline" when [e] is why there is no newer copy. */
+    private fun problemOf(e: Throwable): String? = (e as? ServerTooOldException ?: e as? VaultTooLargeException)?.message
+
     /** The active account's offline changes, opened at unlock (account id, list); null while locked or not read yet. */
     private var offlineList: Pair<String, OfflineList>? = null
 
@@ -1279,14 +1303,14 @@ class VaultRepository(
             val id = s.activeId
             val a = s.active ?: throw UserException("Sign in first.")
             val fetched = a.bundle == null
-            val bundle = a.bundle ?: api.call(id, "/sync").jsonObject["bundle"].toString()
+            val bundle = a.bundle ?: (DeltaSync.account(api.stream(id, "/sync")).bundle as? JsonObject ?: throw DeltaSync.unreadable()).toString()
             val b = AppJson.parseToJsonElement(bundle).jsonObject
             val skEnabled = b.bool("secret_key_enabled")
             val account = if (!skEnabled) {
                 openBundle(password, null, bundle)
             } else {
                 val (opened, sk) = tryingSecretKeys(secretKey, bundleKeys(s, a, bundle)) { openBundle(password, it, bundle) }
-                if (s.secretKey(a.server, a.email) != sk) store.update { it.withSecretKey(a.server, a.email, sk) }
+                if (!s.keepsSecretKey(a.server, a.email, sk)) store.update { it.withSecretKey(a.server, a.email, sk) }
                 opened
             }
             // A bundle fetched now is kept only once it opened under the master password (its account id authenticated).
@@ -1450,6 +1474,8 @@ class VaultRepository(
         unopenableRows = emptyMap()
         newerRows = emptyMap()
         copy = null
+        tooLarge = null
+        unanswered.clear()
         // Lock keeps the list on the device; it is opened again at the next unlock.
         offlineList = null
         offlineUnreadable = null
@@ -1723,12 +1749,14 @@ class VaultRepository(
     private suspend fun syncFetched(upkeep: Boolean, ifMissing: Boolean = false) {
         repeat(FETCH_TRIES) {
             lateinit var request: Fetching
+            var before = 0
             val (id, session, base) = mutex.withLock {
                 val id = activeId()
                 val session = sessions[id]
                 if (session == null || !isOpen(id) || (ifMissing && _vault.value != null)) return
                 request = Fetching(id)
                 fetching = request
+                before = itemWrites
                 Triple(id, session, copy?.takeIf { it.first == id }?.second)
             }
             try {
@@ -1737,6 +1765,8 @@ class VaultRepository(
                 val used = mutex.withLock {
                     if (sessions[id] !== session || activeId() != id || id in closing.value) return
                     if (copy?.takeIf { it.first == id }?.second !== base) return@withLock false
+                    // A write went out meanwhile and its answer got lost: this answer may be from before it, and would send it again.
+                    if (answer.isSuccess && itemWrites != before) return@withLock false
                     // Marked offline, so it is asked again ([retryWhileOffline]): a save that didn't wait for this answer would stay
                     // behind otherwise. Not for a background worker: nobody would ask again before its next run.
                     if (upkeep && answer.exceptionOrNull()?.let(::serverFailed) == true) markUnreached()
@@ -1784,6 +1814,11 @@ class VaultRepository(
         val j = runCatching { api.call(id, "/sync/revision").jsonObject }.getOrNull() ?: return
         gated.update { it - id }
         val r = (j["revision"] as? JsonPrimitive)?.longOrNull ?: return
+        // What didn't fit in the memory still doesn't: not fetched again and again, only once something changed there (or the user asks).
+        tooLarge?.takeIf { it.first == id }?.let { (_, at) ->
+            tooLarge = id to r
+            if (at == null || at == r) return
+        }
         if (SyncDecision.isStale(r, DeltaSync.vaultNumbers(j["vaults"]), have) || current.offline) sync()
     }
 
@@ -1841,6 +1876,8 @@ class VaultRepository(
                 outcome = outcome.copy(refreshed = outcome.refreshed + 1)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (_: VaultTooLargeException) {
+                // Doesn't fit in the memory: the copy on the phone stays, and trying again soon wouldn't change it.
             } catch (_: ServerTooOldException) {
                 // Nothing is asked of a server that doesn't sign shares; trying again wouldn't change it.
             } catch (_: ApiException) {
@@ -1867,7 +1904,7 @@ class VaultRepository(
     private suspend fun refreshCacheLocked(id: String) {
         val delta = requireSupportedServer(id)
         val cached = readRefreshed(id) ?: readSnapshot(id)
-        val result = DeltaSync.refresh(cached, delta, TRASH_SUMMARY) { path -> api.callText(id, path) }
+        val result = DeltaSync.refresh(cached, delta, TRASH_SUMMARY) { path -> api.stream(id, path) }
         if (store.get().accounts[id]?.tokens == null) return // signed out meanwhile
         gated.update { it - id }
         when (result) {
@@ -1875,14 +1912,13 @@ class VaultRepository(
             DeltaSync.CacheRefresh.Current -> store.updateAccount(id) { it.copy(lastSync = System.currentTimeMillis()) }
             is DeltaSync.CacheRefresh.Write -> {
                 val next = result.snapshot
-                val text = core { next.encode() }
                 mutex.withLock {
                     // Signed out while this waited: nothing of the account comes back to this phone.
                     if (store.get().accounts[id]?.tokens == null) return@withLock
                     // Unlocked and shown meanwhile: its own sync writes the copy.
                     if (sessions.containsKey(id) && activeId() == id) return@withLock
                     // Beside the checked copy, never over it.
-                    withContext(Dispatchers.IO) { store.writeRefreshed(id, text) }
+                    withContext(Dispatchers.IO) { MemoryRoom.fitting { store.saveRefreshed(id, next::writeTo) } }
                     // Locked: a bundle naming another account than the one kept is never stored (round 5 iOS H);
                     // an unlocked (inactive) session checks it is the account's own.
                     val unlocked = sessions[id]?.account
@@ -1912,8 +1948,19 @@ class VaultRepository(
         val id = activeId()
         val session = sessions[id] ?: return
         if (cacheFirst) {
-            val cached = readSnapshot(id)
-            if (cached != null && runCatching { show(id, session, cached, offline = false, mode = CopyStore.None) }.isSuccess) {
+            val cached = try {
+                readSnapshot(id)
+            } catch (e: VaultTooLargeException) {
+                tooLarge = id to null
+                throw e
+            }
+            val shown = cached?.let { runCatching { show(id, session, it, offline = false, mode = CopyStore.None) } }
+            // The copy on this phone doesn't fit (any more): the server is asked again once it has something else.
+            (shown?.exceptionOrNull() as? VaultTooLargeException)?.let {
+                tooLarge = id to cached.revision
+                throw it
+            }
+            if (shown?.isSuccess == true) {
                 adoptRefreshed(id, session, offline = false)
                 scope.launch { backgroundSync(id, session) }
                 return
@@ -1927,7 +1974,11 @@ class VaultRepository(
         // The server couldn't be asked, or its answer couldn't be checked: the copy on this phone, when asked for.
         suspend fun unreached(e: Exception) {
             val cached = if (fallbackToCache) readSnapshot(id) else null
-            val problem = (e as? ServerTooOldException)?.message
+            val problem = problemOf(e)
+            if (e is VaultTooLargeException) {
+                tooLarge = tooLarge?.takeIf { it.first == id } ?: (id to null)
+                if (sessions[id] === session) _vault.value = _vault.value?.copy(offline = true, syncProblem = problem)
+            }
             if (cached == null) {
                 // A server that is down behind its proxy, or fails, is as good as one that can't be reached.
                 if (fallbackToCache && (e !is ApiException || e.status >= 500 || e.isRateLimited)) {
@@ -1953,7 +2004,11 @@ class VaultRepository(
         } catch (e: ManifestLogUnavailable) {
             // The answer can't be checked now: as if the server hadn't answered (the copy shown and its state stay).
             return unreached(e.cause as? Exception ?: e)
+        } catch (e: VaultTooLargeException) {
+            // Nothing of it was taken.
+            return unreached(e)
         }
+        tooLarge = null
         if (upkeep) manifestUpkeep(id, session, shown.serverTime, shown.trashDays)
         // The checks of this sync passed: what waits on this phone is sent.
         if (sessions[id] === session) afterCheckedSync(id)
@@ -2011,11 +2066,11 @@ class VaultRepository(
     /** Everything the server has for account [id], fetched now, checked as one whole answer, shown and stored. */
     private suspend fun showWholeAnswer(id: String, session: Session, accepting: Set<String> = emptySet()): SyncSnapshot {
         val full = try {
-            DeltaSync.fetch(null, false, TRASH_SUMMARY) { path -> api.callText(id, path) }
+            DeltaSync.fetch(null, false, TRASH_SUMMARY, copy?.takeIf { it.first == id }?.second) { path -> api.stream(id, path) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (e is UserException && e.message == DeltaSync.unreadable().message) throw e
+            if (e is VaultTooLargeException || (e is UserException && e.message == DeltaSync.unreadable().message)) throw e
             throw ManifestLogUnavailable(e)
         }
         show(id, session, full, offline = false, mode = CopyStore.Synced, accepting = accepting)
@@ -2031,7 +2086,7 @@ class VaultRepository(
             throw e
         } catch (e: Exception) {
             mutex.withLock {
-                if (sessions[id] === session && activeId() == id) _vault.value = _vault.value?.copy(offline = true, syncProblem = (e as? ServerTooOldException)?.message)
+                if (sessions[id] === session && activeId() == id) _vault.value = _vault.value?.copy(offline = true, syncProblem = problemOf(e))
             }
         }
     }
@@ -2039,19 +2094,23 @@ class VaultRepository(
     /** The account's copy after asking the server: since the cursor of [shown] (null: the copy on this phone) when the server does delta sync, else everything. */
     private suspend fun fetchSnapshot(id: String, shown: SyncSnapshot?): SyncSnapshot {
         val delta = requireSupportedServer(id)
-        return DeltaSync.fetch(shown ?: readSnapshot(id), delta, TRASH_SUMMARY) { path -> api.callText(id, path) }
+        return DeltaSync.fetch(shown ?: readSnapshot(id), delta, TRASH_SUMMARY) { path -> api.stream(id, path) }
     }
 
     /** The account's copy on this device, the one this phone checked (null if missing or unreadable). */
-    private suspend fun readSnapshot(id: String): SyncSnapshot? {
-        val text = withContext(Dispatchers.IO) { store.readCache(id) } ?: return null
-        return core { SyncSnapshot.decode(text) }
+    private suspend fun readSnapshot(id: String): SyncSnapshot? = readCopy { store.openCache(id) }
+
+    private suspend fun readCopy(open: () -> java.io.InputStream?): SyncSnapshot? = withContext(Dispatchers.IO) {
+        try {
+            MemoryRoom.fitting { open()?.use(SyncSnapshot::read) }
+        } catch (_: java.io.IOException) {
+            null
+        }
     }
 
     /** What a locked background refresh left beside the account's checked copy (null: nothing). Never shown before [adoptRefreshed] judged it. */
     private suspend fun readRefreshed(id: String): SyncSnapshot? {
-        val text = withContext(Dispatchers.IO) { store.readRefreshed(id) } ?: return null
-        return core { SyncSnapshot.decode(text) }
+        return readCopy { store.openRefreshed(id) }
     }
 
     /**
@@ -2224,9 +2283,8 @@ class VaultRepository(
             )
         }.let { s -> pinsSeq?.takeIf { fromServer }?.let { withPinsSeq(s, it) } ?: s }
         if (mode != CopyStore.None) {
-            val text = core { snap.encode() }
             // The checked copy; whatever a locked refresh left beside it is older than this and goes.
-            withContext(Dispatchers.IO) { store.writeCache(id, text) }
+            withContext(Dispatchers.IO) { MemoryRoom.fitting { store.saveCache(id, snap::writeTo) } }
             if (fromServer) {
                 keepBundle(id, addressFrom(id, snap.user)) {
                     it.copy(
@@ -2400,7 +2458,7 @@ class VaultRepository(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            _vault.value = _vault.value?.copy(offline = true, syncProblem = (e as? ServerTooOldException)?.message)
+            _vault.value = _vault.value?.copy(offline = true, syncProblem = problemOf(e))
         }
     }
 
@@ -2630,7 +2688,7 @@ class VaultRepository(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _vault.value = _vault.value?.copy(offline = true, syncProblem = (e as? ServerTooOldException)?.message)
+                _vault.value = _vault.value?.copy(offline = true, syncProblem = problemOf(e))
             }
             return@withLock
         }
@@ -2749,10 +2807,23 @@ class VaultRepository(
         priors: Map<String, List<SyncItem>> = emptyMap(),
         own: Map<String, List<SyncItem>> = emptyMap(),
     ): Opened {
+        val fresh = mutableListOf<VaultKey>()
+        return try {
+            decryptWith(fresh, account, snap, previous, previousNames, checks, revs, priors, own)
+        } catch (e: Throwable) {
+            fresh.forEach { it.destroy() }
+            throw e
+        }
+    }
+
+    private fun decryptWith(
+        fresh: MutableList<VaultKey>, account: Account, snap: SyncSnapshot, previous: Opened?, previousNames: Map<String, String?>,
+        checks: SharingChecks, revs: Map<String, Long>, priors: Map<String, List<SyncItem>>, own: Map<String, List<SyncItem>>,
+    ): Opened {
+        val meter = MemoryRoom.Meter()
         val keys = mutableMapOf<String, VaultKey>()
         val headers = mutableMapOf<String, SyncVault>()
         val kept = mutableSetOf<String>()
-        val fresh = mutableListOf<VaultKey>()
         val vaults = mutableListOf<VaultInfo>()
         val oldNames = previous?.data?.vaults.orEmpty().associate { it.id to it.name }
         for (v in snap.vaults) {
@@ -2817,6 +2888,7 @@ class VaultRepository(
                 // A row kept without key and data (a copy from before the app showed the trash) is skipped:
                 // the next sync fetches everything once ([DeltaSync.fetch]).
                 if (served.itemKey != null && served.data != null) {
+                    meter.add(served.data.length)
                     when (val o = ItemOpening.open(served, known(served.id), key::decryptItem)) {
                         is ItemOpening.Result.Opened -> {
                             val r = if (o.keptKey) o.row.also { keptRows[it.id] = it } else served
@@ -2837,6 +2909,7 @@ class VaultRepository(
             val item = if (served.vaultId in kept && old != null && old.vaultId == served.vaultId && old.enc.key == served.itemKey && old.enc.data == served.data) {
                 old.item
             } else {
+                meter.add(served.data.length)
                 when (val o = ItemOpening.open(served, known(served.id), key::decryptItem)) {
                     is ItemOpening.Result.Opened -> {
                         // Only the served key failed: the copy keeps the key this phone had for the same data (rule T1 a).
@@ -2977,7 +3050,7 @@ class VaultRepository(
             }
 
             override suspend fun currentIdentity(): JsonElement? =
-                ((AppJson.parseToJsonElement(api.callText(id, "/sync")) as? JsonObject)?.get("user") as? JsonObject)?.get("identity")
+                (DeltaSync.account(api.stream(id, "/sync")).user as? JsonObject)?.get("identity")
 
             override suspend fun getKeyPins(): Pair<String?, Long> {
                 val o = api.call(id, "/account/key-pins") as? JsonObject ?: throw UserException(EmergencyClient.UNEXPECTED)
@@ -3269,8 +3342,7 @@ class VaultRepository(
         var manifest: ManifestEntry? = null
         var answer: JsonElement? = null
         // The body of the last attempt that may have reached the server (kept with a change that waits).
-        var attempt: SentBody? = queued?.sent
-        val earlier = queued?.sent?.data
+        var attempt: SentBody? = null
         val created = try {
             ItemWrites.create(
                 send = {
@@ -3284,18 +3356,18 @@ class VaultRepository(
                     val body = SentBody(enc.key, enc.data, target.keyEpoch)
                     if (queued != null) recordSent(id, body)
                     attempt = body
+                    itemWrites++
                     answer = api.call(activeId(), "/items", body = ItemWrites.body(enc, target.keyEpoch, manifests = listOfNotNull(m)))
                     sent = enc
                     manifest = m
                 },
                 resync = { syncLocked() },
                 updateEarlierAttempt = {
-                    syncLocked()
                     if (queued != null) {
-                        // A waiting create: done when the stored row is what one of its attempts sent.
-                        val row = copy?.second?.items?.firstOrNull { it.id == id }
-                        row?.data != null && (row.data == earlier || row.data == attempt?.data)
+                        // A waiting create: the sender syncs and decides with everything it ever sent.
+                        false
                     } else {
+                        syncLocked()
                         val landed = _vault.value?.get(id)?.takeIf { it.vaultId == targetId }
                         if (landed != null) updateLocked(landed, stamped.copy(createdAt = landed.item.createdAt), landed.vaultId)
                         landed != null
@@ -3305,9 +3377,13 @@ class VaultRepository(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (queued != null || !OfflineChanges.shouldWait(e)) throw e
+            if (queued != null) throw e
+            if (!OfflineChanges.shouldWait(e)) {
+                rememberUnanswered(id, attempt, e)
+                throw e
+            }
             markUnreached()
-            queue(OfflineChange(core { newId() }, ChangeKind.Create, targetId.ifEmpty { vaultId ?: writableVault(requireVault()).id }, id, null, ItemCodec.encodeJson(stamped), attempt, System.currentTimeMillis()))
+            queue(OfflineChange(core { newId() }, ChangeKind.Create, targetId.ifEmpty { vaultId ?: writableVault(requireVault()).id }, id, null, ItemCodec.encodeJson(stamped), attempt, System.currentTimeMillis(), earlier = unanswered[id].orEmpty()))
             return id
         }
         if (created == ItemWrites.Created.New) {
@@ -3349,12 +3425,16 @@ class VaultRepository(
      */
     private suspend fun updateLocked(start: Entry, item: Item, targetVaultId: String, queued: Boolean = false, queueable: Boolean = true, silent: Boolean = false) {
         val t = now()
-        var next = item.copy(updatedAt = t)
-        val old = start.item.login?.password
-        val newPassword = next.login?.password
-        if (next.login != null && !old.isNullOrEmpty() && old != newPassword && next.passwordHistory == start.item.passwordHistory) {
-            next = next.copy(passwordHistory = (listOf(PasswordChange(old, t)) + next.passwordHistory).take(20))
+        // [item] with the replaced password in its history, whatever it replaces: what [start] showed, or this phone's own earlier try found on the server.
+        fun over(shown: Item): Item {
+            // Files the form didn't touch stay as they are there: one may have been added since it was opened.
+            val files = shown !== start.item && item.extra["attachments"] == start.item.extra["attachments"]
+            val next = (if (files) Attachments.withListOf(item, shown) else item).copy(updatedAt = t)
+            val old = shown.login?.password
+            if (next.login == null || old.isNullOrEmpty() || old == next.login.password || next.passwordHistory != start.item.passwordHistory) return next
+            return next.copy(passwordHistory = (listOf(PasswordChange(old, t)) + shown.passwordHistory).take(20))
         }
+        var next = over(start.item)
         var base = start
         if (!queued) {
             requireSupported()
@@ -3375,18 +3455,26 @@ class VaultRepository(
             } else {
                 // The same for an edit sent while the item was open, or a new vault key: other revision, same content. No conflict.
                 // Not for a kept copy of an item the server rolled back: its content isn't what the server has.
-                v.get(start.id)?.takeIf { it.id !in v.rolledBack && it.revision != start.revision && it.vaultId == start.vaultId && OfflineChanges.sameContent(it.item, start.item) }?.let { base = it }
+                v.get(start.id)?.takeIf { it.id !in v.rolledBack && it.revision != start.revision && it.vaultId == start.vaultId }?.let {
+                    if (queueable && isOwnTry(it.id, it.enc.data)) {
+                        // This form's own save, which it was told had failed: saved on top of it.
+                        base = it
+                        next = over(it.item)
+                    } else if (OfflineChanges.sameContent(it.item, start.item)) {
+                        base = it
+                    }
+                }
             }
         }
-        val json = ItemCodec.encode(next)
         var sent: EncryptedItem? = null
         var moved = false
         var manifest: ManifestEntry? = null
         var answer: JsonElement? = null
         var attempt: SentBody? = null
-        try { ItemWrites.update(
+        suspend fun put() = ItemWrites.update(
             base,
             send = { entry ->
+                val json = ItemCodec.encode(next)
                 val v = requireVault()
                 val vault = v.vaults.firstOrNull { it.id == entry.vaultId } ?: throw UserException("Vault not found.")
                 if (vault.role == Role.Read) throw UserException("You can only view items in this vault.")
@@ -3405,6 +3493,7 @@ class VaultRepository(
                 } else {
                     listOfNotNull(manifestEntry(entry.vaultId, listOfNotNull(before), emptyList()), manifestEntry(target.id, emptyList(), listOf(after)))
                 }
+                itemWrites++
                 answer = api.call(activeId(), "/items/${entry.id}", body = ItemWrites.body(enc, target.keyEpoch, entry.revision, manifests), method = "PUT")
                 sent = enc
                 moved = target.id != entry.vaultId
@@ -3414,18 +3503,47 @@ class VaultRepository(
                 syncLocked()
                 _vault.value?.get(base.id)
             },
-        ) } catch (e: kotlinx.coroutines.CancellationException) {
+        )
+        try {
+            try {
+                put()
+            } catch (e: ConflictException) {
+                // Changed on another device, or by this phone itself: a request that reached the server twice, or a save that was told to have failed.
+                val now = if (queued) null else ownTryAfterSync(base, attempt, queueable)
+                if (now == null) throw e
+                if (now.enc.data == attempt?.data) return
+                base = now
+                next = over(now.item)
+                put()
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (queued || !queueable || targetVaultId != base.vaultId || !OfflineChanges.shouldWait(e)) throw e
+            if (queued) throw e
+            if (!queueable || targetVaultId != base.vaultId || !OfflineChanges.shouldWait(e)) {
+                rememberUnanswered(base.id, attempt, e)
+                throw e
+            }
             markUnreached()
-            queue(OfflineChange(core { newId() }, ChangeKind.Edit, base.vaultId, base.id, base.revision, ItemCodec.encodeJson(next), attempt, System.currentTimeMillis()))
+            queue(OfflineChange(core { newId() }, ChangeKind.Edit, base.vaultId, base.id, base.revision, ItemCodec.encodeJson(next), attempt, System.currentTimeMillis(), earlier = unanswered[base.id].orEmpty()))
             return
         }
         // A move also changed the vault it left (its number isn't in the answer): sync.
         val enc = sent
         val change = if (moved || enc == null) null else ItemWrites.revision(answer)?.let { rev -> LocalChange.Put(SyncItem(base.id, targetVaultId, enc.key, enc.data, rev, updatedAt = t)) }
         afterWrite(targetVaultId, answer, change, if (moved) null else manifest)
+    }
+
+    /** After a conflict over [base]: the item as the server has it now, when that is what this phone sent ([attempt], or with [earlier] a try before it); else null. */
+    private suspend fun ownTryAfterSync(base: Entry, attempt: SentBody?, earlier: Boolean): Entry? {
+        try {
+            syncLocked()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        return _vault.value?.get(base.id)?.takeIf { it.enc.data == attempt?.data || (earlier && isOwnTry(it.id, it.enc.data)) }
     }
 
     /** Move an item to another vault the user can write to. */
@@ -3477,6 +3595,7 @@ class VaultRepository(
                     val row = rowForWrite(e.id, e.vaultId)
                     val m = if (row == null) null else manifestEntry(e.vaultId, listOf(row), listOf(row.copy(deletedAt = at)))
                     hash = row?.let { r -> core { Manifests.serverHash(r) } }
+                    itemWrites++
                     answer = api.call(activeId(), "/items/${e.id}" + Manifests.query(m, e.revision), method = "DELETE")
                     manifest = m
                 },
@@ -3523,6 +3642,7 @@ class VaultRepository(
                 val path = if (restore) "/items/${e.id}/restore" else "/items/${e.id}/permanent"
                 // The revision is always named: the server deletes for good whatever it has, so a row that another
                 // device restored or changed meanwhile must be refused.
+                itemWrites++
                 answer = api.call(activeId(), path + Manifests.placeQuery(m, row?.revision ?: e.revision), method = if (restore) "POST" else "DELETE")
                 manifest = m
             },
@@ -3628,12 +3748,12 @@ class VaultRepository(
         if (fetching?.id != id && _vault.value?.let(::knownOffline) == false) requestSend()
     }
 
-    /** The sender saves the body of an attempt before it is sent. */
+    /** The sender saves the body of an attempt before it is sent; what it sent before stays known. */
     private suspend fun recordSent(itemId: String, body: SentBody) {
         val id = activeId()
         val list = offlineOf(id)
         val c = list.of(itemId) ?: return
-        saveOffline(id, OfflineChanges.put(list, c.copy(sent = body)))
+        saveOffline(id, OfflineChanges.put(list, OfflineChanges.sending(c, body)))
     }
 
     /** "Discard this change": the item's change is removed from the list (nothing is sent). */
@@ -3674,7 +3794,7 @@ class VaultRepository(
             val next = when (choice) {
                 ConflictChoice.Other -> OfflineChanges.remove(list, itemId)
                 ConflictChoice.Mine -> {
-                    if (row == null || (c.kind == ChangeKind.Edit && row.trashed)) throw UserException(ItemWrites.DELETED_ELSEWHERE)
+                    if (row == null || (c.kind != ChangeKind.Trash && row.trashed)) throw UserException(ItemWrites.DELETED_ELSEWHERE)
                     OfflineChanges.put(list, OfflineChanges.over(OfflineChanges.withServerFiles(c, _vault.value?.get(itemId)?.item), row.revision))
                 }
                 ConflictChoice.Both -> {
@@ -3785,6 +3905,7 @@ class VaultRepository(
         var itemId = first
         var attempt = 0
         var renamed = false
+        var known = false
         while (true) {
             val list = offlineOf(id)
             val c = list.of(itemId) ?: return false
@@ -3804,7 +3925,7 @@ class VaultRepository(
             suspend fun rename() {
                 renamed = true
                 val fresh = core { newId() }
-                saveOffline(id, OfflineChanges.put(OfflineChanges.remove(offlineOf(id), c.itemId), c.copy(itemId = fresh, sent = null)))
+                saveOffline(id, OfflineChanges.put(OfflineChanges.remove(offlineOf(id), c.itemId), c.copy(itemId = fresh, sent = null, earlier = emptySet())))
                 itemId = fresh
             }
             attempt++
@@ -3812,12 +3933,9 @@ class VaultRepository(
                 // An attempt that landed: does the change still hold exactly that item (nothing merged since)?
                 // Files belong to the server's item: its list as it is now, whatever was added or removed there meanwhile.
                 val mine = OfflineChanges.withServerFiles(c, v.get(c.itemId)?.item).item?.let { runCatching { ItemCodec.decodeJson(it) }.getOrNull() }
-                val sentMatches = if (row != null && c.sent != null && row.data == c.sent.data && mine != null) {
-                    v.get(c.itemId)?.item?.let { OfflineChanges.sameContent(mine, it) } ?: true
-                } else {
-                    true
-                }
-                when (val d = OfflineChanges.decide(c, row, sentMatches)) {
+                // Not for a copy of its own that this phone kept: the server has an older version then.
+                val same = row != null && mine != null && c.itemId !in v.rolledBack && (if (row.trashed) v.trashed(c.itemId) else v.get(c.itemId))?.item?.let { OfflineChanges.sameContent(mine, it) } == true
+                when (val d = OfflineChanges.decide(c, row, same)) {
                     SendDecision.Done -> {
                         saveOffline(id, OfflineChanges.remove(offlineOf(id), c.itemId))
                         return false
@@ -3858,7 +3976,20 @@ class VaultRepository(
                 throw e
             } catch (e: Exception) {
                 if (c.kind == ChangeKind.Create && ItemWrites.itemExists(e) && !renamed) {
-                    rename()
+                    // The server has the id although the copy didn't show it: most likely an earlier try that arrived late. Decided again with it.
+                    if (known) {
+                        rename()
+                    } else {
+                        known = true
+                        try {
+                            syncLocked()
+                        } catch (e2: kotlinx.coroutines.CancellationException) {
+                            throw e2
+                        } catch (_: Exception) {
+                            markUnreached()
+                            return true
+                        }
+                    }
                     continue
                 }
                 when (val f = OfflineChanges.afterFailure(e, attempt, ::sendWords)) {
@@ -3988,7 +4119,7 @@ class VaultRepository(
         onSecretKey = { key ->
             store.update { s ->
                 val a = s.accounts[id]
-                if (a == null || s.secretKey(a.server, a.email) == key) s else s.withSecretKey(a.server, a.email, key)
+                if (a == null || s.keepsSecretKey(a.server, a.email, key)) s else s.withSecretKey(a.server, a.email, key)
             }
         },
     )
@@ -4633,7 +4764,16 @@ class VaultRepository(
         val tooLarge = mutableListOf<String>()
         try {
             for (vid in vaultIds) {
-                when (val r = mutex.withLock { rotateLocked(vid, pinned, approvals[vid], personalOnly) }) {
+                val r = mutex.withLock {
+                    val name = _vault.value?.vaults?.firstOrNull { it.id == vid }?.name
+                    try {
+                        rotateLocked(vid, pinned, approvals[vid], personalOnly)
+                    } catch (e: VaultTooLargeException) {
+                        // Its items twice, under the old key and the new one, don't fit in the memory: nothing was sent.
+                        Rotation.TooLarge(name ?: throw e)
+                    }
+                }
+                when (r) {
                     Rotation.Done -> rotated++
                     Rotation.Skipped -> {}
                     is Rotation.Shared -> shared += r.name
@@ -4703,8 +4843,7 @@ class VaultRepository(
             if (signed && (sh == null || !sh.canSign)) return Rotation.Shared(own.name)
             // Every item, trash included, as the server has it now (a trash summary has no data to
             // re-encrypt): only under the key header this sync verified, and each must open with its key.
-            val text = api.callText(id, "/sync")
-            val full = core { AppJson.decodeFromString(SyncResponse.serializer(), text) }
+            val full = (DeltaSync.read(api.stream(id, "/sync")) { DeltaSync.parse(it, copy?.takeIf { c -> c.first == id }?.second?.items.orEmpty()) } ?: throw DeltaSync.unreadable())
                 // A server answer never says which hash a row's data has ([SyncItem.servedSha256] is this phone's own).
                 .let { r -> r.copy(items = r.items?.map { it.copy(servedSha256 = null) }) }
             val fresh = full.vaults?.firstOrNull { it.id == vaultId }
@@ -4749,6 +4888,7 @@ class VaultRepository(
                 val made = session.account.newVaultKey(vaultId)
                 try {
                     val newRows = mutableListOf<SyncItem>()
+                    val meter = MemoryRoom.Meter()
                     val reencrypted = kotlinx.serialization.json.buildJsonArray {
                         for (r in items) {
                             val json = try {
@@ -4758,6 +4898,7 @@ class VaultRepository(
                                 throw UserException(if (ItemOpening.isUnknownContent(e)) Manifests.NEWER_NO_NEW_KEY else CANT_REKEY)
                             }
                             val e = made.key.encryptItem(json, r.id, vaultId)
+                            meter.add(e.data.length)
                             newRows += SyncItem(e.id, vaultId, e.key, e.data, deletedAt = r.deletedAt)
                             add(buildJsonObject {
                                 put("id", e.id)
@@ -4807,7 +4948,7 @@ class VaultRepository(
                 }
             } ?: return Rotation.Unreadable(own.name)
             try {
-                api.call(id, "/vaults/$enc/rotate", body)
+                api.callLarge(id, "/vaults/$enc/rotate", body)
             } catch (e: ApiException) {
                 when {
                     // The server, or a proxy before it, takes no upload of this size: nothing was changed.
@@ -4901,6 +5042,6 @@ class VaultRepository(
         private fun bundleAccountId(bundle: String) = AppJson.parseToJsonElement(bundle).jsonObject.str("account_id")
 
         /** Rust core calls are CPU-bound (Argon2id, decryption): keep them off the main thread. */
-        private suspend fun <T> core(block: () -> T): T = withContext(Dispatchers.Default) { block() }
+        private suspend fun <T> core(block: () -> T): T = withContext(Dispatchers.Default) { MemoryRoom.fitting(block) }
     }
 }

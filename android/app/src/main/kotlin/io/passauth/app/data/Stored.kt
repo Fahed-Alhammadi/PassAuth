@@ -200,8 +200,9 @@ data class Stored(
     val rememberTokens: Map<String, String> = emptyMap(),
     /**
      * Secret Keys kept for unlocking and signing in, keyed [secretKeyName] (server and email). Versions up to
-     * 0.17.1 keyed them by email alone: [migrated] moves those to the records with that email; one that fits
-     * no record stays and is tried at a later sign-in.
+     * 0.17.1 keyed them by email alone, so nothing says which server such a key is for: [migrated] copies it to the
+     * records with that email, and the old entry stays until the key opened an account ([withSecretKey]). Until then
+     * it is tried where nothing else is kept for the email, and never overwritten.
      */
     val secretKeys: Map<String, String> = emptyMap(),
     /** New Secret Keys not confirmed as saved, newest first, keyed like [secretKeys]. */
@@ -256,15 +257,22 @@ data class Stored(
     /** The Secret Key kept for [email] on [server]; one kept by email alone (from before) when nothing else is. */
     fun secretKey(server: String, email: String): String? = secretKeys[secretKeyName(server, email)] ?: secretKeys[mail(email)]
 
-    /** [key] kept for [email] on [server]. */
-    fun withSecretKey(server: String, email: String, key: String): Stored {
-        val old = mail(email)
-        return copy(secretKeys = (if (secretKeys[old] == key) secretKeys - old else secretKeys) + (secretKeyName(server, email) to key))
-    }
+    /** [key], which belongs to the account of [email] on [server], kept for it. The same key kept by an email alone has found its account: that entry goes. */
+    fun withSecretKey(server: String, email: String, key: String): Stored =
+        copy(secretKeys = withoutBare(key) + (secretKeyName(server, email) to key))
+
+    /** Whether [key] is kept for exactly [email] on [server], and nowhere by an email alone: nothing left to write after it opened that account. */
+    fun keepsSecretKey(server: String, email: String, key: String): Boolean = withSecretKey(server, email, key).secretKeys == secretKeys
+
+    /** The Secret Key kept for exactly [email] on [server], never one kept by the email alone. */
+    fun ownSecretKey(server: String, email: String): String? = secretKeys[secretKeyName(server, email)]
 
     /** No Secret Key kept for [email] on [server] any more, nor one on its way (turned off, or the account deleted). */
     fun withoutSecretKey(server: String, email: String): Stored =
-        secretKeyName(server, email).let { copy(secretKeys = secretKeys - it, pendingSecretKeys = pendingSecretKeys - it) }
+        secretKeyName(server, email).let { copy(secretKeys = withoutBare(secretKeys[it]) - it, pendingSecretKeys = pendingSecretKeys - it) }
+
+    /** [secretKeys] without [key] where it is kept by an email alone (another key kept that way may be another server's). */
+    private fun withoutBare(key: String?): Map<String, String> = secretKeys.filterNot { (name, k) -> k == key && isBare(name) }
 
     fun pendingKeys(server: String, email: String): List<PendingSecretKey> = pendingSecretKeys[secretKeyName(server, email)].orEmpty()
 
@@ -307,15 +315,17 @@ data class Stored(
      * The server knows the account of record [id] by another address (its email was changed; ARCHITECTURE "Changing the
      * email address"): its Secret Key, new Secret Keys and "remember this device" token go to [email] together with the
      * record's address, replacing what is kept there (the entries under the old address are the ones the account uses).
-     * Without an old entry the target stays. Nothing changes while another record already uses [email], on any server:
-     * the old address keeps signing in. Only for an answer of the server for the unlocked account itself.
+     * Without an old entry the target stays. Nothing changes while another record already uses [email] on the same server:
+     * the old address keeps signing in. Another server's record doesn't matter: everything is kept per server and email,
+     * and what older versions kept by the email alone is only copied ([movingKept]). Only for an answer of the server for
+     * the unlocked account itself.
      */
     fun adoptingEmail(id: String, email: String): Stored {
         val a = accounts[id] ?: return this
         val next = email.trim()
         if (a.server.isEmpty() || a.email.isEmpty() || next.isEmpty() || mail(a.email) == mail(next)) return this
         val others = (accounts - id).values
-        if (others.any { mail(it.email) == mail(next) }) return this
+        if (others.any { serverKey(it.server) == serverKey(a.server) && mail(it.email) == mail(next) }) return this
         return movingKept(a.server, a.email, next, others).let { it.copy(accounts = it.accounts + (id to a.copy(email = next))) }
     }
 
@@ -331,10 +341,9 @@ data class Stored(
             return if (stays && new in map) left else left + (new to kept)
         }
         val old = secretKeyName(server, from)
-        // A key from before that is still kept by the email alone counts as this account's.
-        val bare = mail(from)
-        val keys = if (old in secretKeys || bare !in secretKeys) secretKeys else
-            (if (others.any { mail(it.email) == bare }) secretKeys else secretKeys - bare) + (old to secretKeys.getValue(bare))
+        // A key from before that is still kept by the email alone may be this account's: copied, as it may be another server's too.
+        val bare = secretKeys[mail(from)]
+        val keys = if (old in secretKeys || bare == null) secretKeys else secretKeys + (old to bare)
         return copy(
             secretKeys = move(keys, old, secretKeyName(server, to)),
             pendingSecretKeys = move(pendingSecretKeys, old, secretKeyName(server, to)),
@@ -357,9 +366,8 @@ data class Stored(
     fun forgettingSecretKey(id: String): Stored {
         if (forgetKey(id) != ForgetKey.Offered) return this
         val a = accounts.getValue(id)
-        val bare = mail(a.email)
-        val out = withoutSecretKey(a.server, a.email)
-        return if ((accounts - id).values.any { mail(it.email) == bare }) out else out.copy(secretKeys = out.secretKeys - bare)
+        // Other records with the email get their own copy of a key kept by the email alone, before that entry goes with this one.
+        return migratedSecretKeys().withoutSecretKey(a.server, a.email)
     }
 
     /** Another record is for the same server and email, so it uses the same Secret Key. */
@@ -371,17 +379,17 @@ data class Stored(
     /** What earlier versions kept in another place, moved once (roster memory, Secret Keys kept by email alone). */
     fun migrated(): Stored = migratedRosters().migratedSecretKeys()
 
-    /** Each Secret Key kept by email alone goes to every record with that email; one that fits no record stays. */
+    /** Each Secret Key kept by email alone is copied to every record with that email that has none; the entry itself stays ([secretKeys]). */
     private fun migratedSecretKeys(): Stored {
-        val old = secretKeys.filterKeys { "://" !in it }
+        val old = secretKeys.filterKeys(::isBare)
         if (old.isEmpty()) return this
         var out = secretKeys
         for ((email, key) in old) {
-            val records = accounts.values.filter { it.server.isNotEmpty() && mail(it.email) == email }.ifEmpty { continue }
-            out = out - email
-            for (a in records) secretKeyName(a.server, a.email).let { if (it !in out) out = out + (it to key) }
+            for (a in accounts.values.filter { it.server.isNotEmpty() && mail(it.email) == email }) {
+                secretKeyName(a.server, a.email).let { if (it !in out) out = out + (it to key) }
+            }
         }
-        return copy(secretKeys = out)
+        return if (out.size == secretKeys.size) this else copy(secretKeys = out)
     }
 
     /**
@@ -477,6 +485,9 @@ data class Stored(
         }?.takeIf { it.isNotEmpty() }
 
         private fun mail(email: String) = email.trim().lowercase()
+
+        /** An entry of [secretKeys] from versions up to 0.17.1: keyed by the email alone. */
+        private fun isBare(name: String) = "|" !in name
 
         /** Secret Keys are kept per server and email: the same address on another server is another account. */
         fun secretKeyName(server: String, email: String) = "${serverKey(server)}|${mail(email)}"

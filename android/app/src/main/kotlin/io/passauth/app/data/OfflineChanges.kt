@@ -1,5 +1,7 @@
 package io.passauth.app.data
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -19,7 +21,15 @@ data class SentBody(
     val key: String,
     val data: String,
     @SerialName("key_epoch") val keyEpoch: Long? = null,
-)
+) {
+    /** The hash of [data], for telling later whether the server has it. */
+    val hash: String get() = hashOf(data)
+
+    companion object {
+        fun hashOf(data: String): String =
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(data.encodeToByteArray()))
+    }
+}
 
 @Serializable
 enum class ChangeKind {
@@ -48,7 +58,12 @@ data class OfflineChange(
     @SerialName("created_at") val createdAt: Long,
     val state: ChangeState = ChangeState.Waiting,
     val reason: String? = null,
-)
+    /** The hashes ([SentBody.hash]) of attempts before [sent]: any of them may have reached the server, also late. */
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER) val earlier: Set<String> = emptySet(),
+) {
+    /** Whether the server's [data] is what this phone sent for the change, in any attempt. */
+    fun hasSent(data: String): Boolean = data == sent?.data || (earlier.isNotEmpty() && SentBody.hashOf(data) in earlier)
+}
 
 /** The list of one account, as sealed: `{"version": 1, "changes": [...]}`. */
 @Serializable
@@ -112,6 +127,8 @@ object OfflineChanges {
 
     /** Retries of a send that met `revision_conflict` (then a conflict) or a manifest/key change (then held). */
     const val ATTEMPTS = 3
+
+    private const val MAX_ATTEMPTS_KNOWN = 100
 
     const val TOO_MANY = "Too many changes are waiting. Connect to the internet before making more."
     const val NEEDS_CONNECTION = "You're offline. This needs a connection."
@@ -214,22 +231,27 @@ object OfflineChanges {
 
     /**
      * What to do with [c] against the server's row of its item ([row] null: the server has no such
-     * item). [sentMatches]: the change's item equals the server's decrypted item (ignoring `rev` and
-     * `format`, see [sameContent]); only looked at when the row holds what an earlier attempt sent.
-     * An attempt that landed is done only when no later save was merged into the change since.
+     * item). [same]: the change's item equals the server's decrypted item (ignoring `rev` and
+     * `format`, see [sameContent]), so there is nothing left to send, whoever encrypted it (a new vault
+     * key encrypts everything again). A row that holds what any attempt sent ([OfflineChange.hasSent]) is
+     * this phone's own: a later save merged into the change goes on top of it.
      */
-    fun decide(c: OfflineChange, row: ServerRow?, sentMatches: Boolean = true): SendDecision {
-        val landed = row != null && c.sent != null && row.data != null && row.data == c.sent.data
+    fun decide(c: OfflineChange, row: ServerRow?, same: Boolean = false): SendDecision {
+        val landed = row?.data != null && c.hasSent(row.data)
         return when (c.kind) {
             ChangeKind.Create -> when {
                 row == null -> SendDecision.Send
-                landed -> if (sentMatches) SendDecision.Done else SendDecision.EditOver
+                same -> SendDecision.Done
+                // It arrived, and another device moved it to the trash; what was typed here since isn't lost without asking.
+                landed && row.trashed -> SendDecision.Conflict(deleted = true)
+                landed -> SendDecision.EditOver
                 else -> SendDecision.NewId
             }
             ChangeKind.Edit -> when {
                 // Deleted for good on another device; one in the trash is treated alike (this app has no trash to edit in).
                 row == null || row.trashed -> SendDecision.Conflict(deleted = true)
-                landed -> if (sentMatches) SendDecision.Done else SendDecision.EditOver
+                same -> SendDecision.Done
+                landed -> SendDecision.EditOver
                 row.revision != null && row.revision == c.baseRevision -> SendDecision.Send
                 else -> SendDecision.Conflict(deleted = false)
             }
@@ -285,8 +307,12 @@ object OfflineChanges {
      */
     fun asNew(c: OfflineChange, newItemId: String, newChangeId: String, rename: (JsonObject) -> JsonObject): OfflineChange = c.copy(
         id = newChangeId, kind = ChangeKind.Create, itemId = newItemId, baseRevision = null,
-        item = c.item?.let { JsonObject(rename(it) - "attachments") }, sent = null, state = ChangeState.Waiting, reason = null,
+        item = c.item?.let { JsonObject(rename(it) - "attachments") }, sent = null, earlier = emptySet(), state = ChangeState.Waiting, reason = null,
     )
+
+    /** [c] about to be sent as [body]; the attempts before it stay known (the newest [MAX_ATTEMPTS_KNOWN]). */
+    fun sending(c: OfflineChange, body: SentBody): OfflineChange =
+        c.copy(sent = body, earlier = (c.earlier + listOfNotNull(c.sent?.hash)).toList().takeLast(MAX_ATTEMPTS_KNOWN).toSet())
 
     /**
      * [c] with the file list of the server's item as it is now ([server] null: not there, or it can't be read): files are
@@ -322,7 +348,7 @@ object OfflineChanges {
 
     /** "Keep mine" / "Move to trash anyway": the change again, now over the server's [revision]. */
     fun over(c: OfflineChange, revision: Long?): OfflineChange =
-        c.copy(baseRevision = revision, sent = null, state = ChangeState.Waiting, reason = null)
+        c.copy(baseRevision = revision, sent = null, earlier = c.earlier + listOfNotNull(c.sent?.hash), state = ChangeState.Waiting, reason = null)
 
     /** The conflict sheet's rows: every field either version has, in the editor's order. */
     fun differences(mine: Item, theirs: Item): List<FieldDiff> {

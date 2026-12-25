@@ -1,18 +1,35 @@
 package io.passauth.app.data
 
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.URLEncoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Contextual
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.modules.SerializersModule
 
 /*
  * Delta sync (servers whose `/api/config` `features` has "delta_sync"; the server side is
@@ -90,7 +107,7 @@ data class SyncResponse(
     val user: JsonElement? = null,
     val bundle: JsonElement? = null,
     val vaults: List<SyncVault>? = null,
-    val items: List<SyncItem>? = null,
+    val items: List<@Contextual SyncItem>? = null,
     val deleted: List<SyncDeleted>? = null,
     val reset: List<String>? = null,
     val delta: Boolean = false,
@@ -170,11 +187,18 @@ data class SyncSnapshot(
             return SyncPosition(revision, seqs)
         }
 
-    fun encode(): String = AppJson.encodeToString(SyncSnapshot.serializer(), this)
+    /** This copy as it is stored, written out piece by piece. */
+    @OptIn(ExperimentalSerializationApi::class)
+    fun writeTo(out: OutputStream) = AppJson.encodeToStream(serializer(), this, out)
+
+    fun encode(): String = ByteArrayOutputStream().also(::writeTo).toString(Charsets.UTF_8.name())
 
     companion object {
         /** The stored copy, or null when it can't be read as one (also a plain `/sync` answer stored before delta sync). */
-        fun decode(text: String): SyncSnapshot? = DeltaSync.parse(text)?.let { r ->
+        fun decode(text: String): SyncSnapshot? = read(text.byteInputStream())
+
+        /** [decode] of the stored copy as it is read. */
+        fun read(input: InputStream): SyncSnapshot? = DeltaSync.parse(input)?.let { r ->
             SyncMerge.apply(r, null, local = true)?.copy(
                 held = r.held.orEmpty().filter { it.itemKey != null && it.data != null },
                 unresolved = r.unresolved.orEmpty(), serverTime = null, trashDays = null, whole = false,
@@ -410,7 +434,7 @@ class SyncQueue(private val scope: CoroutineScope) {
     }
 }
 
-/** The requests of a sync, apart from the transport (`get`: an authenticated GET below `/api`, returning the body). */
+/** The requests of a sync, apart from the transport (`get`: an authenticated GET below `/api`, returning the body as it arrives). */
 object DeltaSync {
     /** `/sync`, `/sync?since=<cursor>`, and `trash=summary` for apps that never show the trash. */
     fun path(since: String?, trashSummary: Boolean): String {
@@ -422,13 +446,63 @@ object DeltaSync {
         return if (query.isEmpty()) "/sync" else "/sync?" + query.joinToString("&")
     }
 
-    /** A `/sync` answer, or null when it isn't JSON in that shape. */
-    fun parse(text: String): SyncResponse? = try {
-        AppJson.decodeFromString(SyncResponse.serializer(), text)
+    fun parse(text: String): SyncResponse? = parse(text.byteInputStream())
+
+    /**
+     * A `/sync` answer read as it arrives, or null when it isn't JSON in that shape. A row that [have] (the rows this
+     * phone already holds) has with the same data takes that data's text instead of a second copy of it, so asking
+     * for everything again doesn't need the memory twice. [VaultTooLargeException] as soon as it can't fit.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    fun parse(input: InputStream, have: List<SyncItem> = emptyList()): SyncResponse? = try {
+        val json = Json(AppJson) { serializersModule = SerializersModule { contextual(SyncItem::class, RowReader(have)) } }
+        json.decodeFromStream(SyncResponse.serializer(), input)
     } catch (_: SerializationException) {
         null
     } catch (_: IllegalArgumentException) {
         null
+    }
+
+    /** One reading of an answer's rows ([parse]). */
+    private class RowReader(have: List<SyncItem>) : KSerializer<SyncItem> {
+        private val rows by lazy(LazyThreadSafetyMode.NONE) { have.associateBy { it.id } }
+        private val meter = MemoryRoom.Meter()
+        override val descriptor = SyncItem.serializer().descriptor
+        override fun serialize(encoder: Encoder, value: SyncItem) = SyncItem.serializer().serialize(encoder, value)
+
+        override fun deserialize(decoder: Decoder): SyncItem {
+            val row = SyncItem.serializer().deserialize(decoder)
+            val mine = rows[row.id]
+            if (row.data != null && mine?.data == row.data) return row.copy(data = mine.data, itemKey = if (mine.itemKey == row.itemKey) mine.itemKey else row.itemKey)
+            meter.add((row.data?.length ?: 0) + (row.itemKey?.length ?: 0))
+            return row
+        }
+    }
+
+    /** [block] over an answer's body, off the main thread; the body is closed. No connection any more is [UnreachableException], no memory [VaultTooLargeException]. */
+    suspend fun <T> read(body: InputStream, block: (InputStream) -> T): T = try {
+        withContext(Dispatchers.IO) {
+            try {
+                MemoryRoom.fitting { body.use(block) }
+            } catch (e: IOException) {
+                throw UnreachableException(Unreachable.of(e))
+            }
+        }
+    } catch (e: CancellationException) {
+        // Cancelled before it began to read.
+        withContext(NonCancellable + Dispatchers.IO) { runCatching { body.close() } }
+        throw e
+    }
+
+    /** What a `/sync` answer says about the account itself; its items are read past, not kept. */
+    @Serializable
+    class AccountPart(val user: JsonElement? = null, val bundle: JsonElement? = null)
+
+    @OptIn(ExperimentalSerializationApi::class)
+    suspend fun account(body: InputStream): AccountPart = try {
+        read(body) { AppJson.decodeFromStream(AccountPart.serializer(), it) }
+    } catch (_: SerializationException) {
+        throw unreadable()
     }
 
     fun unreadable() = UserException("The server's answer couldn't be read.")
@@ -438,9 +512,16 @@ object DeltaSync {
      * ([delta]), else everything. Throws for an answer that isn't a vault snapshot; nothing is
      * stored here, so a failed or interrupted sync leaves the previous copy and cursor.
      */
-    suspend fun fetch(base: SyncSnapshot?, delta: Boolean, trashSummary: Boolean, get: suspend (String) -> String): SyncSnapshot {
+    suspend fun fetch(
+        base: SyncSnapshot?,
+        delta: Boolean,
+        trashSummary: Boolean,
+        /** The copy this phone holds, when everything is asked for anew although there is one ([parse]). */
+        have: SyncSnapshot? = base,
+        get: suspend (String) -> InputStream,
+    ): SyncSnapshot {
         val since = if (delta && !needsWholeTrash(base, trashSummary)) base?.cursor else null
-        val answer = parse(get(path(since, trashSummary))) ?: throw unreadable()
+        val answer = read(get(path(since, trashSummary))) { parse(it, have?.items.orEmpty()) } ?: throw unreadable()
         return SyncMerge.apply(answer, if (since == null) null else base) ?: throw unreadable()
     }
 
@@ -468,10 +549,10 @@ object DeltaSync {
      * whole `/sync` replaces the copy (when not older), as before. The copy written must carry the
      * account bundle (the next unlock needs it).
      */
-    suspend fun refresh(cached: SyncSnapshot?, delta: Boolean, trashSummary: Boolean, get: suspend (String) -> String): CacheRefresh {
+    suspend fun refresh(cached: SyncSnapshot?, delta: Boolean, trashSummary: Boolean, get: suspend (String) -> InputStream): CacheRefresh {
         if (delta && cached?.cursor != null && !needsWholeTrash(cached, trashSummary)) {
             // Network and session errors end the refresh; an unreadable answer just means "fetch".
-            val text = get("/sync/revision")
+            val text = read(get("/sync/revision")) { it.readBytes().decodeToString() }
             val poll = try {
                 AppJson.parseToJsonElement(text) as? JsonObject
             } catch (_: SerializationException) {
@@ -479,11 +560,11 @@ object DeltaSync {
             }
             val revision = (poll?.get("revision") as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
             if (revision != null && !SyncDecision.isStale(revision, vaultNumbers(poll["vaults"]), cached.position)) return CacheRefresh.Current
-            val next = fetch(cached, true, trashSummary, get)
+            val next = fetch(cached, true, trashSummary, get = get)
             if (next.bundle !is JsonObject) throw unreadable()
             return if (next.revision < cached.revision) CacheRefresh.Keep else CacheRefresh.Write(next)
         }
-        val next = fetch(null, false, trashSummary, get)
+        val next = fetch(null, false, trashSummary, cached, get)
         if (next.bundle !is JsonObject) throw unreadable()
         if (cached != null && next.revision < cached.revision) return CacheRefresh.Keep
         return CacheRefresh.Write(next)

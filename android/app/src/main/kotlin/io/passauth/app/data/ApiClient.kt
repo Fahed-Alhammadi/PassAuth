@@ -1,6 +1,8 @@
 package io.passauth.app.data
 
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -10,12 +12,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -176,13 +180,49 @@ class ApiClient(private val store: SecureStore, scope: CoroutineScope, base: OkH
     ): JsonElement = gate(accountId, auth) { parse(respond(accountId, path, body, method, auth, headers)) }
 
     /**
-     * Like [call] for a large GET response kept as text (`/sync`, which is cached as is):
-     * the body isn't parsed here, so it's parsed only once, by the caller, off the main thread.
+     * Like [call] for a large GET response (`/sync`): the body as it arrives, never in memory as a whole. The caller
+     * reads it off the main thread and closes it ([DeltaSync.read]).
      */
-    suspend fun callText(accountId: String, path: String): String = gate(accountId, true) {
+    suspend fun stream(accountId: String, path: String): InputStream = gate(accountId, true) {
         val res = respondWith(accountId, path, "GET", true, emptyMap(), quick) { null }
         if (!res.isSuccessful) parse(res) // throws the server's error
-        withContext(Dispatchers.IO) { res.use { it.body.string() } }
+        res.body.byteStream()
+    }
+
+    /** Like [call] with a large [body], written out as it is sent. */
+    @OptIn(ExperimentalSerializationApi::class)
+    suspend fun callLarge(accountId: String, path: String, body: JsonElement): JsonElement = gate(accountId, true) {
+        fun write(out: OutputStream) = AppJson.encodeToStream(JsonElement.serializer(), body, out)
+        val length = withContext(Dispatchers.Default) { CountingOutput().also(::write).count }
+        parse(
+            respondWith(accountId, path, "POST", true, emptyMap()) {
+                object : okhttp3.RequestBody() {
+                    override fun contentType() = jsonType
+                    override fun contentLength() = length
+                    override fun writeTo(sink: okio.BufferedSink) = try {
+                        write(sink.outputStream())
+                    } catch (e: IOException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // Anything else would escape OkHttp's call thread.
+                        throw BodyFailure(e)
+                    }
+                }
+            },
+        )
+    }
+
+    private class CountingOutput : OutputStream() {
+        var count = 0L
+            private set
+
+        override fun write(b: Int) {
+            count++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            count += len
+        }
     }
 
     /**

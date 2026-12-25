@@ -123,6 +123,10 @@ fun ExportScreen(ctx: UiCtx) {
                 askKey = SecretKeyAsk.after(e, askKey)
                 error = errorMessage(e)
                 busy = false
+            } catch (_: OutOfMemoryError) {
+                pending = null
+                error = "Your vault is too large to export on this device. Use the web vault or the desktop app instead."
+                busy = false
             }
         }
     }
