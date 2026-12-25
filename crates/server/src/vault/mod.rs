@@ -24,11 +24,16 @@
 //! A vault may have a manifest (`manifest.rs`): a record of its items sealed by the
 //! apps. Every write that changes such a vault's items carries the next manifest
 //! and stores it in the same transaction ([`VaultWrite::manifests`]).
+//!
+//! A vault too large to be re-encrypted in one request gets its new key in parts
+//! (`rekey.rs`): the items wait in a table of their own until one vault write puts
+//! them all in place.
 
 mod attachments;
 mod history;
 mod items;
 mod manifest;
+mod rekey;
 mod sharing;
 mod signed;
 mod sync;
@@ -59,6 +64,10 @@ pub(crate) use manifest::{
     BASELINES_PER_HOUR, LOG_KEEP as MANIFEST_LOG_KEEP, LogKeep as ManifestLogKeep,
     prune_log as prune_manifest_log,
 };
+pub(crate) use rekey::Rekeys;
+pub use rekey::sweep as sweep_rekeys;
+#[cfg(test)]
+pub(crate) use rekey::{BEGINS_PER_HOUR as REKEYS_PER_HOUR, DONE_TTL, OPEN_TTL, check_of, digest};
 #[cfg(test)]
 pub(crate) use sharing::invitation_email;
 #[cfg(test)]
@@ -114,6 +123,16 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/vaults/{id}/rotate",
             post(sharing::rotate_vault).layer(bulk()),
+        )
+        .route("/vaults/{id}/rekeys", post(rekey::begin))
+        .route("/vaults/{id}/rekeys/{rekey}", delete(rekey::cancel))
+        .route(
+            "/vaults/{id}/rekeys/{rekey}/items",
+            put(rekey::put_items).layer(DefaultBodyLimit::max(rekey::PART_BODY)),
+        )
+        .route(
+            "/vaults/{id}/rekeys/{rekey}/commit",
+            post(rekey::commit).layer(DefaultBodyLimit::max(ITEM_BODY_LIMIT)),
         )
         .route(
             "/vaults/{id}/invitation",

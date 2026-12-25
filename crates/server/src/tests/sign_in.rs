@@ -437,7 +437,7 @@ async fn accounts_from_before_the_update_count_as_signed_in() {
     let app = crate::router(state.clone());
     register(&app, "before@example.com", "pw-before-12").await;
     // Back to the schema of migration 18.
-    for &stmt in &UNDO_MIGRATION_14[..6] {
+    for &stmt in &UNDO_MIGRATION_14[..9] {
         sqlx::query(stmt).execute(&state.db).await.unwrap();
     }
     drop(app);

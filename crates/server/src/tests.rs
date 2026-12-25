@@ -24,15 +24,19 @@ mod emergency;
 mod hardening;
 mod manifest;
 mod push;
+mod rekey;
 mod sec789;
 mod sign_in;
 mod signing;
 mod vault_limits;
 
-/// Undoes migrations 20 (refresh retries), 19 (first sign-in), 18 (push tokens), 17 (vault
+/// Undoes migrations 21 (key replacements in parts), 20 (refresh retries), 19 (first sign-in), 18 (push tokens), 17 (vault
 /// manifests), 16 (Send v2), 15 (profile pictures) and 14 (signed sharing), for tests that
 /// go back to an older schema.
 const UNDO_MIGRATION_14: &[&str] = &[
+    "DROP TABLE vault_rekey_items",
+    "DROP TABLE vault_rekeys",
+    "DELETE FROM schema_version WHERE version = 21",
     "DROP TABLE spent_refresh_tokens",
     "ALTER TABLE sessions DROP COLUMN refreshed_at",
     "ALTER TABLE sessions DROP COLUMN refresh_retries",
@@ -2819,6 +2823,7 @@ async fn config_lists_the_api_version_and_features() {
             "account_wraps_v2",
             "send_v2",
             "vault_manifest",
+            "staged_rekey",
             "breach_check",
             "item_history",
             "sends",

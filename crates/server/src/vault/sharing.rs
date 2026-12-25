@@ -188,6 +188,7 @@ pub(super) async fn delete_vault(
         "DELETE FROM item_tombstones WHERE vault_id = $1",
         "DELETE FROM vault_rosters WHERE vault_id = $1",
         "DELETE FROM vault_manifest_log WHERE vault_id = $1",
+        "DELETE FROM vault_rekeys WHERE vault_id = $1",
         "DELETE FROM vault_members WHERE vault_id = $1",
         "DELETE FROM vaults WHERE id = $1",
     ] {
@@ -796,7 +797,7 @@ pub(super) async fn remove_member(
 }
 
 #[derive(Deserialize)]
-struct RotateKey {
+pub(super) struct RotateKey {
     user_id: String,
     wrapped_key: String,
     key_kind: String,
@@ -828,6 +829,27 @@ pub(super) struct Rotate {
     manifests: Vec<super::ManifestIn>,
 }
 
+/// What every key replacement carries besides the items: moved out of a [`Rotate`], or
+/// out of the commit of a replacement whose items were uploaded before (`rekey.rs`).
+pub(super) struct RotationHead {
+    pub keys: Vec<RotateKey>,
+    pub meta: Option<String>,
+    pub roster: Option<String>,
+    pub manifests: Vec<super::ManifestIn>,
+}
+
+impl Rotate {
+    fn split(self) -> (RotationHead, Vec<ItemBody>) {
+        let head = RotationHead {
+            keys: self.keys,
+            meta: self.meta,
+            roster: self.roster,
+            manifests: self.manifests,
+        };
+        (head, self.items)
+    }
+}
+
 /// Replace the vault key for every member and re-encrypted items atomically.
 ///
 /// Everything is checked inside the transaction after locking the vault, so a
@@ -839,13 +861,15 @@ pub(super) async fn rotate_vault(
     Path(id): Path<String>,
     Json(b): Json<Rotate>,
 ) -> ApiResult<Json<Value>> {
-    check_rotation(&b, &id, &user.user_id)?;
-    let need = Need::new(&id, Role::Admin, b.key_epoch);
+    let key_epoch = b.key_epoch;
+    let (head, items) = b.split();
+    check_rotation(&head, &items, &id, &user.user_id)?;
+    let need = Need::new(&id, Role::Admin, key_epoch);
     let mut w = VaultWrite::begin(&state, &user, &[need]).await?;
     // Invitations carry the sealed key and the encrypted name: both change.
     w.tell_invitees(&id);
     let seq = w.seq(&id);
-    let (key_epoch, roster_seq) = apply_rotation(&mut w, &id, &b, seq).await?;
+    let (key_epoch, roster_seq) = apply_rotation(&mut w, &id, &head, &items, seq).await?;
     // Counted only once every check passed (review round 5 L), before the commit: a
     // refused request costs nothing, an over-limit one rolls back.
     limit_key_replacements(&state, &id)?;
@@ -865,16 +889,52 @@ pub(super) async fn remove_member_and_rotate(
     Path((id, member)): Path<(String, String)>,
     Json(b): Json<Rotate>,
 ) -> ApiResult<Json<Value>> {
-    if member == user.user_id {
+    not_oneself(&member, &user.user_id)?;
+    let key_epoch = b.key_epoch;
+    let (head, items) = b.split();
+    check_rotation(&head, &items, &id, &user.user_id)?;
+    let need = Need::new(&id, Role::Admin, key_epoch);
+    let mut w = VaultWrite::begin(&state, &user, &[need]).await?;
+    let removal = check_removal(&mut w, &id, &member).await?;
+    // The other invitations carry the vault key and name, which both change.
+    w.tell_invitees(&id);
+    w.bump().await?;
+    remove_membership(&mut w, &id, &member, removal).await?;
+    let seq = w.seq(&id);
+    let (key_epoch, roster_seq) = apply_rotation(&mut w, &id, &head, &items, seq).await?;
+    limit_key_replacements(&state, &id)?;
+    let manifest = (w.manifest_seq(&id), w.manifest_link(&id));
+    let revision = w.commit(&state).await?;
+    Ok(Json(rotated(
+        revision, key_epoch, seq, roster_seq, manifest,
+    )))
+}
+
+/// Leaving a vault never replaces its key: who leaves can't make the new one.
+pub(super) fn not_oneself(member: &str, me: &str) -> ApiResult<()> {
+    if member == me {
         return Err(ApiError::bad(
             "to leave a vault, remove yourself; an admin replaces the key",
         ));
     }
-    check_rotation(&b, &id, &user.user_id)?;
-    let need = Need::new(&id, Role::Admin, b.key_epoch);
-    let mut w = VaultWrite::begin(&state, &user, &[need]).await?;
-    let mine = w.role(&id);
-    let (target, invited) = membership(w.conn(), &member, &id)
+    Ok(())
+}
+
+/// A member who may be removed with a key replacement ([`check_removal`]).
+pub(super) struct Removal {
+    invited: bool,
+}
+
+/// Whether the caller of `w` may remove `member` from vault `id` (never the owner, nor
+/// anyone at or above their own role); someone only invited is told. Before the write's
+/// [`VaultWrite::bump`]; [`remove_membership`] follows after it.
+pub(super) async fn check_removal(
+    w: &mut VaultWrite,
+    id: &str,
+    member: &str,
+) -> ApiResult<Removal> {
+    let mine = w.role(id);
+    let (target, invited) = membership(w.conn(), member, id)
         .await?
         .ok_or(ApiError::NotFound)?;
     if target == Role::Owner {
@@ -886,31 +946,30 @@ pub(super) async fn remove_member_and_rotate(
         ));
     }
     if invited {
-        w.tell(&member);
+        w.tell(member);
     }
-    // The other invitations carry the vault key and name, which both change.
-    w.tell_invitees(&id);
-    w.bump().await?;
+    Ok(Removal { invited })
+}
+
+/// The removal itself, in the write that also replaces the key.
+pub(super) async fn remove_membership(
+    w: &mut VaultWrite,
+    id: &str,
+    member: &str,
+    Removal { invited }: Removal,
+) -> ApiResult<()> {
     sqlx::query("DELETE FROM vault_members WHERE vault_id = $1 AND user_id = $2")
-        .bind(&id)
-        .bind(&member)
+        .bind(id)
+        .bind(member)
         .execute(w.conn())
         .await?;
     w.log(
         Event::new("member.removed")
-            .vault(&id)
-            .target(&member)
+            .vault(id)
+            .target(member)
             .data(json!({ "status": if invited { "invited" } else { "active" }, "rotated": true })),
     )
-    .await?;
-    let seq = w.seq(&id);
-    let (key_epoch, roster_seq) = apply_rotation(&mut w, &id, &b, seq).await?;
-    limit_key_replacements(&state, &id)?;
-    let manifest = (w.manifest_seq(&id), w.manifest_link(&id));
-    let revision = w.commit(&state).await?;
-    Ok(Json(rotated(
-        revision, key_epoch, seq, roster_seq, manifest,
-    )))
+    .await
 }
 
 /// Count a key replacement of vault `id` ([`KEY_REPLACEMENTS_PER_HOUR`]). Called only
@@ -919,7 +978,7 @@ pub(super) async fn remove_member_and_rotate(
 /// use up the vault's budget), before the commit: over the limit, the error rolls the
 /// replacement back. The key names a vault the request has proven exists (a
 /// [`Class::Target`] key).
-fn limit_key_replacements(state: &AppState, id: &str) -> ApiResult<()> {
+pub(super) fn limit_key_replacements(state: &AppState, id: &str) -> ApiResult<()> {
     state.limiter.limit(
         Class::Target,
         &format!("key-replacement:{id}"),
@@ -952,7 +1011,34 @@ fn rotated(
 }
 
 /// Shape checks of a rotation body that need no database.
-fn check_rotation(b: &Rotate, id: &str, me: &str) -> ApiResult<()> {
+fn check_rotation(b: &RotationHead, items: &[ItemBody], id: &str, me: &str) -> ApiResult<()> {
+    check_keys(b, me)?;
+    let mut ids = HashSet::new();
+    for i in items {
+        i.check_rotated()?;
+        if i.vault_id != id || !ids.insert(i.id.as_str()) {
+            return Err(ApiError::bad(
+                "every item in the vault must be re-encrypted exactly once",
+            ));
+        }
+        // Apps that sign also send each item's revision, so an edit made meanwhile is
+        // a 409 `revision_conflict`, never overwritten by the re-encrypted copy.
+        if b.roster.is_some() && i.revision.is_none() {
+            return Err(ApiError::bad(
+                "a signed key replacement sends every item's revision",
+            ));
+        }
+    }
+    check_name_and_manifests(b)
+}
+
+/// [`check_rotation`] without items.
+pub(super) fn check_head(b: &RotationHead, me: &str) -> ApiResult<()> {
+    check_keys(b, me)?;
+    check_name_and_manifests(b)
+}
+
+fn check_keys(b: &RotationHead, me: &str) -> ApiResult<()> {
     for k in &b.keys {
         check_vault_key(&k.wrapped_key)?;
         if let Some(s) = &k.signature {
@@ -978,24 +1064,12 @@ fn check_rotation(b: &Rotate, id: &str, me: &str) -> ApiResult<()> {
             }
         }
     }
-    let mut ids = HashSet::new();
-    for i in &b.items {
-        i.check_rotated()?;
-        if i.vault_id != id || !ids.insert(i.id.as_str()) {
-            return Err(ApiError::bad(
-                "every item in the vault must be re-encrypted exactly once",
-            ));
-        }
-        // Apps that sign also send each item's revision, so an edit made meanwhile is
-        // a 409 `revision_conflict`, never overwritten by the re-encrypted copy.
-        if b.roster.is_some() && i.revision.is_none() {
-            return Err(ApiError::bad(
-                "a signed key replacement sends every item's revision",
-            ));
-        }
-    }
+    Ok(())
+}
+
+fn check_name_and_manifests(b: &RotationHead) -> ApiResult<()> {
     if let Some(meta) = &b.meta {
-        // The usual limit is checked against the stored name (`rotate_rows`).
+        // The usual limit is checked against the stored name (`write_name`).
         check_size(meta, MAX_OLD_META)?;
     }
     super::ManifestIn::check_all(&b.manifests)?;
@@ -1018,14 +1092,30 @@ fn check_rotation(b: &Rotate, id: &str, me: &str) -> ApiResult<()> {
 async fn apply_rotation(
     w: &mut VaultWrite,
     id: &str,
-    b: &Rotate,
+    b: &RotationHead,
+    items: &[ItemBody],
     seq: i64,
 ) -> ApiResult<(i64, Option<i64>)> {
     let caller = w.me.as_ref().expect("a caller's rotation").user_id.clone();
     let signer =
         super::signed::signer_for_change(w.conn(), id, &caller, b.roster.is_some()).await?;
     let new_epoch = w.locked(id).key_epoch + 1;
-    let key_epoch = rotate_rows(w.conn(), id, b, seq, signer.as_ref(), new_epoch).await?;
+    let members = exact_members(w.conn(), id, b).await?;
+    let item_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE vault_id = $1")
+        .bind(id)
+        .fetch_one(w.conn())
+        .await?;
+    if items.len() as i64 != item_count {
+        return Err(ApiError::bad(
+            "every item in the vault must be re-encrypted exactly once",
+        ));
+    }
+    write_keys(w.conn(), id, b, &members, signer.as_ref(), new_epoch).await?;
+    write_items(w.conn(), id, items, seq).await?;
+    if let Some(meta) = &b.meta {
+        write_name(w.conn(), id, meta).await?;
+    }
+    let key_epoch = finish_rotation(w.conn(), id).await?;
     w.manifests(&b.manifests, &[id]).await?;
     let roster_seq = match (&signer, &b.roster) {
         (Some(signer), Some(roster)) => {
@@ -1033,23 +1123,31 @@ async fn apply_rotation(
         }
         _ => None,
     };
-    w.log(
-        Event::new("vault.key_rotated")
-            .vault(id)
-            .data(json!({ "key_epoch": key_epoch, "signed": signer.is_some() })),
-    )
-    .await?;
+    log_rotation(w, id, key_epoch, signer.is_some()).await?;
     Ok((key_epoch, roster_seq))
 }
 
-async fn rotate_rows(
+pub(super) async fn log_rotation(
+    w: &mut VaultWrite,
+    id: &str,
+    key_epoch: i64,
+    signed: bool,
+) -> ApiResult<()> {
+    w.log(
+        Event::new("vault.key_rotated")
+            .vault(id)
+            .data(json!({ "key_epoch": key_epoch, "signed": signed })),
+    )
+    .await
+}
+
+/// The members of vault `id` with their roles (invitees too), when `b` has a new key for
+/// exactly them.
+pub(super) async fn exact_members(
     conn: &mut AnyConnection,
     id: &str,
-    b: &Rotate,
-    seq: i64,
-    signer: Option<&PublicIdentity>,
-    new_epoch: i64,
-) -> ApiResult<i64> {
+    b: &RotationHead,
+) -> ApiResult<Vec<(String, String)>> {
     let members: Vec<(String, String)> =
         sqlx::query_as("SELECT user_id, role FROM vault_members WHERE vault_id = $1")
             .bind(id)
@@ -1064,16 +1162,18 @@ async fn rotate_rows(
             "a new key is required for exactly the current members",
         ));
     }
-    let item_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE vault_id = $1")
-        .bind(id)
-        .fetch_one(&mut *conn)
-        .await?;
-    if b.items.len() as i64 != item_count {
-        return Err(ApiError::bad(
-            "every item in the vault must be re-encrypted exactly once",
-        ));
-    }
-    let rev = now_ms();
+    Ok(members)
+}
+
+/// Every member's new wrapped key, with its share signature checked at `new_epoch`.
+pub(super) async fn write_keys(
+    conn: &mut AnyConnection,
+    id: &str,
+    b: &RotationHead,
+    members: &[(String, String)],
+    signer: Option<&PublicIdentity>,
+    new_epoch: i64,
+) -> ApiResult<()> {
     let snapshot = match signer {
         Some(s) => Some(super::signed::signer_snapshot(&mut *conn, &s.user_id).await?),
         None => None,
@@ -1113,7 +1213,18 @@ async fn rotate_rows(
         .execute(&mut *conn)
         .await?;
     }
-    for i in &b.items {
+    Ok(())
+}
+
+/// The re-encrypted items of a one-request rotation, each from the revision it names.
+async fn write_items(
+    conn: &mut AnyConnection,
+    id: &str,
+    items: &[ItemBody],
+    seq: i64,
+) -> ApiResult<()> {
+    let rev = now_ms();
+    for i in items {
         let done = match i.revision {
             Some(r) => sqlx::query("UPDATE items SET item_key = $1, data = $2, revision = $3, updated_at = $4, seq = $5 WHERE id = $6 AND vault_id = $7 AND revision = $8")
                 .bind(&i.key)
@@ -1146,21 +1257,31 @@ async fn rotate_rows(
             });
         }
     }
-    if let Some(meta) = &b.meta {
-        // A name stored before the limit may stay as large as it is: a vault must
-        // always be able to get a new key.
-        if meta.len() > MAX_META {
-            let stored = stored_meta_len(&mut *conn, id).await? as usize;
-            if stored <= MAX_META || meta.len() > stored + 1024 {
-                return Err(ApiError::bad("encrypted value missing or too large"));
-            }
+    Ok(())
+}
+
+/// The vault's name encrypted with the new key.
+pub(super) async fn write_name(conn: &mut AnyConnection, id: &str, meta: &str) -> ApiResult<()> {
+    // A name stored before the limit may stay as large as it is: a vault must
+    // always be able to get a new key.
+    if meta.len() > MAX_META {
+        let stored = stored_meta_len(&mut *conn, id).await? as usize;
+        if stored <= MAX_META || meta.len() > stored + 1024 {
+            return Err(ApiError::bad("encrypted value missing or too large"));
         }
-        sqlx::query("UPDATE vaults SET meta = $1 WHERE id = $2")
-            .bind(meta)
-            .bind(id)
-            .execute(&mut *conn)
-            .await?;
     }
+    sqlx::query("UPDATE vaults SET meta = $1 WHERE id = $2")
+        .bind(meta)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// The rest of a rotation once everything is written: what is still encrypted with the
+/// old key goes, the mark for a new key is cleared and the epoch raised. Returns the
+/// new epoch.
+pub(super) async fn finish_rotation(conn: &mut AnyConnection, id: &str) -> ApiResult<i64> {
     sqlx::query("DELETE FROM item_versions WHERE vault_id = $1")
         .bind(id)
         .execute(&mut *conn)

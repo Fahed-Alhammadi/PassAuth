@@ -40,6 +40,9 @@ pub mod code {
     pub const SIGNUPS_CLOSED: &str = "signups_closed";
     /// 409: the request used a vault key that has since been replaced; nothing was written.
     pub const VAULT_KEY_CHANGED: &str = "vault_key_changed";
+    /// 409: the caller has no such key replacement under way (`vault/rekey.rs`): never
+    /// begun, replaced by a newer one, given up, or its parts aren't what the app sent.
+    pub const REKEY_GONE: &str = "rekey_gone";
     /// 409: an item write carried a revision that is no longer the stored one.
     pub const REVISION_CONFLICT: &str = "revision_conflict";
     /// 409: an item with this id already exists with different contents.

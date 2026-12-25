@@ -942,6 +942,7 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
             "DELETE FROM item_tombstones WHERE vault_id = $1",
             "DELETE FROM vault_rosters WHERE vault_id = $1",
             "DELETE FROM vault_manifest_log WHERE vault_id = $1",
+            "DELETE FROM vault_rekeys WHERE vault_id = $1",
             "DELETE FROM vault_members WHERE vault_id = $1",
             "DELETE FROM vaults WHERE id = $1",
         ] {
@@ -974,6 +975,8 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
         "DELETE FROM email_tokens WHERE user_id = $1",
         "DELETE FROM sends WHERE user_id = $1",
         "DELETE FROM auth_requests WHERE user_id = $1",
+        // Its re-encrypted items go with the sweeper (`vault/rekey.rs`).
+        "DELETE FROM vault_rekeys WHERE user_id = $1",
     ] {
         sqlx::query(stmt).bind(user_id).execute(&mut *tx).await?;
     }

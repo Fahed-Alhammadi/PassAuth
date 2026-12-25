@@ -54,6 +54,8 @@ pub struct App {
     pub disk: crate::disk::Disk,
     /// Live-sync channel of each account with open sockets (`ws.rs`).
     pub notify: DashMap<String, broadcast::Sender<Notice>>,
+    /// Key replacements in parts being committed right now (`vault/rekey.rs`).
+    pub rekeys: crate::vault::Rekeys,
     /// Sync notices waiting for their account's collapse window ([`SYNC_COLLAPSE`]).
     pub pending_sync: DashMap<String, SyncNotice>,
     /// Changes when the database is restored from a `backup` copy (which leaves
@@ -396,6 +398,7 @@ impl App {
             failures,
             disk,
             notify: DashMap::new(),
+            rekeys: crate::vault::Rekeys::default(),
             pending_sync: DashMap::new(),
             sync_generation,
             numbers,
