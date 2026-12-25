@@ -80,6 +80,16 @@ const UNDO_MIGRATION_14: &[&str] = &[
     "DELETE FROM schema_version WHERE version = 14",
 ];
 
+/// The part of [`UNDO_MIGRATION_14`] that goes back to the schema of migration `version`.
+fn undo_to(version: i64) -> &'static [&'static str] {
+    let last = format!(
+        "DELETE FROM schema_version WHERE version = {}",
+        version + 1
+    );
+    let at = UNDO_MIGRATION_14.iter().position(|s| *s == last);
+    &UNDO_MIGRATION_14[..=at.expect("a migration that can be undone")]
+}
+
 fn fast_kdf() -> KdfParams {
     KdfParams {
         memory_kib: 64,

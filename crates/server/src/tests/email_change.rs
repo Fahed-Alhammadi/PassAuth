@@ -1033,13 +1033,13 @@ async fn deleting_the_account_during_a_change_frees_the_address() {
 
 #[tokio::test]
 async fn databases_from_versions_18_and_20_get_the_change() {
-    for undo in [7, 13] {
+    for version in [18, 20] {
         let mut config = test_config().await;
         let dir = on_disk(&mut config);
         let state = App::new(config.clone()).await.unwrap();
         let app = crate::router(state.clone());
         let a = user(&app, "mig@example.com").await;
-        for &stmt in &UNDO_MIGRATION_14[..undo] {
+        for &stmt in undo_to(version) {
             sqlx::query(stmt).execute(&state.db).await.unwrap();
         }
         drop(app);

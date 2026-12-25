@@ -1374,8 +1374,8 @@ async fn the_migration_keeps_the_data_and_a_restored_backup_forgets_the_stage() 
     )
     .await;
     let before = synced(&app, &t).await;
-    // Back to the schema of migration 20.
-    for &stmt in &UNDO_MIGRATION_14[..3] {
+    // Back to the schema of migration 21.
+    for &stmt in undo_to(21) {
         sqlx::query(stmt).execute(&state.db).await.unwrap();
     }
     drop(app);
