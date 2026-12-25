@@ -666,7 +666,7 @@ extension VaultRepository {
     /// Keep what the checks changed: the device memory (merged with what the other process
     /// stored), and the key pins written (compare-and-swap) when they changed or this device still
     /// has changes the server lacks. Nothing is kept before the server has shown it signs
-    /// (`keep`). The notice says when shared vaults wait for consent because the account's trust
+    /// (`keep`). The notice says while shared vaults wait for consent because the account's trust
     /// memory was missing or this device had no earlier copy of them.
     func finishSharing(_ id: String, _ session: Session, _ out: SharingOutputs, network: Bool) async {
         var memory = out.memory
@@ -692,7 +692,7 @@ extension VaultRepository {
         guard activeId == id else { return }
         knownPeople = KeyPinsReader.people(pins)
         guard out.notice == nil else { return }
-        if !(memory.missing ?? []).isEmpty {
+        if out.missingAsks {
             sharingNotice = memory.missingDevice ? SharingText.newDevice : SharingText.trustMemoryMissing
         } else if sharingNotice == SharingText.newDevice || sharingNotice == SharingText.trustMemoryMissing {
             sharingNotice = nil

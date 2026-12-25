@@ -55,7 +55,7 @@ public final class ApiClient {
 
     /// `refreshed`: the account has a newer access token than the refused one (try again).
     /// `rejected`: it has none any more (signed out here, or the server refused the session).
-    enum RefreshResult: Sendable { case refreshed, rejected, unavailable }
+    enum RefreshResult: Sendable { case refreshed, rejected, unavailable, busy }
 
     /// Sent with every request to a PassAuth server (API v2): which app and version is asking.
     public nonisolated static let clientHeaderName = "X-PassAuth-Client"
@@ -128,6 +128,8 @@ public final class ApiClient {
                 (data, res) = try await send()
             case .unavailable:
                 throw UserError(cantReachServerMessage)
+            case .busy:
+                throw ApiError(status: 503, code: ApiError.busy, message: "")
             case .rejected:
                 onSessionLost?(accountId)
                 throw ApiError(status: 401, code: "unauthorized", message: "Your session ended. Sign in again.")
@@ -191,6 +193,8 @@ public final class ApiClient {
                 (value, res) = try await send()
             case .unavailable:
                 throw UserError(cantReachServerMessage)
+            case .busy:
+                throw ApiError(status: 503, code: ApiError.busy, message: "")
             case .rejected:
                 onSessionLost?(accountId)
                 throw ApiError(status: 401, code: "unauthorized", message: "Your session ended. Sign in again.")
@@ -297,6 +301,7 @@ public final class ApiClient {
             req.httpBody = (["refresh_token": .string(tokens.refresh)] as JSON).data
             guard let (data, res) = try? await execute(req) else { return .unavailable }
             guard res.statusCode == 200 else {
+                if res.statusCode == 503, (try? JSON.parse(data))?["error"]?.string == ApiError.busy { return .busy }
                 // Only the server's own refusal signs out: a proxy or firewall in front of it answers
                 // with a page (or JSON) of its own.
                 let refused = [400, 401, 403].contains(res.statusCode) && (try? JSON.parse(data))?["error"]?.string != nil

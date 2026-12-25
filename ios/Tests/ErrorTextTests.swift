@@ -48,6 +48,9 @@ final class ErrorTextTests: XCTestCase {
         XCTAssertEqual(errorMessage(e), "Your PassAuth server refused this request. Reference: 01HZX7-abc_def.9:1. Server message: \(phishing)")
         let five = ApiError(status: 503, code: "maintenance", message: "back soon")
         XCTAssertEqual(errorMessage(five), "Something went wrong on your PassAuth server. Server message: back soon")
+        // Saving a large change: nothing is wrong, and nothing was written.
+        XCTAssertEqual(errorMessage(ApiError(status: 503, code: "busy", message: "from the server")),
+                       "Your PassAuth server is busy saving a large change. Try again in a moment.")
         XCTAssertEqual(errorMessage(ApiError(status: 418, code: "teapot", message: "")), "Your PassAuth server refused this request.")
         // A failure inside the server: its log has the details under the reference.
         XCTAssertEqual(errorMessage(ApiError(status: 500, code: "internal", message: "db is on fire", requestId: "r-42")),

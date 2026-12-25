@@ -865,6 +865,8 @@ struct SharingOutputs: Sendable {
     var keep = true
     var holdPins = false
     var notice: String?
+    /// One of the vaults in `memory.missing` asks for consent now (the notice says why).
+    var missingAsks = false
 }
 
 enum SignedSharing {

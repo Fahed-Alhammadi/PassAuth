@@ -412,6 +412,41 @@ class SignedSharingTest {
         assertEquals(VaultCheck.Ok(VaultTrust.NotYetSigned), check(s, bob, legacyVault()))
     }
 
+    /**
+     * A sync that couldn't check a waiting vault (sharing paused, the key pins unreachable) doesn't end the missing
+     * trust memory for it: it can still be accepted unsigned at the next one, and leaves the list once it is.
+     */
+    @Test
+    fun aSyncThatCantCheckAWaitingVaultLeavesItAcceptable() = runBlocking {
+        val s = session(bob)
+        val row = listOf(vaultId to key.keyId(vaultId))
+        suspend fun sync(session: SharingSession, identity: String): VaultCheck {
+            session.refresh(user(bob, identity = Json.parseToJsonElement(identity)), online = true)
+            session.grandfather(row, online = true)
+            session.beginChecks()
+            val v = check(session, bob, legacyVault())
+            session.endChecks()
+            runCatching { session.savePins() }
+            return v
+        }
+        assertTrue((sync(s, bob.record) as VaultCheck.Consent).vault.unsignedAllowed)
+        // The server lists another identity for a while (a restored backup, say).
+        assertTrue(sync(s, carol.record) is VaultCheck.Refused)
+        assertTrue(s.paused)
+        assertEquals(setOf(vaultId), memory.m.missing)
+        assertTrue((sync(s, bob.record) as VaultCheck.Consent).vault.unsignedAllowed)
+        // Also after a new unlock that begins with such a sync.
+        val later = session(bob)
+        assertTrue(sync(later, carol.record) is VaultCheck.Refused)
+        val c = (sync(later, bob.record) as VaultCheck.Consent).vault
+        assertTrue(c.unsignedAllowed && c.acceptable)
+        assertEquals(SigningMemory.MISSING_MEMORY, later.missingWhy())
+        later.acceptConsent(c)
+        assertEquals(VaultCheck.Ok(VaultTrust.NotYetSigned), check(later, bob, legacyVault()))
+        assertTrue(memory.m.missing.orEmpty().isEmpty())
+        assertNull(later.missingWhy())
+    }
+
     /** Round 3: an unsigned key replacement of an accepted, never-signed vault is held for consent ("replaced"), never silently used. */
     @Test
     fun anUnsignedKeyReplacementNeedsConsent() = runBlocking {

@@ -36,6 +36,8 @@ object ServerErrors {
         "revision_conflict" to "This item was changed on another device.",
         "quota_exceeded" to QUOTA_EXCEEDED_MESSAGE,
         "insufficient_storage" to OUT_OF_STORAGE,
+        // 503: a large change is being saved; nothing was written.
+        ApiException.BUSY to "Your PassAuth server is busy saving a large change. Try again in a moment.",
         "expired" to "This took too long and expired. Start again.",
         "invalid_code" to "That code didn't work. Enter the code that's showing now and try again.",
         "signups_closed" to "This server doesn't take new accounts at the moment. Ask the server's admin.",

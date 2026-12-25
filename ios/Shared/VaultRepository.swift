@@ -2903,10 +2903,10 @@ public final class VaultRepository {
             let usable = Set(out.vaults.map(\.id))
             let left: Set<String> = if case .object(let l)? = KeyPinsReader.field(o.pins, "left") { Set(l.keys) } else { [] }
             let next = m.filter { !usable.contains($0) && !left.contains($0) }
-            if next != m {
-                o.memory.missing = next
-                outputs = o
-            }
+            if next != m { o.memory.missing = next }
+            // Only for a vault that asks now: one that is gone, or couldn't be checked, stays in the list without a notice.
+            o.missingAsks = consent.contains { next.contains($0.vaultId) }
+            outputs = o
         }
         var names: [String: String?] = [:]
         if invitations {

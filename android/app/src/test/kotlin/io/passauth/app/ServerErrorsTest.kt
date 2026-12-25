@@ -68,8 +68,13 @@ class ServerErrorsTest {
             errorMessage(failedResponse(500, """{"error":"internal","message":"internal error","request_id":"r-9"}""", null)),
         )
         assertEquals(
-            "Something went wrong on your PassAuth server. Reference: r-8. Server message: database is busy",
-            errorMessage(failedResponse(503, """{"error":"busy","message":"database is busy","request_id":"r-8"}""", null)),
+            "Something went wrong on your PassAuth server. Reference: r-8. Server message: back soon",
+            errorMessage(failedResponse(503, """{"error":"maintenance","message":"back soon","request_id":"r-8"}""", null)),
+        )
+        // Saving a large change: nothing is wrong, and nothing was written.
+        assertEquals(
+            "Your PassAuth server is busy saving a large change. Try again in a moment.",
+            errorMessage(failedResponse(503, """{"error":"busy","message":"from the server"}""", "5")),
         )
         // No message from the server: nothing labelled as one.
         assertEquals("Your PassAuth server refused this request.", errorMessage(failedResponse(400, """{"error":"nope"}""", null)))

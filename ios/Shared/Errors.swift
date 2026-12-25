@@ -37,6 +37,10 @@ public struct ApiError: Error, LocalizedError, Sendable {
     /// The server (or a proxy in front of it) refused because of too many requests.
     public var isRateLimited: Bool { status == 429 || code == "rate_limited" }
 
+    /// 503: the server is saving a large change and wrote nothing. Like a server that can't be
+    /// reached (the session stays, saves wait), but it says why.
+    public static let busy = "busy"
+
     /// Is this the server's `reason` (the answer's `error` code)?
     public func hasCode(_ reason: String) -> Bool { code == reason }
 }
@@ -151,6 +155,8 @@ let apiCodeText: [String: String] = [
     "kdf_too_weak": kdfTooWeakMessage,
     TwoStepGate.code: TwoStepGate.message,
     "reauth_required": reauthRequiredMessage,
+    // 503: a large change is being saved; nothing was written.
+    ApiError.busy: "Your PassAuth server is busy saving a large change. Try again in a moment.",
     "expired": "This took too long and expired. Start again.",
     "invalid_code": "That code isn't right. Check it and try again.",
     "unauthorized": "Your session ended. Sign in again.",

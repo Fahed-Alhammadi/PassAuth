@@ -510,6 +510,36 @@ final class SignedSharingRepoTests: XCTestCase {
         XCTAssertEqual(repo.vault?.vaults.first { $0.id == vid }?.trust, .notYetSigned)
     }
 
+    /// A sync that couldn't check a waiting vault (sharing paused) doesn't end the missing trust
+    /// memory for it: it can still be accepted unsigned at the next one.
+    func testASyncWhileSharingIsPausedLeavesAWaitingVaultAcceptable() async throws {
+        let bob = try person("bob@example.com")
+        let alice = try person("alice@example.com")
+        let other = try person("mallory@example.com")
+        let own = try personal(bob)
+        let vid = try newId()
+        let key = try alice.account.newVaultKey(vaultId: vid).key
+        let row = try unsignedRow(vid, key: key, to: bob, epoch: 0)
+        let memory = InMemorySharingMemory()
+        let repo = try await repo(bob, [
+            try syncBody(bob, vaults: [own.row, row], items: [own.item]),
+            // The server lists another identity for a while (a restored backup, say).
+            try syncBody(bob, identityRecord: json(other.record), vaults: [own.row, row], items: [own.item], pinsSeq: 1),
+            try syncBody(bob, vaults: [own.row, row], items: [own.item], pinsSeq: 1),
+        ], memory: memory)
+        XCTAssertTrue(try shownInvitation(repo, vid).canAccept)
+        try await repo.sync()
+        XCTAssertEqual(repo.sharingNotice, SharingText.paused)
+        XCTAssertNil(repo.vault?.invitations.first { $0.vaultId == vid && $0.canAccept })
+        XCTAssertEqual(memory.load("acc").missing, [vid])
+        try await repo.sync()
+        XCTAssertEqual(repo.sharingNotice, SharingText.trustMemoryMissing)
+        XCTAssertTrue(try shownInvitation(repo, vid).canAccept)
+        // Accepted: it leaves the list.
+        try await repo.acceptInvitation(try shownInvitation(repo, vid))
+        XCTAssertEqual(repo.vault?.vaults.first { $0.id == vid }?.trust, .notYetSigned)
+        XCTAssertEqual(memory.load("acc").missing, [])
+    }
 
     // MARK: Final review fixes (M-A, M-B, L-A…L-F)
 
@@ -1705,8 +1735,9 @@ final class SignedSharingRepoTests: XCTestCase {
         r.missing = [waiting]
         r.proven = true
         memory.put("acc", r)
-        _ = try await repo(bob, [try syncBody(bob, vaults: [own.row], items: [own.item], pinsSeq: 1)], memory: memory)
+        let repo = try await repo(bob, [try syncBody(bob, vaults: [own.row], items: [own.item], pinsSeq: 1)], memory: memory)
         XCTAssertEqual(memory.load("acc").missing, [waiting])
+        XCTAssertNil(repo.sharingNotice, "nothing asks for an OK now")
     }
 
     func testAnIdentityUploadAnswered404DoesntProveTheServerSigns() async throws {

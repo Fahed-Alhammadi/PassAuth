@@ -50,6 +50,14 @@ class ApiException(
 
     /** Is this the server's [reason] (the answer's `error` code)? */
     fun hasCode(reason: String): Boolean = code == reason
+
+    companion object {
+        /**
+         * 503: the server is saving a large change and wrote nothing. Like a server that can't be reached (the
+         * session stays, saves wait), but it says why.
+         */
+        const val BUSY = "busy"
+    }
 }
 
 /**
@@ -103,7 +111,14 @@ class StoredSecretKeyException(message: String) : WrongCredentialsException(mess
 class ConflictException : UserException("This item was changed on another device.")
 
 /** Outcome of a refresh-token rotation. Only [Rejected] ends the session. */
-enum class RefreshResult { Refreshed, Rejected, Unavailable }
+enum class RefreshResult {
+    Refreshed,
+    Rejected,
+    Unavailable,
+
+    /** 503 `busy`: like [Unavailable], and the server said why. */
+    Busy,
+}
 
 /** Classifies a refresh response status: the server only rejects a refresh token with 400/401/403. */
 fun refreshOutcome(status: Int): RefreshResult = when {
@@ -322,6 +337,7 @@ class ApiClient(private val store: SecureStore, scope: CoroutineScope, base: OkH
                 }
                 // Network error, 5xx or 429: keep the tokens, the next request retries.
                 RefreshResult.Unavailable -> throw UnreachableException()
+                RefreshResult.Busy -> throw ApiException(503, ApiException.BUSY, "Request failed (503)")
             }
         }
         return res
@@ -339,7 +355,7 @@ class ApiClient(private val store: SecureStore, scope: CoroutineScope, base: OkH
         val a = store.get().accounts[accountId]
         val sent = a?.tokens ?: return@run RefreshResult.Rejected
         val (outcome, next) = renew(a.server, sent)
-        if (outcome == RefreshResult.Unavailable) return@run outcome
+        if (outcome == RefreshResult.Unavailable || outcome == RefreshResult.Busy) return@run outcome
         var same = false
         val after = store.updateAccount(accountId) {
             same = it.server == a.server && it.tokens?.refresh == sent.refresh
@@ -357,6 +373,17 @@ class ApiClient(private val store: SecureStore, scope: CoroutineScope, base: OkH
         val body = buildJsonObject { put("refresh_token", tokens.refresh) }
         val res = execute(serverRequest("$server/api/auth/refresh").post(body.toString().toRequestBody(jsonType)).build())
         val outcome = refreshOutcome(res.code)
+        if (res.code == 503) {
+            val busy = try {
+                parse(res)
+                false
+            } catch (e: ApiException) {
+                e.hasCode(ApiException.BUSY)
+            } catch (_: UnreachableException) {
+                false
+            }
+            return (if (busy) RefreshResult.Busy else outcome) to null
+        }
         if (outcome != RefreshResult.Refreshed) {
             res.close()
             return outcome to null

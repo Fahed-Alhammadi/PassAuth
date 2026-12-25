@@ -1,5 +1,6 @@
 package io.passauth.app.data
 
+import io.passauth.app.ui.errorMessage
 import io.passauth.core.newId
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -394,6 +395,66 @@ class RepositoryTest {
         // The tries move apart although a sync in between got through.
         assertEquals(listOf(0, 1, 2), tries.take(3))
         retry.cancel()
+    }
+
+    // ------------------------------------------------- a server busy with a large change (503 `busy`)
+
+    private val busyText = "Your PassAuth server is busy saving a large change. Try again in a moment."
+
+    /** A sign-in, an unlock and a two-step code during a long write: the reason is said, never a wrong password or code. */
+    @Test
+    fun aBusyServerIsNeverAWrongPassword() = phone().run {
+        server.addAccount(EMAIL, PASSWORD)
+        for (step in listOf("/auth/prelogin", "/auth/login/start", "/auth/login/finish")) {
+            server.refuse = { p -> if (p == step) Refusal(503, "busy") else null }
+            val e = refused<Exception> { signIn(server, EMAIL, PASSWORD) }
+            assertFalse(step, e is WrongCredentialsException)
+            assertEquals(step, busyText, errorMessage(e))
+        }
+        server.refuse = { null }
+        server.requireTwoStep = true
+        assertTrue(repo.login(EMAIL, PASSWORD, null) is LoginResult.TwoFactor)
+        server.refuse = { p -> if (p == "/auth/2fa/verify") Refusal(503, "busy") else null }
+        assertEquals(busyText, errorMessage(refused<Exception> { repo.verifyTwoFactor("TT", "totp", "123456", false) }))
+        // The same sign-in goes on with the same code: the server used nothing up.
+        server.refuse = { null }
+        repo.verifyTwoFactor("TT", "totp", "123456", false)
+        until("the vault") { repo.vault.value?.offline == false }
+    }
+
+    /** The access token ran out and the server is too busy to renew it: still signed in, the save waits and goes out later. */
+    @Test
+    fun aBusyRenewalKeepsTheSessionAndTheChange() = phone().run {
+        val (a, _, _) = server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        until("the vault") { repo.vault.value?.offline == false }
+        val before = store.get().active!!.tokens
+        a.access = "access-90"
+        server.refuse = { p -> if (p == "/auth/refresh") Refusal(503, "busy") else null }
+        assertEquals(busyText, errorMessage(refused<ApiException> { api.call(store.get().activeId, "/account") }))
+        val id = repo.createItem(login("Mail"), null)
+        assertEquals(1, repo.vault.value!!.changes.waiting)
+        assertEquals(before, store.get().active!!.tokens)
+        assertEquals(Status.Unlocked, repo.state.value.status)
+        assertTrue(a.items.isEmpty())
+        server.refuse = { null }
+        repo.sync()
+        until("sent") { a.items.size == 1 && repo.vault.value!!.changes.changes.isEmpty() }
+        assertEquals("Mail", repo.vault.value!!.get(id)!!.item.name)
+    }
+
+    /** A busy answer to the save itself: it waits like without an answer. */
+    @Test
+    fun aSaveABusyServerRefusesWaits() = phone().run {
+        val (a, _, _) = server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        until("the vault") { repo.vault.value?.offline == false }
+        server.refuse = { p -> if (p.startsWith("/items")) Refusal(503, "busy") else null }
+        repo.createItem(login("Mail"), null)
+        assertEquals(1, repo.vault.value!!.changes.waiting)
+        server.refuse = { null }
+        repo.sync()
+        until("sent") { a.items.size == 1 && repo.vault.value!!.changes.changes.isEmpty() }
     }
 
     /** A save that didn't wait for a silent sync: when that sync fails in the end, the change is still sent without anything else happening. */

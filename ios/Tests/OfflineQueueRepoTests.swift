@@ -87,6 +87,33 @@ final class OfflineQueueRepoTests: XCTestCase {
         return try ItemCodec.decode(try f.key.decryptItem(encrypted: enc))
     }
 
+    /// The access token ran out while the server is busy with a large change (503 `busy` to the renewal), or the save
+    /// itself gets that answer: still signed in, the save waits and is sent after the next sync.
+    func testASaveWhoseRenewalMeetsABusyServerWaitsAndKeepsTheSession() async throws { try await saveOnABusyServer(renewal: true) }
+
+    func testASaveABusyServerRefusesWaits() async throws { try await saveOnABusyServer(renewal: false) }
+
+    private func saveOnABusyServer(renewal: Bool) async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        let tokens = repo.store.get().tokens("acc")
+        let busy = #"{"error":"busy","message":"later"}"#
+        if renewal {
+            ScriptedServer.answer("POST /api/items", 401, #"{"error":"unauthorized"}"#)
+            ScriptedServer.answer("POST /api/auth/refresh", 503, busy)
+        } else {
+            ScriptedServer.answer("POST /api/items", 503, busy)
+        }
+        let id = try await repo.createItem(Item(name: "Busy"), vaultId: nil)
+        XCTAssertTrue(repo.lastWriteQueued)
+        XCTAssertEqual(repo.vault?.get(id)?.pending?.state, .waiting)
+        XCTAssertEqual(repo.store.get().tokens("acc"), tokens)
+        try await repo.sync()
+        try await until("sent") { repo.offlineChanges.isEmpty }
+        XCTAssertEqual(writes("POST").last?.body["id"] as? String, id)
+    }
+
     /// A create whose request gets no answer (503) waits in the sealed list, shows with its
     /// marker, and is sent with the same id after the next sync.
     func testCreateWithoutAnswerWaitsAndIsSentAfterTheNextSync() async throws {

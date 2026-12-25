@@ -75,6 +75,35 @@ final class RefreshContractTests: XCTestCase {
         }
     }
 
+    /// 503 `busy` (the server saves a large change): the session stays, the reason is said, and the next try works.
+    func testABusyServerKeepsTheSessionAndSaysSo() async throws {
+        let (store, api) = signedIn()
+        api.onSessionLost = { _ in XCTFail("signed out") }
+        expire(refresh: 503, #"{"error":"busy","message":"from the server"}"#)
+        do {
+            _ = try await api.call(id, "/sync/revision")
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual(errorMessage(error), "Your PassAuth server is busy saving a large change. Try again in a moment.")
+            XCTAssertTrue(OfflineQueue.waits(error), "a save waits, as without an answer")
+        }
+        XCTAssertEqual(store.get().tokens(id), start)
+        // The same for a file.
+        ScriptedServer.answer("GET /api/attachments/f1", 401, #"{"error":"unauthorized"}"#)
+        ScriptedServer.answer("POST /api/auth/refresh", 503, #"{"error":"busy"}"#)
+        do {
+            _ = try await api.downloadFile(id, "/attachments/f1", into: dir)
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual((error as? ApiError)?.code, "busy")
+        }
+        XCTAssertEqual(store.get().tokens(id), start)
+        expire(refresh: 200, #"{"access_token":"A2","refresh_token":"R2"}"#)
+        ScriptedServer.answer("GET /api/sync/revision", 200, #"{"revision":7}"#)
+        _ = try await api.call(id, "/sync/revision")
+        XCTAssertEqual(store.get().tokens(id), Tokens(access: "A2", refresh: "R2"))
+    }
+
     func testRotationReplacesThePairAndRetries() async throws {
         let (store, api) = signedIn()
         expire(refresh: 200, #"{"access_token":"A2","refresh_token":"R2","expires_in":900}"#)
