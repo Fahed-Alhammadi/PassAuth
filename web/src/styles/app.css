@@ -621,6 +621,7 @@ dialog.modal::backdrop { background: var(--scrim); animation: scrim-in var(--dur
   .detail, .page-inner { padding: var(--space-4); gap: var(--space-4); }
   .card { padding: var(--space-4); }
   .list-filter { display: block; }
+  .fields > div > .member-role { min-height: 44px; }
   /* The header wraps: Back and the actions on one row, the item's name beneath. */
   .detail-top { flex-wrap: wrap; row-gap: var(--space-3); }
   .detail-top > .back { order: 0; }

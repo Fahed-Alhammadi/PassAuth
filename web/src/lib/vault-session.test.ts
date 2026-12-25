@@ -328,6 +328,8 @@ describe("signing out", () => {
     const done = logout();
     expect(holdsKeys()).toBe(false);
     expect(getState()).toMatchObject({ status: "locked", signingOut: true, vaults: [] });
+    // Closing the page now leaves no session behind.
+    expect(h.tokens).toBeNull();
     await vi.advanceTimersByTimeAsync(SIGN_OUT_MS);
     await done;
     expect(getState()).toMatchObject({ status: "logged-out", signingOut: false });
@@ -336,6 +338,19 @@ describe("signing out", () => {
 });
 
 describe("signing out, step by step", () => {
+  it("leaves a session alone that another tab began meanwhile", async () => {
+    await signUp();
+    let answer = () => {};
+    h.signOut = () => new Promise((r) => (answer = r));
+    const done = logout();
+    // As the `storage` event brings it.
+    h.tokens = { access: "other", refresh: "tab" };
+    answer();
+    await done;
+    expect(getState().status).toBe("logged-out");
+    expect(h.tokens).toEqual({ access: "other", refresh: "tab" });
+  });
+
   it("never looks like a plain lock, which the desktop app answers by opening the vault again", async () => {
     await signUp();
     const seen: string[] = [];

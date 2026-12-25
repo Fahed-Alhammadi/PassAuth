@@ -3,8 +3,12 @@ const DAY = 86_400;
 const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
 const known = (days: number | undefined): days is number => typeof days === "number" && days > 0;
 
+/** Deleting for good is refused: the item was restored meanwhile, here or on another device. */
+export const NOT_IN_TRASH = "It is no longer in the trash.";
+
+/** "At the earliest": in a vault with a record of its changes an app deletes them, and only once it saw them there long enough. */
 export const trashRule = (days: number | undefined): string =>
-  known(days) ? `Items are deleted for good after ${days} ${days === 1 ? "day" : "days"} in the trash.` : "Items you move to the trash stay here until you delete them forever.";
+  known(days) ? `Items are deleted for good after ${days} ${days === 1 ? "day" : "days"} in the trash at the earliest.` : "Items you move to the trash stay here until you delete them forever.";
 
 /** For one item. "At the earliest": the sweep runs from time to time, and the admin can change the setting. */
 export const trashedText = (deletedAt: number, days: number | undefined): string =>

@@ -45,6 +45,7 @@ vi.stubGlobal("localStorage", {
   removeItem: (k: string) => void storage.delete(k),
 });
 
+import { NOT_IN_TRASH } from "./trash";
 import { ApiError, UnreachableError } from "./api";
 import { ROLLBACK_SHOWN } from "./item-revs";
 import { friendlyError } from "./api";
@@ -70,6 +71,7 @@ import {
   createItem,
   getState,
   importItems,
+  isPersonalVault,
   lock,
   logout,
   purgeItem,
@@ -509,12 +511,55 @@ beforeEach(() => newWorld({ manifests: true }));
 
 // ------------------------------------------------------------------- tests
 
+describe("deleting for good meets another device", () => {
+  /** Another device takes item-1 out of the trash (`trashed`: or only saves it there again), its manifest included. */
+  const other = (deletedAt: number | null) =>
+    withKey(A(), (key, vault) => {
+      const have = w.items.get("item-1")!;
+      if (vault.manifestSeq > 0) {
+        const { id, data, deleted_at } = have;
+        setManifest(vault, key.manifestNext(A(), vault.epoch, vault.manifestSeq, vault.manifestPrev!, vault.manifest!, [{ id, data, deleted_at }], [{ id, data, deleted_at: deletedAt }]) as Built);
+      }
+      bump(A());
+      w.items.set(have.id, { ...have, deleted_at: deletedAt, revision: w.clock * 1000, at: w.clock });
+    });
+
+  for (const manifests of [false, true]) {
+    it(`an item restored there is never deleted (${manifests ? "with" : "without"} a manifest)`, async () => {
+      newWorld({ manifests });
+      await signIn();
+      await trashItem("item-1");
+      w.calls = [];
+      w.next.push({ path: "/items/item-1/permanent", run: () => other(null) });
+      await expect(purgeItem("item-1")).rejects.toThrow(NOT_IN_TRASH);
+      expect(calls((c) => c.method === "DELETE")).toHaveLength(1);
+      expect(w.items.get("item-1")).toMatchObject({ deleted_at: null });
+      expect(getState().items.find((i) => i.id === "item-1")?.deletedAt).toBeNull();
+      // Known to be out of the trash: not even asked.
+      await expect(purgeItem("item-1")).rejects.toThrow(NOT_IN_TRASH);
+      expect(calls((c) => c.method === "DELETE")).toHaveLength(1);
+    });
+
+    it(`one that is still in the trash goes, by its new revision (${manifests ? "with" : "without"} a manifest)`, async () => {
+      newWorld({ manifests });
+      await signIn();
+      await trashItem("item-1");
+      w.next.push({ path: "/items/item-1/permanent", run: () => other(w.serverTime) });
+      await purgeItem("item-1");
+      expect(w.items.has("item-1")).toBe(false);
+    });
+  }
+});
+
 describe("vaults without a manifest", () => {
   beforeEach(() => newWorld());
 
-  it("get exactly the requests from before: no manifests, no query, no revision on trash, restore and delete", async () => {
+  it("get exactly the requests from before: no manifests, no query, no revision on trash and restore; deleting for good names the revision", async () => {
     await signIn();
     expect(vaultState(A()).manifestWarning).toBeUndefined();
+    // The own vault is personal until it is shared.
+    expect(isPersonalVault(vaultState(A()))).toBe(true);
+    expect(isPersonalVault({ ...vaultState(A()), rosterSeq: 2 })).toBe(false);
     const id = await createItem(A(), login("Shop"));
     await updateItem(entry("Shop"), { ...entry("Shop").item, name: "Shop 2" });
     await updateItem(entry("Shop 2"), entry("Shop 2").item, B);
@@ -527,7 +572,8 @@ describe("vaults without a manifest", () => {
     await settled();
     for (const c of w.calls) {
       expect(c.path, c.path).not.toContain("manifest");
-      expect(c.path, c.path).not.toContain("revision=");
+      if (c.path.includes("/permanent")) expect(c.path).toMatch(/\/permanent\?revision=\d+$/);
+      else expect(c.path, c.path).not.toContain("revision=");
       expect((c.body as { manifests?: unknown } | undefined)?.manifests, c.path).toBeUndefined();
     }
     expect(names()).toEqual(["Bank", "Mail", "One", "Two"]);
@@ -1139,6 +1185,7 @@ describe("the chain of manifests (review 3 / core H1: fork, then join)", () => {
     await updateItem(entry("Shop 2"), entry("Shop 2").item, B);
     same();
     expect(rememberedLinks()[B]).toBe(serverCheck(B).link);
+    await trashItem(id);
     await purgeItem(id);
     expect(rememberedLinks()[B]).toBe(serverCheck(B).link);
     expect(logCalls()).toEqual([]);

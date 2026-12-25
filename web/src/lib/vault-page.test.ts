@@ -40,7 +40,7 @@ describe("the trash says when items are deleted", () => {
       expect(trashRule(days)).toContain("until you delete them forever");
       expect(trashedText(1_700_000_000, days)).not.toContain("deleted for good");
     }
-    expect(trashRule(30)).toBe("Items are deleted for good after 30 days in the trash.");
+    expect(trashRule(30)).toBe("Items are deleted for good after 30 days in the trash at the earliest.");
     const day = (s: number) => new Date(s * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
     const text = trashedText(1_700_000_000, 30);
     expect(text).toContain(`since ${day(1_700_000_000)}`);

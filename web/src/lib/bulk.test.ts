@@ -23,7 +23,8 @@ vi.mock("./vault", () => {
 });
 
 import { UnreachableError } from "./api";
-import { forGood, GONE, NOT_IN_TRASH, outOfTrash, runBulk, toFolder, toTrash, toVault } from "./bulk";
+import { forGood, GONE, outOfTrash, runBulk, toFolder, toTrash, toVault } from "./bulk";
+import { NOT_IN_TRASH } from "./trash";
 import { partialText } from "../components/BulkItems";
 
 const entry = (id: string, over: Partial<VaultEntry> = {}): VaultEntry => ({ id, item: { ...emptyItem("login"), name: `Item ${id}`, folder: "Job" }, vaultId: "me", revision: 1, deletedAt: null, enc: { id, vault_id: "me", key: "", data: "" }, ...over });

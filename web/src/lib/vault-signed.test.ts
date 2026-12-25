@@ -361,7 +361,7 @@ async function handle(path: string, opts: Opts): Promise<unknown> {
     w.revision++;
     return { revision: have.revision + 1 };
   }
-  const gone = /^\/items\/([^/]+)(\/permanent)?$/.exec(path);
+  const gone = /^\/items\/([^/?]+)(\/permanent)?(?:\?.*)?$/.exec(path);
   if (gone && method === "DELETE") {
     const have = w.vault.items.get(gone[1])!;
     if (gone[2]) w.vault.items.delete(gone[1]);

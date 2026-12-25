@@ -287,7 +287,9 @@ async function onFocusLost() {
 export function installVaultTimeout() {
   let previous: Status = getState().status;
   onVaultChange(() => {
-    const { status } = getState();
+    const { status, signingOut } = getState();
+    // Before the server answers: closing the app now must not leave the keys behind.
+    if (signingOut) void clearPersistedKeys();
     if (status === previous) return;
     const was = previous;
     previous = status;

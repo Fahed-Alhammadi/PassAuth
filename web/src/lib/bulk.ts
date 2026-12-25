@@ -4,6 +4,7 @@
  * on; a lock, a lost connection or Stop ends the run with the others untouched.
  */
 import { errorMessage, UnreachableError } from "./api";
+import { NOT_IN_TRASH } from "./trash";
 import { isTrashed, type VaultEntry } from "./types";
 import { getState, purgeItem, restoreItem, trashItem, updateItem } from "./vault";
 
@@ -20,7 +21,6 @@ export interface BulkResult {
   ended: string | null;
 }
 
-export const NOT_IN_TRASH = "It is no longer in the trash.";
 export const GONE = "It is no longer in your vault.";
 const LOCKED = "PassAuth was locked.";
 
@@ -50,7 +50,7 @@ export const toTrash: ItemAction = async (e) => {
 export const outOfTrash: ItemAction = async (e) => {
   if (isTrashed(e)) await restoreItem(e.id);
 };
-/** Only what is still in the trash: an item someone restored meanwhile is never deleted. */
+/** Only what is still in the trash: an item someone restored meanwhile is never deleted (`purgeItem` asks the server too). */
 export const forGood: ItemAction = async (e) => {
   if (!isTrashed(e)) throw new Error(NOT_IN_TRASH);
   await purgeItem(e.id);

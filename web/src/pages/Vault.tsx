@@ -29,6 +29,7 @@ import { patternNote } from "../lib/patterns";
 import {
   createItem,
   defaultVaultId,
+  isPersonalVault,
   estimateBits,
   getState,
   listItemVersions,
@@ -150,7 +151,7 @@ export function VaultPage() {
   const place = newItemPlace(filter, vaults);
   const openVault = filter.startsWith("vault:") ? vaults.find((v) => v.id === filter.slice(6)) : undefined;
   const manages = openVault && (openVault.role === "owner" || openVault.role === "admin");
-  const personal = openVault && openVault.id === defaultVaultId() && openVault.rosterSeq === 0;
+  const personal = openVault && isPersonalVault(openVault);
   const stopSelecting = () => {
     setSelecting(false);
     setPicked(new Set());

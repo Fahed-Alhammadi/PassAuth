@@ -171,6 +171,7 @@ import { addPendingKey, clearPendingKeys, dropPendingKey, loadPendingKeys, pendi
 import { getDesktop, secretStore } from "./platform";
 import { server } from "./server";
 import { encryptedSizeBound } from "./sizes";
+import { NOT_IN_TRASH } from "./trash";
 import { getCredential } from "./webauthn";
 import {
   UNEXPECTED_RESPONSE,
@@ -735,10 +736,11 @@ function confirmSignedOut() {
     .finally(() => clearTimeout(timer));
 }
 
-function resetToLoggedOut() {
+/** `forget` false: the stored session went before; what is stored now is another tab's new one. */
+function resetToLoggedOut(forget = true) {
   dropKeys();
   synced = null;
-  setTokens(null);
+  if (forget) setTokens(null);
   set({ ...initial, status: "logged-out", email: lastEmail() });
 }
 
@@ -1325,8 +1327,8 @@ export function lock(everywhere = true) {
 export const SIGN_OUT_MS = 5000;
 
 /**
- * Sign out: the keys and everything shown go at once, then the server is told (waiting `SIGN_OUT_MS` at most), then
- * the session is forgotten here, whatever the server said.
+ * Sign out: the keys, everything shown and the stored session go at once (closing the page now changes nothing), then
+ * the server is told, waiting `SIGN_OUT_MS` at most.
  */
 export function logout(): Promise<void> {
   signingOut ??= signOutHere().finally(() => {
@@ -1342,6 +1344,7 @@ async function signOutHere() {
   // with the keys it keeps for "never".
   set({ signingOut: true });
   if (state.status === "unlocked" || account) lock();
+  setTokens(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
     tokens ? signOutSession(tokens).catch(() => {}) : null,
@@ -1351,7 +1354,7 @@ async function signOutHere() {
   ]);
   clearTimeout(timer);
   // Not when the session ended here meanwhile (and maybe a new one began).
-  if (state.signingOut) resetToLoggedOut();
+  if (state.signingOut) resetToLoggedOut(false);
 }
 
 /**
@@ -2696,6 +2699,9 @@ function pinPersonalVault(userId: string, vaults: Vault[]) {
   if (own[0]) store(personalKey(userId), own[0].id);
 }
 
+/** The user's own vault while nobody else is in it: it isn't offered for sharing. Shared already, it is a vault like any other. */
+export const isPersonalVault = (v: Pick<Vault, "id" | "rosterSeq">): boolean => v.rosterSeq === 0 && v.id === defaultVaultId();
+
 /** Where new items go unless the user picks another vault: their own vault, never a shared one. */
 export function defaultVaultId(): string {
   const pinned = read(personalKey(state.userId));
@@ -3034,7 +3040,9 @@ async function putItem(
  * manifest the request names the item's revision and carries the vault's next manifest in its query; when the item or
  * the vault changed meanwhile (409 `revision_conflict` / `manifestRaced`, nothing written) it syncs and is sent again,
  * at most `MANIFEST_TRIES` sends in all, unless the item is gone or already where it should be (null: nothing to do).
- * Vaults without a manifest get the request from before.
+ * Vaults without a manifest get the request from before, except that deleting for good names the revision there too:
+ * the server deletes a live item as well, so one that was restored on another device must not be deleted from here
+ * (`NOT_IN_TRASH`).
  */
 async function changeItemState(
   id: string,
@@ -3056,10 +3064,12 @@ async function changeItemState(
         const after: ManifestRow[] = kind === "purge" ? [] : [{ id, deleted_at: kind === "trash" ? Math.max(1, Math.floor(Date.now() / 1000)) : null, data: row?.data }];
         manifest = manifestFor(vaultId, v.key, [id], after);
       }
-      const params = manifest && row ? [`revision=${row.revision}`, ...manifestQuery(manifest)] : [];
+      if (kind === "purge" && row && (row.deleted_at ?? null) === null) throw new Error(NOT_IN_TRASH);
+      const named = row && (manifest || kind === "purge") ? [`revision=${row.revision}`] : [];
+      const params = manifest && row ? [...named, ...manifestQuery(manifest)] : named;
       return { vaultId, manifest, answer: await api<WriteAnswer>(withQuery(path, params), { method }) };
     } catch (e) {
-      if (!mustCatchUp(e) && !(manifest && revisionConflict(e) && !once)) throw e;
+      if (!mustCatchUp(e) && !((manifest || kind === "purge") && revisionConflict(e) && !once)) throw e;
       if (sends >= MANIFEST_TRIES) throw triesOver(e);
       await catchUp();
       const fresh = synced?.items.get(id);

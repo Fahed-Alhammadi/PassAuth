@@ -4,7 +4,7 @@ import { hasFeature, usePublicConfig } from "../lib/api";
 import { sharedText } from "../lib/new-item";
 import { sendDraftOf, setSendDraft } from "../lib/send-draft";
 import type { VaultEntry } from "../lib/types";
-import { defaultVaultId, useVault } from "../lib/vault";
+import { isPersonalVault, useVault } from "../lib/vault";
 import { manageVault, NEW_VAULT, VAULT_SETTINGS } from "../lib/routes";
 import { MoveToVaultDialog } from "./BulkItems";
 import { ActionRow, Modal, SheetActions } from "./ui";
@@ -25,7 +25,7 @@ export function ShareItemDialog({ entry, onClose }: { entry: VaultEntry; onClose
   const [moving, setMoving] = useState(false);
   const targets = useMoveTargets(entry.vaultId);
   const vault = vaults.find((v) => v.id === entry.vaultId);
-  const manages = vault && vault.id !== defaultVaultId() && (vault.role === "owner" || vault.role === "admin");
+  const manages = vault && !isPersonalVault(vault) && (vault.role === "owner" || vault.role === "admin");
   const sends = hasFeature(config, "sends");
   if (moving) return <MoveToVaultDialog ids={[entry.id]} vaults={targets} chosen={targets.length === 1 ? targets[0].id : undefined} onClose={onClose} />;
   return (
