@@ -62,9 +62,12 @@ export function showSavePrompt(p: SavePrompt & { afterLoad?: boolean }) {
   clearTimeout(waiting);
   if (!p.afterLoad) return open(p);
   waiting = setTimeout(() => {
-    if (!new Scan().loginPasswords().length) open(p);
+    if (!asksForPassword()) open(p);
   }, 600);
 }
+
+/** The page asks for a password: after a sign-in, it most likely failed. */
+export const asksForPassword = () => new Scan().loginPasswords().length > 0;
 
 function open({ nonce, height, focus }: SavePrompt) {
   if (prompt?.nonce === nonce) return;

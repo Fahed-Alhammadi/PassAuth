@@ -5,7 +5,7 @@
 // but a masked one-time code isn't one.
 
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { closeSavePrompt, savePromptBottom, showSavePrompt } from "../src/content/save-prompt";
+import { asksForPassword, closeSavePrompt, savePromptBottom, showSavePrompt } from "../src/content/save-prompt";
 import { fakeLayout } from "./dom";
 
 fakeLayout();
@@ -46,7 +46,10 @@ test("after a page load: held back by a password field, not by a masked one-time
   showSavePrompt({ nonce: FIRST, height: 200, afterLoad: true });
   vi.advanceTimersByTime(700);
   expect(savePromptBottom()).toBe(null);
+  // The same look answers for a login typed while PassAuth was locked (save:asksAgain).
+  expect(asksForPassword()).toBe(true);
   document.body.innerHTML = `<form><input type="password" autocomplete="one-time-code"></form>`;
+  expect(asksForPassword()).toBe(false);
   showSavePrompt({ nonce: SECOND, height: 200, afterLoad: true });
   vi.advanceTimersByTime(700);
   expect(savePromptBottom()).not.toBe(null);

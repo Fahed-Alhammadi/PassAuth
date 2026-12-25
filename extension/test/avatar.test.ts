@@ -243,6 +243,12 @@ test("an older server (no avatar_seq) never asks for a picture or offers one", a
   await vault.sync();
   expect(avatarGets()).toBe(0);
   expect((await vault.state()).avatarEditable).toBe(false);
+  // The same list says whether the address can be changed there.
+  expect((await vault.state()).emailChangeable).toBe(server.features.includes("email_change"));
+  server.features.push("email_change");
+  forgetServerFeatures();
+  await vault.sync();
+  await vi.waitFor(async () => expect((await vault.state()).emailChangeable).toBe(true));
   expect(avatarSeqOf({})).toBeNull();
   expect(avatarSeqOf({ avatar_seq: -1 })).toBeNull();
   expect(avatarSeqOf({ avatar_seq: 4 })).toBe(4);

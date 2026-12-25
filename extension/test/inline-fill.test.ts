@@ -447,7 +447,7 @@ describe("Use a strong password", () => {
     expect(cmd?.options).toStrictEqual({ documentId: "doc-0-https://shop.example" });
     const password = cmd?.message.password as string;
     expect(password).toHaveLength(24);
-    const p = fake.session.data.get("save:1") as { username: string; password: string; generated: boolean; expires: number };
+    const p = fake.session.data.get("save:1:shop.example") as { username: string; password: string; generated: boolean; expires: number };
     expect(p).toMatchObject({ username: "alex", password, generated: true });
     expect(p.expires - Date.now()).toBeGreaterThan(9 * 60_000);
 
@@ -461,7 +461,7 @@ describe("Use a strong password", () => {
 
     // Submitting the form with that password keeps it a generated password's save.
     await fake.deliver({ type: "page:submitted", username: "alex", password }, page(0));
-    expect(fake.session.data.get("save:1")).toMatchObject({ generated: true, password });
+    expect(fake.session.data.get("save:1:shop.example")).toMatchObject({ generated: true, password });
   });
 });
 
@@ -474,23 +474,23 @@ describe("a pending save that changes", () => {
       fake.setTabResponder((s: SentToTab) => (s.message.type === "fill:generated" ? { filled: true, username: "" } : null));
       const nonce = await openMenu({ kind: "new-password" });
       await fake.deliver({ type: "inline:generate", nonce }, { ...menuFrame, documentId: `doc-${nonce}` });
-      const kept = fake.session.data.get("save:1") as { username: string; password: string };
+      const kept = fake.session.data.get("save:1:shop.example") as { username: string; password: string };
       expect(kept.username).toBe("");
       // Another password on that page isn't PassAuth's: the setting holds.
       expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "typed" }, page(0))).data).toBe(false);
       expect((await fake.deliver({ type: "page:submitted", username: "alex@example.com", password: kept.password }, page(0))).data).toBe(true);
-      expect(fake.session.data.get("save:1")).toMatchObject({ username: "alex@example.com", password: kept.password, generated: true });
+      expect(fake.session.data.get("save:1:shop.example")).toMatchObject({ username: "alex@example.com", password: kept.password, generated: true });
       // A submit that doesn't show the user name keeps the one known.
       await fake.deliver({ type: "page:submitted", username: "", password: kept.password }, page(0));
-      expect(fake.session.data.get("save:1")).toMatchObject({ username: "alex@example.com" });
-      fake.session.data.delete("save:1");
+      expect(fake.session.data.get("save:1:shop.example")).toMatchObject({ username: "alex@example.com" });
+      fake.session.data.delete("save:1:shop.example");
     }
   });
 
   test("a second submit closes the prompt of the first, by its nonce; the first can only be taken away", async () => {
     frames();
     await fake.deliver({ type: "page:submitted", username: "alex", password: "wrong" }, page(0));
-    const first = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+    const first = (fake.session.data.get("save:1:shop.example") as { nonce: string }).nonce;
     expect(sent("save:close")).toStrictEqual([]);
     await fake.deliver({ type: "page:submitted", username: "alex", password: "right" }, page(0));
     expect(sent("save:close").map((s) => [s.message.nonce, s.options])).toStrictEqual([[first, { frameId: 0 }]]);
@@ -499,16 +499,16 @@ describe("a pending save that changes", () => {
     expect((await fake.deliver({ type: "save:gone", nonce: first }, promptFrame())).ok).toBe(true);
     expect(sent("save:close").map((s) => s.message.nonce)).toStrictEqual([first]);
     // The right one is still there to be answered.
-    expect(fake.session.data.get("save:1")).toMatchObject({ password: "right" });
+    expect(fake.session.data.get("save:1:shop.example")).toMatchObject({ password: "right" });
   });
 
   test("a mistyped password isn't offered any more once the saved one was sent", async () => {
     v.data.entries = [login("alex")];
     frames();
     await fake.deliver({ type: "page:submitted", username: "alex@example.com", password: "secret-pq" }, page(0));
-    const first = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+    const first = (fake.session.data.get("save:1:shop.example") as { nonce: string }).nonce;
     expect((await fake.deliver({ type: "page:submitted", username: "alex@example.com", password: "secret-pw" }, page(0))).data).toBe(false);
-    expect(fake.session.data.get("save:1")).toBe(undefined);
+    expect(fake.session.data.get("save:1:shop.example")).toBe(undefined);
     expect(sent("save:close").map((s) => s.message.nonce)).toStrictEqual([first]);
   });
 });

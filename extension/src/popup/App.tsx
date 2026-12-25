@@ -211,10 +211,10 @@ function AuthHead({ title, sub, onWindow }: { title: string; sub?: string; onWin
 // ------------------------------------------------------------------ setup
 
 /**
- * `initial`, `lost`, `onBack`: "Change server" on the sign-in form (the server now, its unsent offline changes, the way
- * back). `typed`: the address typed before "Open in a window".
+ * `initial`, `lost`, `keyKept`, `onBack`: "Change server" on the sign-in form (the server now, its unsent offline changes,
+ * whether its Secret Key is kept here, the way back). `typed`: the address typed before "Open in a window".
  */
-function Setup({ onDone, initial = "", typed, lost, onBack }: { onDone: () => void; initial?: string; typed?: string; lost?: number | undefined; onBack?: () => void }) {
+function Setup({ onDone, initial = "", typed, lost, keyKept, onBack }: { onDone: () => void; initial?: string; typed?: string; lost?: number | undefined; keyKept?: boolean; onBack?: () => void }) {
   const [url, setUrl] = useState(() => (typed ?? windowStart().server) || initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -234,6 +234,7 @@ function Setup({ onDone, initial = "", typed, lost, onBack }: { onDone: () => vo
       setBusy(false);
     }
   }
+  const other = !!url.trim() && !sameServer(url.includes("://") ? url.trim() : `https://${url.trim()}`, initial);
   return (
     <form className="pop-auth" onSubmit={submit}>
       <AuthHead title="Connect to your server" sub="PassAuth keeps your vault on a server you run." onWindow={() => void openPopOut(url.trim() ? { server: url.trim() } : {})} />
@@ -252,11 +253,12 @@ function Setup({ onDone, initial = "", typed, lost, onBack }: { onDone: () => vo
         />
         <span className="field-hint">The address you open in the browser to see your vault.</span>
       </label>
-      {!!lost && !sameServer(url.includes("://") ? url.trim() : `https://${url.trim()}`, initial) && (
+      {!!lost && other && (
         <p className="alert alert-warn" role="alert">
           {lostText(lost)}
         </p>
       )}
+      {keyKept && other && <p className="small muted">This browser then forgets your Secret Key for the old server. Your Emergency Kit has it if you go back.</p>}
       <ErrorText error={error} />
       <SheetActions
         quiet={
@@ -469,7 +471,7 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote
       setTypedServer("");
       setChangingServer(false);
     };
-    return <Setup initial={state.server} typed={typedServer} onDone={changed} lost={state.offlineChanges} onBack={back} />;
+    return <Setup initial={state.server} typed={typedServer} onDone={changed} lost={state.offlineChanges} keyKept={state.secretKeyStored} onBack={back} />;
   }
   if (challenge && waitingKey) {
     return (

@@ -283,11 +283,15 @@ test("what the server doesn't offer stays visible, off, with the reason; not kno
 test("Change server: a way back, and no warning about lost changes while the address is the same", async () => {
   signedOut();
   state.offlineChanges = 2;
+  state.secretKeyStored = true;
+  const forgets = "This browser then forgets your Secret Key for the old server.";
   await open();
   await click("Change server");
   expect(document.querySelector(".alert-warn")).toBeNull();
+  expect(text()).not.toContain(forgets);
   await type(document.querySelector("input")!, "https://other.test");
   expect(document.querySelector(".alert-warn")).toBeTruthy();
+  expect(text()).toContain(forgets);
   await click("Back to sign-in");
   expect(button("Sign in")).toBeTruthy();
   expect(sent("setServer")).toHaveLength(0);
@@ -596,6 +600,21 @@ test("profile picture and fingerprint: always there, with the reason or a way to
   delete state.avatarEditable;
   await click("Back");
   await settingsPage("Account security");
+});
+
+test("changing the email address: the web vault's link, or what to do when the server can't do it", async () => {
+  state.emailChangeable = false;
+  await open();
+  await settingsPage("Account security");
+  expect(text()).toContain("Update your PassAuth server to change your email address.");
+  expect(text()).not.toContain("To change your email address, use the web vault.");
+  await act(async () => root.unmount());
+  root = createRoot(host());
+  fake.session.data.clear();
+  state.emailChangeable = true;
+  await open();
+  await settingsPage("Account security");
+  expect(text()).toContain("To change your email address, use the web vault.");
 });
 
 test("Ask again on a never-save site confirms it, or says why it failed", async () => {

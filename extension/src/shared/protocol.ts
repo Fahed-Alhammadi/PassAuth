@@ -402,6 +402,8 @@ export interface ContentCommandApi {
   "inline:off": Rpc<None, void>;
   /** `afterLoad`: shown because a page finished loading; not when that page asks for a password again (the sign-in most likely failed). */
   showSave: Rpc<SavePrompt & { afterLoad?: boolean }, void>;
+  /** Whether the page asks for a password now, by the same look as `afterLoad`: a sign-in typed while PassAuth was locked most likely failed. */
+  "save:asksAgain": Rpc<None, boolean>;
   "save:size": Rpc<{ height: number }, void>;
   /** `nonce`: only the prompt it belongs to (default: whichever is open). */
   "save:close": Rpc<{ nonce?: string }, void>;

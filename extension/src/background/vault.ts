@@ -526,7 +526,7 @@ export async function state(): Promise<PopupState> {
     accounts,
     name: l.name,
     ...(avatar ? { avatar } : {}),
-    ...(status === "unlocked" && info ? { avatarEditable: info.features.has(AVATAR_FEATURE), iconsOffered: info.features.has("icons") } : {}),
+    ...(status === "unlocked" && info ? { avatarEditable: info.features.has(AVATAR_FEATURE), iconsOffered: info.features.has("icons"), emailChangeable: info.features.has("email_change") } : {}),
     server: l.server,
     email: l.email,
     ...(status === "logged-out" && l.sessionEnded ? { sessionEnded: true } : {}),
@@ -594,9 +594,15 @@ export async function setServer(url: string) {
   await refuseOutdated(origin);
   await clearUnlocked();
   // Change server: the account's offline changes that weren't sent are deleted (the popup warned first). The same server again keeps them.
+  // With another address everything this record held of the account there goes too, or nothing could find it any more.
   const { id: active, data } = await local.account();
-  if (active && data?.server !== origin) await offlineChanges.clear(active);
-  await local.set({ server: origin, tokens: null, sessionEnded: false });
+  if (active && data?.server !== origin) {
+    await offlineChanges.clear(active);
+    await syncCache.clear(active);
+    await forgetLastUsed(active);
+    await avatars.remove([active]);
+  }
+  await local.setServer(origin);
 }
 
 // ------------------------------------------------------------------- login

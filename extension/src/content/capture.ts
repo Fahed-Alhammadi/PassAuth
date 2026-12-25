@@ -57,7 +57,7 @@ function inputJustNow(region: Element | null): boolean {
 }
 
 const BUTTONS = 'button, input[type="submit"], input[type="button"], input[type="image"], [role="button"]';
-/** Links that go nowhere by themselves: older sites sign in with one (`javascript:__doPostBack(…)`). They count only beside a typed password. */
+/** Links that go nowhere by themselves: older sites sign in with one (`javascript:__doPostBack(…)`). They count only as `linkSubmits` says. */
 const LINKS = 'a[href^="javascript:" i], a[href="#"], a[href=""], a:not([href])';
 /** Buttons worded like a submit, for buttons with no typed password near them (identifier-first steps). */
 const SUBMIT_WORDS = /log ?in|sign ?in|continue|next|submit|save|update|register|sign ?up|create|join/i;
@@ -99,6 +99,19 @@ function submitScope(btn: Element, scan: Scan): Element | null | undefined {
     if (scan.loginPasswords(n).some((p) => p.value)) return n;
   }
   return undefined;
+}
+
+/**
+ * Whether a link is the way to submit `scope`: it is in the same form as a typed password (or neither is in one), and
+ * nothing else there could be the submit. Beside a real button a link says "Email me a code instead" or "Create an
+ * account": the password typed so far was never sent.
+ */
+function linkSubmits(link: Element, scope: Element, scan: Scan): boolean {
+  const form = link.closest("form");
+  if (!scan.loginPasswords(scope).some((p) => p.value && p.form === form)) return false;
+  const buttons = new Set([...scope.querySelectorAll<HTMLElement>(BUTTONS), ...(form ? [...form.elements].filter((el): el is HTMLElement => el instanceof HTMLElement && el.matches(BUTTONS)) : [])]);
+  // An image button isn't among a form's `elements`, but found inside it.
+  return ![...buttons].some((b) => b !== link && visible(b) && !toggleLike(b, scan));
 }
 
 /**
@@ -245,8 +258,8 @@ export function installCapture() {
       // The click itself is the user's input on this button.
       lastTouch = { at: Date.now(), target: btn };
       const scope = submitScope(btn, scan);
-      // A link is a submit only beside a typed password, never for its words or a user name alone ("Sign up", "Next").
-      if (!button && (scope === undefined || !scan.loginPasswords(scope).some((p) => p.value))) return;
+      // A link is never a submit for its words or a user name alone ("Sign up", "Next").
+      if (!button && !(scope && linkSubmits(btn, scope, scan))) return;
       if (scope !== undefined) capture(scope, e, keyboard, scan, btn);
       else if (SUBMIT_WORDS.test(buttonText(btn))) capture(btn instanceof HTMLButtonElement || btn instanceof HTMLInputElement ? btn.form : btn.closest("form"), e, keyboard, scan, btn);
     },

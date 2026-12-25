@@ -440,7 +440,7 @@ test("'Fill a strong password': the right-clicked password field and its confirm
   expect(sent).toStrictEqual(["context:field", "fill:generated"]);
   // The frame gets the origin checked for it (no site rules on the page side).
   expect(fake.sentToTabs[1]?.message).toMatchObject({ field: "context", origin: "https://example.com", password: "generated-password" });
-  const pending = fake.session.data.get(`save:${TAB.id}`) as { generated?: boolean; password: string; username: string };
+  const pending = fake.session.data.get(`save:${TAB.id}:example.com`) as { generated?: boolean; password: string; username: string };
   expect([pending.generated, pending.password, pending.username]).toStrictEqual([true, "generated-password", "alex"]);
 });
 

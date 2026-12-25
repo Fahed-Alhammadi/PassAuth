@@ -969,11 +969,17 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
             <Field label="Server">{state.server}</Field>
           </div>
           <p className="small muted">
-            To change your email address, use the{" "}
-            <a href={`${state.server}/settings/account`} target="_blank" rel="noreferrer">
-              web vault
-            </a>
-            .
+            {state.emailChangeable === false ? (
+              "Update your PassAuth server to change your email address."
+            ) : (
+              <>
+                To change your email address, use the{" "}
+                <a href={`${state.server}/settings/account`} target="_blank" rel="noreferrer">
+                  web vault
+                </a>
+                .
+              </>
+            )}
           </p>
           <p className="small muted">To use another PassAuth server, sign out and choose "Change server" on the sign-in screen.</p>
           <ProfilePicture state={state} notify={notify} reload={ctx.reload} />

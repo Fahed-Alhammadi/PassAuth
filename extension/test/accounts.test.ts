@@ -10,7 +10,7 @@ import { accountRecord, type FakeServer, fakeServer, sessionKeys } from "./fake-
 vi.mock("../src/wasm/passauth_core", async () => (await import("./fake-core")).module());
 
 const vault = await import("../src/background/vault");
-const { accountKey, adoptEmail, local } = await import("../src/background/storage");
+const { accountKey, adoptEmail, deviceMemory, local, syncCache, trustMemory } = await import("../src/background/storage");
 const { migrate, migrateSecretKeys } = await import("../src/background/migrations");
 
 let fake: FakeChrome;
@@ -275,6 +275,67 @@ test("S10: signing out forgets this account's Secret Key and remember token, and
   expect(stored("rememberTokens")).toStrictEqual({ [`${B}|${EMAIL}`]: "rt-B" });
   // With another account present, the signed-out one is removed from the list.
   expect(Object.keys(fake.local.data.get("accounts") as object)).toStrictEqual(["a2"]);
+});
+
+/** Everything this browser keeps for record a1 on server A. */
+async function kept() {
+  const { avatars } = await import("../src/background/avatar");
+  await fake.local.set({
+    secretKeys: { [`${A}|${EMAIL}`]: "SK-A", [`${B}|sam@example.com`]: "SK-SAM" },
+    rememberTokens: { [`${A}|${EMAIL}`]: "rt-A", [`${B}|sam@example.com`]: "rt-SAM" },
+    "lastUsed:a1": { i1: 5 },
+  });
+  await fake.session.set({ "pinsFloor:a1": 7 });
+  await avatars.keep("a1", { seq: 1, sealed: "x" });
+  await syncCache.set("a1", { revision: 3, bundle: {}, vaults: [], items: [] } as never);
+  await deviceMemory.update(A, "u-A", () => ({ marker: 1 }));
+  await trustMemory.update(A, "u-A", () => ({ marker: 1 }));
+}
+const ended = { ...accountRecord(A, EMAIL), tokens: null, sessionEnded: true, userId: "u-A", name: "Alex", lastSync: 9, secretKeyEnabled: true };
+
+test("Change server forgets the old server's vault copy, Secret Key, remember token and the record's details (SEC-3)", async () => {
+  servers();
+  await fake.local.set({ accounts: { a1: ended }, active: "a1" });
+  await kept();
+  await vault.setServer(B);
+  expect(stored("secretKeys")).toStrictEqual({ [`${B}|sam@example.com`]: "SK-SAM" });
+  expect(stored("rememberTokens")).toStrictEqual({ [`${B}|sam@example.com`]: "rt-SAM" });
+  // Only the email stays, for the sign-in form.
+  expect((fake.local.data.get("accounts") as Record<string, unknown>).a1).toStrictEqual({ server: B, email: EMAIL, name: "", tokens: null, lastSync: 0, persistedKeys: null });
+  expect(await syncCache.get("a1")).toBeUndefined();
+  expect([...fake.local.data.keys()].filter((k) => k.startsWith("lastUsed:") || k.startsWith("avatar:"))).toStrictEqual([]);
+  expect(fake.session.data.has("pinsFloor:a1")).toBe(false);
+  // What notices a server going back to old data stays, as in the desktop app.
+  expect(await deviceMemory.read(A, "u-A")).toStrictEqual({ marker: 1 });
+  expect(await trustMemory.read(A, "u-A")).toStrictEqual({ marker: 1 });
+});
+
+test("Change server after the timeout's sign-out: nothing of the old server is left on disk", async () => {
+  servers();
+  await fake.local.set({ accounts: { a1: { ...accountRecord(A, EMAIL), tokens: null } }, active: "a1" });
+  await vault.login(EMAIL, "pw", "SK-A");
+  await vault.logoutAll();
+  // The timeout's sign-out keeps the Secret Key on purpose.
+  expect(stored("secretKeys")).toStrictEqual({ [`${A}|${EMAIL}`]: "SK-A" });
+  await vault.setServer(B);
+  await vault.login(EMAIL, "pw", "SK-B");
+  await vault.logout();
+  expect(JSON.stringify([...fake.local.data])).not.toContain("SK-");
+});
+
+test("Change server: the same address keeps everything, and so does another record of the same account what it uses", async () => {
+  servers();
+  await fake.local.set({ accounts: { a1: ended }, active: "a1" });
+  await kept();
+  await vault.setServer(`${A}/`);
+  expect(stored("secretKeys")[`${A}|${EMAIL}`]).toBe("SK-A");
+  expect((fake.local.data.get("accounts") as Record<string, unknown>).a1).toMatchObject({ server: A, userId: "u-A", name: "Alex", lastSync: 9, sessionEnded: false });
+  expect(await syncCache.get("a1")).toBeDefined();
+  // The account is in the list twice.
+  await fake.local.set({ accounts: { a1: ended, a2: { ...ended, email: "ALEX@example.com" } }, active: "a1" });
+  await vault.setServer(B);
+  expect(stored("secretKeys")[`${A}|${EMAIL}`]).toBe("SK-A");
+  expect(stored("rememberTokens")[`${A}|${EMAIL}`]).toBe("rt-A");
 });
 
 test("S10: removing an account forgets what the browser kept for it", async () => {

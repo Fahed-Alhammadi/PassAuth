@@ -115,13 +115,14 @@ async function updateBadge() {
   const waiting = status === "unlocked" && (await signInWaiting());
   const id = status === "signed-out" ? "" : await activeId();
   // Typed while locked: whatever tab is open (one from a private window: only the dot, and only on private tabs).
-  const typed = await saveWaiting(id);
+  const open = status === "unlocked";
+  const typed = await saveWaiting(id, { open });
   await updateTitle(status === "locked" ? (typed ? "lockedSave" : "locked") : waiting ? "waiting" : typed ? "save" : "normal");
   const { badge } = await getSettings();
   for (const tab of await chrome.tabs.query({ active: true })) {
     if (tab.id === undefined) continue;
     const n = !waiting && badge && status === "unlocked" && tab.url?.startsWith("http") ? ((await countMatching(tab.url)) ?? 0) : 0;
-    const save = !waiting && (await saveWaiting(id, { incognito: tab.incognito, ...(status === "unlocked" ? { id: tab.id } : {}) }));
+    const save = !waiting && (await saveWaiting(id, { incognito: tab.incognito, open, ...(open ? { id: tab.id, url: tab.url } : {}) }));
     // The tab may have closed meanwhile: nothing to show then.
     await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: waiting ? WAITING_COLOR : COLOR }).catch(() => {});
     await chrome.action.setBadgeText({ tabId: tab.id, text: waiting || save ? DOT : n ? String(Math.min(n, 99)) : "" }).catch(() => {});

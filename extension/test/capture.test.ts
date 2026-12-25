@@ -190,6 +190,33 @@ test("a sign-in link used as a button counts beside a typed password; other link
   expect(fake.runtimeMessages).toStrictEqual([]);
 });
 
+test("a link beside the form's own button, or outside the form, isn't a submit (ext-2)", () => {
+  const press = (id: string) => {
+    const a = document.getElementById(id)!;
+    a.addEventListener("click", (e) => e.preventDefault());
+    click(a);
+  };
+  const fields = `<input id="u" name="user"><input id="p" type="password">`;
+  const links = `<a id="a" href="#">Email me a sign-in code instead</a><a id="b" href="javascript:void(0)">Sign in with a code instead</a><a id="c" href="">Create an account</a><a id="d">Continue</a>`;
+  for (const button of [`<button>Sign in</button>`, `<input type="submit" value="Anmelden">`, `<button type="button">Sign in</button>`]) {
+    form(`<form>${fields}${button}${links}</form>`, "alex", `pw-own-${button}`);
+    for (const id of ["a", "b", "c", "d"]) press(id);
+    // No form at all, the same.
+    form(`<div>${fields}${button}${links}</div>`, "alex", `pw-own-div-${button}`);
+    for (const id of ["a", "b", "c", "d"]) press(id);
+  }
+  // Below the form, or in the page's menu, in the same wrapper; also when the form has no button.
+  form(`<div><nav><a id="a" href="#">Menu</a></nav><form>${fields}</form><p><a id="b" href="#">Continue as a guest</a></p></div>`, "alex", "pw-outside");
+  press("a");
+  press("b");
+  expect(submitted()).toStrictEqual([]);
+  // A hidden button (for the Enter key) and a show-password eye aren't the way to submit: the link is.
+  form(`<form>${fields}<button id="eye" type="button" aria-label="Show password"></button><input id="h" type="submit"><a id="a" href="#">Anmelden</a></form>`, "alex", "pw-hidden-button");
+  document.getElementById("h")!.style.display = "none";
+  press("a");
+  expect(submitted()).toMatchObject([{ password: "pw-hidden-button" }]);
+});
+
 test("nothing was kept (locked): the same login is sent again on the next try, once per try", async () => {
   vi.useFakeTimers();
   const send = vi.spyOn(fake.chrome.runtime, "sendMessage").mockImplementation(async (m) => {

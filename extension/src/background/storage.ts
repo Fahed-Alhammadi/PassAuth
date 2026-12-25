@@ -225,6 +225,26 @@ export const local = {
       return patch;
     }),
 
+  /**
+   * The active record connects to `server` (signed out). At another address it starts anew, only the email stays for the
+   * sign-in form: the Secret Key and remember-device token of the server it leaves go in the same write, unless another
+   * record uses them. What this browser trusted and remembers there to notice a rollback stays, as in the desktop app.
+   */
+  setServer: (server: string) =>
+    serial(async () => {
+      const l = await read();
+      const { [l.activeId]: own, ...others } = l.accounts;
+      if (!own?.server || own.server === server) return write({ server, tokens: null, sessionEnded: false });
+      const patch: Record<string, unknown> = { accounts: { ...l.accounts, [l.activeId]: { ...emptyAccount, server, email: own.email } } };
+      if (own.email && !sharesDevice(others, own)) {
+        const { [accountKey(own.server, own.email)]: _sk, ...secretKeys } = l.secretKeys;
+        const { [accountKey(own.server, own.email)]: _rt, ...rememberTokens } = l.rememberTokens;
+        Object.assign(patch, { secretKeys, rememberTokens });
+      }
+      await chrome.storage.local.set(patch);
+      await chrome.storage.session.remove(floorKey(l.activeId));
+    }),
+
   /** This browser's device id (sent at sign-in), created the first time it is needed. */
   deviceId: () =>
     serial(async () => {
