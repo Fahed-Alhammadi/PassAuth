@@ -140,6 +140,9 @@ describe("actions", () => {
     expect(grantorActions(grant("accepted"))).toEqual(["confirm", "wait", "remove"]);
     expect(grantorActions(grant("confirmed"))).toEqual(["wait", "remove"]);
     expect(grantorActions(grant("requested"))).toEqual(["approve", "reject", "wait", "remove"]);
+    // Turned off on the server, which refuses only the approval: a request can still be rejected, a contact removed.
+    expect(grantorActions(grant("requested"), false)).toEqual(["reject", "wait", "remove"]);
+    expect(grantorActions(grant("approved"), false)).toEqual(["end", "wait", "remove"]);
     expect(grantorActions(grant("approved"))).toEqual(["end", "wait", "remove"]);
     expect(grantorActions(grant("rejected"))).toEqual(["wait", "remove"]);
   });

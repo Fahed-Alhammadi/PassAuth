@@ -12,6 +12,7 @@ import { App } from "../src/popup/App";
 import type { Ctx } from "../src/popup/ctx";
 import { EditPage } from "../src/popup/editor";
 import { HistoryPage, ItemPage } from "../src/popup/item";
+import { ChangesPage, ConflictPage, OfflineBox } from "../src/popup/offline";
 import { PasskeyConfirm } from "../src/popup/Passkey";
 import { SaveOffer } from "../src/popup/save-offer";
 import { type FakeChrome, installChrome } from "./chrome";
@@ -396,4 +397,45 @@ test("an earlier password without a date never shows 1 January 1970", async () =
   await draw(<HistoryPage id="i1" ctx={ctx} />);
   expect(text()).toContain("Previous password");
   expect(text()).not.toContain("1970");
+});
+
+test("a conflict opens from the item and from the list, and each answer reaches the background", async () => {
+  const routes: { page?: string; id?: string }[] = [];
+  const notes: string[] = [];
+  const ctx = { state: { server: "https://vault.test", settings: {} }, notify: (t: string) => notes.push(t), go: (r: { page?: string }) => routes.push(r) } as unknown as Ctx;
+  const { RESOLUTIONS } = await import("../src/background/offline-rules");
+  const mark = { state: "conflict", kind: "edit", text: "Changed on another device" } as const;
+  await draw(<OfflineBox itemId="i1" name="Bank" mark={mark} ctx={ctx} onDiscarded={() => {}} />);
+  await click("Decide…");
+  answers["offline:list"] = () => ({ changes: [{ itemId: "i1", name: "Bank", vaultName: "Personal", ...mark }], text: "1 change needs your decision" });
+  await draw(<ChangesPage ctx={ctx} />);
+  await click("Decide");
+  expect(routes).toStrictEqual([1, 2].map(() => ({ tab: "vault", page: "conflict", id: "i1" })));
+  answers["offline:resolve"] = () => null;
+  for (const kind of ["edit", "deleted", "trash"] as const) {
+    answers["offline:conflict"] = () => ({ itemId: "i1", kind, name: "Bank", vaultName: "Personal", host: "", fields: [], hasMine: true, hasTheirs: true, choices: RESOLUTIONS[kind] });
+    for (const choice of RESOLUTIONS[kind]) {
+      act(() => root.render(null));
+      await draw(<ConflictPage id="i1" ctx={ctx} />);
+      const row = [...document.querySelectorAll("label, [role=radio]")].find((l) => l.textContent?.includes(choice.title)) as HTMLElement;
+      act(() => (row.querySelector("input") ?? row).click());
+      act(() => document.querySelector("form")!.requestSubmit());
+      await pause();
+      expect(sent.at(-1)).toMatchObject({ type: "offline:resolve", itemId: "i1", choice: choice.id });
+      expect(routes.at(-1)).toMatchObject({ page: "list" });
+    }
+  }
+});
+
+test("Discard this change asks first, then does it", async () => {
+  let discarded = 0;
+  const ctx = { state: { settings: {} }, notify: () => {}, go: () => {} } as unknown as Ctx;
+  answers["offline:discard"] = () => null;
+  await draw(<OfflineBox itemId="i1" name="Bank" mark={{ state: "waiting", kind: "edit", text: "Waiting to sync" }} ctx={ctx} onDiscarded={() => discarded++} />);
+  await click("Discard this change");
+  expect(document.querySelector("dialog")?.open).toBe(true);
+  expect(sent).toHaveLength(0);
+  await click("Discard change");
+  expect(sent).toMatchObject([{ type: "offline:discard", itemId: "i1" }]);
+  expect(discarded).toBe(1);
 });

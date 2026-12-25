@@ -233,19 +233,25 @@ export function granteeStatus(g: Grant, when: (seconds: number) => string): { la
 export type GrantorAction = "confirm" | "approve" | "reject" | "end" | "wait" | "remove";
 export type GranteeAction = "accept" | "decline" | "request" | "view" | "remove";
 
-/** What the grantor can do now, most important first. */
-export function grantorActions(g: Grant): GrantorAction[] {
+/** What the grantor can do now, most important first. `enabled` false: the server's admin has emergency access off, and only approving is refused then. */
+export function grantorActions(g: Grant, enabled = true): GrantorAction[] {
   switch (g.status) {
     case "accepted":
       return ["confirm", "wait", "remove"];
     case "requested":
-      return ["approve", "reject", "wait", "remove"];
+      return enabled ? ["approve", "reject", "wait", "remove"] : ["reject", "wait", "remove"];
     case "approved":
       return ["end", "wait", "remove"];
     default:
       return ["wait", "remove"];
   }
 }
+
+/** Said on the page while the server's admin has emergency access turned off; `named`: contacts are listed below it. */
+export const offText = (named: boolean): string =>
+  `Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. ${
+    named ? "You can still reject a request, end access and remove contacts. " : ""
+  }Ask the server's admin if you need it.`;
 
 /** What the contact can do now, most important first. */
 export function granteeActions(g: Grant): GranteeAction[] {

@@ -65,6 +65,8 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     getAccount: () => ({ fingerprint: () => "own-key-fingerprint" }),
     fingerprint: (key: string) => `fp-${key}`,
     identityFingerprint: () => "identity-fingerprint",
+    unlock: async () => void h.calls.push("unlock"),
+    getBundle: () => ({ secret_key_enabled: false }),
     login: async () => {
       const r = h.login();
       if (r instanceof Error) throw r;
@@ -298,6 +300,17 @@ const grant = (status: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+test("locked again before the unlock was through: the page is ready for another try, without the password", async () => {
+  h.state = { ...h.state, status: "locked" };
+  await open("/vault/all");
+  const password = () => document.querySelector("form input") as HTMLInputElement;
+  await put(password(), "pw");
+  await click("Unlock");
+  expect(h.calls).toEqual(["unlock"]);
+  expect(password().value).toBe("");
+  expect(control("Unlock")).toBeDefined();
+});
+
 test("a waiting request shows above the items and in the menu, until it is answered", async () => {
   h.state = { ...h.state, emergencyWaiting: 1 };
   await open("/vault/all");
@@ -308,6 +321,21 @@ test("a waiting request shows above the items and in the menu, until it is answe
   await click("Review the request");
   expect(control("Reject request")).toBeDefined();
   expect(text(".rail-status.is-count")).toBe("1");
+});
+
+test("with emergency access turned off: the page is still in Settings, a request can be rejected and a contact removed, nothing is confirmed or approved", async () => {
+  h.config = { ...h.config, features: ["signed_sharing"] };
+  h.answers["GET /emergency-access"] = { as_grantor: [grant("requested")], as_grantee: [] };
+  h.answers["POST /emergency-access/g/reject"] = grant("rejected");
+  await open("/settings/account");
+  await click("Emergency access");
+  expect(text()).toContain("Emergency access is turned off on this server");
+  expect(text()).toContain("You can still reject a request, end access and remove contacts.");
+  expect(all("button").map((b) => b.textContent)).not.toContain("Approve now…");
+  expect(control("Remove…")).toBeDefined();
+  await click("Reject request");
+  expect(h.api.some((r) => r.path === "/emergency-access/g/reject" && r.method === "POST")).toBe(true);
+  expect(text(".toast")).toContain("Request rejected");
 });
 
 test("the fingerprint to read out is on the page the dialog names, and matches what the other side sees", async () => {

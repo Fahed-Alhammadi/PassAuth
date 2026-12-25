@@ -40,6 +40,7 @@ import {
   restoreItem,
   restoreItemVersion,
   sameContent,
+  type OwnTries,
   totpCode,
   trashItem,
   updateItem,
@@ -1130,8 +1131,14 @@ function Editor({
     return prefill ? prefill(item) : item;
   });
   const newer = !!(entry && base && entry.revision !== base.revision);
-  const same = useMemo(() => !!(entry && base && newer && sameContent(entry, base)), [entry, base, newer]);
-  // Only its encryption or its file list changed (a new vault key, an upload that finished): nothing to decide.
+  // What this form sent so far: a save whose answer got lost, or isn't there yet, is no other device's change.
+  const [tries] = useState<OwnTries>(() => new Set());
+  const same = useMemo(
+    () => !!(entry && base && newer && (sameContent(entry, base) || (entry.deletedAt === base.deletedAt && tries.has(entry.enc.data)))),
+    [entry, base, newer, tries],
+  );
+  // Only its encryption or its file list changed (a new vault key, an upload that finished), or this form changed it:
+  // nothing to decide.
   useEffect(() => {
     if (same) setBase(entry);
   }, [same, entry]);
@@ -1175,7 +1182,7 @@ function Editor({
         onSave={async (item, vaultId) => {
           if (base) {
             // The editor doesn't change the file list: keep the one the item has (files may come and go meanwhile).
-            await updateItem(base, withAttachmentsOf(item, base.item), vaultId);
+            await updateItem(base, withAttachmentsOf(item, base.item), vaultId, tries);
             toast(savedText(base.id, "Changes saved"));
             finish(base.id);
           } else {

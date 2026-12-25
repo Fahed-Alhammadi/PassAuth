@@ -370,9 +370,13 @@ export async function signOut(): Promise<void> {
   await logout();
 }
 
-/** Where the sign-out warning shows; mounted once at the app's root. */
+/** Where the sign-out warning shows; mounted once at the app's root. It goes when the session ends in another way (the timeout, the server). */
 export function SignOutPrompt() {
   const [open, setOpen] = useState(false);
+  const { status } = useVault();
+  useEffect(() => {
+    if (status === "logged-out") askSignOut?.(false);
+  }, [status]);
   useEffect(() => {
     const refresh = () => setOpen(askSignOut !== null);
     signOutListeners.add(refresh);

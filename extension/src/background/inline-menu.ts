@@ -121,6 +121,15 @@ export async function forgetTab(tabId: number) {
   for (const [nonce, m] of await menus.all()) if (m.tabId === tabId) await menus.remove(nonce);
 }
 
+/** Lock, sign-out, account switch: open menus list the account's logins, so they close, and their nonces are used up. */
+export async function closeMenus() {
+  for (const [nonce, m] of await menus.all()) {
+    await menus.remove(nonce);
+    forgetNonce(nonce);
+    void closeMenu(m);
+  }
+}
+
 let changing: Promise<unknown> = Promise.resolve();
 /** Menu records change one at a time: the rows of a refresh are never written back into a record a fill used up. */
 function serial<T>(fn: () => Promise<T>): Promise<T> {

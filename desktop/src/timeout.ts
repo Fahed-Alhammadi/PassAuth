@@ -28,7 +28,7 @@ import { activityStep } from "@web/lib/idle";
 import { secretStore, type TimeoutSettings, type VaultTimeout, type VaultTimeoutHook } from "@web/lib/platform";
 import { clampTimeout, readPolicies } from "@web/lib/policies";
 import { server } from "@web/lib/server";
-import { UnreachableError, getState, holdsKeys, lock, logout, onVaultChange, restoreUnlocked, sessionKeys, type Status } from "@web/lib/vault";
+import { UnreachableError, canLock, getState, holdsKeys, lock, logout, logoutOnceOpened, onVaultChange, restoreUnlocked, sessionKeys, type Status } from "@web/lib/vault";
 import { keychainAvailable, keychainMissing, keychainUnsure, recoverKeychain } from "./secrets";
 
 export const KEYS_KEY = "pa.keys";
@@ -285,12 +285,16 @@ export function unlockedHere(): boolean {
   return status === "unlocked" || (status === "two-step" && holdsKeys());
 }
 
-/** The user's timeout action; a no-op while locked. Signing out drops the keys first: the server call may be slow offline. */
+/**
+ * The user's timeout action; a no-op while locked. It also counts for a sign-in or unlock on its way (the window was
+ * closed or the screen locked while the server still had to answer). Signing out drops the keys first: the server call
+ * may be slow offline.
+ */
 export async function timeout() {
-  if (!unlockedHere()) return;
+  if (!canLock()) return;
   lock(false);
   await clearPersistedKeys();
-  if (settings.timeoutAction === "logout") void logout();
+  if (settings.timeoutAction === "logout") void logoutOnceOpened();
 }
 
 function minutes(): number | null {

@@ -17,6 +17,7 @@ import {
   granteeActions,
   granteeStatus,
   hasKeys,
+  offText,
   personName,
   reconfirmText,
   removalText,
@@ -112,9 +113,9 @@ export function EmergencyTab() {
           later compromised. Change the passwords that matter too.
         </p>
       </section>
-      {!enabled && (
+      {config && !enabled && (
         <div className="alert alert-info" role="note">
-          Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. Ask the server's admin if you need it.
+          {offText((lists?.asGrantor.length ?? 0) > 0)}
         </div>
       )}
       {enabled && noEmail && (
@@ -275,7 +276,7 @@ function ContactRow({
   const [error, setError] = useState<string | null>(null);
   const who = personName(g.grantee);
   const email = g.grantee.name.trim() ? g.grantee.email : null;
-  const actions = grantorActions(g);
+  const actions = grantorActions(g, enabled);
   const fp = safeFingerprint(g.grantee.publicKey);
 
   const run = async (fn: () => Promise<unknown>, done: string) => {

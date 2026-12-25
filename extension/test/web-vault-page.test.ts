@@ -25,6 +25,8 @@ const h = vi.hoisted(() => {
     gate: Promise.resolve() as Promise<unknown>,
     fail: new Set<string>(),
     lock: () => {},
+    /** A save that the server stored although its answer is late or lost: the item as live sync brings it. */
+    stored: null as ((e: VaultEntry, item: VaultEntry["item"]) => VaultEntry) | null,
     /** Offline changes waiting (desktop). */
     pending: 0,
     /** Import: sees what the core is asked to read, and may throw its error. */
@@ -72,8 +74,26 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     trashItem: (id: string) => write(`trash ${id}`, id, (e) => ({ ...e, deletedAt: 1_700_000_000 })),
     restoreItem: (id: string) => write(`restore ${id}`, id, (e) => ({ ...e, deletedAt: null })),
     purgeItem: (id: string) => write(`purge ${id}`, id, () => null),
-    updateItem: (e: VaultEntry, item: VaultEntry["item"], vaultId = e.vaultId) =>
-      write(`update ${e.id} ${vaultId} ${item.name} ${item.folder}`, e.id, (x) => ({ ...x, item, vaultId, revision: x.revision + 1 })),
+    conflictView: (id: string) => {
+      const change = (h.state.offlineChanges as { item_id: string; kind: string; state: string }[]).find((c) => c.item_id === id);
+      return change?.state === "conflict" ? { change, kind: change.kind, moved: false, other: items().find((e) => e.id === id) ?? null } : null;
+    },
+    resolveChange: async (id: string, answer: string) => {
+      h.calls.push(`resolve ${id} ${answer}`);
+      set({ offlineChanges: [] });
+    },
+    discardChange: async (id: string) => {
+      h.calls.push(`discard ${id}`);
+      set({ offlineChanges: [] });
+    },
+    updateItem: (e: VaultEntry, item: VaultEntry["item"], vaultId = e.vaultId, tries?: Set<string>) => {
+      const { stored } = h;
+      if (stored) {
+        tries?.add("own");
+        set({ items: items().map((x) => (x.id === e.id ? stored(x, item) : x)) });
+      }
+      return write(`update ${e.id} ${vaultId} ${item.name} ${item.folder}`, e.id, (x) => ({ ...x, item, vaultId, revision: x.revision + 1 }));
+    },
     createItem: async (vaultId: string, item: VaultEntry["item"], id: string) => {
       h.calls.push(`create ${vaultId} ${item.name} ${item.folder}`);
       await h.gate;
@@ -141,6 +161,7 @@ beforeEach(() => {
   h.gate = Promise.resolve();
   h.fail.clear();
   h.pending = 0;
+  h.stored = null;
   const vault = (id: string, name: string, role = "owner", kind = "account") => ({ id, name, role, kind, rosterSeq: 0, key: {} });
   h.state = {
     status: "unlocked",
@@ -342,6 +363,93 @@ test("the 'changed on another device' notice needs a change a person made", asyn
   expect(text(".detail-pane")).not.toContain("another device");
   await change({ notes: "from the phone" });
   expect(text(".detail-pane")).toContain("changed on another device");
+});
+
+test("the form's own save isn't another device's change, whether its answer is late or lost", async () => {
+  await open("/vault/all/a");
+  await click("Edit");
+  await type(nameField(), "Alpha 2");
+  // Stored on the server and brought by live sync before the answer: the revision moves while the save is on its way.
+  h.stored = (e, item) => ({ ...e, revision: e.revision + 1, item, enc: { ...e.enc, data: "own" } });
+  const answer = hold();
+  h.fail.add("a");
+  await act(async () => (document.querySelector(".detail-pane form") as HTMLFormElement).requestSubmit());
+  expect((h.state.items as VaultEntry[]).find((e) => e.id === "a")?.revision).toBe(2);
+  expect(text(".detail-pane")).not.toContain("another device");
+  await answer();
+  expect(text(".detail-pane")).toContain("Refused.");
+  expect(text(".detail-pane")).not.toContain("another device");
+});
+
+const conflict = (id: string, over: Record<string, unknown> = {}) => {
+  const mine = { ...(h.state.items as VaultEntry[]).find((e) => e.id === id)!.item, name: "Mine", notes: "typed here" };
+  return { id: `c-${id}`, kind: "edit", vault_id: "me", item_id: id, base_revision: 0, item: mine, sent: null, created_at: 1, state: "conflict", reason: "Changed on another device", ...over };
+};
+
+test("desktop: a conflict opens from the item and from the list, and every answer reaches the vault", async () => {
+  h.state = { ...h.state, offlineChanges: [conflict("a")] };
+  await open("/vault/all/a");
+  await click("Decide…");
+  expect(document.querySelector("dialog")?.open).toBe(true);
+  expect(text("dialog")).toContain("Changed here and on another device.");
+  expect(text("dialog")).toContain("typed here");
+  for (const [choice, title] of [
+    ["Keep mine", "keep-mine"],
+    ["Keep the other", "keep-other"],
+    ["Keep both", "keep-both"],
+  ] as const) {
+    if (!document.querySelector("dialog")) await click("Decide now");
+    const row = all("dialog label.choice").find((l) => l.textContent?.startsWith(choice));
+    await act(async () => row?.querySelector("input")?.click());
+    await act(async () =>
+      all("dialog button")
+        .find((b) => b.textContent === choice)
+        ?.click(),
+    );
+    expect(h.calls.at(-1)).toBe(`resolve a ${title}`);
+    // Answered: the sheet goes with the change (put back here for the next answer).
+    expect(document.querySelector("dialog")).toBeNull();
+    await act(async () => {
+      h.state = { ...h.state, offlineChanges: [conflict("a")] };
+      for (const fn of h.subs) fn();
+    });
+  }
+});
+
+test("desktop: a trash that met a change is decided from the list, and Discard this change asks and does it", async () => {
+  h.state = { ...h.state, offlineChanges: [conflict("b", { kind: "trash", item: null })] };
+  await open("/vault/all");
+  await click("Decide now");
+  expect(text("dialog")).toContain("You moved it to the trash here. It was changed on another device.");
+  await click("Move to trash anyway", "dialog .modal-body");
+  expect(h.calls.at(-1)).toBe("resolve b trash-anyway");
+
+  await act(async () => {
+    h.state = { ...h.state, offlineChanges: [conflict("a", { state: "held", reason: "no" })] };
+    for (const fn of h.subs) fn();
+  });
+  await act(async () => void router.navigate("/vault/all/a"));
+  await click("Discard this change");
+  expect(document.querySelector("dialog")?.open).toBe(true);
+  expect(text("dialog")).toContain("Your change to this item will be lost.");
+  await click("Discard this change", "dialog");
+  expect(h.calls.at(-1)).toBe("discard a");
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
+test("the question before signing out goes when the session ends by itself", async () => {
+  h.pending = 2;
+  await open("/vault/all");
+  const { signOut } = await import("@web/components/OfflineChanges");
+  let over = false;
+  await act(async () => void signOut().then(() => (over = true)));
+  expect(text("dialog")).toContain("Sign out?");
+  await act(async () => {
+    h.state = { ...h.state, status: "logged-out", items: [] };
+    for (const fn of h.subs) fn();
+  });
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(over).toBe(true);
 });
 
 test("several items: only ones that can be changed, only what is on the screen, failures named", async () => {

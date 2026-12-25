@@ -90,3 +90,26 @@ test("the stamp doesn't depend on the order of the fields", async () => {
   expect(await contentStamp(b)).toBe(await contentStamp(a));
   expect(await contentStamp({ ...a, notes: "x" })).not.toBe(await contentStamp(a));
 });
+
+test("a save repeated because its answer got lost is no conflict, and isn't sent again", async () => {
+  const { item, stamp } = (await ask({ type: "item", id: "i1" })).data;
+  const draft = { ...item, login: { ...item.login, password: "new" } };
+  expect(await ask({ type: "updateItem", id: "i1", item: draft, base: stamp })).toMatchObject({ ok: true });
+  expect(await ask({ type: "updateItem", id: "i1", item: draft, base: stamp })).toMatchObject({ ok: true });
+  expect(puts()).toHaveLength(1);
+  expect(now().password_history.map((p) => p.password)).toStrictEqual(["old"]);
+  // With more typed meanwhile it is asked about.
+  expect(await ask({ type: "updateItem", id: "i1", item: { ...draft, notes: "more" }, base: stamp })).toMatchObject({ ok: false, code: "revision_conflict" });
+});
+
+test("only the file list changed on another device, unknown here: saved at once, with that file", async () => {
+  const { item, stamp } = (await ask({ type: "item", id: "i1" })).data;
+  const file = { id: "11111111-1111-4111-8111-111111111111", name: "a.pdf", size: 1, key: "k" };
+  server.editElsewhere("i1", { updated_at: 99, attachments: [file] } as Partial<Item>);
+  expect(await ask({ type: "updateItem", id: "i1", item: { ...item, notes: "mine" }, base: stamp })).toMatchObject({ ok: true });
+  expect(now()).toMatchObject({ notes: "mine", attachments: [file] });
+  // A person's change is still one.
+  const again = (await ask({ type: "item", id: "i1" })).data;
+  server.editElsewhere("i1", { notes: "from the phone" });
+  expect(await ask({ type: "updateItem", id: "i1", item: { ...again.item, notes: "mine 2" }, base: again.stamp })).toMatchObject({ ok: false, code: "revision_conflict" });
+});

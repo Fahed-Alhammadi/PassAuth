@@ -38,6 +38,9 @@ export function UnlockPage() {
     const typed = secretKey.trim();
     try {
       await unlock(password, needsKey ? typed || stored : null);
+      // Still here: locked again before the vault was there.
+      setPassword("");
+      setBusy(false);
     } catch (err) {
       const problem = unlockProblem(err, needsKey && !!stored && !typed && !askKey, askKey);
       if (problem.askKey) setAskKey(true);

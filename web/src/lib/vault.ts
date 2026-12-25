@@ -147,6 +147,7 @@ import {
   HAS_CHANGE,
   MAX_TRIES,
   NEEDS_CONNECTION,
+  RETRY_EVERY_MS,
   changeFor,
   classifyFailure,
   conflictKind,
@@ -156,6 +157,8 @@ import {
   mergeChange,
   overlay,
   parseList,
+  retryPause,
+  serverFailed,
   removeChange,
   replaceChange,
   resolveConflict,
@@ -352,6 +355,8 @@ export interface State {
   lockedReason: string | null;
   /** Signing out: the keys are gone and the server is being told (at most `SIGN_OUT_MS`). */
   signingOut: boolean;
+  /** A sign-in or unlock is on its way: a lock asked for now counts for it (`canLock`). */
+  opening: boolean;
   /**
    * A new Secret Key this account uses that the user hasn't confirmed as saved: shown until they do
    * (`secretKeySaved`), again after unlocking, and also when the server's answer to the change got lost.
@@ -402,6 +407,7 @@ const initial: State = {
   offlineNotice: null,
   lockedReason: null,
   signingOut: false,
+  opening: false,
   unsavedSecretKey: null,
   rekeying: null,
   rekeyNotice: null,
@@ -487,6 +493,14 @@ let changesUnreadable = false;
 let offlineHint = false;
 /** Held changes, by change id: the number of checked syncs when they were held (they are tried again after a newer one). */
 let heldSeen = new Map<string, number>();
+/** Of those, the ones the server failed on itself (a 5xx, too many requests): tried again by the clock too. */
+let heldRetry = new Map<string, { tries: number; at: number }>();
+/**
+ * Requests of this unlock that may have reached the server, by change id: the encrypted data of each, and how many
+ * answers had been taken over when the last one went out (`adoptions`). The change itself keeps only the last one.
+ */
+let attempts = new Map<string, { data: Set<string>; at: number }>();
+let adoptions = 0;
 const subs = new Set<() => void>();
 
 function set(patch: Partial<State>) {
@@ -533,7 +547,7 @@ onTwoStepRequired(() => enterTwoStepGate());
 // Explicit locks and sign-outs apply to every open tab.
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("passauth") : null;
 channel?.addEventListener("message", (e: MessageEvent<{ type?: string }>) => {
-  if (e.data?.type === "lock" && (state.status === "unlocked" || (state.status === "two-step" && account))) lock(false);
+  if (e.data?.type === "lock" && canLock()) lock(false);
 });
 
 const store = localSet;
@@ -878,18 +892,18 @@ export async function refreshPolicyViolations(): Promise<void> {
  */
 function confirmSignedOut() {
   let settled = false;
-  const timer = setTimeout(() => {
-    if (!settled) resetToLoggedOut();
+  const asked = sessionsBegun;
+  // Signed out and in again meanwhile: the question was about the session before.
+  const end = () => {
+    if (!settled && asked === sessionsBegun) resetToLoggedOut();
     settled = true;
-  }, 10_000);
+  };
+  const timer = setTimeout(end, 10_000);
   api("/account/sessions")
     .then(() => {
       settled = true;
     })
-    .catch(() => {
-      if (!settled) resetToLoggedOut();
-      settled = true;
-    })
+    .catch(end)
     .finally(() => clearTimeout(timer));
 }
 
@@ -898,7 +912,52 @@ function resetToLoggedOut(forget = true) {
   dropKeys();
   synced = null;
   if (forget) setTokens(null);
-  set({ ...initial, status: "logged-out", email: lastEmail() });
+  set({ ...initial, status: "logged-out", email: lastEmail(), opening: openings > 0 });
+}
+
+// ------------------------------------------------- a lock while the vault opens
+
+/** Locks and sign-outs so far: a sign-in on its way compares them, because nothing is open yet that they could close. */
+let locks = 0;
+let signOuts = 0;
+/** Sign-ins begun with a session of their own: what asks about an older one must not end a newer one (`confirmSignedOut`). */
+let sessionsBegun = 0;
+/** Sign-ins and unlocks on their way, and who waits for the last of them (`logoutOnceOpened`). */
+let openings = 0;
+let openedWaiters: (() => void)[] = [];
+
+interface Asked {
+  locks: number;
+  signOuts: number;
+}
+
+/** Run a sign-in or unlock, counted from when it was asked for: a lock that comes before it is done wins (`canLock`). */
+async function asOpening<T>(run: (asked: Asked) => Promise<T>): Promise<T> {
+  const asked = { locks, signOuts };
+  openings++;
+  if (!state.opening) set({ opening: true });
+  try {
+    return await run(asked);
+  } finally {
+    if (--openings === 0) {
+      set({ opening: false });
+      const waiting = openedWaiters;
+      openedWaiters = [];
+      waiting.forEach((fn) => fn());
+    }
+  }
+}
+
+/** Whether a lock has something to do: the keys are open here, or a sign-in or unlock is on its way. */
+export const canLock = (): boolean => state.status === "unlocked" || (state.status === "two-step" && account !== null) || openings > 0;
+
+/**
+ * Sign out after a lock (the desktop app's timeout with "sign out"). A sign-in on its way has no session yet: it is
+ * waited for, ends locked (`finishLogin`), and is signed out then.
+ */
+export async function logoutOnceOpened(): Promise<void> {
+  if (!getTokens() && openings > 0) await new Promise<void>((done) => openedWaiters.push(done));
+  if (getTokens()) await logout();
 }
 
 /** Free the keys and every decrypted item. The encrypted rows stay (see `synced`). */
@@ -935,6 +994,8 @@ function dropKeys() {
   changesUnreadable = false;
   offlineHint = false;
   heldSeen = new Map();
+  heldRetry = new Map();
+  attempts = new Map();
   if (state.offlineChanges.length || state.offlineNotice) set({ offlineChanges: [], offlineNotice: null });
   if (state.unsavedSecretKey) set({ unsavedSecretKey: null });
   if (state.lockedReason) set({ lockedReason: null });
@@ -1146,16 +1207,18 @@ async function signInKeys(email: string, secretKey: string | null): Promise<stri
 /** Whether a sign-in without a typed Secret Key uses one kept here, which may not be the account's (any more). */
 export const usesKeptKey = (email: string): boolean => !!rememberedSecretKey(email) || pendingKeys(email).length > 0;
 
-export async function login(email: string, password: string, secretKey: string | null): Promise<LoginOutcome> {
-  const { master, result, secretKey: sk } = await opaqueLogin(email, password, await signInKeys(email, secretKey));
-  if (sk) rememberSecretKey(email, sk);
-  if (result.two_factor_required) {
-    holdPending({ kind: "password", master });
-    return { done: false, twoFactorToken: result.two_factor_token ?? "", providers: result.providers ?? [] };
-  }
-  holdPending(null);
-  await finishLogin(master, result);
-  return { done: true };
+export function login(email: string, password: string, secretKey: string | null): Promise<LoginOutcome> {
+  return asOpening(async (asked): Promise<LoginOutcome> => {
+    const { master, result, secretKey: sk } = await opaqueLogin(email, password, await signInKeys(email, secretKey));
+    if (sk) rememberSecretKey(email, sk);
+    if (result.two_factor_required) {
+      holdPending({ kind: "password", master });
+      return { done: false, twoFactorToken: result.two_factor_token ?? "", providers: result.providers ?? [] };
+    }
+    holdPending(null);
+    await finishLogin(master, result, asked);
+    return { done: true };
+  });
 }
 
 /**
@@ -1164,17 +1227,16 @@ export async function login(email: string, password: string, secretKey: string |
  */
 export type TwoStepOutcome = "done" | "confirm";
 
-export async function verifyTwoFactor(token: string, provider: string, code: string, remember: boolean): Promise<TwoStepOutcome> {
-  const result = await api("/auth/2fa/verify", { body: { two_factor_token: token, provider, code, remember }, auth: false });
-  return finishPending(result);
+export function verifyTwoFactor(token: string, provider: string, code: string, remember: boolean): Promise<TwoStepOutcome> {
+  return asOpening(async (asked) => finishPending(await api("/auth/2fa/verify", { body: { two_factor_token: token, provider, code, remember }, auth: false }), asked));
 }
 
 /** The two-step answer's session: finish the sign-in that was waiting for it, by password or by another device's approval. */
-async function finishPending(body: unknown): Promise<TwoStepOutcome> {
+async function finishPending(body: unknown, asked: Asked): Promise<TwoStepOutcome> {
   const result = loginAnswer(body, "session");
   const p = takePending();
   if (p.kind === "password") {
-    await finishLogin(p.master, result);
+    await finishLogin(p.master, result, asked);
     return "done";
   }
   openDeviceApproval(p.key, p.requestId, result, p.email);
@@ -1198,16 +1260,22 @@ export async function startTwoFactorPasskey(token: string): Promise<{ options: u
 }
 
 /** Send the signed assertion (from this browser, or handed back by the key page) and finish the sign-in. */
-export async function finishTwoFactorPasskey(token: string, credential: unknown, remember: boolean): Promise<TwoStepOutcome> {
-  const result = await api("/auth/2fa/passkey/finish", { body: { two_factor_token: token, credential, remember }, auth: false });
-  return finishPending(result);
+export function finishTwoFactorPasskey(token: string, credential: unknown, remember: boolean): Promise<TwoStepOutcome> {
+  return asOpening(async (asked) => finishPending(await api("/auth/2fa/passkey/finish", { body: { two_factor_token: token, credential, remember }, auth: false }), asked));
 }
 
 function rememberToken(email: string) {
   return secretStore.get(rememberKey(email)) ?? undefined;
 }
 
-async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse) {
+async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse, asked: Asked) {
+  if (signOuts !== asked.signOuts) {
+    // Signed out (another server, say) while the server answered: this session is nobody's any more.
+    master.free();
+    endSession(result.access_token);
+    throw new Error("Sign-in expired, start again.");
+  }
+  sessionsBegun++;
   dropKeys();
   // A new session (maybe another account) starts from the whole account.
   synced = null;
@@ -1222,6 +1290,8 @@ async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse)
   }
   set({ email: result.email, userId: result.user_id });
   void refreshPublicConfig();
+  // Locked while the server answered: signed in, and locked.
+  if (locks !== asked.locks) return lock(false);
   await openSignedIn();
 }
 
@@ -1234,13 +1304,10 @@ export const SIGNED_IN_NOT_LOADED = "You're signed in, but your vault couldn't b
  * Thrown on only when the server ended the session.
  */
 async function openSignedIn(): Promise<void> {
-  const gen = generation;
   try {
     if (await openVault()) connectSocket();
   } catch (e) {
     if (!getTokens()) throw e;
-    // Locked meanwhile: nothing left to do.
-    if (gen !== generation) return;
     dropKeys();
     set({ status: "locked", lockedReason: `${SIGNED_IN_NOT_LOADED} ${friendlyError(e)}` });
   }
@@ -1297,7 +1364,11 @@ export type DeviceCodeResult = { kind: "done"; email: string } | Exclude<CodeOut
  * kept for the typed email unless a different one is kept for it already). The third wrong code ends it: the session
  * is signed out and everything dropped. Throws for anything but 6 digits (not counted).
  */
-export async function confirmDeviceLogin(code: string): Promise<DeviceCodeResult> {
+export function confirmDeviceLogin(code: string): Promise<DeviceCodeResult> {
+  return asOpening(() => openApproved(code));
+}
+
+async function openApproved(code: string): Promise<DeviceCodeResult> {
   const a = approved;
   if (!a) throw new Error("Sign-in expired, start again.");
   const outcome = checkCode(a.login, code);
@@ -1319,6 +1390,7 @@ export async function confirmDeviceLogin(code: string): Promise<DeviceCodeResult
   } finally {
     a.login.free();
   }
+  sessionsBegun++;
   dropKeys();
   // A new session (maybe another account) starts from the whole account.
   synced = null;
@@ -1342,20 +1414,25 @@ export function endSession(accessToken: string) {
 
 /**
  * The first sync after the keys are in memory (sign-in, unlock, restore). False when the server requires two-step
- * login first: the gate is showing and the keys stay for `continueAfterTwoStep`. Other failures are thrown.
+ * login first: the gate is showing and the keys stay for `continueAfterTwoStep`. False too when the vault was locked
+ * meanwhile: nothing is open then, whatever the sync came to. Other failures are thrown, the end of the session too.
  */
 async function openVault(): Promise<boolean> {
+  const gen = generation;
   await loadPendingKeys(state.email);
   await openVaultChanges();
   try {
     await sync();
   } catch (e) {
+    // Locked, with the session still good. A session the server ended has dropped the keys as well, but says so.
+    if (gen !== generation && getTokens()) return false;
     if (twoStepRequired(e) && getTokens() && account) {
       enterTwoStepGate();
       return false;
     }
     throw e;
   }
+  if (gen !== generation) return false;
   void refreshPolicyViolations().catch(() => {});
   vaultKeysChanged();
   return true;
@@ -1421,8 +1498,12 @@ export function setEmergencyNotice(text: string | null) {
 /** Thrown by `unlock` when the master password or Secret Key is wrong (and by nothing else it does). */
 export const WRONG_UNLOCK = "Wrong master password or Secret Key.";
 
-/** Unlock a locked session locally (the bundle is already cached). */
-export async function unlock(password: string, secretKey: string | null) {
+/** Unlock a locked session locally (the bundle is already cached). Locked again before the vault was there: it stays locked, without an error. */
+export function unlock(password: string, secretKey: string | null): Promise<void> {
+  return asOpening(() => openLocked(password, secretKey));
+}
+
+async function openLocked(password: string, secretKey: string | null) {
   if (!bundle) throw new Error("Sign in again to unlock this vault.");
   const sk = secretKey ? normalizeSecretKey(secretKey) : undefined;
   const master = core.deriveMasterKeys(password, sk, bundle.account_id, bundle.kdf, bundle.secret_key_enabled);
@@ -1447,7 +1528,11 @@ export async function unlock(password: string, secretKey: string | null) {
 }
 
 /** Open a locked session with keys saved by `sessionKeys()` (desktop, vault timeout "never") instead of the master password. */
-export async function restoreUnlocked(accountId: string, keys: Uint8Array) {
+export function restoreUnlocked(accountId: string, keys: Uint8Array): Promise<void> {
+  return asOpening(() => openWithKeys(accountId, keys));
+}
+
+async function openWithKeys(accountId: string, keys: Uint8Array) {
   if (!bundle) throw new Error("Sign in again to unlock this vault.");
   if (bundle.account_id !== accountId) throw new Error("The saved keys belong to another account.");
   dropKeys();
@@ -1483,11 +1568,14 @@ export async function reauth(password: string, secretKey: string | null = null):
   return result.reauth_token;
 }
 
-/** Lock this tab; `everywhere` also locks the vault in this browser's other tabs. */
+/** Lock this tab, also while a sign-in or unlock is on its way; `everywhere` also locks the vault in this browser's other tabs. */
 export function lock(everywhere = true) {
+  locks++;
+  if (everywhere) channel?.postMessage({ type: "lock" });
+  // Nothing to lock yet: a sign-in that is waiting for the server ends locked (`finishLogin`).
+  if (state.status === "logged-out" && !account) return;
   dropKeys();
   set({ status: "locked", vaults: [], items: [], revision: 0, warnings: [], invitations: [], emergencyNotice: null, emergencyWaiting: 0, blockedVaults: [], consents: [], keyChanges: [], signingNotice: null });
-  if (everywhere) channel?.postMessage({ type: "lock" });
 }
 
 /** How long signing out waits for the server, which may not answer at all. */
@@ -1506,6 +1594,7 @@ export function logout(): Promise<void> {
 let signingOut: Promise<void> | null = null;
 
 async function signOutHere() {
+  signOuts++;
   const tokens = getTokens();
   // Said before the lock: "locked" alone would bring up the unlock page, and the desktop app would open the vault again
   // with the keys it keeps for "never".
@@ -3064,14 +3153,21 @@ async function postItem(vaultId: string, data: Item, id: string, onBody?: (b: Se
   return id;
 }
 
-export async function updateItem(entry: VaultEntry, item: Item, vaultId = entry.vaultId) {
+/**
+ * What one open editor sent so far (the encrypted data of each try). A save whose answer got lost may be stored all the
+ * same: the item then has a newer revision that is the editor's own, and no other device's change.
+ */
+export type OwnTries = Set<string>;
+
+/** Save `item` over `entry` (into `vaultId`). `tries`: the open editor's own ones, for the next try after a failure. */
+export async function updateItem(entry: VaultEntry, item: Item, vaultId = entry.vaultId, tries: OwnTries = new Set()) {
   const now = Math.floor(Date.now() / 1000);
   const old = entry.item.login?.password;
-  const next = { ...item, updated_at: now };
+  const next = tries.has(entry.enc.data) ? overOwnTry({ ...item, updated_at: now }, entry.item) : { ...item, updated_at: now };
   if (next.login && old && old !== next.login.password && next.password_history[0]?.password !== old) {
     next.password_history = [{ password: old, changed_at: now }, ...next.password_history].slice(0, 20);
   }
-  if (!offlineOn()) return saveOver(entry, next, vaultId);
+  if (!offlineOn()) return saveOver(entry, next, vaultId, undefined, tries);
   requireWritableServer();
   // A change of this item that is being sent right now finishes first (its outcome decides where this one goes).
   await flightOf(entry.id);
@@ -3080,15 +3176,20 @@ export async function updateItem(entry: VaultEntry, item: Item, vaultId = entry.
   if (pending || knownOffline()) {
     // Moves need a connection; an item with a change waiting takes no move until that change is sent or decided.
     if (move) throw new Error(pending ? HAS_CHANGE : NEEDS_CONNECTION);
-    return queueChange({ kind: "edit", vault_id: entry.vaultId, item_id: entry.id, base_revision: entry.revision, item: next });
+    return queueChange({ kind: "edit", vault_id: entry.vaultId, item_id: entry.id, base_revision: startOf(entry).revision, item: next });
   }
-  // An item created on this device and sent meanwhile: the edit starts from the server's copy of it.
-  const base = entry.enc.key ? entry : (serverItems.find((x) => x.id === entry.id) ?? entry);
+  const base = startOf(entry);
   let body: SentBody | null = null;
   try {
-    await saveOver(base, next, vaultId, async (b) => {
-      body = b;
-    });
+    await saveOver(
+      base,
+      next,
+      vaultId,
+      async (b) => {
+        body = b;
+      },
+      tries,
+    );
   } catch (e) {
     if (move || !waitsAfter(failureOf(e))) throw e;
     noteOffline();
@@ -3096,10 +3197,30 @@ export async function updateItem(entry: VaultEntry, item: Item, vaultId = entry.
   }
 }
 
+/**
+ * The server's copy an edit of `entry` starts from. An item created on this device and sent meanwhile has no row of its
+ * own in `entry`; one whose waiting edit was sent meanwhile (or that got a new vault key) has another revision with the
+ * same content, which is nobody else's change.
+ */
+function startOf(entry: VaultEntry): VaultEntry {
+  const now = serverItems.find((x) => x.id === entry.id);
+  if (!now) return entry;
+  return !entry.enc.key || (now.revision !== entry.revision && sameItem(now, entry)) ? now : entry;
+}
+
+/** `next` as saved over an own try that was stored: the password that try had, and those it put into the history, stay in the history. */
+function overOwnTry(next: Item, stored: Item): Item {
+  const mine = next.password_history;
+  const had = stored.login?.password;
+  const more = [...(had ? [{ password: had, changed_at: next.updated_at }] : []), ...stored.password_history];
+  const missing = more.filter((o) => o.password !== next.login?.password && !mine.some((m) => m.password === o.password));
+  return missing.length ? { ...next, password_history: [...mine, ...missing].sort((a, b) => b.changed_at - a.changed_at).slice(0, 20) } : next;
+}
+
 /** `putItem`, then show the result. A move changes two vaults but answers only the target's number: never shown as sent. */
-async function saveOver(base: VaultEntry, next: Item, vaultId: string, onBody?: (b: SentBody) => Promise<void>) {
+async function saveOver(base: VaultEntry, next: Item, vaultId: string, onBody?: (b: SentBody) => Promise<void>, tries?: OwnTries) {
   requireWritableServer();
-  const sent = await putItem(base, next, vaultId, onBody);
+  const sent = await putItem(base, next, vaultId, onBody, tries);
   // An earlier try had been stored: the sync that found out already shows it.
   if (!sent) return;
   const own =
@@ -3132,8 +3253,9 @@ function canonical(item: Item, ignore: string[] = []): string {
 
 /** Only the item's encryption or revision changed (e.g. its vault key was replaced), not its content or place. */
 function sameItem(a: VaultEntry, b: VaultEntry) {
-  // `rev` is the core's edit counter: re-encrypting (a new vault key) counts it up without changing the content.
-  return a.vaultId === b.vaultId && a.deletedAt === b.deletedAt && canonical(a.item, ["rev"]) === canonical(b.item, ["rev"]);
+  // The core counts `rev` up and stamps `format` when it encrypts (a new vault key), without changing the content.
+  const ignore = ["rev", "format"];
+  return a.vaultId === b.vaultId && a.deletedAt === b.deletedAt && canonical(a.item, ignore) === canonical(b.item, ignore);
 }
 
 /**
@@ -3157,7 +3279,8 @@ function holds(entry: VaultEntry, next: Item, vaultId: string) {
  * PUT `next` over `base` (into `vaultId`; another vault moves it) with the revision the edit started from. When the
  * server has newer data (a new vault key, or a newer revision), sync: if only the item's encryption changed, send it
  * again on top of the new version; if its content changed, stop, so nobody's change is overwritten unseen (the
- * synced vault shows the newer version, and the editor offers to keep or discard the user's changes).
+ * synced vault shows the newer version, and the editor offers to keep or discard the user's changes). A newer version
+ * that is one of the editor's own earlier `tries` (its answer got lost) is nobody else's change: sent on top of it.
  *
  * Vault manifests: an edit carries its vault's next manifest (the stored row out, the new `data` in, same trash state);
  * a move one for the vault it leaves (the stored row out) and one for the vault it enters (the re-encrypted row in),
@@ -3170,6 +3293,7 @@ async function putItem(
   next: Item,
   vaultId: string,
   onBody?: (b: SentBody) => Promise<void>,
+  tries?: OwnTries,
 ): Promise<{ enc: EncryptedItem; answer: WriteAnswer; from: string; manifest: ManifestEntry | null } | null> {
   let retried = false;
   for (let sends = 1; ; sends++) {
@@ -3184,6 +3308,7 @@ async function putItem(
       const left = move ? manifestFor(base.vaultId, vaultFor(base.vaultId).key, [base.id], []) : null;
       const manifest = manifestFor(vaultId, v.key, move ? [] : [base.id], [after]);
       await onBody?.({ key: enc.key, data: enc.data, key_epoch: v.epoch ?? null });
+      tries?.add(enc.data);
       const answer = await api<WriteAnswer>(`/items/${base.id}`, { method: "PUT", body: { ...enc, revision: base.revision, ...epochOf(v), ...manifestsOf(left, manifest) } });
       return { enc, answer, from: base.vaultId, manifest };
     } catch (e) {
@@ -3194,7 +3319,9 @@ async function putItem(
       const fresh = serverItems.find((x) => x.id === base.id);
       if (!fresh) throw new Error(ITEM_GONE);
       if (fresh.deletedAt === base.deletedAt && holds(fresh, next, vaultId)) return null;
-      if (!sameItem(fresh, base)) throw new Error(CHANGED_ELSEWHERE);
+      const own = !!tries?.has(fresh.enc.data) && fresh.deletedAt === base.deletedAt;
+      if (own) next = overOwnTry(next, fresh.item);
+      else if (!sameItem(fresh, base)) throw new Error(CHANGED_ELSEWHERE);
       if (!raced) {
         if (retried) throw new Error(keyChanged(e) ? KEY_CHANGED_AGAIN : CHANGED_ELSEWHERE);
         retried = true;
@@ -3371,8 +3498,15 @@ async function storeChanges(next: ChangeList): Promise<void> {
 async function queueChange(c: Omit<NewChange, "id" | "created_at">): Promise<void> {
   if (!account || state.status !== "unlocked") throw new Error(LOCKED);
   const next = mergeChange(changes, { ...c, id: core.newId(), created_at: Date.now() });
+  const queued = changeFor(next, c.item_id);
+  if (queued && c.sent) noteAttempt(queued.id, c.sent);
   await storeChanges(next);
   kickSender();
+}
+
+function noteAttempt(changeId: string, body: SentBody) {
+  const data = attempts.get(changeId)?.data ?? new Set<string>();
+  attempts.set(changeId, { data: data.add(body.data), at: adoptions });
 }
 
 /** The change being sent right now, by item id (a new change to that item waits for it). */
@@ -3390,6 +3524,7 @@ let checkedSyncs = 0;
 
 function afterCheckedSync() {
   offlineHint = false;
+  adoptions++;
   // The sender's own syncs (and the write paths' syncs inside a send) don't start another run.
   if (senderSyncs) return;
   checkedSyncs++;
@@ -3454,22 +3589,46 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
     const c = current();
     if (c) await storeChanges(replaceChange(changes, { ...c, ...patch }));
   };
-  const hold = async (reason: string) => {
+  /** `again`: the server failed itself, so nothing announces when it takes the change; the pauses between tries grow. */
+  const hold = async (reason: string, again = false) => {
     heldSeen.set(changeId, checkedSyncs);
+    if (again) {
+      const tries = (heldRetry.get(changeId)?.tries ?? 0) + 1;
+      heldRetry.set(changeId, { tries, at: Date.now() + retryPause(tries) });
+    } else heldRetry.delete(changeId);
     await update({ state: "held", reason });
   };
   const conflict = (why: "changed" | "deleted" | "trashed" | "moved") =>
     update({ state: "conflict", reason: { changed: CONFLICT_TEXT, deleted: DELETED_TEXT, trashed: TRASHED_TEXT, moved: MOVED_TEXT }[why] });
   const done = async () => {
+    attempts.delete(changeId);
     if (current()) await storeChanges(removeChange(changes, changeId));
   };
-  const keepSent = async (body: SentBody) => update({ sent: body });
+  const keepSent = async (body: SentBody) => {
+    noteAttempt(changeId, body);
+    await update({ sent: body });
+  };
   let decisions = 0;
   let races = 0;
   let renamed = false;
   for (;;) {
-    const c = current();
-    if (!c) return "next";
+    const now = current();
+    if (!now) return "next";
+    // An earlier try got no answer and may be stored: the server's copy says so before anything is sent again (another
+    // try is encrypted afresh, so the server would take it for another item, or another device's change).
+    const tried = attempts.get(changeId);
+    if (tried && tried.at >= adoptions) {
+      try {
+        await senderSync();
+      } catch (s) {
+        if (classifyFailure(failureOf(s)) === "offline") return "offline";
+        throw s;
+      }
+      // Nothing was taken over (a sync that raced with another write): later.
+      if (tried.at >= adoptions) return "offline";
+      continue;
+    }
+    let c: OfflineChange = now;
     // Never into a vault this sync didn't check and open, one that has a warning, or one this account can't write.
     const v = state.vaults.find((x) => x.id === c.vault_id);
     // Refused by signed sharing or waiting for consent: a warning, not gone.
@@ -3487,6 +3646,8 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
       return "next";
     }
     if (row && row.vault_id !== c.vault_id) row = { ...row, data: "" };
+    // One that arrived late, after another was sent: it is this change's all the same.
+    if (row?.data && c.sent && tried?.data.has(row.data)) c = { ...c, sent: { ...c.sent, data: row.data } };
     const stored = row ? (serverItems.find((x) => x.id === c.item_id)?.item ?? null) : null;
     const step = decideSend(c, row, stored);
     try {
@@ -3533,6 +3694,11 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
           await conflict(serverRow(c.item_id) ? "changed" : "deleted");
           return "next";
         }
+        // The server has the id but never shows its item: a decision can't come out differently.
+        if (decisions > 2 * MAX_TRIES) {
+          await hold(friendlyError(e));
+          return "next";
+        }
         try {
           await senderSync();
         } catch (s) {
@@ -3554,7 +3720,7 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
         continue;
       }
       // Any other answer (or a vault that no longer checks out): held with the app's wording.
-      await hold(friendlyError(e));
+      await hold(friendlyError(e), serverFailed(failureOf(e)));
       return "next";
     }
   }
@@ -3571,18 +3737,24 @@ if (typeof window !== "undefined") {
 /** While changes wait for the connection (unlocked), a sync every minute, in case the connection came back without an `online` event. */
 let retryTimer: ReturnType<typeof setInterval> | null = null;
 function retryWhileWaiting() {
-  // Only changes that wait for the connection: held ones are tried again after the next ordinary sync.
-  const waiting = state.status === "unlocked" && changes.changes.some((c) => c.state === "waiting");
-  if (!waiting) {
+  // Changes that wait for the connection, and those the server failed on. Other held ones are tried again after the next
+  // ordinary sync: something has to change first.
+  const waiting = () => changes.changes.some((c) => c.state === "waiting");
+  const wanted = () => state.status === "unlocked" && (waiting() || changes.changes.some((c) => c.state === "held" && heldRetry.has(c.id)));
+  // Nothing waits for the connection any more: what needs one (Restore, a move) asks the server again.
+  if (!waiting()) offlineHint = false;
+  if (!wanted()) {
     if (retryTimer) clearInterval(retryTimer);
     retryTimer = null;
     return;
   }
   retryTimer ??= setInterval(() => {
-    if (state.status !== "unlocked" || !changes.changes.some((c) => c.state === "waiting")) return retryWhileWaiting();
+    if (!wanted()) return retryWhileWaiting();
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    const now = Date.now();
+    if (!waiting() && !changes.changes.some((c) => c.state === "held" && now >= (heldRetry.get(c.id)?.at ?? Number.POSITIVE_INFINITY))) return;
     void sync().catch(() => {});
-  }, 60_000);
+  }, RETRY_EVERY_MS);
 }
 
 /** Discard this change: it is removed from the list (the item shows the server's copy again). */
@@ -3646,6 +3818,8 @@ export async function deleteOfflineChanges(): Promise<void> {
   const accountId = changesFor ?? bundle?.account_id;
   changes = emptyList();
   heldSeen = new Map();
+  heldRetry = new Map();
+  attempts = new Map();
   if (state.offlineChanges.length) publishChanges();
   if (!store || !accountId) return;
   await storing.catch(() => {});

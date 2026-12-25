@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   signOut: null as null | (() => Promise<void>),
   tokens: null as null | { access: string; refresh: string },
   bundle: null as unknown,
+  /** Tells `vault.ts` that the server ended the session (as api.ts does after a refused refresh). */
+  sessionLost: () => {},
   /** What the server's /config does at start-up. */
   config: "answers" as "answers" | "error" | "no connection",
 }));
@@ -42,6 +44,9 @@ vi.mock("./api", async (importOriginal) => {
       h.tokens = t;
     },
     signOutSession: () => h.signOut!(),
+    onSessionLost: (fn: () => void) => {
+      h.sessionLost = fn;
+    },
     knownPublicConfig: () => config,
     loadPublicConfig: async () => config,
     refreshPublicConfig: async () => (h.config === "answers" ? config : null),
@@ -78,6 +83,7 @@ import {
   SIGN_OUT_MS,
   WRONG_CREDENTIALS,
   boot,
+  canLock,
   changeKeys,
   getState,
   holdsKeys,
@@ -85,6 +91,7 @@ import {
   lock,
   login,
   logout,
+  logoutOnceOpened,
   onVaultChange,
   reauth,
   register,
@@ -380,6 +387,20 @@ describe("a sign-in whose first sync fails", () => {
     expect(getState()).toMatchObject({ status: "unlocked", lockedReason: null });
     expect(w.sessions).toBe(1);
   });
+
+  it("says so when the server ended the session meanwhile, instead of an empty sign-in page", async () => {
+    await register(EMAIL, "Ada", PASSWORD, false);
+    const before = h.api!;
+    h.api = async (path, opts) => {
+      if (path !== "/sync") return before(path, opts);
+      h.tokens = null;
+      h.sessionLost();
+      throw new ApiError(401, "unauthorized", "signed out");
+    };
+    await expect(login(EMAIL, PASSWORD, null)).rejects.toThrow("signed out");
+    expect(getState()).toMatchObject({ status: "logged-out", opening: false });
+    expect(holdsKeys()).toBe(false);
+  });
 });
 
 describe("signing out", () => {
@@ -424,6 +445,125 @@ describe("signing out, step by step", () => {
     stop();
     expect(seen).toContain("signing out");
     expect(seen).not.toContain("locked");
+  });
+});
+
+describe("a lock while a sign-in or unlock is on its way", () => {
+  /** The next answer to `path` waits for the returned function. */
+  function holdAnswer(path: string): () => void {
+    const before = h.api!;
+    let go = () => {};
+    const gate = new Promise<void>((r) => (go = r));
+    let held = false;
+    h.api = async (p, opts) => {
+      const answer = await before(p, opts);
+      if (p === path && !held) {
+        held = true;
+        await gate;
+      }
+      return answer;
+    };
+    return go;
+  }
+  const settled = () => new Promise((r) => setTimeout(r, 20));
+  const closed = () => {
+    expect(getState()).toMatchObject({ status: "locked", vaults: [], opening: false });
+    expect(holdsKeys()).toBe(false);
+    expect(canLock()).toBe(false);
+  };
+
+  it.each(["/auth/prelogin", "/auth/login/start", "/auth/login/finish", "/sync"])("signing in, waiting for %s: signed in, but locked", async (path) => {
+    await register(EMAIL, "Ada", PASSWORD, false);
+    const seen: string[] = [];
+    const stop = onVaultChange(() => void seen.push(getState().status));
+    const go = holdAnswer(path);
+    const done = login(EMAIL, PASSWORD, null);
+    await settled();
+    expect(canLock()).toBe(true);
+    lock(false);
+    go();
+    await expect(done).resolves.toEqual({ done: true });
+    stop();
+    closed();
+    expect(seen).not.toContain("unlocked");
+    expect(sockets).toHaveLength(0);
+    await unlock(PASSWORD, null);
+    expect(getState().status).toBe("unlocked");
+    expect(w.sessions).toBe(1);
+  });
+
+  it("unlocking: stays locked, also when the server then doesn't answer", async () => {
+    await signUp();
+    lock();
+    sockets.length = 0;
+    for (const fails of [false, true]) {
+      if (fails) failNext("/sync");
+      const before = h.api!;
+      let go = () => {};
+      const gate = new Promise<void>((r) => (go = r));
+      h.api = async (p, opts) => {
+        if (p === "/sync") await gate;
+        return before(p, opts);
+      };
+      const done = unlock(PASSWORD, null);
+      await settled();
+      lock(false);
+      go();
+      await done;
+      h.api = before;
+      closed();
+    }
+    expect(sockets).toHaveLength(0);
+  });
+
+  it("the timeout's sign-out waits for the sign-in and ends its session", async () => {
+    await register(EMAIL, "Ada", PASSWORD, false);
+    const go = holdAnswer("/auth/login/finish");
+    const done = login(EMAIL, PASSWORD, null);
+    await settled();
+    let told = 0;
+    h.signOut = async () => void told++;
+    lock(false);
+    const out = logoutOnceOpened();
+    go();
+    await done;
+    await out;
+    expect(getState().status).toBe("logged-out");
+    expect(h.tokens).toBeNull();
+    expect(told).toBe(1);
+  });
+
+  it("a sign-out meanwhile (another server): the late session is ended, never kept", async () => {
+    await register(EMAIL, "Ada", PASSWORD, false);
+    const go = holdAnswer("/auth/login/finish");
+    const done = login(EMAIL, PASSWORD, null);
+    await settled();
+    await logout();
+    go();
+    await expect(done).rejects.toThrow("Sign-in expired");
+    expect(getState()).toMatchObject({ status: "logged-out", opening: false });
+    expect(h.tokens).toBeNull();
+    expect(w.calls.at(-1)).toBe("/auth/logout");
+  });
+
+  it("nothing on its way and nothing open: a lock changes nothing", async () => {
+    expect(canLock()).toBe(false);
+    lock(false);
+    expect(getState().status).toBe("logged-out");
+  });
+});
+
+describe("a question about the session before", () => {
+  it("its late end leaves a new sign-in open", async () => {
+    await signUp();
+    const before = h.api!;
+    h.api = (path, opts) => (path === "/account/sessions" ? new Promise(() => {}) : before(path, opts));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    (sockets[0] as unknown as { onmessage: (e: { data: string }) => void }).onmessage({ data: '{"type":"logout"}' });
+    await logout();
+    await login(EMAIL, PASSWORD, null);
+    vi.advanceTimersByTime(11_000);
+    expect(getState().status).toBe("unlocked");
   });
 });
 
