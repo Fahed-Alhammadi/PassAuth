@@ -11,7 +11,7 @@ import type { NewRequestBody, PollOutcome } from "@web/lib/device-login";
 import type { Identity, Item, LoginFinishResponse } from "@web/lib/types";
 import { AppError, NO_ANSWER } from "./errors";
 import type { PageSafeText } from "./page-text";
-import type { CreateRequest, GetRequest, PasskeyRuntimeReply } from "./passkey-types";
+import type { AuthenticationResponseJSON, CreateRequest, GetRequest, PasskeyRuntimeReply, WaitingPasskeyRequest } from "./passkey-types";
 import type {
   AfterUnlock,
   ConflictView,
@@ -219,6 +219,8 @@ export interface InlineFrameApi {
   "inline:items": Rpc<{ nonce: string }, InlineItems>;
   /** `id`: one of the rows this menu was given (`inline:items`); any other id is refused. */
   "inline:fill": Rpc<{ nonce: string; id: string }, void>;
+  /** `id`: the credential id of one of the passkeys this menu was given: sign in with it (the nonce is used up). */
+  "inline:passkey": Rpc<{ nonce: string; id: string }, void>;
   /** The nonce is used up. `refocus`: Esc in the list, so the focus goes back to the field too. */
   "inline:close": Rpc<{ nonce: string; refocus?: boolean }, void>;
   /** Tab in the list: the focus goes back to the field (the menu stays open). */
@@ -394,6 +396,17 @@ export interface ContentCommandApi {
 }
 
 export type ContentCommand = Message<ContentCommandApi>;
+
+/**
+ * Background → the passkey bridge of one document (content/passkey-bridge.ts), about the sign-ins its page keeps open
+ * (conditional mediation). `origin`: the document's, as checked; a document with another one answers with null / false.
+ */
+export interface BridgeCommandApi {
+  /** The newest open request, or null. Asked when the inline menu lists its rows and again when a passkey was chosen. */
+  "passkey:waiting": Rpc<{ origin: string }, WaitingPasskeyRequest | null>;
+  /** The user chose a passkey: the answer to request `bridgeId`, once. False when the page no longer waits for it. */
+  "passkey:answer": Rpc<{ origin: string; bridgeId: string; result: AuthenticationResponseJSON }, boolean>;
+}
 
 // ------------------------------------------------------------ background → offscreen document
 

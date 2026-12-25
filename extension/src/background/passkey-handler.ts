@@ -22,16 +22,23 @@
  * that window, or to the browser when there is nothing for the site here. A PIN unlock is no user verification, so a
  * site that requires it still gets the master-password field. Without a gesture a locked vault stays out of it: the
  * browser answers. One request at a time per tab, from the moment it is taken up (`slots`).
+ *
+ * A sign-in the site keeps open behind its user name field (conditional mediation) never opens a window by itself. The
+ * page's bridge keeps it (content/passkey-bridge.ts); while PassAuth is open the inline menu lists the passkeys for it
+ * (`menuPasskeys`), and choosing one there is the user's yes (`signInFromMenu`). The window comes only when the site
+ * requires user verification and it isn't recent. Whatever else happens, the site's request just stays open.
  */
 import type { Item, Passkey } from "@web/lib/types";
-import { AppError, codeOf, EXPIRED, INSUFFICIENT_STORAGE, lockedError, PASSWORD_REQUIRED, QUOTA_EXCEEDED } from "../shared/errors";
+import { isSafari } from "../shared/browser";
+import { AppError, CANT_FILL, codeOf, EXPIRED, INSUFFICIENT_STORAGE, lockedError, PASSWORD_REQUIRED, QUOTA_EXCEEDED } from "../shared/errors";
 import { capPasskeyNames, PASSKEY_SEARCH_FROM } from "../shared/limits";
 import { log, logged, loggedAs } from "../shared/log";
 import { pageText } from "../shared/page-text";
-import type { CreateRequest, GetRequest, PasskeyRuntimeReply } from "../shared/passkey-types";
+import type { CreateRequest, GetRequest, PasskeyRuntimeReply, WaitingPasskeyRequest } from "../shared/passkey-types";
 import type { PasskeyRequestInfo } from "../shared/types";
 import { openUnderToolbar } from "../shared/windows";
 import { iconsShown } from "./api";
+import { isRecord } from "./checks";
 import { initCore } from "./core";
 import { lastUsedMap, markUsed, passkeyUseKey } from "./last-used";
 import {
@@ -48,6 +55,7 @@ import {
 } from "./passkeys";
 import { NEW_LOGIN, type PasskeyTarget, passkeyDefaultTarget, passkeySaveTargets } from "./site";
 import { accountKey, local, pinCopies } from "./storage";
+import { type FrameTarget, toBridge } from "./tabs";
 import { notifyTab } from "./toast";
 import { isKeyPageRequest } from "./two-step-key";
 import {
@@ -213,6 +221,31 @@ export function timeoutOf(options: unknown): number {
  */
 export const passkeysOffered = async (): Promise<boolean> => !!(await local.get()).tokens;
 
+/**
+ * One request per tab: a page can't stack windows or steal focus repeatedly. A request left behind by a page that has
+ * gone since (the tab reloaded or navigated) is closed instead of blocking the tab until it times out. Null: the tab is
+ * busy with another request of the same page.
+ */
+function takeSlot(r: { tabId: number; frameId: number; bridgeId: string; documentId?: string | undefined }): Slot | null {
+  const busy = slots.get(r.tabId);
+  if (busy) {
+    if (!busy.documentId || !r.documentId || busy.documentId === r.documentId) return null;
+    busy.over = true;
+    for (const p of [...pending.values()]) if (p.tabId === r.tabId) p.decide({ accept: false, verified: false, why: "gone" });
+  }
+  const slot: Slot = { documentId: r.documentId, frameId: r.frameId, bridgeId: r.bridgeId };
+  slots.set(r.tabId, slot);
+  return slot;
+}
+
+/** The request is through: its window closes, and the tab is free again (unless another request took over: it has the slot by now). */
+function release(tabId: number, slot: Slot, win: RequestWindow) {
+  if (slots.get(tabId) === slot) slots.delete(tabId);
+  closeWindow(win);
+}
+
+const BUSY = "Another passkey request is already open in this tab.";
+
 export async function handlePasskey(msg: PasskeyMessage): Promise<Reply> {
   // The user just cancelled in this tab (or the page aborted): no window again without a fresh click or key press.
   if (!msg.activated && backedOff(msg.tabId)) return notAllowed();
@@ -227,17 +260,9 @@ export async function handlePasskey(msg: PasskeyMessage): Promise<Reply> {
   const open = await ensureUnlocked().catch(loggedAs(false, "Opening the vault for a passkey"));
   const locked = !open && msg.activated && (await lockStatus().catch(() => null)) === "locked";
   if (!open && !locked) return FALLBACK;
-  // One confirmation window per tab: a page can't stack windows or steal focus repeatedly. A request left behind by a
-  // page that has gone since (the tab reloaded or navigated) is closed instead of blocking the tab until it times out.
-  // Nothing is awaited between this check and taking the slot: requests that arrive together can't all pass it.
-  const busy = slots.get(msg.tabId);
-  if (busy) {
-    if (!busy.documentId || !msg.documentId || busy.documentId === msg.documentId) return notAllowed("Another passkey request is already open in this tab.");
-    busy.over = true;
-    for (const p of [...pending.values()]) if (p.tabId === msg.tabId) p.decide({ accept: false, verified: false, why: "gone" });
-  }
-  const slot: Slot = { documentId: msg.documentId, frameId: msg.frameId, bridgeId: msg.bridgeId };
-  slots.set(msg.tabId, slot);
+  // Checked and taken in one go: requests that arrive together can't all pass it.
+  const slot = takeSlot(msg);
+  if (!slot) return notAllowed(BUSY);
   const win: RequestWindow = { id: crypto.randomUUID() };
   try {
     return await handle(msg, slot, win, locked);
@@ -245,9 +270,7 @@ export async function handlePasskey(msg: PasskeyMessage): Promise<Reply> {
     if (!(e instanceof PasskeyError)) log.debug("A passkey request failed:", e);
     return errorReply(e);
   } finally {
-    // Only its own: a request that took over has the slot by now.
-    if (slots.get(msg.tabId) === slot) slots.delete(msg.tabId);
-    closeWindow(win);
+    release(msg.tabId, slot, win);
   }
 }
 
@@ -320,50 +343,137 @@ async function handle(msg: PasskeyMessage, slot: Slot, win: RequestWindow, locke
   }
 
   const req = msg.options as GetRequest;
-  const all = allPasskeys();
-  let matches: Passkey[];
+  let ranked: Awaited<ReturnType<typeof rankedPasskeys>>;
   try {
-    matches = matchingPasskeys(
-      req,
-      msg.origin,
-      all.map((x) => x.passkey),
-    );
+    ranked = await rankedPasskeys(req, msg.origin, who.id);
   } catch (e) {
     if (e instanceof PasskeyError) return { error: { name: e.name, message: e.message } };
     return FALLBACK;
   }
-  if (!matches.length) return FALLBACK;
-  // Every passkey for this site, whichever login it is saved in. The passkey signed in with last comes first (one login
-  // can hold several passkeys for a site), else the login used last (filled or copied), so the likely one is preselected.
-  const entryOf = (p: Passkey) => all.find((x) => x.passkey.credential_id === p.credential_id)?.entry;
-  const used = await lastUsedMap(who.id).catch(() => ({}) as Record<string, number>);
-  const ranked = matches.map((p, i) => ({ p, i, own: used[passkeyUseKey(p.credential_id)] ?? 0, login: used[entryOf(p)?.id ?? ""] ?? 0 }));
-  const ordered = ranked.sort((a, b) => b.own - a.own || b.login - a.login || a.i - b.i);
-  const [top, next] = ordered;
-  // "Last used" only when it really tells the first passkey apart from the next one.
-  const marked = !!top && !!next && (top.own > next.own || (top.own === next.own && top.login > next.login));
-  const candidates = ordered.map(({ p }, i) => ({
-    credentialId: p.credential_id,
-    userName: clip(p.user_name || p.user_display_name),
-    itemName: clip(entryOf(p)?.item.name ?? p.rp_id),
-    ...(i === 0 && marked ? { lastUsed: true } : {}),
-  }));
+  const { found, marked } = ranked;
+  if (!found.length) return FALLBACK;
+  const candidates = found.map((f, i) => ({ ...candidate(f), ...(i === 0 && marked ? { lastUsed: true } : {}) }));
   const decision = await ask({ userName: "", candidates });
   if (!decision.accept) return decision.fallback ? FALLBACK : notAllowed();
-  // The keys in `matches` were read before the window opened: after a lock they must not sign anything.
+  // The keys in `found` were read before the window opened: after a lock they must not sign anything.
   if (!stillOwner(who)) return notAllowed(CHANGED);
-  const chosen = matches.find((p) => p.credential_id === decision.credentialId) ?? matches[0];
+  const chosen = found.find((f) => f.passkey.credential_id === decision.credentialId) ?? found[0];
   if (!chosen) return FALLBACK;
-  const { response } = await getAssertion(req, msg.origin, chosen, { uv: decision.verified });
-  // The login and this passkey were used now (only ids and the time are kept: last-used.ts).
-  const usedEntry = entryOf(chosen)?.id;
-  void (async () => {
-    const at = Date.now();
-    if (usedEntry) await markUsed(who.id, usedEntry, at);
-    await markUsed(who.id, passkeyUseKey(chosen.credential_id), at);
-  })().catch(logged("Noting the passkey as used"));
+  const { response } = await getAssertion(req, msg.origin, chosen.passkey, { uv: decision.verified });
+  noteUsed(who.id, chosen);
   return { result: response };
 }
+
+interface Found {
+  entry: Entry;
+  passkey: Passkey;
+}
+
+/**
+ * Every passkey for the request, whichever login it is saved in. The passkey signed in with last comes first (one login
+ * can hold several passkeys for a site), else the login used last (filled or copied), so the likely one is preselected.
+ * `marked`: that really tells the first passkey apart from the next one ("Last used"). Throws like `matchingPasskeys`.
+ */
+async function rankedPasskeys(req: GetRequest, origin: string, accountId: string): Promise<{ found: Found[]; marked: boolean }> {
+  const all = allPasskeys();
+  const matches = matchingPasskeys(
+    req,
+    origin,
+    all.map((x) => x.passkey),
+  );
+  const found = matches.flatMap((p) => all.find((x) => x.passkey === p) ?? []);
+  const used = await lastUsedMap(accountId).catch(() => ({}) as Record<string, number>);
+  const ordered = found.map((f, i) => ({ f, i, own: used[passkeyUseKey(f.passkey.credential_id)] ?? 0, login: used[f.entry.id] ?? 0 })).sort((a, b) => b.own - a.own || b.login - a.login || a.i - b.i);
+  const [top, next] = ordered;
+  const marked = !!top && !!next && (top.own > next.own || (top.own === next.own && top.login > next.login));
+  return { found: ordered.map(({ f }) => f), marked };
+}
+
+/** A passkey as a row shows it. */
+const candidate = ({ entry, passkey }: Found) => ({
+  credentialId: passkey.credential_id,
+  userName: clip(passkey.user_name || passkey.user_display_name),
+  itemName: clip(entry.item.name),
+});
+
+/** The login and this passkey were used now (only ids and the time are kept: last-used.ts). */
+function noteUsed(accountId: string, { entry, passkey }: Found) {
+  void (async () => {
+    const at = Date.now();
+    await markUsed(accountId, entry.id, at);
+    await markUsed(accountId, passkeyUseKey(passkey.credential_id), at);
+  })().catch(logged("Noting the passkey as used"));
+}
+
+// ------------------------------------------------------------ conditional sign-in, from the inline menu
+
+/** The document whose field opened the inline menu (`origin`: as the browser reported it then). */
+export interface MenuPage extends FrameTarget {
+  tabId: number;
+  origin: string;
+}
+
+/**
+ * The sign-in the menu's page keeps open, if PassAuth may answer it: the same pages as for any other request (a tab's
+ * top page, not the server's key page in PassAuth's security-key window). Safari has no bridge (passkeys are the
+ * system's there). The bridge answers only while its document still has `origin`.
+ */
+async function waitingRequest(page: MenuPage): Promise<WaitingPasskeyRequest | null> {
+  if (page.frameId !== 0 || isSafari() || (await isKeyPageRequest({ ...page, topLevel: true }))) return null;
+  const w = await toBridge(page.tabId, { type: "passkey:waiting", origin: page.origin }, page);
+  return isRecord(w) && typeof w.bridgeId === "string" && isRecord(w.options) ? w : null;
+}
+
+/** The passkeys the inline menu lists for the page's open sign-in (the vault must be open). Any problem: none, and nobody is told. */
+export async function menuPasskeys(page: MenuPage): Promise<{ id: string; userName: string; entry: Entry }[]> {
+  const w = await waitingRequest(page);
+  if (!w) return [];
+  const { found } = await rankedPasskeys(w.options, page.origin, owner().id).catch(() => ({ found: [] as Found[] }));
+  return found.map((f) => ({ id: f.passkey.credential_id, userName: candidate(f).userName, entry: f.entry }));
+}
+
+/**
+ * The user chose passkey `credentialId` in the inline menu: answer the page's open sign-in with it. The request is read
+ * again (the site may have started a new one since the menu opened) and everything is checked again for it: RP ID,
+ * origin, allowed passkeys. User verification follows the same rule as in the window (see the file comment); when the
+ * site requires it and it isn't recent, the window asks for the master password. If the user cancels there, the site's
+ * request stays open, as it would with the browser's own list. Throws when it couldn't answer.
+ */
+export async function signInFromMenu(page: MenuPage, credentialId: string): Promise<void> {
+  if (!(await ensureUnlocked())) throw lockedError();
+  const w = await waitingRequest(page);
+  if (!w) throw notWaiting();
+  const { bridgeId, options } = w;
+  const at = { origin: page.origin, tabId: page.tabId, frameId: page.frameId, bridgeId, documentId: page.documentId, activated: true };
+  const slot = takeSlot(at);
+  if (!slot) throw new AppError(CANT_FILL, BUSY);
+  // Closing the window locks PassAuth with the timeout "Immediately": it stays until the passkey has signed.
+  const win: RequestWindow = { id: crypto.randomUUID(), keep: true };
+  try {
+    const who = owner();
+    const chosen = (await rankedPasskeys(options, page.origin, who.id)).found.find((f) => f.passkey.credential_id === credentialId);
+    if (!chosen) throw notWaiting();
+    const uv = userVerification("get", options);
+    let verified = uv !== "discouraged" && (await passkeyVerified());
+    if (uv === "required" && !verified) {
+      const rpId = effectiveRpId(options.rpId, page.origin);
+      // The site's own timeout doesn't count for a request like this one: the window waits the usual two minutes.
+      const d = await confirm({ ...at, kind: "get", rpId, userName: "", candidates: [candidate(chosen)], uv, needsPassword: true }, DEFAULT_TIMEOUT_MS, slot, win);
+      if (!d.accept) return;
+      verified = d.verified;
+    }
+    // Locked, signed out or switched meanwhile: the key read above must not sign anything.
+    if (!stillOwner(who)) throw new AppError(CANT_FILL, CHANGED);
+    if (slot.over) return;
+    const { response } = await getAssertion(options, page.origin, chosen.passkey, { uv: verified });
+    if (!(await toBridge(page.tabId, { type: "passkey:answer", origin: page.origin, bridgeId, result: response }, page))) throw notWaiting();
+    noteUsed(who.id, chosen);
+  } finally {
+    release(page.tabId, slot, win);
+  }
+}
+
+const notWaiting = () => new AppError(EXPIRED, "The website isn't waiting for a passkey any more. Click the field again.");
 
 /**
  * Names in the confirmation window come from the website (the passkey's user

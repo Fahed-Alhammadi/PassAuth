@@ -27,6 +27,7 @@ main { position: relative; height: 100%; display: flex; flex-direction: column; 
 .user { font-size: 13px; color: var(--ink-3); }
 .code { flex: none; display: grid; justify-items: end; line-height: 1.2; }
 .digits { font-family: var(--mono); font-variant-ligatures: none; font-weight: 500; letter-spacing: 0.02em; color: var(--ink); }
+.what { flex: none; font-size: 12px; color: var(--ink-3); }
 .left { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 /* Messages (locked, nothing saved, an error) wrap inside the same box; a long one scrolls. */
 .message { box-sizing: border-box; min-height: 100%; display: grid; align-content: center; justify-items: start; gap: 12px; padding: 12px; }

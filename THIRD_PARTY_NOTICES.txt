@@ -21,6 +21,12 @@ IBM Plex
   Licensed under the SIL Open Font License 1.1:
   https://openfontlicense.org
 
+qr
+  Reads QR codes in the web vault, the desktop app and the browser
+  extension. Copyright (c) 2023 Paul Miller (paulmillr.com)
+  (https://github.com/paulmillr/qr).
+  Licensed under the MIT License: https://opensource.org/license/mit
+
 Open source libraries
   PassAuth is built with open source Rust, JavaScript, Swift and Kotlin
   libraries, mostly under the MIT or Apache 2.0 licenses. The full list

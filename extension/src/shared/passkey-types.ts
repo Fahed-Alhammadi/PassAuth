@@ -118,7 +118,12 @@ export type PasskeyKind = "create" | "get";
 export type PageToBridgeMessage =
   | { source: "passauth-page"; id: string; kind: "create"; options: CreateRequest }
   | { source: "passauth-page"; id: string; kind: "get"; options: GetRequest }
-  /** The page's request was aborted or timed out: close PassAuth's confirmation. */
+  /**
+   * A sign-in the site keeps open behind its user name field (conditional mediation). Never acknowledged or refused: the
+   * only reply there can be is a `result`, after the user chose a passkey in PassAuth's menu.
+   */
+  | { source: "passauth-page"; id: string; kind: "conditional"; options: GetRequest }
+  /** The page's request was aborted, timed out or answered by the browser: close PassAuth's confirmation, forget the request. */
   | { source: "passauth-page"; id: string; kind: "cancel" }
   /** Whether PassAuth can hold passkeys for this page (asked when the device has no authenticator of its own). */
   | { source: "passauth-page"; id: string; kind: "available" };
@@ -126,7 +131,7 @@ export type PageToBridgeMessage =
 /**
  * bridge -> page, via window.postMessage. Exactly one of `ack`, `result`,
  * `fallback`, `error`, `available` is set. `ack` is sent immediately on receipt so the page
- * can fall back to the browser quickly when no bridge is listening.
+ * can fall back to the browser quickly when no bridge is listening (never for "conditional").
  */
 export interface BridgeToPageMessage {
   source: "passauth-bridge";
@@ -149,6 +154,12 @@ export type PasskeyRuntimeMessage =
   /** `gone`: the page is going away (navigation, reload, closing), rather than the page aborting its request. */
   | { type: "passkey:cancel"; bridgeId: string; gone?: boolean }
   | { type: "passkey:available" };
+
+/** background -> bridge: the frame's open conditional sign-in, for the inline menu (null: none). The page never hears of the question. */
+export interface WaitingPasskeyRequest {
+  bridgeId: string;
+  options: GetRequest;
+}
 
 /** background -> bridge reply. */
 export type PasskeyRuntimeReply = { result: RegistrationResponseJSON | AuthenticationResponseJSON } | { fallback: true } | { error: PasskeyErrorJSON };

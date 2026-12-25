@@ -75,5 +75,5 @@ test("isSafari / browserName tell Safari apart by its extension URL scheme", () 
 
 test("browserFeatures: Chrome offers shortcuts, the right-click menu and the default password manager setting", async () => {
   const { browserFeatures } = await import("../src/shared/browser");
-  expect(browserFeatures()).toEqual({ shortcuts: true, rightClickMenu: true, defaultPasswordManager: true, systemLock: true, clipboardCheck: true });
+  expect(browserFeatures()).toEqual({ shortcuts: true, rightClickMenu: true, defaultPasswordManager: true, systemLock: true, clipboardCheck: true, scanPage: true });
 });

@@ -355,6 +355,7 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
   inline: {
     "inline:items": { nonce: NONCE },
     "inline:fill": { nonce: NONCE, id: "e1" },
+    "inline:passkey": { nonce: NONCE, id: "AQID" },
     "inline:close": { nonce: NONCE, refocus: true },
     "inline:return": { nonce: NONCE },
     "inline:touch": { nonce: NONCE },
@@ -477,6 +478,7 @@ test("C7: malformed messages from content scripts and frames are refused before 
     [{ type: "inline:hide" }, framed("inline-menu.html", 5)],
     [{ type: "page:fillClaim", token: "../../x" }, page(3)],
     [{ type: "inline:fill", nonce: NONCE, id: 7 }, framed("inline-menu.html", 5)],
+    [{ type: "inline:passkey", nonce: NONCE, id: "A".repeat(1365) }, framed("inline-menu.html", 5)],
     [{ type: "inline:items", nonce: ["x"] }, framed("inline-menu.html", 5)],
     [{ type: "save:answer", nonce: NONCE, accept: "maybe" }, framed("save-prompt.html", 7)],
     [{ type: "save:answer", nonce: NONCE, accept: "save", target: 5 }, framed("save-prompt.html", 7)],

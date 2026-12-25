@@ -5,6 +5,7 @@ import { BulkDialog, FolderDialog, itemsText, MoveToFolderDialog, MoveToVaultDia
 import { GeneratorSheet } from "../components/GeneratorPanel";
 import { ItemEditor } from "../components/ItemEditor";
 import { ChangeMarker, ItemChangeBar, savedText } from "../components/OfflineChanges";
+import { QrFromPicture } from "../components/QrRead";
 import { ShareItemDialog, useMoveTargets } from "../components/ShareItem";
 import { TrustBadge } from "../components/SignedSharing";
 import { ConfirmDialog, CopyButton, ErrorText, Icon, Modal, SheetActions, SiteIcon, TotpView, toast, type IconName, type ToastAction } from "../components/ui";
@@ -1159,6 +1160,7 @@ function Editor({
         generate={() => new Promise((answer) => setGenerating({ answer }))}
         websiteNote={websiteNote}
         totpNote={totpNote}
+        totpTools={(set) => <QrFromPicture onKey={set} />}
         vaultNote={(id) => {
           const v = writable.find((x) => x.id === id);
           return v ? vaultNote(v, entry?.vaultId) : null;

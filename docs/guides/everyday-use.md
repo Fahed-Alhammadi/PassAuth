@@ -31,10 +31,22 @@ A login fills only on the site it was saved for. If you use one account on sever
 
 ## Verification codes and passkeys
 
-Add a code to a login: scan the QR code in the phone apps, or paste the setup key the website shows under it (any app). It counts down next to the password, and is copied for you after you fill. Keep the
+Add a code to a login by reading the QR code the website shows, or paste the setup key under it (any app):
+
+- **In the phone apps:** scan it with the camera.
+- **In the browser extension** (Chrome, Edge and Firefox): open the login's form from the toolbar and choose **Scan QR code** while the code is visible on the page.
+- **In the web vault:** choose **Read from a picture** and pick a screenshot of it.
+
+The picture is read on your device and isn't kept. The code counts down next to the password, and is copied for you after you fill. Keep the
 recovery codes a website gives you as well.
 
-Passkeys are offered in the same menus as passwords. If the browser extension is locked, it asks you to unlock first. They sync to your devices with the rest of your vault.
+On phones and on a Mac, passkeys are offered in the same menus as passwords. In the browser extension (Chrome, Edge and Firefox):
+
+- When a website asks for a passkey, PassAuth opens a small window where you confirm. If it is locked, it asks you to unlock first.
+- Some websites also take a passkey in their user name field. While PassAuth is unlocked, the menu under that field lists your passkeys
+  for the site above your logins. Your browser may show its own passkeys there too.
+
+Passkeys sync to your devices with the rest of your vault.
 
 ## Keep your vault tidy
 

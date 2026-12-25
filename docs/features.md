@@ -19,7 +19,9 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 
 - Menu under login fields, right-click menu, toolbar and keyboard shortcuts in the browser
 - System AutoFill on Mac, iPhone and iPad, and autofill on Android
-- Passkeys: create them and sign in with them
+- Passkeys: create them and sign in with them, also from the menu under a website's user name field (Chrome, Edge and Firefox)
+- Setup keys for verification codes read from the website's QR code: with the phone's camera, from the page (browser extension,
+  not in Safari) or from a picture (web vault)
 - Verification codes copied after filling
 - Offers to save new logins, update changed passwords, or add a site to a login you already have. The browser extension also offers a
   login you typed while it was locked, once you unlock it

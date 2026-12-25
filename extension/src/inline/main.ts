@@ -1,6 +1,7 @@
 /**
  * Inline autofill menu (inside the page, in an extension frame): the logins for the page — on one-time-code fields
- * those with a code, with the current code; on card and identity fields the cards and identities — then a quiet
+ * those with a code, with the current code; on card and identity fields the cards and identities; on a login field whose
+ * page waits for a passkey, the passkeys for it first — then a quiet
  * footer ("New login", and "Use a strong password" on sign-up fields) and "⋯" ("Hide on this site", "Open
  * PassAuth"). The rows are a listbox: ↑/↓/Home/End move, Enter fills, Esc and Tab give the focus back to the field.
  * The frame takes the focus only when the content script asks with this menu's nonce (the user pressed ↓ in the
@@ -156,7 +157,21 @@ function option(item: ItemSummary, d: InlineItems, kind: InlineKind): HTMLElemen
     left.setAttribute("aria-hidden", "true");
     row.append(el("span", { className: "code" }, el("span", { className: "digits", textContent: spaced(code.code) }), left));
   }
-  const fill = guarded(() => void callInline("inline:fill", { nonce, id: item.id }).catch(showError));
+  return choosable(row, () => void callInline("inline:fill", { nonce, id: item.id }).catch(showError));
+}
+
+/** A passkey for the sign-in the page keeps open: choosing it signs in. */
+function passkeyOption({ id, item }: NonNullable<InlineItems["passkeys"]>[number], d: InlineItems): HTMLElement {
+  const text = el("span", { className: "txt" }, el("span", { className: "name", textContent: item.name }), el("span", { className: "user", textContent: item.subtitle }));
+  const row = el("div", { className: "row", tabIndex: -1 }, siteIcon(item, d), text, el("span", { className: "what", textContent: "Passkey" }));
+  row.setAttribute("role", "option");
+  row.setAttribute("aria-selected", "false");
+  return choosable(row, () => void callInline("inline:passkey", { nonce, id }).catch(showError));
+}
+
+/** `choose` when the user clicks the row or presses Enter or Space on it. */
+function choosable(row: HTMLElement, choose: () => void): HTMLElement {
+  const fill = guarded(choose);
   row.addEventListener("click", fill);
   row.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
@@ -239,11 +254,14 @@ function render(d: InlineItems) {
   } else {
     const [one, many] = NOUNS[kind];
     const perSite = kind !== "card" && kind !== "identity";
-    const count = d.items.length;
-    if (count) {
-      const list = el("div", { className: "rows" }, ...d.items.map((item) => option(item, d, kind)));
+    const passkeys = d.passkeys ?? [];
+    const counts = [passkeys.length && `${passkeys.length} ${passkeys.length === 1 ? "passkey" : "passkeys"}`, d.items.length && `${d.items.length} ${d.items.length === 1 ? one : many}`].filter(
+      Boolean,
+    );
+    if (counts.length) {
+      const list = el("div", { className: "rows" }, ...passkeys.map((p) => passkeyOption(p, d)), ...d.items.map((item) => option(item, d, kind)));
       list.setAttribute("role", "listbox");
-      list.setAttribute("aria-label", `${count} ${count === 1 ? one : many}${perSite && d.site ? ` for ${d.site}` : ""}`);
+      list.setAttribute("aria-label", `${counts.join(" and ")}${perSite && d.site ? ` for ${d.site}` : ""}`);
       body.replaceChildren(list);
     } else {
       body.replaceChildren(el("div", { className: "message muted" }, el("p", {}, emptyText(kind, d.site ?? ""))));
