@@ -359,24 +359,21 @@ struct UserRow {
     disabled: i64,
     created_at: i64,
     last_seen: Option<i64>,
-    /// Items in the vaults the user owns (older name of `item_count`).
-    items: i64,
     /// What counts against the quotas: items, and bytes of encrypted key + data
     /// of the items (trash included) and their earlier versions and the size of
     /// their ready attachments, in the vaults the user owns, plus the user's Sends
     /// and the attachment uploads they started that haven't finished.
-    #[sqlx(skip)]
     item_count: i64,
     storage_bytes: i64,
     two_factor: i64,
 }
 
 async fn list_users(State(state): State<AppState>, _: Admin) -> ApiResult<Json<Value>> {
-    let mut users: Vec<UserRow> = sqlx::query_as(
+    let users: Vec<UserRow> = sqlx::query_as(
         "SELECT u.id, u.email, u.name, u.email_verified, u.disabled, u.created_at,
            (SELECT MAX(last_seen) FROM devices d WHERE d.user_id = u.id) AS last_seen,
            (SELECT COUNT(*) FROM items i JOIN vault_members m ON m.vault_id = i.vault_id
-              WHERE m.user_id = u.id AND m.role = 'owner') AS items,
+              WHERE m.user_id = u.id AND m.role = 'owner') AS item_count,
            CAST((SELECT COALESCE(SUM(octet_length(i.item_key) + octet_length(i.data)), 0)
                  FROM items i JOIN vault_members m ON m.vault_id = i.vault_id
                  WHERE m.user_id = u.id AND m.role = 'owner')
@@ -396,9 +393,6 @@ async fn list_users(State(state): State<AppState>, _: Admin) -> ApiResult<Json<V
     )
     .fetch_all(&state.db)
     .await?;
-    for u in &mut users {
-        u.item_count = u.items;
-    }
     Ok(Json(json!({ "users": users })))
 }
 

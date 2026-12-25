@@ -741,8 +741,9 @@ pub(super) async fn decline_invitation(
     Ok(Json(json!({ "revision": revision })))
 }
 
-/// Leave a vault, cancel an invitation, or (older clients) remove a member
-/// without replacing the key.
+/// Leave a vault, cancel an invitation, or remove a member without replacing the key
+/// (older clients, and the web vault's explicit second step when the vault is too
+/// large to be sent in one request).
 pub(super) async fn remove_member(
     State(state): State<AppState>,
     user: AuthUser,

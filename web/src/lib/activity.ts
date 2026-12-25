@@ -175,6 +175,8 @@ const SETTING_NAMES: Record<string, string> = {
   min_kdf_memory_mib: "key derivation memory",
   max_vault_timeout_minutes: "longest vault timeout",
   login_with_device: "approving sign-ins from another device",
+  push_enabled: "sign-in request notifications",
+  push_relay_url: "push relay address",
 };
 
 /** What a change to a Send touched (its contents are never named). */
@@ -382,6 +384,12 @@ export function describeEvent(e: ActivityEvent, ctx: DescribeContext): EventText
       };
     }
 
+    case "session.refresh_retried":
+      return {
+        text: `An app of ${accountRef(e, ctx)} renewed its session a second time`,
+        detail: "Normal after a dropped connection. If it happens often, sign out the devices you don't recognize.",
+      };
+
     // ------------------------------------------------------------- Sends
     case "send.created":
       return { text: `${S} created a Send` };
@@ -540,6 +548,21 @@ export function describeEvent(e: ActivityEvent, ctx: DescribeContext): EventText
     // -------------------------------------------------------- admin page
     case "admin.signed_in":
       return { text: `${S} signed in to the admin page` };
+    // Nobody is named: a wrong code can come from anyone who knows the admin password.
+    case "admin.sign_in_failed":
+      return { text: d.step === "settings" ? "Wrong two-step code in the admin page's settings" : "Wrong two-step code when signing in to the admin page", tone: "warn" };
+    case "admin.two_step_locked": {
+      const seconds = count(d.seconds);
+      return {
+        text: "Two-step codes for the admin page were paused after too many wrong ones",
+        detail: seconds ? `For ${duration(seconds)}. A recovery code still works.` : undefined,
+        tone: "warn",
+      };
+    }
+    case "admin.confirmation_resent":
+      return { text: `${S} sent a new confirmation email to ${accountRef(e, ctx)}` };
+    case "admin.email_confirmed":
+      return { text: `${S} marked the email address of ${accountRef(e, ctx)} as confirmed` };
     case "admin.two_step_enabled":
       return { text: `${S} turned on two-step login for the admin page` };
     case "admin.two_step_disabled":
@@ -594,6 +617,7 @@ export const EVENT_TYPES: { category: string; label: string; types: [type: strin
       ["session.revoked", "Session signed out"],
       ["session.revoked_others", "Other sessions signed out"],
       ["session.device_forgotten", "Device forgotten"],
+      ["session.refresh_retried", "Session renewed a second time"],
     ],
   },
   {
@@ -698,6 +722,10 @@ export const EVENT_TYPES: { category: string; label: string; types: [type: strin
       ["admin.two_step_enabled", "Admin page two-step login turned on"],
       ["admin.two_step_disabled", "Admin page two-step login turned off"],
       ["admin.recovery_codes_created", "Admin page recovery codes made"],
+      ["admin.sign_in_failed", "Wrong two-step code on the admin page"],
+      ["admin.two_step_locked", "Admin page two-step codes paused"],
+      ["admin.confirmation_resent", "Confirmation email sent again"],
+      ["admin.email_confirmed", "Email address confirmed by the admin"],
     ],
   },
 ];

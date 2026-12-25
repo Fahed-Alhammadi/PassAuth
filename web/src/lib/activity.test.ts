@@ -25,12 +25,16 @@ const SERVER_TYPES = [
   "account.security_key_removed",
   "account.two_step_disabled",
   "account.two_step_enabled",
+  "admin.confirmation_resent",
+  "admin.email_confirmed",
   "admin.recovery_codes_created",
   "admin.sessions_revoked",
   "admin.settings_changed",
+  "admin.sign_in_failed",
   "admin.signed_in",
   "admin.two_step_disabled",
   "admin.two_step_enabled",
+  "admin.two_step_locked",
   "admin.two_step_reset",
   "admin.user_deleted",
   "admin.user_disabled",
@@ -73,6 +77,7 @@ const SERVER_TYPES = [
   "send.deleted",
   "send.updated",
   "session.device_forgotten",
+  "session.refresh_retried",
   "session.revoked",
   "session.revoked_others",
   "session.signed_out",
@@ -192,6 +197,16 @@ describe("describeEvent", () => {
     const listed = EVENT_TYPES.flatMap((c) => c.types.map(([t]) => t));
     expect([...listed].sort()).toEqual([...SERVER_TYPES].sort());
     for (const c of EVENT_TYPES) for (const [t] of c.types) expect(t.startsWith(`${c.category}.`), t).toBe(true);
+  });
+
+  it("a wrong code on the admin page names nobody, and confirming an address says whose", () => {
+    const code = (type: string, data: Record<string, unknown>) => describeEvent(ev(type, { actor: null, data }), admin);
+    expect(code("admin.sign_in_failed", { reason: "two_step", step: "sign_in" })).toEqual({ text: "Wrong two-step code when signing in to the admin page", tone: "warn" });
+    expect(code("admin.sign_in_failed", { reason: "two_step", step: "settings" }).text).toContain("settings");
+    expect(code("admin.two_step_locked", { seconds: 3600 })).toMatchObject({ detail: "For 1 hour. A recovery code still works.", tone: "warn" });
+    const target_user = { id: "u", email: "kim@example.com" };
+    expect(describeEvent(ev("admin.email_confirmed", { actor: null, target_user }), admin).text).toBe("The admin marked the email address of kim@example.com as confirmed");
+    expect(describeEvent(ev("session.refresh_retried", { actor: null, target_user: { id: ME, email: null } }), account).text).toContain("your account");
   });
 
   it("names the reader's own actions, vaults and items", () => {
