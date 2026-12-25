@@ -198,9 +198,9 @@ fn label(key: &str) -> String {
     }
 }
 
-/// Whether a value of a bank account, licence, passport or later type is hidden on the item
-/// page. Whole words only: a country code or a "shipping" key is no secret.
-fn is_secret(key: &str) -> bool {
+/// Whether a value of a bank account, licence, passport or later type (or of a CSV column) is
+/// hidden on the item page. Whole words only: a country code or a "shipping" key is no secret.
+pub(super) fn is_secret(key: &str) -> bool {
     let words = words(key);
     let has = |w: &str| words.iter().any(|x| x == w);
     ["pin", "iban", "ssn", "password", "secret", "cvv"]

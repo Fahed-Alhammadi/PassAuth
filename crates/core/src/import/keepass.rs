@@ -5,9 +5,10 @@ use std::io::Cursor;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use data_encoding::{BASE32_NOPAD, HEXLOWER_PERMISSIVE};
-use keepass::db::{Entry, EntryRef, GroupId, GroupRef, Value};
+use keepass::db::{Entry, GroupId, Value};
 use keepass::error::{CryptographyError, DatabaseKeyError, DatabaseOpenError};
 use keepass::{Database, DatabaseKey};
+use sha2::{Digest, Sha256};
 
 use super::{Format, ImportResult, count, err, field, login_item};
 use crate::item::PasswordHistory;
@@ -27,6 +28,10 @@ const MAX_ARGON2_ITERATIONS: u64 = 1_000;
 const MAX_ARGON2_PARALLELISM: u64 = 64;
 const MAX_AES_ROUNDS: u64 = 1_000_000_000;
 
+/// How deep groups may be nested. Every entry carries its whole path, so a file with tens of
+/// thousands of levels would take memory without end.
+const MAX_GROUP_DEPTH: usize = 200;
+
 /// `password` and `key_file` (its content): at least one. With a key file an empty password is
 /// left out of the key: a database without a password isn't one with an empty password.
 pub fn parse(data: &[u8], password: Option<&str>, key_file: Option<&[u8]>) -> Result<ImportResult> {
@@ -39,7 +44,15 @@ pub fn parse(data: &[u8], password: Option<&str>, key_file: Option<&[u8]>) -> Re
     if let Some(password) = password {
         key = key.with_password(password);
     }
-    if let Some(mut content) = key_file {
+    if let Some(content) = key_file {
+        let hash;
+        let mut content = content;
+        if password.is_none() && is_version_1(data) && !is_plain_key(content) {
+            // KeePass 1 takes the hash of any other file. The crate would look for a key inside
+            // it (the XML key files of KeePass 2) and stop with a panic unless that has 32 bytes.
+            hash = Sha256::digest(content);
+            content = &hash;
+        }
         key = key
             .with_keyfile(&mut content)
             .map_err(|_| err("could not read the key file"))?;
@@ -54,7 +67,8 @@ pub fn parse(data: &[u8], password: Option<&str>, key_file: Option<&[u8]>) -> Re
     let mut items = Vec::new();
     let mut warnings = Vec::new();
     for entry in db.iter_all_entries() {
-        if bin.is_some_and(|bin| is_inside(entry.parent(), bin)) {
+        let groups = groups_of(&db, entry.parent().id())?;
+        if bin.is_some_and(|bin| groups.contains(&bin)) {
             deleted += 1;
             continue;
         }
@@ -85,7 +99,7 @@ pub fn parse(data: &[u8], password: Option<&str>, key_file: Option<&[u8]>) -> Re
             code.as_ref().map(|c| c.key.clone()),
             &get("Notes"),
         );
-        item.folder = group_path(&entry);
+        item.folder = group_path(&db, &groups);
         item.tags = entry
             .tags
             .iter()
@@ -161,8 +175,22 @@ fn open_error(data: &[u8], e: DatabaseOpenError) -> Error {
     }
 }
 
-fn is_inside(group: GroupRef<'_>, ancestor: GroupId) -> bool {
-    group.id() == ancestor || group.parent().is_some_and(|g| is_inside(g, ancestor))
+/// A key file that is the key itself: 32 bytes, also written as 64 hex digits.
+fn is_plain_key(content: &[u8]) -> bool {
+    content.len() == 32 || (content.len() == 64 && content.iter().all(u8::is_ascii_hexdigit))
+}
+
+/// A group and the groups around it, the root group last.
+fn groups_of(db: &Database, mut id: GroupId) -> Result<Vec<GroupId>> {
+    let mut out = vec![id];
+    while let Some(parent) = db.group(id).and_then(|g| g.parent().map(|p| p.id())) {
+        if out.len() > MAX_GROUP_DEPTH {
+            return Err(err("the groups in this KeePass file are nested too deeply"));
+        }
+        out.push(parent);
+        id = parent;
+    }
+    Ok(out)
 }
 
 /// Earlier passwords, newest first. Each was replaced when the next newer version was saved.
@@ -341,6 +369,16 @@ fn check_kdf_bounds(data: &[u8]) -> Result<()> {
         let Some(value) = data.get(start..start.saturating_add(len)) else {
             return Ok(());
         };
+        // The crate reads these as fixed-size numbers and would stop with a panic.
+        let wants = match id {
+            3 | 10 if major < 4 => 4,
+            6 if major < 4 => 8,
+            3 => 4,
+            _ => 0,
+        };
+        if value.len() < wants {
+            return Err(err("this KeePass file is damaged"));
+        }
         match id {
             0 => return Ok(()),
             // KDBX 3: AES-KDF transform rounds.
@@ -395,16 +433,14 @@ fn variant_dictionary(mut b: &[u8]) -> Vec<(&[u8], &[u8])> {
     out
 }
 
-/// `Parent/Child` path of the entry's group, excluding the database root.
-fn group_path(entry: &EntryRef<'_>) -> Option<String> {
-    fn walk(g: &GroupRef<'_>, names: &mut Vec<String>) {
-        if let Some(parent) = g.parent() {
-            walk(&parent, names);
-            names.push(g.name.clone());
-        }
-    }
-    let mut names = Vec::new();
-    walk(&entry.parent(), &mut names);
+/// `Parent/Child` path of these groups (innermost first), without the database root.
+fn group_path(db: &Database, groups: &[GroupId]) -> Option<String> {
+    let names: Vec<String> = groups
+        .iter()
+        .rev()
+        .skip(1)
+        .filter_map(|id| Some(db.group(*id)?.name.clone()))
+        .collect();
     (!names.is_empty()).then(|| names.join("/"))
 }
 
@@ -503,6 +539,61 @@ mod tests {
         assert_eq!(totp.period, 30);
         assert_eq!(item.fields[0].name, "PIN");
         assert_eq!(item.fields[0].field_type, FieldType::Hidden);
+    }
+
+    /// Header values the crate would panic on.
+    #[test]
+    fn short_header_values_are_an_error() {
+        let start = [0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5, 0x01, 0x00];
+        for (major, id) in [(3u8, 3u8), (3, 6), (3, 10), (4, 3)] {
+            let mut file = start.to_vec();
+            file.extend([major, 0, id]);
+            file.extend(if major == 3 {
+                vec![1, 0]
+            } else {
+                vec![1, 0, 0, 0]
+            });
+            file.push(1);
+            let e = parse(&file, Some("pw"), None).unwrap_err();
+            assert!(e.to_string().contains("damaged"), "{major} {id}: {e}");
+        }
+    }
+
+    /// A key file with its own idea of a key must not crash a KeePass 1 file.
+    #[test]
+    fn xml_key_file_with_version_1() {
+        let mut file = vec![0u8; 124 + 32];
+        file[..8].copy_from_slice(&[0x03, 0xd9, 0xa2, 0x9a, 0x65, 0xfb, 0x4b, 0xb5]);
+        file[8] = 2;
+        file[120] = 1;
+        let long = b"<KeyFile><Key><Data>short</Data></Key></KeyFile>";
+        // 64 characters, but no hex digits.
+        let exact = b"<KeyFile><Key><Data>AAAAAAAAAAAAAAAAAAAAA</Data></Key></KeyFile>";
+        assert_eq!(exact.len(), 64);
+        for key in [&long[..], &exact[..], &[7; 32], &[b'a'; 64], b""] {
+            assert!(parse(&file, None, Some(key)).is_err());
+        }
+    }
+
+    #[test]
+    fn deeply_nested_groups_are_an_error() {
+        let mut db = Database::new();
+        let mut id = db.root().id();
+        for depth in 0..=MAX_GROUP_DEPTH {
+            let mut group = db.group_mut(id).unwrap();
+            let mut group = group.add_group();
+            group.name = "g".into();
+            if depth + 1 == MAX_GROUP_DEPTH {
+                group.add_entry();
+            }
+            id = group.id();
+        }
+        let deepest = groups_of(&db, db.iter_all_entries().next().unwrap().parent().id()).unwrap();
+        assert_eq!(
+            group_path(&db, &deepest).unwrap().len(),
+            2 * MAX_GROUP_DEPTH - 1
+        );
+        assert!(groups_of(&db, id).is_err());
     }
 
     #[test]

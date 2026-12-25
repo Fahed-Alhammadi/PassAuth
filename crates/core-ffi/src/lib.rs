@@ -1098,6 +1098,7 @@ pub struct SendPasswordKeys {
 /// `key`.
 #[uniffi::export]
 pub fn send_password_keys(password: String, salt: String, key: String) -> R<SendPasswordKeys> {
+    let password = Zeroizing::new(password);
     let key = SendKey::from_b64(&key)?;
     let secrets = send::password_secrets(&password, &salt)?;
     Ok(SendPasswordKeys {
@@ -1293,6 +1294,7 @@ pub fn export_vault_json(items_json: String) -> R<String> {
 /// Password-protected PassAuth JSON export (password: at least 10 characters).
 #[uniffi::export]
 pub fn export_vault_encrypted(items_json: String, password: String) -> R<String> {
+    let password = Zeroizing::new(password);
     let items: Vec<Item> = json_in(&items_json)?;
     Ok(export::encrypted(&items, &password)?)
 }

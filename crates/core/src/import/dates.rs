@@ -62,6 +62,14 @@ fn parse_iso(s: &str) -> Option<i64> {
     Some(days + time - offset)
 }
 
+/// A file's time in unix seconds. 0 for no number, a time before 1970 or one after the year 9999:
+/// the web vault's numbers don't hold every `i64`, and one such item would stop the whole import.
+pub fn unix_seconds(v: &serde_json::Value) -> i64 {
+    v.as_i64()
+        .filter(|t| (0..=253_402_300_799).contains(t))
+        .unwrap_or(0)
+}
+
 /// `YYYY-MM-DD` (UTC) of a time in unix seconds; `None` outside the years 1 to 9999.
 pub fn unix_to_date(seconds: i64) -> Option<String> {
     // 0001-01-01 to 9999-12-31.
@@ -106,6 +114,21 @@ mod tests {
             ("", 0),
         ] {
             assert_eq!(iso_to_unix(s), want, "{s}");
+        }
+    }
+
+    #[test]
+    fn unix_seconds_in_range() {
+        use serde_json::json;
+        assert_eq!(unix_seconds(&json!(1_700_000_000)), 1_700_000_000);
+        for bad in [
+            json!(i64::MAX),
+            json!(-1),
+            json!("5"),
+            json!(null),
+            json!(1e30),
+        ] {
+            assert_eq!(unix_seconds(&bad), 0, "{bad}");
         }
     }
 

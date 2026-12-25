@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::dates::unix_to_date;
+use super::dates::{unix_seconds, unix_to_date};
 use super::{Format, ImportResult, SETUP_KEY, drop_login, err, field, login_item};
 use crate::Result;
 use crate::item::{Card, Field, Identity, Item, PasswordHistory, SshKey};
@@ -185,7 +185,7 @@ fn convert(it: &Value, vault: &str, warnings: &mut Vec<String>) -> Item {
     item.folder = Some(vault.to_owned()).filter(|v| !v.is_empty());
     item.tags = ov["tags"].as_array().into_iter().flatten().map(s).collect();
     item.favorite = it["favIndex"].as_i64().unwrap_or(0) > 0;
-    item.created_at = it["createdAt"].as_i64().unwrap_or(0).max(0);
+    item.created_at = unix_seconds(&it["createdAt"]);
     if s(&it["state"]) == "archived" {
         item.tags.push("archived".into());
     }
@@ -196,7 +196,7 @@ fn convert(it: &Value, vault: &str, warnings: &mut Vec<String>) -> Item {
         .map(|h| PasswordHistory {
             extra: Default::default(),
             password: s(&h["value"]),
-            changed_at: h["time"].as_i64().unwrap_or(0),
+            changed_at: unix_seconds(&h["time"]),
         })
         .collect();
 

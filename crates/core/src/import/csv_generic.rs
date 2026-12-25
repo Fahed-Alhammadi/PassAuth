@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use super::bitwarden::is_secret;
 use super::{Format, ImportResult, drop_login, err, field, login_item, words};
 use crate::Result;
 use crate::item::{Field, FieldType};
@@ -38,6 +39,10 @@ const TECHNICAL: &[&str] = &[
 
 /// How many column names the note about them lists.
 const NAMES_SHOWN: usize = 20;
+
+/// How much of a column's name its fields carry. Every row repeats the name, so a file with a
+/// name of megabytes would take memory without end.
+const NAME_CHARS: usize = 100;
 
 /// A column as a custom field.
 struct Extra {
@@ -74,6 +79,7 @@ fn holds_secrets(header: &str) -> bool {
         || ["password", "secret", "otp"]
             .iter()
             .any(|part| joined.contains(part))
+        || is_secret(header)
 }
 
 pub fn parse(text: &str) -> Result<ImportResult> {
@@ -249,7 +255,7 @@ fn column_name(header: &str, index: usize) -> String {
     if header.is_empty() {
         format!("Column {}", index + 1)
     } else {
-        header.to_owned()
+        header.chars().take(NAME_CHARS).collect()
     }
 }
 
@@ -411,6 +417,26 @@ mod tests {
                 "these columns were kept as custom fields: \"username2\", \"Recovery Codes\", \"Column 12\""
             ]
         );
+    }
+
+    #[test]
+    fn numbers_of_accounts_and_cards_are_hidden() {
+        let csv = "name,password,Account Number,cardNumber,Phone number\nA,pw,12,34,56\n";
+        let r = parse(csv).unwrap();
+        let hidden: Vec<bool> = r.items[0]
+            .fields
+            .iter()
+            .map(|f| f.field_type == FieldType::Hidden)
+            .collect();
+        assert_eq!(hidden, [true, true, false]);
+    }
+
+    /// Every row repeats a column's name: a huge one must not multiply.
+    #[test]
+    fn long_column_names_are_cut() {
+        let csv = format!("name,{}\nA,x\nB,y\n", "é".repeat(5_000));
+        let r = parse(&csv).unwrap();
+        assert_eq!(r.items[1].fields[0].name, "é".repeat(NAME_CHARS));
     }
 
     #[test]

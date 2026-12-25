@@ -5,7 +5,7 @@ Every importer runs on the client, in `crates/core`, which is compiled to WASM. 
 Rules for every importer:
 - **Nothing is lost silently.** What has no place of its own in PassAuth becomes a custom field (hidden when it is a secret); what can't be kept at all (attached files, expiry dates, deleted entries) is a note in the preview. When an item isn't a login, its user name, password, websites and one-time-code key are kept as custom fields.
 - **A wrong password is its own error** (`decrypt_failed`), never "broken file".
-- **Files can be hostile.** Sizes and key-derivation settings are limited before any work starts, and a value out of range is "no value". Known gap: the `keepass` crate (0.18.9) stops with a panic on a date outside its range in a KDBX 4 file; the page then says that the file is damaged and asks for a reload.
+- **Files can be hostile.** Sizes and key-derivation settings are limited before any work starts, and a value out of range is "no value". Groups nested more than 200 deep are refused, and a CSV column name is cut at 100 characters. Known gap: the `keepass` crate (0.18.9) stops with a panic on a date outside its range in a KDBX 4 file; the page then says that the file is damaged and asks for a reload.
 - Rows and entries without any content are skipped. An item without a name is named after its website, else "Untitled" (the JSON formats keep an empty name).
 
 ## Bitwarden / Vaultwarden
