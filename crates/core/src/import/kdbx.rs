@@ -486,13 +486,15 @@ fn measure(content: &mut impl BufRead, v4: bool, limits: Limits) -> Result<()> {
             Event::Eof => return Ok(()),
             Event::Start(e) | Event::Empty(e) => {
                 elements += 1;
-                if matches!(e.name().as_ref().as_bytes(), b"Entry" | b"Group") {
+                // Here and in `says`: without a prefix, because the crate leaves it out too.
+                let name = e.local_name();
+                if matches!(name.as_ref(), "Entry" | "Group") {
                     entries += 1;
                 }
                 if elements > limits.elements || entries > limits.entries {
                     return Err(too_big());
                 }
-                in_tags = e.name().as_ref().as_bytes() == b"Tags";
+                in_tags = name.as_ref() == "Tags";
                 if packed.is_some() {
                     return Err(damaged());
                 }
@@ -528,12 +530,17 @@ fn measure(content: &mut impl BufRead, v4: bool, limits: Limits) -> Result<()> {
 }
 
 /// Whether an element has this attribute with anything but a clear "no".
-fn says(element: &BytesStart<'_>, attribute: &str) -> Result<bool> {
-    let value = element
-        .try_get_attribute(attribute)
-        .map_err(|_| damaged())?
-        .map(|a| a.value.trim().to_ascii_lowercase());
-    Ok(value.is_some_and(|v| !matches!(v.as_str(), "" | "false" | "0" | "null")))
+fn says(element: &BytesStart<'_>, name: &str) -> Result<bool> {
+    for attribute in element.attributes() {
+        let attribute = attribute.map_err(|_| damaged())?;
+        if attribute.key.local_name().as_ref() == name {
+            let value = attribute.value.trim().to_ascii_lowercase();
+            if !matches!(value.as_str(), "" | "false" | "0" | "null") {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// What is left of `left` bytes once this attachment (gzip in base64) is unpacked.
@@ -908,6 +915,13 @@ mod tests {
         assert!(open(&file, tags(20)).is_ok());
         assert!(message(open(&file, tags(6))).contains("too large"));
 
+        // The crate reads these names like the ones without a prefix.
+        let doc = document("", "<x:Entry><x:Tags>a;b;c;d</x:Tags></x:Entry>");
+        let file = version_3(&doc, true);
+        assert!(open(&file, two).is_ok());
+        assert!(message(open(&file, one)).contains("too large"));
+        assert!(message(open(&file, tags(6))).contains("too large"));
+
         // Attachments unpacked from inside the document count together.
         let packed = BASE64.encode(gzip(&[0; 6000]));
         let one = |id| format!("<Binary ID=\"{id}\" Compressed=\"1\">{packed}</Binary>");
@@ -917,8 +931,12 @@ mod tests {
         };
         let file = version_3(&document(&one(0), ENTRY), true);
         assert!(open(&file, limits).is_ok());
+        for prefix in ["", "x:"] {
+            let both = (one(0) + &one(1)).replace("Compressed", &format!("{prefix}Compressed"));
+            let file = version_3(&document(&both, ENTRY), true);
+            assert!(message(open(&file, limits)).contains("too large"));
+        }
         let file = version_3(&document(&(one(0) + &one(1)), ENTRY), true);
-        assert!(message(open(&file, limits)).contains("too large"));
         assert!(open(&file, LIMITS).is_ok());
 
         // In front of the document (KDBX 4): one attachment for each entry and two settings.
@@ -926,6 +944,15 @@ mod tests {
         let files = |files| Limits { files, ..LIMITS };
         assert!(open(&file, files(5)).is_ok());
         assert!(message(open(&file, files(4))).contains("too large"));
+    }
+
+    /// What such names do in the crate: an attachment marked with one is unpacked.
+    #[test]
+    fn the_crate_leaves_out_prefixes() {
+        let packed = BASE64.encode(gzip(&[7; 5000]));
+        let binary = format!("<Binary ID=\"0\" x:Compressed=\"True\">{packed}</Binary>");
+        let file = version_3(&document(&binary, &ENTRY.replace("Entry", "x:Entry")), true);
+        assert_eq!(content(&file, handed_on())[0].2, [vec![7; 5000]]);
     }
 
     /// An attachment whose unpacked size can't be told.
@@ -938,6 +965,9 @@ mod tests {
             format!("<Binary ID=\"0\" Compressed=\"&#84;rue\">{packed}!</Binary>"),
             format!("<Binary ID=\"0\" Compressed=\"True\">{packed}<A/></Binary>"),
             "<Binary ID=\"0\" Compressed=\"True\">eG1s</Binary>".to_owned(),
+            // The crate leaves out the prefix of a name.
+            format!("<Binary ID=\"0\" x:Compressed=\"True\">{packed}!</Binary>"),
+            format!("<Binary ID=\"0\" x:Compressed=\"True\" Protected=\"True\">{packed}</Binary>"),
         ] {
             let file = version_3(&document(&binary, ENTRY), true);
             assert!(checked(&file, Some(HANDED_ON), None).is_err(), "{binary}");
