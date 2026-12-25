@@ -1133,7 +1133,7 @@ async fn set_smtp(
         },
     };
     // Checked now, used only once it is saved.
-    let next = Mailer::prepare(Some(&smtp)).map_err(|e| ApiError::bad(format!("{e:#}")))?;
+    let next = Mailer::prepare(Some(&smtp)).map_err(|e| ApiError::bad(crate::mail::reason(&e)))?;
     let json = serde_json::to_string(&smtp).map_err(|e| anyhow::anyhow!(e))?;
     let mut tx = state.db.begin().await?;
     db::set_setting(&mut *tx, "smtp", &json).await?;

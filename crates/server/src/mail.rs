@@ -163,7 +163,7 @@ impl Mailer {
         let mailer = self.clone();
         tokio::spawn(async move {
             if let Err(e) = mailer.send(&to, email).await {
-                tracing::warn!(error = %e, "email delivery failed");
+                tracing::warn!(error = %reason(&e), "email delivery failed");
             }
         });
     }
@@ -314,5 +314,31 @@ mod tests {
         assert!(text.contains("IPv6 isn't available"));
         let fine = describe("smtp.example.com", 587, &[(v4, Ok(()))]);
         assert_eq!(fine, "Connection check: 192.0.2.10:587 connected.");
+    }
+
+    /// Like the mail library's errors: the text ends with the cause's own text.
+    #[derive(Debug)]
+    struct Wordy(Error);
+    impl std::fmt::Display for Wordy {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "permanent error (550): {}", self.0)
+        }
+    }
+    impl std::error::Error for Wordy {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn a_reason_names_every_cause_once() {
+        let wordy = || anyhow::Error::new(Wordy(Error::other("no such mailbox")));
+        assert_eq!(
+            reason(&wordy().context("sending email")),
+            "sending email: permanent error (550): no such mailbox"
+        );
+        assert_eq!(reason(&wordy()), "permanent error (550): no such mailbox");
+        let plain = anyhow::anyhow!("missing @").context("invalid recipient address");
+        assert_eq!(reason(&plain), "invalid recipient address: missing @");
     }
 }

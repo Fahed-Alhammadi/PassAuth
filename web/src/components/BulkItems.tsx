@@ -252,6 +252,15 @@ export function MoveToFolderDialog({ ids, folders, onClose, onDone }: { ids: rea
   );
 }
 
+/** A part of the address as plain text. `matchPath` leaves it encoded, all but the slashes ("folder%3AWork/Clients"). */
+function plain(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part; // typed by hand, with a lone "%"
+  }
+}
+
 /**
  * Rename or remove a folder. A folder is only a name on each item, so both change every item in it, in the trash too,
  * in the vaults the user can edit.
@@ -271,8 +280,7 @@ export function FolderDialog({ folder, onClose }: { folder: string; onClose: () 
   const folders = [...new Set(items.map((e) => e.item.folder).filter((f): f is string => !!f && f !== folder))].sort();
   const leave = (to: string) => () => {
     // The list that was open is empty now, unless items in view-only vaults keep the name.
-    // `matchPath` gives the name as the address bar has it: encoded, except in a hand-typed address.
-    if (kept === 0 && (at === encodeURIComponent(`folder:${folder}`) || at === `folder:${folder}`)) nav(filterPath(to), { replace: true });
+    if (kept === 0 && at && plain(at) === `folder:${folder}`) nav(filterPath(to), { replace: true });
   };
   const scope = (
     <p className="small muted">
