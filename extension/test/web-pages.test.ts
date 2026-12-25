@@ -123,7 +123,20 @@ beforeEach(() => {
   initSync({ module: readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../web/src/wasm/passauth_core_bg.wasm")) });
   localStorage.clear();
   sessionStorage.clear();
-  Object.assign(h, { calls: [], api: [], answers: {}, members: [], removal: null, inParts: false, mail: null, pin: "match", emailProblem: undefined, change: null, confirm: null, login: () => ({ done: true }) });
+  Object.assign(h, {
+    calls: [],
+    api: [],
+    answers: {},
+    members: [],
+    removal: null,
+    inParts: false,
+    mail: null,
+    pin: "match",
+    emailProblem: undefined,
+    change: null,
+    confirm: null,
+    login: () => ({ done: true }),
+  });
   h.config = { features: ["signed_sharing", "emergency_access"], email_enabled: true, signups_allowed: true };
   h.state = {
     status: "unlocked",

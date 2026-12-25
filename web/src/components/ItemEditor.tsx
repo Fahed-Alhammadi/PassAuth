@@ -143,7 +143,7 @@ export function ItemEditor({
           {text("Username", item.login.username, (v) => sub("login", { username: v }), { auto: "off" })}
           <PasswordField label="Password" value={item.login.password} onChange={(v) => sub("login", { password: v })} generate={generate ?? true} autoComplete="new-password" />
           <div className="field">
-            <label htmlFor={`${ids}-totp`}>Authenticator key (TOTP)</label>
+            <label htmlFor={`${ids}-totp`}>Setup key</label>
             <input
               id={`${ids}-totp`}
               className="input mono"

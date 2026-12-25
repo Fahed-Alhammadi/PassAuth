@@ -300,7 +300,7 @@ function LiveCode({ secret, now }: { secret: string; now: number }) {
   try {
     code = totpCode(secret, now);
   } catch {
-    return <span className="small muted">Invalid authenticator key</span>;
+    return <span className="small muted">Invalid setup key</span>;
   }
   const r = 7;
   const c = 2 * Math.PI * r;

@@ -1005,7 +1005,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
             </select>
           </label>
           <label className="field">
-            <span>Default URI match detection</span>
+            <span>Website matching</span>
             <select className="select" value={settings.defaultMatch} onChange={(e) => update({ defaultMatch: e.target.value as Settings["defaultMatch"] })}>
               {MATCHES.map(([v, label]) => (
                 <option key={v} value={v}>
@@ -1030,8 +1030,8 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
             />
           )}
           <Toggle
-            label="Copy verification code automatically"
-            help="After filling a login that has an authenticator key, the current code is copied so you can paste it."
+            label="Copy verification code after filling"
+            help="After filling a login that has a setup key, the current code is copied so you can paste it."
             checked={settings.autoCopyTotp}
             onChange={(v) => update({ autoCopyTotp: v })}
           />

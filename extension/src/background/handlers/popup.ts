@@ -203,7 +203,7 @@ export const popupHandlers = {
     unlock: true,
     run({ id }) {
       const secret = vault.getEntry(id)?.item.login?.totp;
-      if (!secret) throw new AppError(NOT_FOUND, "No authenticator key.");
+      if (!secret) throw new AppError(NOT_FOUND, "No setup key.");
       // The popup counts down to `expires` itself and asks again only then.
       return vault.totp(secret);
     },
