@@ -2,7 +2,7 @@
  * Short-lived page-related state in chrome.storage.session (extension-private,
  * memory-only, survives a service-worker restart), one storage key per record
  * so that concurrent messages can't overwrite each other's records:
- *   save:<tabId>   a typed login waiting for the user's answer in the save prompt
+ *   save:<tabId>:<site>   a typed login waiting for the user's answer in the save prompt
  *   user:<tabId>   the user name typed on the first step of an identifier-first login
  *   menu:<nonce>   an inline autofill menu frame
  */
@@ -24,7 +24,13 @@ export interface Store<T extends Expiring> {
 
 export function store<T extends Expiring>(prefix: string): Store<T> {
   const key = (id: string | number) => `${prefix}${id}`;
-  const raw = async () => Object.entries(await chrome.storage.session.get(null)).filter(([k]) => k.startsWith(prefix)) as [string, T][];
+  const raw = async () => {
+    // Chrome 130 lists the keys alone: the session also holds the match index, which can be large.
+    const area = chrome.storage.session as typeof chrome.storage.session & { getKeys?: () => Promise<string[]> };
+    const mine = (await area.getKeys?.())?.filter((k) => k.startsWith(prefix));
+    if (mine && !mine.length) return [];
+    return Object.entries(await area.get(mine ?? null)).filter(([k]) => k.startsWith(prefix)) as [string, T][];
+  };
   return {
     async get(id) {
       const v = await scratch.get<T>(key(id));

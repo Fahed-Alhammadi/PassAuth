@@ -520,7 +520,10 @@ test("S12: pending saves of two tabs submitted at the same moment both survive (
     fake.deliver({ type: "page:submitted", username: "sam", password: "pw-2" }, page(0, "https://example.org", "https://example.org/login", tab2)),
   ]);
   expect([a.data, b.data]).toStrictEqual([true, true]);
-  expect([(fake.session.data.get("save:1") as { username: string }).username, (fake.session.data.get("save:2") as { username: string }).username]).toStrictEqual(["alex", "sam"]);
+  expect([(fake.session.data.get("save:1:example.com") as { username: string }).username, (fake.session.data.get("save:2:example.org") as { username: string }).username]).toStrictEqual([
+    "alex",
+    "sam",
+  ]);
 });
 
 test("S12: over-long user names and passwords are not offered (1 KiB / 4 KiB)", async () => {
@@ -536,7 +539,7 @@ test("S12: over-long user names and passwords are not offered (1 KiB / 4 KiB)", 
 
 test('S7: a sandboxed frame (origin "null") on the site\'s URL is not the site', async () => {
   expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "pw" }, { ...page(0), origin: "null" })).data).toBe(false);
-  expect(fake.session.data.has("save:1")).toBe(false);
+  expect(fake.session.data.has("save:1:example.com")).toBe(false);
   expect((await fake.deliver({ type: "page:inlineInfo" }, { ...page(3), origin: "null" })).data).toStrictEqual({ mode: "off", status: "locked" });
   // A passkey request from it goes to the browser's own authenticators.
   expect(await fake.deliver({ type: "passkey:get", options: { challenge: "AAAA" }, bridgeId: "b" }, { ...page(0), origin: "null" })).toStrictEqual({ fallback: true });
@@ -622,7 +625,7 @@ test("S6: an inline-menu nonce belongs to the first menu frame that uses it; the
 
 test("S16: a wrong nonce on the save frame is refused without closing the real prompt; the first frame owns it", async () => {
   expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "pw" }, page(0))).data).toBe(true);
-  const nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  const nonce = (fake.session.data.get("save:1:example.com") as { nonce: string }).nonce;
   fake.sentToTabs.length = 0;
   expect(await fake.deliver({ type: "save:offer", nonce: "wrong-nonce-1234" }, framed("save-prompt.html", 7))).toStrictEqual({ ok: false, code: "expired", message: "This prompt has expired." });
   expect(fake.sentToTabs.some((s) => s.message.type === "save:close")).toBe(false);
@@ -646,7 +649,7 @@ test("S16 / S1: a save into a shared login happens only when the prompt answers 
   v.data.entries = [entry("planted", "https://example.com", "v-team")];
   v.data.entries[0]!.item.login!.username = "alex@example.com";
   expect((await fake.deliver({ type: "page:submitted", username: "alex@example.com", password: "my-password" }, page(0))).data).toBe(true);
-  const p = fake.session.data.get("save:1") as { target: string; targets: { id: string; vault?: string }[]; nonce: string };
+  const p = fake.session.data.get("save:1:example.com") as { target: string; targets: { id: string; vault?: string }[]; nonce: string };
   expect(p.target).toBe("new");
   expect(p.targets).toStrictEqual([{ id: "planted", name: "planted", username: "alex@example.com", vault: "Team" }]);
 });
@@ -669,7 +672,7 @@ test('C6: "Never for this site" and the settings are read and written inside the
 
 test("a save the server's storage limit refuses: the prompt says so in plain words and keeps the save for another try", async () => {
   expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "pw" }, page(0))).data).toBe(true);
-  const nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  const nonce = (fake.session.data.get("save:1:example.com") as { nonce: string }).nonce;
   expect((await fake.deliver({ type: "save:offer", nonce }, framed("save-prompt.html", 7))).ok).toBe(true);
   const create = v.createItem;
   v.createItem = async () => {
@@ -678,7 +681,7 @@ test("a save the server's storage limit refuses: the prompt says so in plain wor
   try {
     const r = await fake.deliver({ type: "save:answer", nonce, accept: "save", target: "new" }, framed("save-prompt.html", 7));
     expect(r.data).toStrictEqual({ error: "You've reached this server's storage limit. Delete items or ask the server's admin.", retry: true });
-    expect(fake.session.data.has("save:1")).toBe(true);
+    expect(fake.session.data.has("save:1:example.com")).toBe(true);
   } finally {
     v.createItem = create;
   }
@@ -730,7 +733,7 @@ test("Add to an existing login (popup): lists logins not saved for the page; add
 test("save prompt: the typed user name and password of a login for another site offer 'add this site'; the page never learns which login", async () => {
   v.data.entries = [entry("gmail", "https://gmail.com"), entry("team", "https://team.test", "v-team")];
   expect((await fake.deliver({ type: "page:submitted", username: "Alex", password: "secret-pw" }, page(0))).data).toBe(true);
-  const nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  const nonce = (fake.session.data.get("save:1:example.com") as { nonce: string }).nonce;
   const offer = (await fake.deliver({ type: "save:offer", nonce }, framed("save-prompt.html", 7))).data;
   // Own vault only (never a shared one), and never preselected.
   expect(offer).toMatchObject({ targets: [], selected: "new", addTo: [{ id: "gmail", name: "gmail", username: "alex" }] });
@@ -751,7 +754,7 @@ test("save prompt: another password, or no user name, offers no 'add this site'"
     ["", "secret-pw"],
   ]) {
     expect((await fake.deliver({ type: "page:submitted", username, password }, page(0))).data).toBe(true);
-    const nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+    const nonce = (fake.session.data.get("save:1:example.com") as { nonce: string }).nonce;
     const offer = (await fake.deliver({ type: "save:offer", nonce }, framed("save-prompt.html", 7))).data;
     expect(offer.addTo, `${username}/${password}`).toBeUndefined();
     await fake.deliver({ type: "save:answer", nonce, accept: "dismiss", target: "new" }, framed("save-prompt.html", 7));
@@ -760,7 +763,7 @@ test("save prompt: another password, or no user name, offers no 'add this site'"
 
 test('save prompt "Edit": the typed login goes to the owning prompt frame only, and the edited values are what is saved', async () => {
   expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "typo-pw" }, page(0))).data).toBe(true);
-  const nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  const nonce = (fake.session.data.get("save:1:example.com") as { nonce: string }).nonce;
   expect((await fake.deliver({ type: "save:offer", nonce }, framed("save-prompt.html", 7))).ok).toBe(true);
   // Another frame with a copy of the nonce, or a page, never gets the password.
   expect(await fake.deliver({ type: "save:details", nonce }, framed("save-prompt.html", 8))).toStrictEqual(NOT_ALLOWED);
@@ -783,7 +786,7 @@ test('save prompt "Edit": the typed login goes to the owning prompt frame only, 
 
 test('save prompt "Edit": an empty name falls back to the site; an update gets the edited password and keeps its name', async () => {
   expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "pw" }, page(0))).data).toBe(true);
-  let nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  let nonce = (fake.session.data.get("save:1:example.com") as { nonce: string }).nonce;
   await fake.deliver({ type: "save:offer", nonce }, framed("save-prompt.html", 7));
   const names: string[] = [];
   const create = v.createItem;
@@ -801,7 +804,7 @@ test('save prompt "Edit": an empty name falls back to the site; an update gets t
   v.data.entries = [entry("e1", "https://example.com")];
   v.data.entries[0]!.item.login!.username = "alex";
   expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "new-pw" }, page(0))).data).toBe(true);
-  nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  nonce = (fake.session.data.get("save:1:example.com") as { nonce: string }).nonce;
   expect((await fake.deliver({ type: "save:offer", nonce }, framed("save-prompt.html", 7))).data).toMatchObject({ selected: "e1" });
   await capturingUpdates(async (updates) => {
     const edits = { name: "ignored for an update", username: "alex", password: "new-pw-fixed" };
@@ -813,7 +816,7 @@ test('save prompt "Edit": an empty name falls back to the site; an update gets t
 test('save prompt "Edit": edits never apply to "add this site to" (nothing typed changes there)', async () => {
   v.data.entries = [entry("gmail", "https://gmail.com")];
   expect((await fake.deliver({ type: "page:submitted", username: "Alex", password: "secret-pw" }, page(0))).data).toBe(true);
-  const nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  const nonce = (fake.session.data.get("save:1:example.com") as { nonce: string }).nonce;
   await fake.deliver({ type: "save:offer", nonce }, framed("save-prompt.html", 7));
   await capturingUpdates(async (updates) => {
     const edits = { name: "", username: "Alex", password: "other-pw" };
@@ -836,7 +839,7 @@ test("passkey:available: an account signed in, the same locked or unlocked; only
 
 test("\"Never for this site\" says so in the page, and the popup's list names what is off on the page's site", async () => {
   expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "pw" }, page(0))).data).toBe(true);
-  const nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  const nonce = (fake.session.data.get("save:1:example.com") as { nonce: string }).nonce;
   expect((await fake.deliver({ type: "save:answer", nonce, accept: "never" }, framed("save-prompt.html", 7))).ok).toBe(true);
   expect(fake.sentToTabs.filter((s) => s.message.type === "toast").at(-1)?.message.text).toBe("PassAuth won't ask to save on example.com. You can change this in PassAuth's settings.");
   // The lists hold base domains; the page is on a subdomain.

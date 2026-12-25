@@ -15,7 +15,7 @@ import { hasFields, Scan } from "./fields";
 import { fillCard, fillGenerated, fillIdentity, fillLogin } from "./fill";
 import { closeInlineMenu, inlineMenuOff, installInlineMenu, menuTouched, returnFocus } from "./inline";
 import { pageUrl } from "./origin";
-import { closeSavePrompt, resizeSavePrompt, savePromptTouched, showSavePrompt } from "./save-prompt";
+import { asksForPassword, closeSavePrompt, resizeSavePrompt, savePromptTouched, showSavePrompt } from "./save-prompt";
 import { showToast } from "./toast";
 
 /**
@@ -42,6 +42,7 @@ const commands: { [K in keyof ContentCommandApi]: (cmd: Message<ContentCommandAp
   "fill:generated": (cmd) => fillGenerated(cmd.password, cmd.origin, cmd.field === "context" ? "context" : "menu"),
   "context:field": () => contextFieldInfo(),
   showSave: (cmd) => showSavePrompt(cmd),
+  "save:asksAgain": () => asksForPassword(),
   "save:size": (cmd) => resizeSavePrompt(cmd.height),
   "save:close": (cmd) => closeSavePrompt(cmd.nonce),
   "save:touch": (cmd) => savePromptTouched(String(cmd.nonce)),

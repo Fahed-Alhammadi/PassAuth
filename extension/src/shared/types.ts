@@ -49,6 +49,8 @@ export interface PopupState {
   avatar?: string;
   /** Only while unlocked: whether the server has profile pictures (feature `avatar`); absent while its features aren't known. */
   avatarEditable?: boolean;
+  /** Only while unlocked: whether the server lets people change their email address (feature `email_change`; absent: not known). */
+  emailChangeable?: boolean;
   server: string;
   email: string;
   secretKeyRequired: boolean;
