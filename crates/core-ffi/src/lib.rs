@@ -9,6 +9,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use zeroize::Zeroizing;
+
 use passauth_core::crypto::{KeyPair, SymmetricKey, fingerprint as key_fingerprint, random_bytes};
 use passauth_core::file::{self, FileKey};
 use passauth_core::item::{EncryptedItem as CoreEncrypted, Item, b64, unb64};
@@ -217,6 +219,7 @@ impl Account {
         with_secret_key: bool,
         existing_secret_key: Option<String>,
     ) -> R<NewAccount> {
+        let new_password = Zeroizing::new(new_password);
         let bundle: AccountBundle = json_in(&bundle_json)?;
         NewAccount::try_from(bundle.rewrap(
             &self.0,
@@ -239,6 +242,7 @@ impl Account {
         min_memory_mib: Option<u32>,
         min_iterations: Option<u32>,
     ) -> R<NewAccount> {
+        let new_password = Zeroizing::new(new_password);
         let bundle: AccountBundle = json_in(&bundle_json)?;
         let kdf = KdfParams::with_minimums(min_memory_mib, min_iterations)?;
         NewAccount::try_from(bundle.rewrap_with_kdf(
@@ -456,7 +460,7 @@ impl ApprovedLogin {
         Ok(self.state()?.confirm(&code)?)
     }
 
-    /// Whether `confirm` accepted the code.
+    /// Whether `confirm` accepted the code. For the tests of the apps, which go by `confirm`.
     pub fn is_confirmed(&self) -> bool {
         self.state.lock().is_ok_and(|s| s.is_confirmed())
     }
@@ -942,6 +946,8 @@ pub struct PasskeyAssertion {
 
 // --------------------------------------------------------------- functions
 
+/// For the tests of the apps (golden vectors); the apps offer `login_phrase_choices`.
+///
 /// The words both screens show for a sign-in request's public key (base64url): five
 /// words of the EFF large wordlist. Work it out from the key you hold, never take the
 /// server's `fingerprint_phrase`.
@@ -962,27 +968,32 @@ pub fn login_phrase_choices(public_key: String, count: u32) -> R<Vec<String>> {
     )?)
 }
 
-/// Restore an unlocked account from [`Account::to_session_bytes`].
+/// Restore an unlocked account from [`Account::to_session_bytes`]. The copies made here are
+/// wiped on return; the app's own array, and the one the bindings read it from, are not.
 #[uniffi::export]
 pub fn account_from_session_bytes(account_id: String, bytes: Vec<u8>) -> R<Arc<Account>> {
+    let bytes = Zeroizing::new(bytes);
     if bytes.len() != 64 {
         return Err(CoreError::Invalid("invalid session data".into()));
     }
     let account_key = SymmetricKey::from_slice(&bytes[..32])?;
-    let secret: [u8; 32] = bytes[32..].try_into().expect("checked length");
+    let mut secret = Zeroizing::new([0u8; 32]);
+    secret.copy_from_slice(&bytes[32..]);
     Ok(Arc::new(Account(UnlockedAccount {
         account_id,
         account_key,
-        keypair: KeyPair::from_secret_bytes(secret),
+        keypair: KeyPair::from_secret_bytes(*secret),
     })))
 }
 
+/// For tests only: `create_account_with_kdf` without a server's policy.
 #[uniffi::export]
 pub fn create_account(
     account_id: String,
     password: String,
     with_secret_key: bool,
 ) -> R<NewAccount> {
+    let password = Zeroizing::new(password);
     NewAccount::try_from(AccountBundle::create(
         &account_id,
         &password,
@@ -1002,6 +1013,7 @@ pub fn create_account_with_kdf(
     min_memory_mib: Option<u32>,
     min_iterations: Option<u32>,
 ) -> R<NewAccount> {
+    let password = Zeroizing::new(password);
     let kdf = KdfParams::with_minimums(min_memory_mib, min_iterations)?;
     NewAccount::try_from(AccountBundle::create_with_kdf(
         &account_id,
@@ -1071,7 +1083,8 @@ pub fn send_field_version(ciphertext: String) -> R<u8> {
     Ok(send::field_version(&ciphertext)?)
 }
 
-/// What a Send password gives (one Argon2id run, same bounds as `send_password_verifier`).
+/// What a Send password gives (one Argon2id run, 128 MiB by default;
+/// `WeakKdf` / `KdfTooStrong` for a salt outside 64–256 MiB, 3–6 passes, 1–4 lanes).
 #[derive(uniffi::Record)]
 pub struct SendPasswordKeys {
     /// `access_verifier` (also of v1 Sends).
@@ -1085,6 +1098,7 @@ pub struct SendPasswordKeys {
 /// `key`.
 #[uniffi::export]
 pub fn send_password_keys(password: String, salt: String, key: String) -> R<SendPasswordKeys> {
+    let password = Zeroizing::new(password);
     let key = SendKey::from_b64(&key)?;
     let secrets = send::password_secrets(&password, &salt)?;
     Ok(SendPasswordKeys {
@@ -1115,14 +1129,6 @@ pub fn send_password_salt() -> R<String> {
     Ok(send::new_password_salt()?)
 }
 
-/// The `access_verifier` for `password` and a Send's `access_salt` (owner when
-/// setting the password, visitor when opening). Runs Argon2id (128 MiB by default);
-/// `WeakKdf` / `KdfTooStrong` for a salt outside 64–256 MiB, 3–6 passes, 1–4 lanes.
-#[uniffi::export]
-pub fn send_password_verifier(password: String, salt: String) -> R<String> {
-    Ok(send::password_verifier(&password, &salt)?)
-}
-
 /// A new random attachment key (base64url of 32 bytes) for the item's attachment list.
 #[uniffi::export]
 pub fn file_new_key() -> R<String> {
@@ -1136,6 +1142,8 @@ pub fn file_encrypted_size(plain_length: u64) -> R<u64> {
     Ok(file::encrypted_size(plain_length)?)
 }
 
+/// For the tests of the apps (golden vectors and formats); they use `FileEncryptor`.
+///
 /// Encrypt a whole (small) file at once; use `FileEncryptor` for large ones.
 #[uniffi::export]
 pub fn file_encrypt(
@@ -1148,6 +1156,8 @@ pub fn file_encrypt(
     Ok(file::encrypt(&key, &item_id, &attachment_id, &plaintext)?)
 }
 
+/// For the tests of the apps, like `file_encrypt`.
+///
 /// Decrypt a whole (small) file at once; `DecryptFailed` unless it is whole and authentic.
 #[uniffi::export]
 pub fn file_decrypt(
@@ -1169,6 +1179,7 @@ pub fn derive_master_keys(
     kdf_json: String,
     secret_key_required: bool,
 ) -> R<Arc<MasterKeys>> {
+    let password = Zeroizing::new(password);
     let kdf: KdfParams = json_in(&kdf_json)?;
     Ok(Arc::new(MasterKeys(keys::derive_master_keys(
         &password,
@@ -1283,6 +1294,7 @@ pub fn export_vault_json(items_json: String) -> R<String> {
 /// Password-protected PassAuth JSON export (password: at least 10 characters).
 #[uniffi::export]
 pub fn export_vault_encrypted(items_json: String, password: String) -> R<String> {
+    let password = Zeroizing::new(password);
     let items: Vec<Item> = json_in(&items_json)?;
     Ok(export::encrypted(&items, &password)?)
 }
@@ -1482,6 +1494,8 @@ pub fn normalize_host(host: String) -> Option<String> {
     site::normalize_host(&host)
 }
 
+/// For the tests of the apps (golden vectors); they compare sites with `base_domain`.
+///
 /// Public suffix by the full list ("co.uk", "myfritz.net", "com"); "" for IP addresses and
 /// invalid hosts.
 #[uniffi::export]
@@ -1500,6 +1514,8 @@ pub fn is_public_suffix(host: String) -> bool {
     site::is_public_suffix(&host)
 }
 
+/// For the tests of the apps: the golden vectors must be made with the same list.
+///
 /// "<date> <commit>" of the embedded Public Suffix List.
 #[uniffi::export]
 pub fn public_suffix_list_version() -> String {
@@ -1557,10 +1573,17 @@ pub fn match_urls(page: String, default_match: String, urls: Vec<SavedUrl>) -> V
 }
 
 /// True when filling would send a secret saved for an https site to an http page.
-#[uniffi::export]
-pub fn downgrade(page: String, url: String, match_type: String) -> bool {
+/// `default_match`: the user's setting, which resolves "default" ("domain" when missing).
+#[uniffi::export(default(default_match = None))]
+pub fn downgrade(
+    page: String,
+    url: String,
+    match_type: String,
+    default_match: Option<String>,
+) -> bool {
     let m = site::parse_url_match(&match_type).unwrap_or(site::UrlMatch::Domain);
-    site::downgrade(&page, &url, m)
+    let default = self::default_match(default_match.as_deref().unwrap_or("domain"));
+    site::downgrade(&page, &url, m, default)
 }
 
 /// Why a website pattern is refused (too long, too large, unsupported syntax such as
@@ -1790,7 +1813,7 @@ mod tests {
         ));
         let salt = send_password_salt().unwrap();
         assert!(salt.starts_with("sendpw-v1$"));
-        assert!(send_password_verifier("pw".into(), "nonsense".into()).is_err());
+        assert!(send_password_keys("pw".into(), "nonsense".into(), key).is_err());
     }
 
     #[test]
@@ -1801,7 +1824,7 @@ mod tests {
         let keys = send_password_keys("hunter2".into(), salt.clone(), key.clone()).unwrap();
         assert_eq!(
             keys.verifier,
-            send_password_verifier("hunter2".into(), salt.clone()).unwrap()
+            send::password_verifier("hunter2", &salt).unwrap()
         );
         let data =
             send_encrypt_v2(keys.content_key.clone(), "data".into(), "4711 ✓".into()).unwrap();
@@ -2244,12 +2267,13 @@ mod tests {
         ));
         assert_eq!(CoreError::KdfTooStrong.to_string(), "kdf_too_strong");
         let salt = |m: u32, t: u32| format!("sendpw-v1$m={m},t={t},p=1${}", b64(&[7; 16]));
+        let key = send_new_key().unwrap();
         assert!(matches!(
-            send_password_verifier("pw".into(), salt(1024 * 1024, 3)),
+            send_password_keys("pw".into(), salt(1024 * 1024, 3), key.clone()),
             Err(CoreError::KdfTooStrong)
         ));
         assert!(matches!(
-            send_password_verifier("pw".into(), salt(65536, 7)),
+            send_password_keys("pw".into(), salt(65536, 7), key),
             Err(CoreError::KdfTooStrong)
         ));
     }
@@ -2447,7 +2471,14 @@ mod tests {
         assert!(downgrade(
             "http://example.com/".into(),
             "example.com".into(),
-            "domain".into()
+            "domain".into(),
+            None
+        ));
+        assert!(!downgrade(
+            "http://nas.local/".into(),
+            r"nas\.local".into(),
+            "default".into(),
+            Some("regex".into())
         ));
         assert!(regex_error("(?=x)".into()).is_some());
         assert!(regex_warning(r"example\.com".into()).is_some());

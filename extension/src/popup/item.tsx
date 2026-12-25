@@ -446,7 +446,7 @@ export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
             <p className="history">
               {i.updated_at > 0 && <span>Last edited {formatDate(i.updated_at)}</span>}
               {i.created_at > 0 && <span>Created {formatDate(i.created_at)}</span>}
-              {i.password_history[0] && <span>Password changed {formatDate(i.password_history[0].changed_at)}</span>}
+              {(i.password_history[0]?.changed_at ?? 0) > 0 && <span>Password changed {formatDate(i.password_history[0]!.changed_at)}</span>}
             </p>
           </Card>
 
@@ -489,7 +489,7 @@ export function HistoryPage({ id, ctx }: { id: string; ctx: Ctx }) {
             <div className="card-box">
               {history.map((h, n) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: history entries have no id; the page is drawn anew for every visit
-                <Secret key={n} ctx={ctx} label={`Changed ${formatDate(h.changed_at)}`} value={h.password} large={data.item.name} />
+                <Secret key={n} ctx={ctx} label={h.changed_at > 0 ? `Changed ${formatDate(h.changed_at)}` : "Previous password"} value={h.password} large={data.item.name} />
               ))}
             </div>
             <p className="small muted">Copies clear from the clipboard like any other password.</p>

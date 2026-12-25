@@ -38,6 +38,18 @@ class OtpAuthTest {
     }
 
     @Test
+    fun percentSequencesAreDecodedForTheChecks() {
+        // The link is stored as it is; the core reads it the same way.
+        val uri = "otpauth://totp/Ex:me?secret=JBSWY3DP%3D%3D%3D%3D&issuer=Ex%20Co&digits=%38"
+        val k = valid(uri)
+        assertEquals(uri, k.value)
+        assertEquals("Ex Co", k.issuer)
+        invalid("otpauth://totp/x?secret=JBSWY3DP+EHPK3PXP") // a plus is not a space
+        invalid("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP%")
+        invalid("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=%35")
+    }
+
+    @Test
     fun uriParametersAreChecked() {
         valid("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=sha256&digits=8&period=60")
         invalid("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=MD5")

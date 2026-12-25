@@ -99,5 +99,5 @@ export function frameMayFill(sender: SenderInfo, urls: LoginUrl[], defaultMatch:
   if (!frame) return false;
   const href = frame.href;
   if (!urls.length) return baseDomain(frame.hostname) === topSite;
-  return urls.some((u) => matchesUrl(href, u, defaultMatch, allowRegex)) && !urls.some((u) => downgrade(href, u));
+  return urls.some((u) => matchesUrl(href, u, defaultMatch, allowRegex)) && !urls.some((u) => downgrade(href, u, defaultMatch));
 }

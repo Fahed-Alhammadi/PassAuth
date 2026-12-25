@@ -297,7 +297,7 @@ function vectors(core) {
   ];
   const resolveMatchCases = resolveInputs.map(([url, match, defaultMatch]) => ({ url, match, defaultMatch, expected: core.resolveMatch(url, match, defaultMatch) }));
 
-  /** [page, saved url, match, note] */
+  /** [page, saved url, match, note, defaultMatch (left out: "domain")] */
   const downgradeInputs = [
     ["http://example.com/", "https://example.com", "domain", "https login on an http page"],
     ["https://example.com/", "http://example.com", "domain", "upgrade is fine"],
@@ -315,8 +315,44 @@ function vectors(core) {
     ["HTTP://example.com/", "^HTTPS://example\\.com", "regex", "regex, case-insensitive"],
     ["bank.com", "https://bank.com", "domain", "a page without a scheme is no http page"],
     ["data:,@bank.com/", "https://bank.com", "domain", "a data: page"],
+    ["http://nas.local/", "nas\\.local", "default", "a pattern through the default, no scheme", "regex"],
+    ["http://nas.local/", "^nas\\.local", "default", "an anchored pattern through the default", "regex"],
+    ["http://nas.local/", "nas\\.local", "default", "the same entry read as an address", "domain"],
+    ["http://bank.com/", "bank.com", "default", "a plain host stays saved for https", "regex"],
+    ["http://bank.com/", "bank.com/login.*", "default", "a plain host with a pattern after it", "regex"],
+    ["http://bank.com/", "^https://bank\\.com/", "default", "a pattern naming https through the default", "regex"],
+    ["http://bank.com/", "https://bank.com", "default", "a plain https address under the regex default", "regex"],
+    ["http://nas.local/", "http://nas.local", "default", "a plain http address under the regex default", "regex"],
+    ["http://bank.com/", "bank.com", "regex", "an explicit pattern without a scheme", "regex"],
   ];
-  const downgradeCases = downgradeInputs.map(([page, url, match, note]) => ({ page, url, match, expected: core.downgrade(page, url, match), note }));
+  const downgradeCases = downgradeInputs.map(([page, url, match, note, defaultMatch]) => ({
+    page, url, match, ...(defaultMatch ? { defaultMatch } : {}), expected: core.downgrade(page, url, match, defaultMatch), note,
+  }));
+
+  // Setup keys as sites and exports write them, with the code at one time (null: refused). The
+  // apps' own parsers (`OtpAuth`) must accept exactly the ones that give a code.
+  const rfcKey = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"; // RFC 6238, SHA-1
+  const totpInputs = [
+    [`otpauth://totp/x?secret=${rfcKey}&digits=8`, "94287082", "RFC 6238 at 59 s"],
+    [`OTPAUTH://TOTP/EX:ME?SECRET=${rfcKey}&DIGITS=8`, "94287082", "upper case"],
+    [`otpauth://totp/x?secret=${rfcKey}%3D%3D%3D%3D&digits=8`, "94287082", "encoded padding"],
+    [`otpauth://totp/x?secret=${rfcKey.replace(/(.{4})(?=.)/g, "$1%20")}&digits=%38&algorithm=SHA%31&period=%330`, "94287082", "encoded spaces, digits, algorithm and period"],
+    ["gezd gnbv gy3t qojq gezd gnbv gy3t qojq", "287082", "a bare key"],
+    [`otpauth://totp/x?secret=${rfcKey}%`, null, "a stray percent sign"],
+    [`otpauth://totp/x?secret=GEZDGNBV+GY3TQOJQ`, null, "a plus sign is no space"],
+    [`otpauth://totp/x?secret=${rfcKey}&algorithm=MD5`, null, "unknown algorithm"],
+    [`otpauth://totp/x?secret=${rfcKey}&digits=%35`, null, "five digits, encoded"],
+    [`otpauth://totp/x?secret=${rfcKey}&period=%30`, null, "a period of 0, encoded"],
+    ["otpauth://totp/x?issuer=Ex", null, "no key"],
+  ];
+  const totpKeyCases = totpInputs.map(([key, expected, note]) => {
+    let got = null;
+    try {
+      got = core.totpCode(key, 59).code;
+    } catch {}
+    if (got !== expected) throw new Error(`totpCode(${key}) is ${got}, want ${expected}`);
+    return { key, unixSeconds: 59, expected, note };
+  });
 
   // Why the engine refuses a pattern (null: it runs). Linear time, so nothing is refused for
   // being slow; only for its size or for syntax it doesn't have.
@@ -559,6 +595,7 @@ function vectors(core) {
     urlMatch: urlMatchCases,
     resolveMatch: resolveMatchCases,
     downgrade: downgradeCases,
+    totpKey: totpKeyCases,
     regexError: regexErrorCases,
     regexWarning: regexWarningCases,
     savePlan: savePlanCases,

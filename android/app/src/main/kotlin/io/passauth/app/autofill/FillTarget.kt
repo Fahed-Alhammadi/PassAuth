@@ -107,7 +107,7 @@ object AutofillMatcher {
                 val urls = logins[i].urls
                 val matched = (at until at + urls.size).any { hits[it] }
                 at += urls.size
-                matched && urls.none { UrlMatcher.downgrade(page, it) }
+                matched && urls.none { UrlMatcher.downgrade(page, it, defaultMatch) }
             }
         }
     }

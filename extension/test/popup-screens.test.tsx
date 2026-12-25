@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../src/popup/App";
 import type { Ctx } from "../src/popup/ctx";
 import { EditPage } from "../src/popup/editor";
+import { HistoryPage, ItemPage } from "../src/popup/item";
 import { PasskeyConfirm } from "../src/popup/Passkey";
 import { SaveOffer } from "../src/popup/save-offer";
 import { type FakeChrome, installChrome } from "./chrome";
@@ -217,4 +218,16 @@ test("the passkey window offers a field for the current Secret Key when the one 
   type("input.mono:not([type=password])", "PA1-NEW");
   await click("Unlock");
   expect(sent.at(-1)).toStrictEqual({ type: "unlock", password: "pw", secretKey: "PA1-NEW" });
+});
+
+test("an earlier password without a date never shows 1 January 1970", async () => {
+  const item = { ...emptyItem("login"), name: "Bank", password_history: [{ password: "old", changed_at: 0 }] };
+  answers.item = () => ({ item, stamp: "v1", vaultName: "Personal", vaultId: "v", canWrite: true, weakPassword: false });
+  const ctx = { state: { settings: { defaultMatch: "domain" }, features: [] }, notify: () => {}, go: () => {} } as unknown as Ctx;
+  await draw(<ItemPage id="i1" ctx={ctx} />);
+  expect(text()).toContain("Item history");
+  expect(text()).not.toContain("Password changed");
+  await draw(<HistoryPage id="i1" ctx={ctx} />);
+  expect(text()).toContain("Previous password");
+  expect(text()).not.toContain("1970");
 });
