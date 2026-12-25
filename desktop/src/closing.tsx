@@ -10,7 +10,9 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { ConfirmDialog, Modal, SheetActions } from "@web/components/ui";
 import { onUnsavedChange } from "@web/lib/drafts";
 import { onUploads, uploading } from "@web/lib/files";
+import { closeNotice } from "@web/lib/desktop-timeout";
 import { asksBeforeClosing, leaveQuestion, type LeaveQuestion } from "@web/lib/leave-guard";
+import { effectiveTimeout, unlockedHere } from "./timeout";
 
 type Reason = "quit" | "update";
 /** What is asked: kept as it was asked, because the work it is about may end while the question is open. */
@@ -96,10 +98,7 @@ export function ClosingDialog() {
     };
     return (
       <Modal title="PassAuth keeps running" icon="info" closable={false} onClose={() => {}}>
-        <p className="card-text">
-          Closing the window leaves PassAuth in the {tray}, and your vault stays open until it locks. Open the window again from there, or by starting
-          PassAuth again.
-        </p>
+        <p className="card-text">{closeNotice(tray, unlockedHere(), effectiveTimeout())}</p>
         <SheetActions
           quiet={
             <button type="button" className="btn btn-text" onClick={() => answer(true)}>

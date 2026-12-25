@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type RefObject } from "react";
-import { clientName, getDesktop } from "../lib/platform";
+import { clientName, getDesktop, isDesktop } from "../lib/platform";
 import { Link } from "react-router";
 import { ErrorText, Icon, PasswordField } from "../components/ui";
 import { errorMessage, isOutOfStorage, isQuotaExceeded, usePolicies, usePublicConfig } from "../lib/api";
@@ -458,7 +458,7 @@ export function ImportPage() {
                   : "All items uploaded. Refreshing your vault."}
               </p>
               <p className="small muted">
-                Keep this tab open until the import finishes.{lockText && ` ${lockText}`}
+                Keep {isDesktop() ? "PassAuth" : "this tab"} open until the import finishes.{lockText && ` ${lockText}`}
               </p>
             </>
           )}

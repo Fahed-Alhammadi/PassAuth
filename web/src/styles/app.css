@@ -235,7 +235,14 @@ kbd { font-family: var(--sans); font-size: var(--text-caption); padding: 1px 6px
 }
 .input::placeholder, .textarea::placeholder { color: var(--ink-3); opacity: 1; }
 .input:focus, .select:focus, .textarea:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
-.input:disabled, .select:disabled, .textarea:disabled { background: var(--surface-2); color: var(--ink-3); cursor: not-allowed; }
+.input:disabled, .select:disabled, .textarea:disabled { background-color: var(--surface-2); color: var(--ink-3); cursor: not-allowed; }
+/* The arrow is drawn here: the systems' own select boxes differ in height (macOS even ignores ours), so rows didn't line up. */
+.select {
+  appearance: none; padding-right: 36px; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(-45deg, transparent 50%, var(--ink-2) 50%);
+  background-position: right 18px center, right 13px center; background-size: 5px 5px; background-repeat: no-repeat;
+}
+@media (forced-colors: active) { .select { appearance: auto; } }
 .textarea { min-height: 96px; resize: vertical; }
 .input-group { display: flex; align-items: stretch; border: 1px solid var(--line-strong); border-radius: var(--radius-s); background: var(--surface); }
 .input-group:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }

@@ -1,6 +1,6 @@
 /** PassAuth HTTP client: bearer auth, automatic refresh-token rotation shared by every open tab. */
 import { useEffect, useState } from "react";
-import { clientId, clientName, isDesktop, secretStore } from "./platform";
+import { clientId, clientName, isDesktop, reloadText, secretStore } from "./platform";
 import { isTwoStepRequired, readPolicies, type Policies } from "./policies";
 import { server } from "./server";
 import { oneLine } from "./text";
@@ -420,6 +420,9 @@ function apiErrorText(e: ApiError): string {
 
 /** Human-readable message for any thrown value. */
 export function errorMessage(e: unknown): string {
+  return reloadText(messageOf(e));
+}
+function messageOf(e: unknown): string {
   if (e instanceof UnreachableError) return e.detail ?? `Can't reach your PassAuth server at ${server.host()}. Check your connection, then try again.`;
   if (e instanceof ApiError) return apiErrorText(e);
   if (e instanceof Error) {
@@ -432,7 +435,7 @@ export function errorMessage(e: unknown): string {
 
 /** One wording for errors across the web vault: says what happened and how to fix it. */
 export function friendlyError(e: unknown): string {
-  if (e instanceof ApiError) return apiErrorText(e);
+  if (e instanceof ApiError) return errorMessage(e);
   const m = errorMessage(e);
   switch (m) {
     case "secret_key_required":

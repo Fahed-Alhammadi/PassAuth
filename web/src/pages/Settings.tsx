@@ -13,7 +13,7 @@ import { AccountPicture, ConfirmDialog, ConfirmPassword, CopyButton, ErrorText, 
 import { ATTACHMENT_QUOTA_EXCEEDED, ApiError, api, friendlyError, hasErrorCode, hasFeature, usePolicies, usePublicConfig } from "../lib/api";
 import { clientInfo, deviceKindInfo } from "../lib/clients";
 import { sharerListedAs, sharerName, sharerShortName, type Invitation } from "../lib/invitations";
-import { clientName, getDesktop, isDesktop, type DesktopAppHook, type DesktopHooks, type TimeoutSettings, type VaultTimeoutHook } from "../lib/platform";
+import { clientName, getDesktop, isDesktop, reloadText, type DesktopAppHook, type DesktopHooks, type TimeoutSettings, type VaultTimeoutHook } from "../lib/platform";
 import { MIN_MASTER_PASSWORD, clampTimeout, minPasswordLength, minutesLabel, newKeysMeetKdf, timeoutOptions, webLockMinutes, webLockOptions } from "../lib/policies";
 import { server } from "../lib/server";
 import { UNEXPECTED_RESPONSE, isTrashed, readRecoveryCodes, type Role } from "../lib/types";
@@ -206,7 +206,7 @@ export function SettingsPage() {
       notePolicyViolations(a.policy_violations);
       setLoadError(null);
     } catch (e) {
-      setLoadError(`Couldn't load your account settings. ${friendly(e)} Reload the page to try again.`);
+      setLoadError(reloadText(`Couldn't load your account settings. ${friendly(e)} Reload the page to try again.`));
     }
   }, []);
 
@@ -490,7 +490,7 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
             <CopyButton value={fp} label="Copy fingerprint" />
           </div>
         ) : (
-          <p className="muted">Your fingerprint isn't available. Reload the page to try again.</p>
+          <p className="muted">{reloadText("Your fingerprint isn't available. Reload the page to try again.")}</p>
         )}
       </section>
 
@@ -697,7 +697,7 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
         ))}
       {unavailable.map(([label, reason]) => (
         <p key={label} className="small muted">
-          {label}: {reason}
+          "{label}" isn't available: {reason}
         </p>
       ))}
       {neverActive && (
@@ -717,7 +717,7 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
         }
       >
         {settings.timeoutAction === "lock"
-          ? "Locking keeps your encrypted vault here; unlock with your master password."
+          ? "Locking keeps you signed in; unlock with your master password."
           : "Signing out removes the vault from this app; sign in again (with two-step login) to use it."}
         {lockShortcut && ` Lock at any time with ${lockShortcut}; that always needs the master password again.`}
       </Setting>

@@ -136,6 +136,11 @@ export const isDesktop = () => desktop !== null;
 /** Where saved data lives, for user-facing copy: "this browser" or "this app". */
 export const clientName = (capital = false) => (capital ? "T" : "t") + (desktop ? "his app" : "his browser");
 export const getDesktop = () => desktop;
+/**
+ * Advice to reload, for where the app runs: the desktop app has no way to reload its page (desktop/src/keys.ts), there
+ * the app is started again. Not "close": closing the window keeps it running.
+ */
+export const reloadText = (text: string) => (desktop ? text.replace(/\bReload (the page|PassAuth)\b/g, "Quit PassAuth and open it again") : text);
 
 export function registerDesktop(hooks: DesktopHooks) {
   desktop = hooks;

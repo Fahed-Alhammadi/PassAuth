@@ -38,7 +38,7 @@ const LIMIT_KEY = "desktop.timeoutLimit";
 const MAX_MINUTES = 43_200;
 const TICK_MS = 30_000;
 const RETRY_MS = 30_000;
-const NO_KEYCHAIN = "Not available: this computer has no keychain service.";
+const NO_KEYCHAIN = "this computer has no keychain service.";
 
 const defaults: TimeoutSettings = { vaultTimeout: DEFAULT_TIMEOUT, timeoutAction: "lock" };
 
@@ -137,6 +137,9 @@ const maxMinutes = (): number => (limit.base === server.base ? limit.minutes : 0
 
 /** The timeout that applies: the saved choice, or the server's limit when the choice is above it. */
 const effective = (value: VaultTimeout = shown.vaultTimeout): VaultTimeout => clampTimeout(value, maxMinutes());
+
+/** The same, for the close notice (closing.tsx). */
+export const effectiveTimeout = (): VaultTimeout => effective();
 
 /** Take the limit from the server's latest /config answer (none when it can't be reached: the last one stays). */
 function learnLimit() {
@@ -276,7 +279,7 @@ let timer: number | undefined;
 let ticker: number | undefined;
 
 /** Whether the keys are open here: the vault, or the two-step screen in front of it (server policy). */
-function unlockedHere(): boolean {
+export function unlockedHere(): boolean {
   const { status } = getState();
   return status === "unlocked" || (status === "two-step" && holdsKeys());
 }

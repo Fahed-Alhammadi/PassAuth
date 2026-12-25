@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { importProblem, isCrash, isKeePass } from "./import-problem";
+import { registerDesktop, type DesktopHooks } from "./platform";
+
+afterEach(() => registerDesktop(null as unknown as DesktopHooks));
 
 const json = { keePass: false, keyFile: false };
 
@@ -23,6 +26,10 @@ describe("importProblem", () => {
     expect(isCrash(Object.assign(new Error("too much recursion"), { name: "InternalError" }))).toBe(true);
     expect(importProblem(trap, json)).toContain("Reload PassAuth");
     expect(importProblem(trap, json)).not.toContain("nreachable");
+    // The desktop app can't reload its page, and closing its window doesn't end it.
+    registerDesktop({} as DesktopHooks);
+    expect(importProblem(trap, json)).toContain("Quit PassAuth and open it again before you go on");
+    expect(importProblem(trap, json)).not.toContain("Reload");
   });
 });
 
