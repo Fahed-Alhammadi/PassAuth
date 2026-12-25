@@ -670,7 +670,7 @@ private fun openAuthenticator(ctx: UiCtx, uri: String) {
 @Composable
 private fun EmailCard(vm: SecurityViewModel, on: Boolean, available: Boolean, email: String, askKey: SecretKeyAsk) {
     Card("Email codes", on = on) {
-        Text("Get a one-time code by email at $email when you sign in.", style = MaterialTheme.typography.bodyMedium)
+        Text("Get a code by email at $email when you sign in.", style = MaterialTheme.typography.bodyMedium)
         when {
             on -> DangerButton("Turn off email codes", enabled = !vm.working) { vm.openDialog(SecurityDialog.DisableEmail) }
             !available -> {

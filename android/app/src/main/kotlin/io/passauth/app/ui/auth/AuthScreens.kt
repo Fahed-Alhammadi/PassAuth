@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import io.passauth.app.data.ForgetKeyText
 import io.passauth.app.data.SecurityKeyHandoff
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -955,6 +956,8 @@ fun UnlockScreen(ctx: UiCtx, title: String = "Unlock PassAuth") {
 fun LogoutSheet(ctx: UiCtx, close: () -> Unit) {
     val state = ctx.state
     val many = state.accounts.size > 1
+    val tablet = io.passauth.app.data.isTablet(androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp)
+    var forgetKey by remember(state.activeId) { mutableStateOf(false) }
     DecisionSheet(
         onDismiss = close,
         title = "Sign out?",
@@ -963,7 +966,7 @@ fun LogoutSheet(ctx: UiCtx, close: () -> Unit) {
         actions = {
             PrimaryButton("Sign out", {
                 close()
-                ctx.launch { ctx.repo.logout() }
+                ctx.launch { ctx.repo.logout(forgetSecretKey = forgetKey) }
             }, danger = true)
             QuietActions { QuietButton("Cancel", close) }
         },
@@ -974,6 +977,13 @@ fun LogoutSheet(ctx: UiCtx, close: () -> Unit) {
         )
         // Offline changes that haven't been sent go with the account's data on this device.
         io.passauth.app.data.OfflineChanges.lostWarning(state.pendingChanges)?.let { io.passauth.app.ui.components.WarningNote(it) }
+        // The Secret Key stays on this phone, so that signing in again is easy, unless the user says otherwise here.
+        when (state.forgetKey) {
+            io.passauth.app.data.ForgetKey.Offered ->
+                io.passauth.app.ui.components.CheckRow(ForgetKeyText.choice(tablet), forgetKey, { forgetKey = it }, help = ForgetKeyText.HELP)
+            io.passauth.app.data.ForgetKey.Unsaved -> PromptText(ForgetKeyText.unsaved(tablet))
+            io.passauth.app.data.ForgetKey.None -> Unit
+        }
     }
 }
 

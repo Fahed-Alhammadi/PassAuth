@@ -178,6 +178,18 @@ data class Onboarding(
     val notificationsAsked: Boolean = false,
 )
 
+/** Signing out and the Secret Key this phone keeps ([Stored.forgetKey]). */
+enum class ForgetKey {
+    /** There is none, or another account here uses it: nothing to ask. */
+    None,
+
+    /** It can be forgotten with the sign-out, if the user wants that. */
+    Offered,
+
+    /** There is a new one nobody confirmed as saved: it stays, and the sign-out question says so. */
+    Unsaved,
+}
+
 /** Everything the app keeps on disk; the whole file is encrypted with a Keystore key. */
 @Serializable
 data class Stored(
@@ -291,6 +303,71 @@ data class Stored(
         return if (used == null) next else next.withSecretKey(a.server, a.email, used.key)
     }
 
+    /**
+     * The server knows the account of record [id] by another address (its email was changed; ARCHITECTURE "Changing the
+     * email address"): its Secret Key, new Secret Keys and "remember this device" token go to [email] together with the
+     * record's address, replacing what is kept there (the entries under the old address are the ones the account uses).
+     * Without an old entry the target stays. Nothing changes while another record already uses [email], on any server:
+     * the old address keeps signing in. Only for an answer of the server for the unlocked account itself.
+     */
+    fun adoptingEmail(id: String, email: String): Stored {
+        val a = accounts[id] ?: return this
+        val next = email.trim()
+        if (a.server.isEmpty() || a.email.isEmpty() || next.isEmpty() || mail(a.email) == mail(next)) return this
+        val others = (accounts - id).values
+        if (others.any { mail(it.email) == mail(next) }) return this
+        return movingKept(a.server, a.email, next, others).let { it.copy(accounts = it.accounts + (id to a.copy(email = next))) }
+    }
+
+    /**
+     * What this phone keeps for [from] on [server] moved to [to]. The old entries stay while one of the [others] uses
+     * them too. [tokenStays]: a remember token already kept for [to] is newer than the one moved.
+     */
+    private fun movingKept(server: String, from: String, to: String, others: Collection<AccountData>, tokenStays: Boolean = false): Stored {
+        val shared = others.any { serverKey(it.server) == serverKey(server) && mail(it.email) == mail(from) }
+        fun <T> move(map: Map<String, T>, old: String, new: String, stays: Boolean = false): Map<String, T> {
+            val kept = map[old] ?: return map
+            val left = if (shared) map else map - old
+            return if (stays && new in map) left else left + (new to kept)
+        }
+        val old = secretKeyName(server, from)
+        // A key from before that is still kept by the email alone counts as this account's.
+        val bare = mail(from)
+        val keys = if (old in secretKeys || bare !in secretKeys) secretKeys else
+            (if (others.any { mail(it.email) == bare }) secretKeys else secretKeys - bare) + (old to secretKeys.getValue(bare))
+        return copy(
+            secretKeys = move(keys, old, secretKeyName(server, to)),
+            pendingSecretKeys = move(pendingSecretKeys, old, secretKeyName(server, to)),
+            rememberTokens = move(rememberTokens, "$server|${from.lowercase()}", "$server|${to.lowercase()}", tokenStays),
+        )
+    }
+
+    /** Whether signing out of record [id] can also forget its Secret Key on this phone. */
+    fun forgetKey(id: String): ForgetKey {
+        val a = accounts[id] ?: return ForgetKey.None
+        return when {
+            a.server.isEmpty() || sharesKey(id) -> ForgetKey.None
+            pendingKeys(a.server, a.email).isNotEmpty() -> ForgetKey.Unsaved
+            secretKey(a.server, a.email) != null -> ForgetKey.Offered
+            else -> ForgetKey.None
+        }
+    }
+
+    /** The Secret Key of record [id] forgotten (the user asked for it when signing out); never one nobody saved, or one another record uses. */
+    fun forgettingSecretKey(id: String): Stored {
+        if (forgetKey(id) != ForgetKey.Offered) return this
+        val a = accounts.getValue(id)
+        val bare = mail(a.email)
+        val out = withoutSecretKey(a.server, a.email)
+        return if ((accounts - id).values.any { mail(it.email) == bare }) out else out.copy(secretKeys = out.secretKeys - bare)
+    }
+
+    /** Another record is for the same server and email, so it uses the same Secret Key. */
+    private fun sharesKey(id: String): Boolean {
+        val a = accounts[id] ?: return false
+        return (accounts - id).values.any { it.server.isNotEmpty() && secretKeyName(it.server, it.email) == secretKeyName(a.server, a.email) }
+    }
+
     /** What earlier versions kept in another place, moved once (roster memory, Secret Keys kept by email alone). */
     fun migrated(): Stored = migratedRosters().migratedSecretKeys()
 
@@ -342,10 +419,30 @@ data class Stored(
     /**
      * A sign-in on record [id]: its account's email, tokens and bundle, the other records of the same
      * account ([dupes]) dropped. Roster memory ([rosters]) is the account's, not the record's: untouched.
+     * A record of this very account (by its id) that had another address (the email was changed) hands over what was kept
+     * under it: an approving device may send no Secret Key, and nothing would find the one kept. [provenKey]: the Secret Key
+     * this sign-in worked with; it and a remember token that came with the sign-in win over what is handed over.
      */
-    fun signedIn(id: String, email: String, tokens: Tokens, bundle: String, dupes: Set<String>): Stored {
+    fun signedIn(id: String, email: String, tokens: Tokens, bundle: String, dupes: Set<String>, provenKey: String? = null): Stored {
+        val me = bundleUserId(bundle)
+        val others = (accounts - dupes - id).values
+        var kept = this
+        for (r in (dupes + id).mapNotNull { accounts[it] }) {
+            if (me == null || bundleUserId(r.bundle) != me || r.server.isEmpty() || r.email.isEmpty() || mail(r.email) == mail(email)) continue
+            kept = kept.movingKept(r.server, r.email, email, others, tokenStays = true)
+        }
         val a = (accounts[id] ?: AccountData()).copy(email = email, tokens = tokens, bundle = bundle, biometric = null, persistedKeys = null)
-        return copy(activeId = id, accounts = accounts - dupes + (id to a))
+        if (provenKey != null && a.server.isNotEmpty()) kept = kept.withSecretKey(a.server, email, provenKey)
+        return kept.copy(activeId = id, accounts = accounts - dupes + (id to a))
+    }
+
+    /**
+     * The other records of the account [userId] that signs in on record [id] with [email]: by the account's id, or by the
+     * address for a record that doesn't name its account (signed out). Its address may be another one (the email was changed).
+     */
+    fun duplicatesOf(id: String, userId: String, email: String): Set<String> {
+        val server = accounts[id]?.server
+        return accounts.filter { (k, v) -> k != id && v.server == server && (bundleUserId(v.bundle)?.let { it == userId } ?: v.email.equals(email, true)) }.keys
     }
 
     /** Record [id] removed (log out with other accounts listed); the next signed-in one becomes active. [rosters] stay. */

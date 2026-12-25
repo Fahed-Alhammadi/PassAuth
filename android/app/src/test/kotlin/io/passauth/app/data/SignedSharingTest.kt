@@ -689,6 +689,236 @@ class SignedSharingTest {
         assertEquals("Eve", read.invitedBy!!.name)
     }
 
+    // ---------------------------------------------------- a changed email address
+
+    /** [by]'s signed change to [email], as the server sends it with a row. */
+    private fun statement(by: Fixture, email: String, seq: Long = 1): JsonElement = Json.parseToJsonElement(by.identity.signEmailJson(email, seq.toULong()))
+
+    private fun JsonObject.with(st: JsonElement?): JsonObject = JsonObject(this + ("email_statement" to (st ?: JsonNull)))
+
+    private fun moved(s: SharingSession, f: Fixture): String? = SignedSharing.text(SignedSharing.movedOf(SignedSharing.pinOf(s.pins, f.id)), "email")
+
+    /** [f]'s session that has [people] pinned under their first address, as verified. */
+    private suspend fun knowing(f: Fixture, vararg people: Fixture): SharingSession {
+        var pins: String? = null
+        for (p in people) pins = io.passauth.core.pinSet(pins, p.public, "${p.name}@example.com", true, 1)
+        api.pins = f.account.sealKeyPins(pins!!, 1u)
+        api.pinsSeq = 1
+        return session(f).also { it.refresh(user(f, 1), online = true) }
+    }
+
+    private fun invitedBy(by: Fixture, email: String, st: JsonElement?): InvitedBy {
+        val o = Json.parseToJsonElement(by.public).jsonObject
+        fun t(k: String) = o[k]!!.jsonPrimitive.content
+        return InvitedBy(by.id, email, by.name, t("public_key"), t("signing_key"), t("identity_signature"), t("x25519_signature"), st)
+    }
+
+    /**
+     * False alarms: Alice, whom Bob knows, changes her address, with and without the signed statement. The invitation, the
+     * share, the review of the members and the key replacement go on as before: nothing changed, no conflict, nothing blocked.
+     */
+    @Test
+    fun aPersonsNewEmailAddressRaisesNoAlarm() = runBlocking {
+        val now = "alice@new.example"
+        for (signed in listOf(true, false)) for (snapshot in listOf("alice@example.com", now)) {
+            memory.m = SigningMemory()
+            api.rosters.clear()
+            val st = if (signed) statement(alice, now) else null
+            val r = roster(0, alice.row("owner"), bob.row("write"), carol.row("read"))
+            api.rosters[vaultId] = mutableListOf(r)
+            val s = knowing(bob, alice, carol)
+
+            // The invitation: the share may still have the old address while the server already lists the new one.
+            val inv = invitation(rosterText = r, email = snapshot).copy(invitedBy = invitedBy(alice, now, st))
+            s.noteEmails(listOfNotNull(inv.invitedBy!!.signedRow()))
+            s.beginChecks()
+            val t = s.checkInvitation(inv, opener, online = true) as InvitationTrust.Signed
+            assertEquals(PinState.Match, t.signer.pin)
+            assertEquals("alice@example.com", t.signer.email)
+            assertTrue(t.signer.verified)
+            val header = InvitationText.signer(Invitation(vaultId, "write", "Team", inv.invitedBy, 0, t))
+            assertEquals(if (signed) "alice@example.com (now uses $now)" else "alice@example.com (listed by your server as $now)", header)
+            s.prepareAccept(vaultId, t)
+
+            // The share of the vault, and its line.
+            s.beginChecks()
+            val ok = check(s, bob, bobsVault(rosterText = r, email = now)) as VaultCheck.Ok
+            s.endChecks()
+            val signer = (ok.trust as VaultTrust.Signed).signer
+            val line = if (signed) "Signed by alice@example.com (now uses $now) · Verified" else "Signed by alice@example.com (listed by your server as $now)"
+            assertEquals(line, SignedSharing.signerLine(signer, false))
+            assertTrue(s.changed.isEmpty())
+
+            // The members before a key replacement, as an owner sees them: the first signed list, then the same members again.
+            memory.m = SigningMemory()
+            val a = knowing(alice, bob, carol)
+            val rows = listOf(alice.row("owner", now).with(st), bob.row("write", "bob@new.example").with(if (signed) statement(bob, "bob@new.example") else null), carol.row("read").with(null))
+            a.noteEmails(rows)
+            val review = (a.planRotation(vaultId, "Team", null, rows, null) as RotationPlan.NeedsReview).review
+            assertFalse(review.blocked)
+            val b = review.members.single { it.userId == bob.id }
+            assertEquals(PinState.Match, b.pin)
+            assertEquals("bob@example.com", b.email)
+            assertEquals(if (signed) "bob@new.example" else null, b.usesNow)
+            assertEquals(if (signed) null else "bob@new.example", b.listedEmail)
+            assertTrue(review.emailsToPin().isEmpty())
+            assertTrue(a.planRotation(vaultId, "Team", r, rows, null) is RotationPlan.Ready)
+            assertTrue(a.changed.isEmpty())
+            assertTrue(SignedSharing.people(a.pins).map { it.email }.containsAll(listOf("bob@example.com", "carol@example.com")))
+        }
+    }
+
+    /** The whole list is noted before anyone is checked: a stranger the server puts at someone's new address is a conflict. */
+    @Test
+    fun aStrangerAtTheNewAddressIsAConflictWhateverTheOrder() = runBlocking {
+        val s = knowing(alice, bob)
+        val stranger = carol.row("read", "bob@new.example").with(null)
+        val rows = listOf(alice.row("owner"), stranger, bob.row("write", "bob@new.example").with(statement(bob, "bob@new.example")))
+        s.noteEmails(rows)
+        try {
+            s.planRotation(vaultId, "Team", null, rows, null)
+            fail("a stranger at a known address was accepted")
+        } catch (e: UserException) {
+            assertEquals(SignedSharing.emailConflict("bob@new.example"), e.message)
+        }
+    }
+
+    @Test
+    fun onlyTheirOwnNewerStatementMovesSomeone() = runBlocking {
+        val s = knowing(alice, bob, carol)
+        val before = s.pins
+        fun row(st: JsonElement?) = listOf(bob.row("write").with(st))
+        // Nobody's signature but Bob's, no address someone else is known by, nothing malformed.
+        s.noteEmails(row(null))
+        s.noteEmails(row(statement(carol, "bob@new.example")))
+        s.noteEmails(row(statement(bob, "carol@example.com")))
+        s.noteEmails(row(buildJsonObject { put("email", "bob@new.example"); put("seq", 1); put("signature", "x") }))
+        s.noteEmails(row(buildJsonObject { put("email", "bob@new.example") }))
+        s.noteEmails(row(JsonPrimitive("x")))
+        assertEquals(before, s.pins)
+        s.noteEmails(row(statement(bob, "bob@new.example", 2)))
+        assertEquals("bob@new.example", moved(s, bob))
+        // An older one played back changes nothing; a newer one does.
+        s.noteEmails(row(statement(bob, "bob@older.example", 1)))
+        assertEquals("bob@new.example", moved(s, bob))
+        s.noteEmails(row(statement(bob, "bob@third.example", 3)))
+        assertEquals("bob@third.example", moved(s, bob))
+        // Someone never pinned: nothing to note, and no pin appears.
+        memory.m = SigningMemory()
+        api.pins = null
+        api.pinsSeq = 0
+        val fresh = session(alice).also { it.refresh(user(alice, 0), online = false) }
+        val none = fresh.pins
+        fresh.noteEmails(row(statement(bob, "bob@new.example")))
+        assertEquals(none, fresh.pins)
+    }
+
+    /** A noted move is written like any change of the pins, and the next phone has it. */
+    @Test
+    fun aNotedMoveIsWrittenWithTheKeyPins() = runBlocking {
+        val s = knowing(bob, alice)
+        s.savePins()
+        val seq = api.pinsSeq
+        val row = listOf(invitedBy(alice, "alice@new.example", statement(alice, "alice@new.example")).signedRow()!!)
+        s.noteEmails(row)
+        s.savePins()
+        assertEquals(seq + 1, api.pinsSeq)
+        // Known already: no write at the next sync.
+        s.noteEmails(row)
+        s.savePins()
+        assertEquals(seq + 1, api.pinsSeq)
+        memory.m = SigningMemory()
+        val other = session(bob).also { it.refresh(user(bob, api.pinsSeq), online = true) }
+        assertEquals("alice@new.example", moved(other, alice))
+    }
+
+    /** Pins that are full stay as they are: every later write would fail otherwise. */
+    @Test
+    fun aMoveThatDoesNotFitIsNotKept() = runBlocking {
+        val base = SignedSharing.obj(io.passauth.core.pinSet(null, alice.public, "alice@example.com", true, 1))!!
+        // An unknown field that a newer app left there, as large as still fits.
+        fun filled(n: Int) = JsonObject(base + ("later" to JsonPrimitive("x".repeat(n)))).toString()
+        fun fits(n: Int) = runCatching { bob.account.sealKeyPins(filled(n), 1u) }.isSuccess
+        var (low, high) = 0 to 256 * 1024
+        while (high - low > 1) ((low + high) / 2).let { if (fits(it)) low = it else high = it }
+        api.pins = bob.account.sealKeyPins(filled(low - 100), 1u)
+        api.pinsSeq = 1
+        memory.m = SigningMemory(ownIdentity = bob.hash)
+        val s = session(bob)
+        s.refresh(user(bob, 1), online = false)
+        s.refresh(user(bob, 1), online = true)
+        val before = s.pins
+        s.noteEmails(listOf(invitedBy(alice, "alice@new.example", statement(alice, "alice@${"new".repeat(40)}.example")).signedRow()!!))
+        assertEquals(before, s.pins)
+        assertNull(moved(s, alice))
+    }
+
+    @Test
+    fun nothingIsNotedWithoutReadableMemoryOrPins() = runBlocking {
+        val row = listOf(bob.row("write").with(statement(bob, "bob@new.example")))
+        val early = session(alice)
+        early.noteEmails(row)
+        assertNull(early.pins)
+        val pins = io.passauth.core.pinSet(null, bob.public, "bob@example.com", true, 1)
+        api.pins = alice.account.sealKeyPins(pins, 1u)
+        api.pinsSeq = 1
+        memory.m = SigningMemory(pinsSeq = 2, pinsSealed = "garbage")
+        val s = session(alice)
+        s.refresh(user(alice, 1), online = true)
+        assertTrue(s.memoryUnreadable)
+        val before = s.pins
+        s.noteEmails(row)
+        assertEquals(before, s.pins)
+    }
+
+    /** The second line beside someone's known address (the web vault's `listedAs`). */
+    @Test
+    fun theSecondLineSaysWhereSomeoneMoved() {
+        fun lines(pinned: String?, listed: String?, moved: String?) = SignedSharing.emails(pinned, listed, moved).let { Triple(it.email, it.listed, it.usesNow) }
+        val (p, m) = "bob@example.com" to "bob@new.example"
+        assertEquals(Triple(p, null, null), lines(p, p, null))
+        assertEquals(Triple(p, null, m), lines(p, m, m))
+        assertEquals(Triple(p, null, m), lines(p, "BOB@example.com", " Bob@NEW.example "))
+        // Back at the first address.
+        assertEquals(Triple(p, null, null), lines(p, p, p))
+        assertEquals(Triple(p, "bob@else.example", null), lines(p, "bob@else.example", p))
+        // The server lists something else, or the move was refused.
+        assertEquals(Triple(p, "bob@else.example", null), lines(p, "bob@else.example", m))
+        assertEquals(Triple(p, m, null), lines(p, m, null))
+        // Nothing to compare.
+        assertEquals(Triple(p, null, null), lines(p, null, m))
+        assertEquals(Triple(m, null, null), lines(null, m, p))
+        val s = SignerView(p, null, "FP", PinState.Match, true, m)
+        assertEquals("Signed by $p (now uses $m) · Verified", SignedSharing.signerLine(s, false))
+        assertEquals("Signed by $p (listed by your server as $m)", SignedSharing.signerLine(s.copy(usesNow = null, listedEmail = m), false))
+        assertEquals("Now uses $m", SignedSharing.nowUses(m))
+        // The invitation's own `invited_by` may say something else than the share.
+        fun header(signer: SignerView, by: String) = InvitationText.signer(
+            Invitation("v", "write", "Team", InvitedBy("u", by), 0, InvitationTrust.Signed(signer, "{}", "", "", 1, "{}")),
+        )
+        assertEquals("$p (now uses $m)", header(s, m))
+        assertEquals("$p (now uses $m)", header(s, p))
+        assertEquals("$p (listed by your server as x@y.example)", header(s, "x@y.example"))
+        assertEquals("$p (now uses $m)", header(s, ""))
+        assertEquals("$p (listed by your server as z@y.example)", header(s.copy(usesNow = null, listedEmail = "z@y.example"), m))
+    }
+
+    /** A sharer's keys and signed change survive the answer and the stored copy. */
+    @Test
+    fun anInvitationKeepsItsSharersStatement() {
+        val st = statement(alice, "alice@new.example")
+        val by = JsonObject(Json.parseToJsonElement(alice.public).jsonObject - "user_id" + mapOf("id" to JsonPrimitive(alice.id), "email" to JsonPrimitive("alice@new.example"), "name" to JsonPrimitive("Alice"), "email_statement" to st))
+        fun read(b: JsonObject) = Invitations.read(
+            buildJsonArray { add(buildJsonObject { put("vault_id", "v"); put("role", "read"); put("wrapped_key", "k"); put("meta", "m"); put("invited_by", b) }) },
+        ).single()
+        val inv = read(by)
+        assertEquals(st, inv.invitedBy!!.emailStatement)
+        val stored = AppJson.decodeFromString(SyncInvitation.serializer(), AppJson.encodeToString(SyncInvitation.serializer(), inv))
+        assertEquals(inv, stored)
+        assertEquals(alice.hash, SignedSharing.text(SignedSharing.obj(io.passauth.core.verifyIdentity(JsonObject(stored.invitedBy!!.signedRow()!! - "email_statement").toString())), "hash"))
+        assertNull(read(JsonObject(by + ("email_statement" to JsonNull))).invitedBy!!.signedRow())
+    }
+
     // ---------------------------------------------------------- key replacement
 
     private fun stranger(): Triple<Account, io.passauth.core.NewSigningIdentity, JsonObject> {
@@ -1212,9 +1442,10 @@ class SignedSharingTest {
     /** L: every email shown is normalized like the key pins compare it. */
     @Test
     fun shownEmailsAreNormalized() {
-        assertEquals("alice@example.com" to null, SignedSharing.emails("Alice@EXAMPLE.com", "ALICE@example.com"))
-        assertEquals("alice@example.com" to "bob@example.com", SignedSharing.emails("alice@example.com", "Bob@Example.COM"))
-        assertEquals("bob@example.com" to null, SignedSharing.emails(null, " Bob@Example.COM "))
+        fun shown(pinned: String?, listed: String) = SignedSharing.emails(pinned, listed).let { it.email to it.listed }
+        assertEquals("alice@example.com" to null, shown("Alice@EXAMPLE.com", "ALICE@example.com"))
+        assertEquals("alice@example.com" to "bob@example.com", shown("alice@example.com", "Bob@Example.COM"))
+        assertEquals("bob@example.com" to null, shown(null, " Bob@Example.COM "))
     }
 
     /** L: an accepted shared vault a verified sync no longer lists gets a tombstone (the server can't bring the old copy back). */

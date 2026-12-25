@@ -71,6 +71,8 @@ data class AppState(
     val email: String = "",
     val secretKeyRequired: Boolean = false,
     val secretKeyStored: Boolean = false,
+    /** Whether "Sign out" can also forget the active account's Secret Key on this phone. */
+    val forgetKey: ForgetKey = ForgetKey.None,
     val biometricEnabled: Boolean = false,
     val settings: Settings = Settings(),
     val lastSync: Long = 0,
@@ -179,12 +181,21 @@ data class RotationReport(
      * every member's fingerprint; or people the signed list names but the server no longer lists).
      */
     val reviews: List<MemberReview> = emptyList(),
+    /** Vaults (names) too large to get a new key from a phone: they keep theirs, and the server keeps asking. */
+    val tooLarge: List<String> = emptyList(),
+    /** This device is a tablet (for the wording). */
+    val tablet: Boolean = false,
 ) {
+    /** What to say before the members of [reviews] are shown: the vaults already done and the ones left for another reason; null: nothing. */
+    val besidesReviews: String?
+        get() = listOfNotNull("Vault keys replaced.".takeIf { rotated > 0 }, copy(reviews = emptyList()).leftover).joinToString(" ").ifEmpty { null }
+
     /** What's left for the user, in words; null when every vault got its new key. */
     val leftover: String?
         get() {
             val parts = mutableListOf<String>()
             if (shared.isNotEmpty()) parts += sharedText(shared)
+            if (tooLarge.isNotEmpty()) parts += tooLargeText(tooLarge, tablet)
             if (reviews.isNotEmpty()) parts += reviewText(reviews.map { it.vaultName })
             if (unreadable.isNotEmpty()) {
                 parts += "The name of ${names(unreadable)} couldn't be decrypted on this phone, so ${if (unreadable.size == 1) "its key wasn't" else "their keys weren't"} " +
@@ -202,6 +213,14 @@ data class RotationReport(
         fun sharedText(shared: List<String>): String =
             if (shared.size == 1) "${shared[0]} is shared, so replace its key in the web vault or the desktop app."
             else "${names(shared)} are shared, so replace their keys in the web vault or the desktop app."
+
+        /** Vaults too large for a phone ([RotationRules.tooLarge], or the server said so): where they get their new key. */
+        fun tooLargeText(vaults: List<String>, tablet: Boolean): String {
+            val quoted = names(vaults.map { "\"$it\"" })
+            val here = "on this ${deviceWord(tablet)}"
+            val where = "Open the web vault or the desktop app, go to Settings, then Vaults, and choose Replace vault key"
+            return if (vaults.size == 1) "$quoted is too large to get a new key $here. $where." else "$quoted are too large to get new keys $here. $where for each."
+        }
 
         /** Vaults whose members the user checks first (Settings → Emergency access → Replace keys). */
         fun reviewText(vaults: List<String>): String =
@@ -378,7 +397,12 @@ class VaultRepository(
     private val scope: CoroutineScope,
     /** The Rust core's sign-in and re-wrapping for an account (null: not unlocked); tests put a fake server's side in. */
     private val crypto: (Account?) -> SecurityCrypto = ::CoreSecurityCrypto,
+    /** Whether this device is a tablet, asked when a text names it (a folding phone can change). */
+    private val tablet: () -> Boolean = { false },
 ) : HealthSource {
+    /** The largest key replacement sent from here ([RotationRules.MAX_UPLOAD_BYTES]); tests make it small. */
+    internal var maxRotateBytes = RotationRules.MAX_UPLOAD_BYTES
+
     private val mutex = Mutex()
     private val sessions = mutableMapOf<String, Session>()
     private val sessionIds = MutableStateFlow<Set<String>>(emptySet())
@@ -464,6 +488,9 @@ class VaultRepository(
     private var offlineUnreadable: String? = null
     private var pendingProof: LoginProof? = null
     private var pendingRemember = ""
+
+    /** The Secret Key the password sign-in under way worked with; null: none was needed. */
+    private var provenKey: String? = null
 
     /** A device sign-in waiting for two-step login: [verifyTwoFactor] finishes it with this key. */
     private var pendingDeviceLogin: DeviceLoginRequest? = null
@@ -565,6 +592,7 @@ class VaultRepository(
             email = a?.email.orEmpty(),
             secretKeyRequired = a?.bundle?.let { AppJson.parseToJsonElement(it).jsonObject.bool("secret_key_enabled") } ?: false,
             secretKeyStored = a != null && s.secretKeysToTry(a.server, a.email).isNotEmpty(),
+            forgetKey = s.forgetKey(s.activeId),
             biometricEnabled = a?.biometric != null,
             settings = s.settings,
             lastSync = a?.lastSync ?: 0,
@@ -723,10 +751,12 @@ class VaultRepository(
         requireSupportedServerNow(id)
         val pre = api.call(id, "/auth/prelogin", body = buildJsonObject { put("email", email.trim()) }, auth = false).jsonObject
         val rememberKey = "$server|$key"
+        provenKey = null
         val attempt: suspend (String?) -> Pair<LoginProof, JsonObject> = { sk -> prove(id, email.trim(), password, sk, pre, s.rememberTokens[rememberKey]) }
         val (proof, result) = if (pre.bool("secret_key_required")) {
             val (answer, sk) = tryingSecretKeys(secretKey, s.secretKeysToTry(server, key)) { attempt(it) }
             store.update { it.withSecretKey(server, key, sk) }
+            provenKey = sk
             answer
         } else {
             attempt(null)
@@ -856,6 +886,7 @@ class VaultRepository(
     suspend fun cancelTwoFactor() = mutex.withLock {
         pendingProof?.close()
         pendingProof = null
+        provenKey = null
         dropPendingDeviceLogin()
     }
 
@@ -872,16 +903,17 @@ class VaultRepository(
 
     private suspend fun finishLogin(id: String, proof: LoginProof, result: JsonObject) {
         val bundle = result["bundle"].toString()
-        finishSession(id, result, bundle, core { proof.unlock(bundle) })
+        val key = provenKey
+        provenKey = null
+        finishSession(id, result, bundle, core { proof.unlock(bundle) }, key)
     }
 
     /** A sign-in's session answer with its account unlocked: kept and opened the same way for every kind of sign-in. */
-    private suspend fun finishSession(id: String, result: JsonObject, bundle: String, account: Account) {
+    private suspend fun finishSession(id: String, result: JsonObject, bundle: String, account: Account, provenKey: String? = null) {
         val email = result.str("email")
         val before = store.get()
-        val server = before.accounts[id]?.server
-        // Signing in again to an account that is already listed replaces the old record.
-        val dupes = before.accounts.filter { (k, v) -> k != id && v.server == server && v.email.equals(email, true) }.keys
+        // Signing in again to an account that is already listed replaces the old record, also one that has another address of it.
+        val dupes = before.duplicatesOf(id, bundleAccountId(bundle), email)
         var opened = false
         try {
             // Changes waiting on these records: this account's own stay (or move here), another account's can never be sent.
@@ -906,7 +938,7 @@ class VaultRepository(
             }
             dupes.forEach { closeSession(it); deleteLocalCopy(it); Keystore.deleteBiometricKey(it) }
             store.update { s ->
-                val next = s.signedIn(id, email, Tokens(result.str("access_token"), result.str("refresh_token")), bundle, dupes)
+                val next = s.signedIn(id, email, Tokens(result.str("access_token"), result.str("refresh_token")), bundle, dupes, provenKey)
                 next.copy(accounts = next.accounts + (id to next.accounts.getValue(id).let { if (moved.isEmpty()) it else it.copy(pendingChanges = changes.changes.size) }))
                     .settlingPendingKey(id, System.currentTimeMillis())
             }
@@ -1272,12 +1304,26 @@ class VaultRepository(
         return listOfNotNull(s.pendingKeys(a.server, a.email).firstOrNull { it.wrapped == wrapped }?.key ?: s.secretKey(a.server, a.email))
     }
 
-    /** Account [id]'s record changed with a bundle from the server: a new Secret Key it was made with becomes the kept one. */
-    private suspend fun keepBundle(id: String, transform: (AccountData) -> AccountData) {
+    /**
+     * Account [id]'s record changed with a bundle from the server: a new Secret Key it was made with becomes the kept one.
+     * [email]: the address the server has for the account now ([addressFrom]), taken over in the same write.
+     */
+    private suspend fun keepBundle(id: String, email: String? = null, transform: (AccountData) -> AccountData) {
         store.update { s ->
             val a = s.accounts[id] ?: return@update s
-            s.copy(accounts = s.accounts + (id to transform(a))).settlingPendingKey(id, System.currentTimeMillis())
+            val next = s.copy(accounts = s.accounts + (id to transform(a))).settlingPendingKey(id, System.currentTimeMillis())
+            if (email == null) next else next.adoptingEmail(id, email)
         }
+    }
+
+    /**
+     * The account's address in [user] of a live answer; null unless account [id] is unlocked and the answer names exactly
+     * the account the core unlocked. Never while locked (the unlock page keeps the address it knows).
+     */
+    private fun addressFrom(id: String, user: JsonElement?): String? {
+        val me = sessions[id]?.accountId?.takeIf { isOpen(id) } ?: return null
+        val u = user as? JsonObject ?: return null
+        return u.strOrNull("email")?.takeIf { u.strOrNull("id") == me }
     }
 
     /** Session bytes to protect with a biometric key (enable biometric unlock). */
@@ -1504,17 +1550,23 @@ class VaultRepository(
     /**
      * Log out of the active account and remove it from this device; the next one becomes active. This phone's copy goes
      * first; the server is told after, in the background, so one that doesn't answer holds nothing up.
+     * The Secret Key stays on this phone unless the user chose [forgetSecretKey] ([Stored.forgettingSecretKey]).
      */
-    suspend fun logout() {
+    suspend fun logout(forgetSecretKey: Boolean = false) {
         // Read once: an account switch meanwhile can't sign out the account switched to.
         val id = activeId()
         if (id.isEmpty()) return
         leaving.update { it + id }
         hide(setOf(id))
         scope.async {
+            if (forgetSecretKey) store.update { it.forgettingSecretKey(id) }
             val left = forgetTokens { it == id }
             try {
-                mutex.withLock { signOutLocally(id) }
+                mutex.withLock {
+                    // Again: an unlock that was still on its way may have kept the key it was typed with.
+                    if (forgetSecretKey) store.update { it.forgettingSecretKey(id) }
+                    signOutLocally(id)
+                }
             } finally {
                 closed(setOf(id))
                 leaving.update { it - id }
@@ -1823,7 +1875,7 @@ class VaultRepository(
                     // Locked: a bundle naming another account than the one kept is never stored (round 5 iOS H);
                     // an unlocked (inactive) session checks it is the account's own.
                     val unlocked = sessions[id]?.account
-                    keepBundle(id) {
+                    keepBundle(id, addressFrom(id, next.user)) {
                         it.copy(
                             lastSync = System.currentTimeMillis(),
                             name = (next.user as? JsonObject)?.strOrNull("name") ?: it.name,
@@ -2165,7 +2217,7 @@ class VaultRepository(
             // The checked copy; whatever a locked refresh left beside it is older than this and goes.
             withContext(Dispatchers.IO) { store.writeCache(id, text) }
             if (fromServer) {
-                keepBundle(id) {
+                keepBundle(id, addressFrom(id, snap.user)) {
                     it.copy(
                         lastSync = System.currentTimeMillis(),
                         name = (snap.user as? JsonObject)?.strOrNull("name") ?: it.name,
@@ -2988,6 +3040,8 @@ class VaultRepository(
             } catch (_: Exception) {
                 // Identity or pins not reachable now: checked with what this phone has.
             }
+            // The address changes the invitations' sharers signed, before anyone's keys are checked. Not from a copy.
+            if (fromServer) sh.noteEmails(snap.invitations.mapNotNull { it.invitedBy?.signedRow() })
             // Only the unsigned shared vaults present now that this phone's copy from an earlier session had (signed ones are
             // checked on their own), each with the key id of the key it has now (round 5); one whose key doesn't open isn't kept.
             sh.grandfather(
@@ -3945,20 +3999,25 @@ class VaultRepository(
      * The server signs out every other device.
      */
     suspend fun changeMasterPassword(current: String, new: String, choice: SecretKeyChoice, secretKey: String?): String? = mutex.withLock {
-        val s = store.get()
-        val id = s.activeId
-        val a = s.active?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
-        val session = sessions[id] ?: throw UserException("Unlock your vault first.")
+        val id = activeId()
+        val session = sessions[id]
+        val before = store.get().let { s -> s.accounts[id]?.takeIf { it.tokens != null }?.let { s.pendingKeys(it.server, it.email) } } ?: throw UserException("Sign in first.")
+        if (session == null) throw UserException("Unlock your vault first.")
         requireOnlineFor("Changing your master password")
         // A new Secret Key whose answer got lost: the server's bundle says whether the account uses it now.
-        if (s.pendingKeys(a.server, a.email).isNotEmpty()) syncAfterWrite()
-        val bundle = store.get().accounts[id]?.bundle ?: throw UserException("Sync your vault first.")
+        if (before.isNotEmpty()) syncAfterWrite()
+        // Read after that sync: it may have brought another address of the account.
+        val a = store.get().accounts[id]?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
+        val bundle = a.bundle ?: throw UserException("Sync your vault first.")
         // The server's minimums for new keys, asked again now (a stale copy could make keys it refuses).
         val kdf = PolicyRules.kdfMinimums(refreshConfig(id)) ?: a.policies?.let(PolicyRules::kdfMinimums)
         val change = withContext(Dispatchers.Default) {
             security(id, session.account).changeKeys(
                 a.email, bundle, current, new, choice, typedKey(secretKey), kdf,
-                beforeFinish = { made -> made.secretKey?.let { key -> store.update { it.addingPendingKey(a.server, a.email, pendingKey(key, made.bundleJson)) } } },
+                beforeFinish = { made ->
+                    // Under the address the record has at that moment.
+                    made.secretKey?.let { key -> store.update { s -> s.accounts[id]?.let { s.addingPendingKey(it.server, it.email, pendingKey(key, made.bundleJson)) } ?: s } }
+                },
                 landed = { made, e -> keysLanded(id, made, e) },
             )
         }
@@ -4533,6 +4592,7 @@ class VaultRepository(
         data class Shared(val name: String) : Rotation
         data class Unreadable(val name: String) : Rotation
         data class Review(val review: MemberReview) : Rotation
+        data class TooLarge(val name: String) : Rotation
     }
 
     /**
@@ -4544,7 +4604,7 @@ class VaultRepository(
      * the list names but the server no longer does) is replaced only with the user's confirmation of
      * exactly that review ([approvals], by vault id); else the report lists the review
      * ([RotationReport.reviews]). A vault whose name doesn't open is left as it is (its new key would
-     * lose the name) and listed too. Any other failure stops it and is thrown; the server keeps asking
+     * lose the name) and listed too, and so is one too large to send from a phone ([RotationReport.tooLarge]). Any other failure stops it and is thrown; the server keeps asking
      * for the rest (`rotation_pending`). [pinned]: the record and user id the caller started on
      * (emergency access, [personalOnly]: only vaults whose members are this account alone); null for
      * the active account.
@@ -4559,6 +4619,7 @@ class VaultRepository(
         val shared = mutableListOf<String>()
         val unreadable = mutableListOf<String>()
         val reviews = mutableListOf<MemberReview>()
+        val tooLarge = mutableListOf<String>()
         try {
             for (vid in vaultIds) {
                 when (val r = mutex.withLock { rotateLocked(vid, pinned, approvals[vid], personalOnly) }) {
@@ -4567,6 +4628,7 @@ class VaultRepository(
                     is Rotation.Shared -> shared += r.name
                     is Rotation.Unreadable -> unreadable += r.name
                     is Rotation.Review -> reviews += r.review
+                    is Rotation.TooLarge -> tooLarge += r.name
                 }
             }
         } finally {
@@ -4577,7 +4639,7 @@ class VaultRepository(
             } catch (_: Exception) {
             }
         }
-        return RotationReport(rotated, shared, unreadable, reviews)
+        return RotationReport(rotated, shared, unreadable, reviews, tooLarge, tablet())
     }
 
     /**
@@ -4653,9 +4715,13 @@ class VaultRepository(
                 if (attempt < ROTATE_ATTEMPTS - 1) return@repeat
                 throw UserException(SignedSharing.CHANGED_JUST_NOW)
             }
+            // Before anything is encrypted, and before the user is asked to check members for nothing.
+            if (RotationRules.tooLarge(items, maxRotateBytes)) return Rotation.TooLarge(own.name)
             var plan: RotationPlan.Ready? = null
             if (signed) {
                 sh!!
+                // The address changes the members signed, before anyone's keys are checked.
+                core { sh.noteEmails(rows) }
                 if (trusted != null && !core { oldKey.matchesRoster(vaultId, trusted) }) throw UserException(SignedSharing.REFUSED)
                 when (val p = core { sh.planRotation(vaultId, own.name, trusted, rows, approval) }) {
                     is RotationPlan.NeedsReview -> return Rotation.Review(p.review)
@@ -4733,6 +4799,8 @@ class VaultRepository(
                 api.call(id, "/vaults/$enc/rotate", body)
             } catch (e: ApiException) {
                 when {
+                    // The server, or a proxy before it, takes no upload of this size: nothing was changed.
+                    e.status == 413 -> return Rotation.TooLarge(own.name)
                     ItemWrites.vaultKeyChanged(e) -> {
                         syncAfterWrite()
                         throw UserException("Someone else replaced this vault's key just now. If the vault still asks for a new key, replace it again.")

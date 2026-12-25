@@ -374,7 +374,7 @@ fun EmergencyScreen(ctx: UiCtx) {
             run = {
                 val r = ctx.repo.rotateVaultKeys(pending.map { it.id })
                 if (r.reviews.isNotEmpty()) {
-                    if (r.rotated > 0) ctx.notify("Vault keys replaced.")
+                    r.besidesReviews?.let { ctx.notify(it) }
                     asking = Asking.Review(r.reviews)
                 } else {
                     done(r.leftover?.let { if (r.rotated > 0) "Vault keys replaced. $it" else it } ?: "Vault keys replaced.")

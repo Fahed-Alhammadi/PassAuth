@@ -38,7 +38,25 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 
 /** One account of [FakeVaultServer]: what a PassAuth server keeps of it. */
-class ServerAccount(val id: String, val email: String, var bundle: JsonObject) {
+class ServerAccount(val id: String, email: String, var bundle: JsonObject) {
+    /** The current address; confirmed former ones still sign in ([changeEmail]). */
+    var email = email
+        private set
+    val former = mutableListOf<String>()
+
+    /** The address was changed in the web vault: every session gets a revision. */
+    fun changeEmail(to: String) {
+        former += email
+        email = to
+        revision++
+    }
+
+    fun signsInAs(typed: String) = (former + email).any { it.equals(typed.trim(), true) }
+
+    /** What a change signed for sharing looks like in `/sync` `invitations`. */
+    val invitations = mutableListOf<JsonObject>()
+    val rotations = mutableListOf<JsonObject>()
+
     val vaults = mutableListOf<JsonObject>()
     val items = linkedMapOf<String, JsonObject>()
     var identity: JsonElement = JsonNull
@@ -73,6 +91,16 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
     @Volatile var refuseAfter: (path: String) -> Refusal? = { null }
     private var registering: Pair<String, String>? = null
     private var twoStep: ServerAccount? = null
+
+    /** The address typed at the sign-in under way: a former one is answered with itself, as the real server does. */
+    private var typedEmail = ""
+
+    /** Requests to sign in with another device: id to email and public key; [approved]: the answer to the next poll. */
+    val deviceRequests = linkedMapOf<String, Pair<String, String>>()
+    var approved: JsonObject? = null
+
+    /** What `/sync` names as the account, when not its own. */
+    var syncUser: JsonObject? = null
     var requireTwoStep = false
 
     fun count(line: String) = log.count { it == line }
@@ -82,15 +110,18 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
         val path = req.url.encodedPath.removePrefix("/api") + (req.url.encodedQuery?.let { "?$it" } ?: "")
         log += "${req.method} $path"
         on(req.method, path)
+        var html: String? = null
         val (status, body) = try {
             refuse(path)?.let { throw it }
             200 to synchronized(this) { answer(req, path) }.also { refuseAfter(path)?.let { r -> throw r } }
         } catch (r: Refusal) {
+            // A proxy's page instead of the server's answer.
+            html = r.code.takeIf { it.startsWith("<") }
             r.status to buildJsonObject { put("error", r.code); put("message", r.message) }
         }
         after(req.method, path)
         return Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("x")
-            .body(body.toString().toResponseBody("application/json".toMediaType())).build()
+            .body((html ?: body.toString()).toResponseBody("application/json".toMediaType())).build()
     }
 
     private fun session(req: Request): ServerAccount {
@@ -125,7 +156,7 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
                 accounts += made
                 buildJsonObject { put("user_id", id); put("email_verification_required", false) }
             }
-            "POST /auth/prelogin" -> (accounts.firstOrNull { it.email.equals(body.str("email"), true) } ?: throw Refusal(400, "invalid_credentials")).let { a ->
+            "POST /auth/prelogin" -> (accounts.firstOrNull { it.signsInAs(body.str("email")) } ?: throw Refusal(400, "invalid_credentials")).let { a ->
                 buildJsonObject {
                     put("account_id", a.id)
                     put("kdf", a.bundle.getValue("kdf"))
@@ -133,7 +164,8 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
                 }
             }
             "POST /auth/login/start" -> {
-                val a = accounts.first { it.email.equals(body.str("email"), true) }
+                val a = accounts.first { it.signsInAs(body.str("email")) }
+                typedEmail = body.str("email")
                 val typed = AppJson.parseToJsonElement(body.str("message")).jsonObject
                 val fits = opens(a.bundle, typed.str("password"), typed.strOrNull("key"))
                 buildJsonObject { put("login_id", a.id); put("message", if (fits) "ok" else "wrong") }
@@ -149,7 +181,12 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
                     else -> signIn(a)
                 }
             }
-            "POST /auth/2fa/verify" -> signIn(twoStep!!)
+            "POST /auth/2fa/verify" -> signIn(twoStep!!).let { s -> if (body.bool("remember")) JsonObject(s + ("remember_token" to JsonPrimitive("TOKEN"))) else s }
+            "POST /auth/requests" -> {
+                val id = newId()
+                deviceRequests[id] = body.str("email") to body.str("public_key")
+                buildJsonObject { put("id", id); put("expires_at", System.currentTimeMillis() / 1000 + 900) }
+            }
             "POST /auth/refresh" -> {
                 val a = accounts.firstOrNull { it.refresh == body.str("refresh_token") && it.sessions > 0 } ?: throw Refusal(401, "unauthorized")
                 newTokens(a)
@@ -186,7 +223,38 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
                 if (id in a.items) throw Refusal(409, "item_exists")
                 put(a, id, body)
             }
-            else -> item(req, route, query, body)
+            else -> if (route.startsWith("/auth/requests/")) {
+                approved?.let { return JsonObject(signIn(accounts.first { a -> a.id == it.str("user_id") }) + it) } ?: buildJsonObject { put("status", "pending") }
+            } else if (route.startsWith("/vaults/")) {
+                vaultRoute(session(req), route.removePrefix("/vaults/").split('/'), body)
+            } else {
+                item(req, route, query, body)
+            }
+        }
+    }
+
+    private fun vaultRoute(a: ServerAccount, parts: List<String>, body: JsonObject): JsonElement {
+        val at = a.vaults.indexOfFirst { it.str("id") == parts[0] }
+        if (at < 0) throw Refusal(404, "not_found")
+        val v = a.vaults[at]
+        return when (parts.getOrNull(1)) {
+            "members" -> buildJsonObject {
+                put("members", JsonArray(listOf(buildJsonObject { put("user_id", a.id); put("role", "owner"); put("email", a.email) })))
+                put("key_epoch", v.long("key_epoch"))
+                put("member_roster_seq", 0)
+            }
+            "rotate" -> {
+                a.rotations += body
+                a.vaults[at] = JsonObject(
+                    v + mapOf(
+                        "wrapped_key" to (body.getValue("keys") as JsonArray).first().jsonObject.getValue("wrapped_key"), "meta" to body.getValue("meta"),
+                        "key_epoch" to JsonPrimitive(v.long("key_epoch") + 1), "rotation_pending" to JsonPrimitive(0),
+                    ),
+                )
+                for (i in (body.getValue("items") as JsonArray)) put(a, i.jsonObject.str("id"), i.jsonObject)
+                written(a, 0)
+            }
+            else -> throw Refusal(404, "not_found")
         }
     }
 
@@ -269,10 +337,10 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
         a.sessions = 0
     }
 
-    private fun signIn(a: ServerAccount): JsonElement {
+    private fun signIn(a: ServerAccount): JsonObject {
         a.sessions = 1
         newTokens(a)
-        return buildJsonObject { put("access_token", a.access); put("refresh_token", a.refresh); put("email", a.email); put("bundle", a.bundle) }
+        return buildJsonObject { put("access_token", a.access); put("refresh_token", a.refresh); put("email", if (a.signsInAs(typedEmail)) typedEmail else a.email); put("bundle", a.bundle) }
     }
 
     private fun vault(id: String, meta: String, wrapped: String) = buildJsonObject {
@@ -282,12 +350,23 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
     private fun sync(a: ServerAccount) = buildJsonObject {
         put("revision", a.revision)
         put("cursor", "c${a.revision}")
-        put("user", buildJsonObject { put("id", a.id); put("email", a.email); put("name", "Alex"); put("identity", a.identity); put("key_pins_seq", a.keyPinsSeq) })
+        put("user", syncUser ?: buildJsonObject { put("id", a.id); put("email", a.email); put("name", "Alex"); put("identity", a.identity); put("key_pins_seq", a.keyPinsSeq) })
         put("bundle", a.bundle)
         put("vaults", JsonArray(a.vaults.map { JsonObject(it + ("seq" to JsonPrimitive(a.seq))) }))
         put("items", JsonArray(a.items.values.toList()))
-        put("invitations", JsonArray(emptyList()))
+        put("invitations", JsonArray(a.invitations))
         a.emergencyWaiting?.let { put("emergency_waiting", it) }
+    }
+
+    /** One more vault of [a], whose key the server asks to replace. */
+    fun addVault(a: ServerAccount, account: Account, name: String): String {
+        val vid = newId()
+        val nv = account.newVaultKey(vid)
+        a.vaults += JsonObject(vault(vid, nv.key.encryptMeta(vid, buildJsonObject { put("name", name) }.toString()), nv.wrapped) + ("rotation_pending" to JsonPrimitive(1)))
+        a.revision++
+        a.seq++
+        nv.destroy()
+        return vid
     }
 
     /** An account made on another device; its keys as that device holds them. */

@@ -75,6 +75,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,6 +101,7 @@ import io.passauth.app.data.AccountUsage
 import io.passauth.app.data.BACKGROUND_SYNC_DEFAULT
 import io.passauth.app.data.QUOTA_EXCEEDED_MESSAGE
 import io.passauth.app.data.BACKGROUND_SYNC_OPTIONS
+import io.passauth.app.data.EmailChangeText
 import io.passauth.app.data.PolicyRules
 import io.passauth.app.data.Settings
 import io.passauth.app.data.ThemeMode
@@ -338,6 +340,10 @@ private fun ColumnScope.Account(ctx: UiCtx) {
         AccountPhoto(ctx)
         Text(s.name.ifEmpty { s.email }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         if (s.name.isNotEmpty()) Text(s.email, style = MaterialTheme.typography.bodyMedium, color = PassAuthTheme.colors.muted)
+    }
+    // Whatever the server offers: the web vault says so itself when it can't be done there.
+    TextButton(onClick = { ctx.openUrl(EmailChangeText.page(s.server)) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text(EmailChangeText.WHERE, textAlign = TextAlign.Center)
     }
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
         CardSection(null) { KeyValue("Server") { ValueText(s.server) } }

@@ -338,6 +338,7 @@ internal fun MemberReviewSheet(ctx: UiCtx, reviews: List<MemberReview>, close: (
                         Text(p.email, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                         Muted(pinLabel(p))
                     }
+                    p.usesNow?.let { Muted(SignedSharing.nowUses(it)) }
                     p.listedEmail?.let { Muted("Listed by your server as $it") }
                     SelectionContainer { Text(p.fingerprint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium) }
                 }

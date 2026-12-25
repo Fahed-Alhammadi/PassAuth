@@ -22,6 +22,7 @@ import io.passauth.core.pinsLegacyWrapAllowed
 import io.passauth.core.pinsObserve
 import io.passauth.core.pinsDecline
 import io.passauth.core.pinsMergeLastKnown
+import io.passauth.core.pinsNoteEmail
 import io.passauth.core.pinsRecordRotation
 import io.passauth.core.pinsSetOwnIdentity
 import io.passauth.core.rosterHash
@@ -292,6 +293,47 @@ class SignedSharingVectorsTest {
             check(failures, "review ${c.s("name")} digest", c["expected"]!!.jsonObject.sOrNull("digest") ?: "", shown.digest)
             check(failures, "review ${c.s("name")} members", c["expected"]!!.jsonObject["members"]!!.jsonArray.size, shown.members.size)
         }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    /** The address changes (`emailMoves`): signed, noted, checked, reviewed and merged as the core's own test does. */
+    @Test
+    fun emailMoves() {
+        val failures = mutableListOf<String>()
+        val moves = v["emailMoves"]!!.jsonObject
+        fun part(name: String) = moves[name]!!.jsonArray.map { it.jsonObject }
+        for (c in part("statements")) {
+            val st = c["statement"]!!.jsonObject
+            check(failures, "statement of ${c.s("signer")}", st, json(signers[c.s("signer")]!!.signEmailJson(st.s("email"), st["seq"]!!.jsonPrimitive.long.toULong())))
+            // The signed bytes, put together here: the tag, the identity's hash, the address and the number, each with its length.
+            val hash = unb64(signers[c.s("signer")]!!.identityHash())
+            val seq = java.nio.ByteBuffer.allocate(8).putLong(st["seq"]!!.jsonPrimitive.long).array()
+            val bytes = listOf("passauth/email/v1".toByteArray(), hash, st.s("email").toByteArray(), seq)
+                .fold(ByteArray(0)) { all, b -> all + java.nio.ByteBuffer.allocate(4).putInt(b.size).array() + b }
+            check(failures, "signed bytes of ${c.s("signer")}", c.s("bytes"), java.util.HexFormat.of().formatHex(bytes))
+        }
+        for (c in part("refused")) {
+            val refused = runCatching { signers["bob"]!!.signEmailJson(c.s("email"), c["seq"]!!.jsonPrimitive.content.toULong()) }.exceptionOrNull() is CoreException
+            check(failures, "refused $c", true, refused)
+        }
+        fun pins(name: String) = if (name == "pins") v["keyPins"]!!.toString() else moves["pins"]!!.jsonObject[name]!!.toString()
+        for (c in part("notes")) {
+            check(failures, "note ${c.s("name")}", c["expected"], json(pinsNoteEmail(pins(c.s("pins")), full(c.s("identity")), c["statement"].toString())))
+        }
+        for (c in part("pinChecks")) {
+            check(failures, "pin check $c", c.s("expected"), pinCheck(pins("emailMoved"), full(c.s("identity")), c.sOrNull("email")))
+        }
+        val review = moves["review"]!!.jsonObject
+        val got = json(rosterReview(vaultId, null, full("alice"), members(review["members"]!!.jsonArray), pins("emailMoved")))
+        check(failures, "review", review["expected"], got)
+        // The app's view of it: the known address first, and where they moved.
+        val shown = SignedSharing.parseReview(got.toString(), "Team").members.mapNotNull { it.usesNow }
+        check(failures, "shown moves", got.jsonObject["members"]!!.jsonArray.count { it.jsonObject.containsKey("moved_email") } > 0, shown.isNotEmpty())
+        for (c in part("merges")) {
+            check(failures, "merge", c["merge"], json(mergePins(c["base"].toString(), c["other"].toString())))
+            check(failures, "merge last known", c["lastKnown"], json(pinsMergeLastKnown(c["base"].toString(), c["other"].toString())))
+        }
+        check(failures, "cases", listOf(4, 9, 10, 6, 4), listOf("statements", "refused", "notes", "pinChecks", "merges").map { part(it).size })
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 

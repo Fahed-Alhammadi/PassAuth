@@ -370,6 +370,22 @@ class EmergencyClientTest {
 
     // ------------------------------------------------------ beyond the web's cases
 
+    /** False alarm: a contact who changes their address stays the contact this account confirmed, and still gets their keys. */
+    @Test
+    fun aContactsNewEmailAddressRaisesNothing() = runBlocking {
+        server.grants = mutableListOf(grantJson("g1", "grantee" to person("u-g1", "moved@new.example", "Name g1", "pk-g1")))
+        server.roster = sealRoster(1, listOf(entry("g1", "Name g1")))
+        server.rosterSeq = 1
+        val state = client.rosterState()
+        assertNull(state.problem)
+        assertTrue(state.confirmAgain.isEmpty() && state.removed.isEmpty())
+        client.fillEmergencyKeys()
+        assertEquals(listOf("g1"), server.fills)
+        // The grantor's side of it: the address of the one who named this account changes too.
+        val g = readGrant(grantJson("g1", "grantor" to person("me", "me@new.example", "Me", "pk-me")))
+        assertFalse(Emergency.needsConfirmAgain(g, state.roster, g.grantorKey?.let(Emergency::sha256b64)))
+    }
+
     @Test
     fun confirmsANewContactWithTheRosterFirstThenTheKeysForPersonalVaults() = runBlocking {
         val accepted = grantJson("g1", "status" to JsonPrimitive("accepted"), "grantor_key" to JsonNull)
