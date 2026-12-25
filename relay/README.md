@@ -44,13 +44,15 @@ Cloudflare token/account):
 ```sh
 cd relay
 npm ci && npm run typecheck && npm test
-(   # a shell of its own: the keys and the secrets file are gone when it ends, also after a failure
+(
 set -e; secrets="$(mktemp)"; trap 'rm -f "$secrets"' EXIT
 export CLOUDFLARE_API_TOKEN="$(cat ../Keys/CLOUDFLARE_API_TOKEN)" CLOUDFLARE_ACCOUNT_ID="$(cat ../Keys/CLOUDFLARE_ACCOUNT_ID)"
 python3 -c 'import json,sys;print(json.dumps({"APNS_KEY_P8":open(sys.argv[1]).read(),"FCM_SERVICE_ACCOUNT":open(sys.argv[2]).read()}))' ../Keys/APNS_KEY_P8 ../Keys/FCM_SERVICE_ACCOUNT_JSON.json > "$secrets"
 npx cf deploy --secrets-file "$secrets"
 )
 ```
+
+The brackets start a shell of its own: the keys and the secrets file are gone when it ends, also after a failure.
 
 The key ID, team ID and app id are plain values in `cloudflare.config.ts`; the Apple key and the Firebase service
 account are only ever Worker secrets.

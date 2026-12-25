@@ -82,8 +82,8 @@ Every setting is explained in [Self-hosting](SELF_HOSTING.md).
   [are recent enough](SELF_HOSTING.md#vaults-that-dont-start-keeping-a-record-of-changes). After you restore your server from a backup,
   each device asks you once per changed vault to accept the server's copy.
 - **Filling in web pages:** the extension's menu inside a page closes if the page covers, hides or moves it. Logins fill only on the site
-  they were saved for; cards and identities fill only after your browser's own dialog asks you to confirm and lists what goes in, which a page can't fake or
-  hide.
+  they were saved for; cards and identities picked in that menu fill only after your browser's own dialog asks you to confirm and lists what goes in,
+  which a page can't fake or hide. From the toolbar and the right-click menu they fill at once.
 - **Server:** runs as your PUID:PGID user on a read-only filesystem with no Linux capabilities (it starts as root only to prepare its data
   folder).
 - **Admin page:** user name and password, optional two-step login with an authenticator app and recovery codes, and optionally reachable
