@@ -108,7 +108,8 @@ move it to the Trash, download the new one once from the link above and sign in 
 ## Android
 
 Install PassAuth from [Google Play](https://play.google.com/store/apps/details?id=io.passauth.app&hl=en), sign in, then open
-**Settings → Autofill** in the app. It takes you to the system setting where you choose PassAuth. Updates come through Google Play.
+**Settings → Autofill** in the app. It takes you to the system setting where you choose PassAuth. If you use Chrome, turn on its own
+switch too: the same page has a button for it. Updates come through Google Play.
 
 ## iPhone and iPad
 
