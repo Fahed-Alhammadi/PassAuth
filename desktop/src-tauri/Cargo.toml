@@ -55,7 +55,13 @@ tauri-plugin-autostart = "2"
 # Attachment transfers: bounded queues between the webview and the connection, and their timeouts (Tauri's runtime).
 tokio = { version = "1", features = ["sync", "time"] }
 
-# Vault timeout "On system lock": screen-lock, sleep and session-switch notifications. Same versions Tauri uses.
+# Lock after "On system lock": the screen lock, sleep and session switches. Same versions the tree already has.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5.19"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Data-protection Keychain item in the AutoFill extension's access group (server/email/Secret Key hand-off).
 security-framework = { version = "3.7", features = ["OSX_10_15"] }

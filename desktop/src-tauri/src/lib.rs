@@ -5,24 +5,28 @@
 mod autofill_settings;
 mod files;
 mod offline;
+mod shell;
+#[cfg(any(windows, target_os = "linux"))]
+mod system_lock;
 mod transfer;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
+#[cfg(target_os = "macos")]
+use tauri::ActivationPolicy;
 use tauri::menu::{
     AboutMetadataBuilder, Menu, MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem,
-    SubmenuBuilder,
+    Submenu, SubmenuBuilder,
 };
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
-#[cfg(target_os = "macos")]
-use tauri::{ActivationPolicy, RunEvent};
+use tauri::webview::PageLoadEvent;
 use tauri::{
-    AppHandle, Emitter, Listener, Manager, State, Url, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, Listener, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
 };
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -30,20 +34,30 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_window_state::StateFlags;
 
 const WINDOW: &str = "main";
-const KEYCHAIN_SERVICE: &str = "io.passauth.desktop";
 const WEBSITE: &str = "https://fahed-alhammadi.github.io/PassAuth/";
 const ISSUES: &str = "https://github.com/Fahed-Alhammadi/PassAuth/issues";
 const API_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the server may take to accept a connection: one that drops packets (VPN off) is given up on early.
+const API_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
 /// Counts `copy_secret` calls: a clear timer acts only for the newest copy, so copying the same password twice keeps
 /// the second copy for its full 30 s (comparing the text alone let the first timer clear it early).
 static CLIPBOARD_COPY: AtomicU64 = AtomicU64::new(0);
+/// The secret that waits to be cleared from the clipboard, with its copy number: quitting clears it at once.
+static COPIED: Mutex<Option<(u64, String)>> = Mutex::new(None);
+/// One clipboard write at a time, so an older copy never lands on top of a newer one.
+static CLIPBOARD_WRITE: Mutex<()> = Mutex::new(());
 
 /// Menu item ids (app menu and tray). The ones the webview acts on are emitted as events of the same name.
 const SHOW: &str = "show";
 const LOCK: &str = "lock";
 const CHANGE_SERVER: &str = "change-server";
 const SETTINGS: &str = "settings";
+const FIND: &str = "find";
+const NEW_ITEM: &str = "new-item";
+const ZOOM_IN: &str = "zoom-in";
+const ZOOM_OUT: &str = "zoom-out";
+const ZOOM_ACTUAL: &str = "zoom-actual";
 const CHECK_UPDATES: &str = "check-updates";
 const HELP: &str = "help";
 const REPORT: &str = "report";
@@ -56,14 +70,22 @@ const HANDOFF_GROUP: &str = "JEXQBK3SQ5.io.passauth.desktop.autofill";
 const HANDOFF_SERVICE: &str = "io.passauth.desktop.handoff";
 #[cfg(target_os = "macos")]
 const HANDOFF_ACCOUNT: &str = "handoff";
-/// Webview → shell: `true` while the vault is unlocked. Shell → webview: the window was hidden; the screen was
-/// locked, the computer is going to sleep or the user session was switched (vault timeout "On system lock").
+/// Webview → shell: what the menus can offer now (`shell::VaultState`).
 const VAULT_STATE: &str = "vault-state";
+/// Webview → shell: a menu shortcut that reached the page instead of the menu (its item's id).
+const MENU_KEY: &str = "menu-key";
+/// Webview → shell: `true` while quitting would lose something (an unsaved edit, an import, an upload).
+const UNSAVED_WORK: &str = "unsaved-work";
+/// Shell → webview: the user wants to quit while something is unsaved, or closes the window for the first time.
+const QUIT_REQUESTED: &str = "quit-requested";
+const CLOSE_NOTICE: &str = "close-notice";
+/// Shell → webview: the window was hidden; the screen was locked, the computer is going to sleep or the user session
+/// was switched (vault timeout "On system lock").
 const WINDOW_HIDDEN: &str = "window-hidden";
-#[cfg(target_os = "macos")]
 const SYSTEM_LOCK: &str = "system-lock";
+/// Shell → webview: whether the shell learns about screen locks here changed (`system_lock_watched`).
+const SYSTEM_LOCK_WATCHED: &str = "system-lock-watched";
 /// Shell → webview: the computer woke from sleep (the webview re-checks the server and reconnects).
-#[cfg(target_os = "macos")]
 const SYSTEM_WAKE: &str = "system-wake";
 /// Passed by the login item (autostart plugin): start in the tray without opening the window.
 const HIDDEN_ARG: &str = "--hidden";
@@ -77,23 +99,33 @@ struct Server {
     client: reqwest::Client,
 }
 
-/// "Lock Vault" in the app menu and the tray: enabled only while the vault is unlocked.
+/// "Lock Vault" in the app menu and the tray: enabled only while the keys are open.
 struct LockItems(Vec<MenuItem<tauri::Wry>>);
+/// Find, New Item and Settings: enabled only while the vault itself is open (nothing else can show them).
+struct VaultItems(Vec<MenuItem<tauri::Wry>>);
 
 /// What the shell must know before the webview loads, kept in `shell.json` in the app's config directory.
 /// `keep_dock` (macOS): keep the Dock icon while the window is closed; off, the app is only in the menu bar then.
+/// `zoom`: the text size in percent (View menu).
 struct ShellSettings {
     keep_dock: AtomicBool,
+    zoom: AtomicU32,
 }
 
 #[derive(Serialize, serde::Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 struct ShellSettingsDto {
     keep_dock: bool,
+    /// Text size in percent; 0 (never changed, or a file from an older version) is 100.
+    #[serde(skip_serializing_if = "shell::is_zero")]
+    zoom: u32,
+    /// The user was told that closing the window keeps the app running.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    close_notice_seen: bool,
     /// One-shot: the next launch shows the window even with `--hidden`. Set before an update restarts the app
     /// (the updater re-executes with the same arguments, so an app started by the login item would come back
     /// tray-only and look as if the update had failed). Cleared when consumed.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     show_next_launch: bool,
 }
 
@@ -120,9 +152,13 @@ fn save_shell_settings(app: &AppHandle, dto: &ShellSettingsDto) -> Result<(), St
     std::fs::write(path, json).map_err(|e| e.to_string())
 }
 
-/// Before the updater restarts the app (`show` = true), or to undo that when the install failed.
+/// Right before the updater installs and restarts the app (`show` = true), or to undo that when the install failed.
 #[tauri::command]
-fn prepare_relaunch(app: AppHandle, show: bool) -> Result<(), String> {
+async fn prepare_relaunch(app: AppHandle, show: bool) -> Result<(), String> {
+    if show {
+        // On Windows the installer ends the process without an exit event.
+        clear_copied_secret();
+    }
     let mut dto = load_shell_settings(&app);
     if dto.show_next_launch == show {
         return Ok(());
@@ -135,7 +171,7 @@ fn prepare_relaunch(app: AppHandle, show: bool) -> Result<(), String> {
 fn shell_settings_get(settings: State<ShellSettings>) -> ShellSettingsDto {
     ShellSettingsDto {
         keep_dock: settings.keep_dock.load(Ordering::Relaxed),
-        show_next_launch: false,
+        ..Default::default()
     }
 }
 
@@ -352,12 +388,14 @@ fn describe(error: &reqwest::Error, host: &str) -> String {
     format!("Can't reach {host}. Check the address and your connection, then try again.")
 }
 
-/// Keychain errors the webview tells apart: `unavailable` means "use localStorage instead".
+/// Keychain errors the webview tells apart (`web/src/lib/desktop-keychain.ts`): `unavailable` = this computer has no
+/// keychain, secrets stay in memory for the run; `no-access` = this call was refused (locked, restarting), try again.
 fn keychain_error(error: keyring::Error) -> String {
     match error {
-        keyring::Error::NoStorageAccess(_)
-        | keyring::Error::PlatformFailure(_)
-        | keyring::Error::NoDefaultStore => "unavailable".into(),
+        keyring::Error::NoDefaultStore => "unavailable".into(),
+        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => {
+            "no-access".into()
+        }
         other => other.to_string(),
     }
 }
@@ -373,13 +411,7 @@ async fn blocking<T: Send + 'static>(
 /// Keychain entries are filed under the bundle identifier (`io.passauth.desktop`), so a build with another
 /// identifier (a test build) never touches the real app's secrets.
 fn entry(app: &AppHandle, name: &str) -> Result<keyring::Entry, String> {
-    let service = app.config().identifier.as_str();
-    let service = if service.is_empty() {
-        KEYCHAIN_SERVICE
-    } else {
-        service
-    };
-    keyring::Entry::new(service, name).map_err(keychain_error)
+    keyring::Entry::new(&app.config().identifier, name).map_err(keychain_error)
 }
 
 #[tauri::command]
@@ -437,7 +469,8 @@ async fn autofill_handoff(
     write_handoff(json).await
 }
 
-/// Change server / sign out of the desktop app: the extension keeps its own sign-in, but gets no hint.
+/// Change server, or the account was deleted: the extension keeps its own sign-in, but gets no hint. Signing out keeps
+/// the item, as the app keeps the email and Secret Key for the next sign-in.
 #[tauri::command]
 async fn autofill_handoff_clear() -> Result<(), String> {
     write_handoff(b"{}".to_vec()).await
@@ -574,22 +607,61 @@ fn watch_system_lock(app: AppHandle) {
 
 /// Copy a secret, kept out of clipboard history, and clear it after 30 s if it's still there and no later copy
 /// replaced it. A clipboard that can't be opened or written is reported, so the app never says "Copied" for nothing.
+/// Not on the main thread: on Linux every copy waits a moment for the clipboard's answer.
 #[tauri::command]
-fn copy_secret(value: String) -> Result<(), String> {
+async fn copy_secret(value: String) -> Result<(), String> {
+    // Counted before the hand-over, so the newest copy is the last click.
     let copy = CLIPBOARD_COPY.fetch_add(1, Ordering::SeqCst) + 1;
-    write_clipboard(value.clone())?;
-    std::thread::spawn(move || {
-        std::thread::sleep(CLIPBOARD_CLEAR);
-        if !newest_copy(copy) {
-            return;
-        }
-        if let Ok(mut clipboard) = arboard::Clipboard::new()
-            && clipboard.get().text().is_ok_and(|text| text == value)
+    blocking(move || {
         {
-            let _ = clipboard.clear();
+            let _one = CLIPBOARD_WRITE.lock().unwrap();
+            if !newest_copy(copy) {
+                return Ok(());
+            }
+            write_clipboard(value.clone())?;
+            *COPIED.lock().unwrap() = Some((copy, value));
         }
+        std::thread::spawn(move || {
+            std::thread::sleep(CLIPBOARD_CLEAR);
+            if let Some(value) = take_copied(&COPIED, Some(copy)) {
+                clear_clipboard(&value);
+            }
+        });
+        Ok(())
+    })
+    .await
+}
+
+/// The secret that still has to be cleared: `copy`'s own (None when a later copy replaced it), or whatever waits.
+fn take_copied(copied: &Mutex<Option<(u64, String)>>, copy: Option<u64>) -> Option<String> {
+    let mut copied = copied.lock().unwrap();
+    if copy.is_some_and(|copy| copied.as_ref().is_none_or(|(at, _)| *at != copy)) {
+        return None;
+    }
+    copied.take().map(|(_, value)| value)
+}
+
+/// Empty the clipboard if it still holds `value`.
+fn clear_clipboard(value: &str) {
+    if let Ok(mut clipboard) = arboard::Clipboard::new()
+        && clipboard.get().text().is_ok_and(|text| text == value)
+    {
+        let _ = clipboard.clear();
+    }
+}
+
+/// The app ends before the 30 s are over: clear the last copied secret now. Waits only a moment, so a clipboard that
+/// doesn't answer can't keep the app from quitting.
+fn clear_copied_secret() {
+    let Some(value) = take_copied(&COPIED, None) else {
+        return;
+    };
+    let (done, cleared) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        clear_clipboard(&value);
+        let _ = done.send(());
     });
-    Ok(())
+    let _ = cleared.recv_timeout(Duration::from_secs(1));
 }
 
 /// Whether copy number `copy` is still the newest `copy_secret`.
@@ -608,7 +680,8 @@ fn write_clipboard(value: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// X11/Wayland hand the data over on request, so a thread keeps offering it until something else is copied. The
+/// Marked as a password (`x-kde-passwordManagerHint`), so history tools that honour the mark skip it. X11/Wayland hand
+/// the data over on request, so a thread keeps offering it until something else is copied. The
 /// caller learns whether the clipboard could be opened and written: an error comes back at once; a thread still
 /// offering the text after a short wait means the copy worked.
 #[cfg(target_os = "linux")]
@@ -617,8 +690,8 @@ fn write_clipboard(value: String) -> Result<(), String> {
     use std::sync::mpsc;
     let (done, outcome) = mpsc::channel();
     std::thread::spawn(move || {
-        let result =
-            arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set().wait().text(value));
+        let result = arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set().wait().exclude_from_history().text(value));
         let _ = done.send(result.map_err(|e| e.to_string()));
     });
     match outcome.recv_timeout(Duration::from_millis(300)) {
@@ -708,6 +781,15 @@ fn build_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         })
         // The Import page handles HTML5 drag and drop itself.
         .disable_drag_drop_handler()
+        // Windows: no F5, Ctrl+R or browser find bar; the menu has find and text size. Copy and paste stay.
+        .browser_accelerator_keys(cfg!(debug_assertions))
+        // Some web views start every page at 100%.
+        .on_page_load(|window, page| {
+            if page.event() == PageLoadEvent::Finished {
+                let zoom = window.state::<ShellSettings>().zoom.load(Ordering::Relaxed);
+                let _ = window.set_zoom(f64::from(zoom) / 100.0);
+            }
+        })
         .build()?;
     Ok(())
 }
@@ -728,13 +810,63 @@ fn about_item(app: &AppHandle) -> tauri::Result<PredefinedMenuItem<tauri::Wry>> 
     PredefinedMenuItem::about(app, Some("About PassAuth"), Some(about))
 }
 
-fn build_menu(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<Menu<tauri::Wry>> {
+/// Find, New Item and Settings…: off until the webview says the vault is open.
+fn vault_items(app: &AppHandle) -> tauri::Result<[MenuItem<tauri::Wry>; 3]> {
+    let item = |id: &str, text: &str, keys: &str| {
+        MenuItemBuilder::with_id(id, text)
+            .accelerator(keys)
+            .enabled(false)
+            .build(app)
+    };
+    Ok([
+        item(FIND, "Find", "CmdOrCtrl+F")?,
+        item(NEW_ITEM, "New Item", "CmdOrCtrl+N")?,
+        item(SETTINGS, "Settings…", "CmdOrCtrl+,")?,
+    ])
+}
+
+fn view_menu(app: &AppHandle) -> tauri::Result<Submenu<tauri::Wry>> {
+    let item = |id: &str, text: &str, keys: &str| {
+        MenuItemBuilder::with_id(id, text)
+            .accelerator(keys)
+            .build(app)
+    };
+    SubmenuBuilder::new(app, "View")
+        .item(&item(ZOOM_IN, "Zoom In", "CmdOrCtrl+=")?)
+        .item(&item(ZOOM_OUT, "Zoom Out", "CmdOrCtrl+-")?)
+        .item(&item(ZOOM_ACTUAL, "Actual Size", "CmdOrCtrl+0")?)
+        .build()
+}
+
+/// The View menu: the next text size, applied at once and kept for the next start.
+fn change_zoom(app: &AppHandle, id: &str) {
+    let settings = app.state::<ShellSettings>();
+    let now = settings.zoom.load(Ordering::Relaxed);
+    let next = match id {
+        ZOOM_IN => shell::zoom_step(now, true),
+        ZOOM_OUT => shell::zoom_step(now, false),
+        _ => 100,
+    };
+    if next == now {
+        return;
+    }
+    settings.zoom.store(next, Ordering::Relaxed);
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.set_zoom(f64::from(next) / 100.0);
+    }
+    let mut dto = load_shell_settings(app);
+    dto.zoom = next;
+    let _ = save_shell_settings(app, &dto);
+}
+
+fn build_menu(
+    app: &AppHandle,
+    lock: &MenuItem<tauri::Wry>,
+    [find, new_item, settings]: &[MenuItem<tauri::Wry>; 3],
+) -> tauri::Result<Menu<tauri::Wry>> {
     let check_updates = MenuItemBuilder::with_id(CHECK_UPDATES, "Check for Updates…").build(app)?;
     let change_server = MenuItemBuilder::with_id(CHANGE_SERVER, "Change Server…").build(app)?;
-    let settings = MenuItemBuilder::with_id(SETTINGS, "Settings…");
-    #[cfg(target_os = "macos")]
-    let settings = settings.accelerator("Cmd+,");
-    let settings = settings.build(app)?;
+    let view = view_menu(app)?;
     let report = MenuItemBuilder::with_id(REPORT, "Report a Problem").build(app)?;
     let about = about_item(app)?;
 
@@ -743,16 +875,24 @@ fn build_menu(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<Men
         let app_menu = SubmenuBuilder::new(app, "PassAuth")
             .item(&about)
             .separator()
-            .item(&settings)
+            .item(settings)
             .item(&check_updates)
             .separator()
             .hide()
             .hide_others()
             .show_all()
             .separator()
-            .quit()
+            // Not the predefined item: that one ends the app without a chance to ask about unsaved changes.
+            .item(
+                &MenuItemBuilder::with_id(QUIT, "Quit PassAuth")
+                    .accelerator("Cmd+Q")
+                    .build(app)?,
+            )
             .build()?;
         let vault = SubmenuBuilder::new(app, "Vault")
+            .item(new_item)
+            .item(find)
+            .separator()
             .item(lock)
             .item(&change_server)
             .build()?;
@@ -775,16 +915,19 @@ fn build_menu(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<Men
             .item(&report)
             .build()?;
         MenuBuilder::new(app)
-            .items(&[&app_menu, &vault, &edit, &window, &help])
+            .items(&[&app_menu, &vault, &edit, &view, &window, &help])
             .build()
     }
     #[cfg(not(target_os = "macos"))]
     {
         let file = SubmenuBuilder::new(app, "File")
+            .item(new_item)
+            .item(find)
+            .separator()
             .item(lock)
             .item(&change_server)
             .separator()
-            .item(&settings)
+            .item(settings)
             .separator()
             .item(&MenuItemBuilder::with_id(QUIT, "Exit").build(app)?)
             .build()?;
@@ -794,7 +937,7 @@ fn build_menu(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<Men
             .separator()
             .item(&about)
             .build()?;
-        MenuBuilder::new(app).items(&[&file, &help]).build()
+        MenuBuilder::new(app).items(&[&file, &view, &help]).build()
     }
 }
 
@@ -812,7 +955,15 @@ fn build_tray(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<()>
         .show_menu_on_left_click(true)
         .tooltip("PassAuth")
         // Receives every menu event (app menu included), so this is the one menu handler.
-        .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()));
+        .on_menu_event(|app, event| {
+            if !app
+                .state::<MenuKeys>()
+                .0
+                .repeated(event.id().as_ref(), false)
+            {
+                handle_menu(app, event.id().as_ref());
+            }
+        });
     #[cfg(target_os = "macos")]
     let tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
         "../icons/tray-template.png"
@@ -829,15 +980,88 @@ fn handle_menu(app: &AppHandle, id: &str) {
         LOCK => {
             let _ = app.emit(LOCK, ());
         }
-        CHANGE_SERVER | SETTINGS | CHECK_UPDATES => {
+        CHANGE_SERVER | SETTINGS | CHECK_UPDATES | FIND | NEW_ITEM => {
             show_window(app);
             let _ = app.emit(id, ());
         }
         HELP => open_in_browser(WEBSITE),
         REPORT => open_in_browser(ISSUES),
-        QUIT => app.exit(0),
+        ZOOM_IN | ZOOM_OUT | ZOOM_ACTUAL => change_zoom(app, id),
+        QUIT => request_quit(app),
         _ => {}
     }
+}
+
+/// See `shell::EchoGuard`.
+struct MenuKeys(shell::EchoGuard);
+
+/// Quit from the menus, the tray and the close notice: at once, or after the webview asked about unsaved work. Quitting
+/// from the Dock, signing out of the computer and shutting it down are never held back.
+fn request_quit(app: &AppHandle) {
+    let quit = app.state::<shell::Quit>();
+    let Some(request) = quit.ask() else {
+        return app.exit(0);
+    };
+    show_window(app);
+    let _ = app.emit(QUIT_REQUESTED, ());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(shell::QUIT_ANSWER);
+        // A page that hangs must not keep the app open.
+        if !app.state::<shell::Quit>().heard(request) {
+            app.exit(0);
+        }
+    });
+}
+
+/// The webview's answer to `quit-requested`: `false` = it is asking the user, `true` = quit.
+#[tauri::command]
+fn quit_answer(app: AppHandle, quit: bool) {
+    app.state::<shell::Quit>().answered();
+    if quit {
+        app.exit(0);
+    }
+}
+
+/// The user's answer to the notice at the first close: keep running in the tray, or quit.
+#[tauri::command]
+fn close_notice_answer(app: AppHandle, quit: bool) {
+    app.state::<shell::CloseNotice>().answered();
+    let mut dto = load_shell_settings(&app);
+    dto.close_notice_seen = true;
+    let _ = save_shell_settings(&app, &dto);
+    if quit {
+        request_quit(&app);
+    } else {
+        hide_window(&app);
+    }
+}
+
+/// Closing hides the window; the app stays in the tray (and, if the user keeps it, the macOS Dock).
+fn hide_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.hide();
+        apply_dock(app, false);
+        let _ = window.emit(WINDOW_HIDDEN, ());
+    }
+}
+
+/// Whether the shell is told when the screen locks here: `None` until the observer has started or failed to.
+struct SystemLockWatched(tokio::sync::watch::Sender<Option<bool>>);
+
+fn set_system_lock_watched(app: &AppHandle, watched: bool) {
+    app.state::<SystemLockWatched>()
+        .0
+        .send_replace(Some(watched));
+    let _ = app.emit(SYSTEM_LOCK_WATCHED, watched);
+}
+
+/// Whether "On system lock" works on this computer. Waits a moment for the observer; later changes come as an event.
+#[tauri::command]
+async fn system_lock_watched(app: AppHandle) -> bool {
+    let mut watched = app.state::<SystemLockWatched>().0.subscribe();
+    let answer = tokio::time::timeout(Duration::from_secs(2), watched.wait_for(Option::is_some));
+    matches!(answer.await, Ok(Ok(v)) if *v == Some(true))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -848,6 +1072,7 @@ pub fn run() {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(API_TIMEOUT)
+        .connect_timeout(API_CONNECT_TIMEOUT)
         .build()
         .expect("http client");
     // Attachment files: the same client without the total timeout a large file would outlast (see `transfer`).
@@ -863,6 +1088,9 @@ pub fn run() {
             client,
         })
         .manage(transfer::Transfers::new(transfer_client))
+        .manage(shell::Quit::default())
+        .manage(MenuKeys(shell::EchoGuard::default()))
+        .manage(SystemLockWatched(tokio::sync::watch::Sender::new(None)))
         // First, so a second launch is caught before anything else starts. Its `deep-link` feature hands a link
         // that launched the second instance (Windows, Linux) to the deep-link plugin before calling this.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -903,6 +1131,9 @@ pub fn run() {
             shell_settings_get,
             shell_settings_set,
             prepare_relaunch,
+            quit_answer,
+            close_notice_answer,
+            system_lock_watched,
             autofill_handoff,
             autofill_handoff_clear,
             autofill_settings::autofill_settings_get,
@@ -922,20 +1153,30 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let hidden = launched_hidden(&handle);
+            let saved = load_shell_settings(&handle);
             app.manage(ShellSettings {
-                keep_dock: AtomicBool::new(load_shell_settings(&handle).keep_dock),
+                keep_dock: AtomicBool::new(saved.keep_dock),
+                zoom: AtomicU32::new(shell::saved_zoom(saved.zoom)),
             });
+            app.manage(shell::CloseNotice::new(saved.close_notice_seen));
             let menu_lock = lock_item(&handle)?;
             let tray_lock = lock_item(&handle)?;
-            app.set_menu(build_menu(&handle, &menu_lock)?)?;
+            let vault_items = vault_items(&handle)?;
+            app.set_menu(build_menu(&handle, &menu_lock, &vault_items)?)?;
             build_tray(&handle, &tray_lock)?;
             build_window(&handle, hidden)?;
             if hidden {
                 apply_dock(&handle, false);
             }
             app.manage(LockItems(vec![menu_lock, tray_lock]));
+            app.manage(VaultItems(vault_items.into()));
             #[cfg(target_os = "macos")]
-            watch_system_lock(handle.clone());
+            {
+                watch_system_lock(handle.clone());
+                set_system_lock_watched(&handle, true);
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            system_lock::watch(handle.clone());
             let shown = handle.clone();
             app.deep_link().on_open_url(move |_| show_window(&shown));
             // deb/rpm and the Windows installer register the schemes; an AppImage has to do it itself (once:
@@ -948,32 +1189,51 @@ pub fn run() {
             {
                 eprintln!("couldn't register the link handlers: {e}");
             }
+            let app_handle = handle.clone();
+            app.listen(UNSAVED_WORK, move |event| {
+                app_handle
+                    .state::<shell::Quit>()
+                    .set_unsaved(event.payload() == "true");
+            });
+            let app_handle = handle.clone();
+            app.listen(MENU_KEY, move |event| {
+                let id: String = serde_json::from_str(event.payload()).unwrap_or_default();
+                if shell::PAGE_KEYS.contains(&id.as_str())
+                    && !app_handle.state::<MenuKeys>().0.repeated(&id, true)
+                {
+                    handle_menu(&app_handle, &id);
+                }
+            });
             app.listen(VAULT_STATE, move |event| {
-                let unlocked = event.payload() == "true";
+                let state: shell::VaultState =
+                    serde_json::from_str(event.payload()).unwrap_or_default();
                 for item in &handle.state::<LockItems>().0 {
-                    let _ = item.set_enabled(unlocked);
+                    let _ = item.set_enabled(state.lockable);
+                }
+                for item in &handle.state::<VaultItems>().0 {
+                    let _ = item.set_enabled(state.open);
                 }
             });
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing hides the window; the app stays in the tray (and, if the user keeps it, the macOS Dock).
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
-                apply_dock(window.app_handle(), false);
-                let _ = window.emit(WINDOW_HIDDEN, ());
+                let app = window.app_handle();
+                if app.state::<shell::CloseNotice>().asks() {
+                    let _ = window.emit(CLOSE_NOTICE, ());
+                } else {
+                    hide_window(app);
+                }
             }
         })
         .build(tauri::generate_context!())
         .expect("error while building PassAuth")
-        .run(|app, event| {
+        .run(|_app, event| match event {
+            RunEvent::Exit => clear_copied_secret(),
             #[cfg(target_os = "macos")]
-            if let RunEvent::Reopen { .. } = event {
-                show_window(app);
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (app, event);
+            RunEvent::Reopen { .. } => show_window(_app),
+            _ => {}
         });
 }
 
@@ -991,6 +1251,44 @@ pub(crate) mod tests {
             "the first timer leaves the second copy alone"
         );
         assert!(newest_copy(second));
+    }
+
+    #[test]
+    fn a_copied_secret_is_cleared_once_by_its_own_timer_or_at_exit() {
+        let copied = Mutex::new(Some((2, "second".to_string())));
+        assert_eq!(take_copied(&copied, Some(1)), None, "an older timer");
+        assert_eq!(take_copied(&copied, Some(2)).as_deref(), Some("second"));
+        assert_eq!(take_copied(&copied, None), None, "nothing left at exit");
+        *copied.lock().unwrap() = Some((3, "third".to_string()));
+        assert_eq!(take_copied(&copied, None).as_deref(), Some("third"));
+        assert_eq!(take_copied(&copied, Some(3)), None, "its timer after that");
+    }
+
+    #[test]
+    fn only_a_missing_keychain_is_unavailable() {
+        let refused = || std::io::Error::other("locked").into();
+        assert_eq!(
+            keychain_error(keyring::Error::NoDefaultStore),
+            "unavailable"
+        );
+        for error in [
+            keyring::Error::NoStorageAccess(refused()),
+            keyring::Error::PlatformFailure(refused()),
+        ] {
+            assert_eq!(keychain_error(error), "no-access");
+        }
+    }
+
+    #[test]
+    fn shell_settings_of_older_versions_are_read_and_written_back() {
+        for (saved, keep_dock) in [("{}", false), (r#"{"keepDock":true}"#, true)] {
+            let dto: ShellSettingsDto = serde_json::from_str(saved).unwrap();
+            assert_eq!(dto.keep_dock, keep_dock);
+            assert_eq!(shell::saved_zoom(dto.zoom), 100);
+            assert!(!dto.close_notice_seen && !dto.show_next_launch);
+        }
+        let json = serde_json::to_string(&ShellSettingsDto::default()).unwrap();
+        assert_eq!(json, r#"{"keepDock":false}"#);
     }
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
     use std::io::{Read, Write};

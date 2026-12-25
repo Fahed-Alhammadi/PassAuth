@@ -1,5 +1,6 @@
 /** Native → web: menu and tray actions. (Root tells the tray the vault state; `timeout.ts` locks by itself.) */
 import { listen } from "@tauri-apps/api/event";
+import { filterPath } from "@web/lib/routes";
 import { getState, holdsKeys, lock } from "@web/lib/vault";
 import { changeServer } from "./hooks";
 import { clearPersistedKeys } from "./timeout";
@@ -26,9 +27,40 @@ export function navigateTo(path: string) {
   dispatchEvent(new PopStateEvent("popstate"));
 }
 
+const usable = (el: HTMLElement | null) => (el?.offsetParent ? el : null);
+
+/**
+ * Do `act` with a control of the vault page's list, opening all items first when it isn't on the screen (another page,
+ * the trash, or one item in a narrow window). An unsaved edit is asked about by the router; an open dialog keeps the
+ * window to itself.
+ */
+function withListControl(selector: string, act: (el: HTMLElement) => void) {
+  const blocked = () => getState().status !== "unlocked" || document.querySelector("dialog[open]") !== null;
+  const find = () => usable(document.querySelector<HTMLElement>(selector));
+  if (blocked()) return;
+  const here = find();
+  if (here) return act(here);
+  navigateTo(filterPath("all"));
+  let tries = 60;
+  const wait = () => {
+    if (blocked()) return;
+    const el = find();
+    if (el) act(el);
+    else if (--tries > 0) requestAnimationFrame(wait);
+  };
+  requestAnimationFrame(wait);
+}
+
 export function installBridge() {
   void listen("lock", lockNow);
   void listen("change-server", () => void changeServer());
-  void listen("settings", () => navigateTo("/settings"));
+  void listen("settings", () => getState().status === "unlocked" && navigateTo("/settings"));
+  void listen("find", () =>
+    withListControl(".list-head input[type=search]", (el) => {
+      el.focus();
+      (el as HTMLInputElement).select();
+    }),
+  );
+  void listen("new-item", () => withListControl("[data-new-item]", (el) => el.click()));
   void listen("check-updates", () => checkForUpdates(true).catch(() => {}));
 }
