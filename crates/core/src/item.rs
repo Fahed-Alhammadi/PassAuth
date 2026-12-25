@@ -414,18 +414,6 @@ impl EncryptedItem {
         )
     }
 
-    /// Move to another vault. Re-encrypts with a fresh Item Key, since both the
-    /// key and the data AAD name the vault (edit counter + 1).
-    pub fn move_to(
-        &self,
-        vault_key: &SymmetricKey,
-        new_vault_id: &str,
-        new_vault_key: &SymmetricKey,
-    ) -> Result<Self> {
-        let item = self.decrypt(vault_key)?;
-        Self::encrypt(&item, &self.id, new_vault_id, new_vault_key)
-    }
-
     fn item_key(&self, vault_key: &SymmetricKey) -> Result<SymmetricKey> {
         vault_key.unwrap_key(&unb64(&self.key)?, &item_key_aad(&self.vault_id, &self.id))
     }
@@ -489,7 +477,7 @@ mod tests {
         assert_eq!((restored.rev, restored.name.as_str()), (4, "GitHub"));
         // A move (fresh key, other vault) counts too, and so does re-encrypting the
         // decrypted item with `encrypt` (moves and key replacements in the apps).
-        let moved = upd2.move_to(&vk, "v2", &vk2).unwrap();
+        let moved = EncryptedItem::encrypt(&upd2.decrypt(&vk).unwrap(), "i1", "v2", &vk2).unwrap();
         assert_eq!(moved.decrypt(&vk2).unwrap().rev, 4);
         let rekeyed =
             EncryptedItem::encrypt(&moved.decrypt(&vk2).unwrap(), "i1", "v2", &vk).unwrap();
@@ -544,7 +532,7 @@ mod tests {
             let top = (reads_as + 1).min(MAX_ITEM_REV);
             let edited = enc.update(&item, &vk).unwrap().decrypt(&vk).unwrap();
             assert_eq!(edited.rev, top, "{rev}: update");
-            let moved = enc.move_to(&vk, "v2", &vk2).unwrap();
+            let moved = EncryptedItem::encrypt(&item, "i", "v2", &vk2).unwrap();
             assert_eq!(moved.decrypt(&vk2).unwrap().rev, top, "{rev}: move");
             let again = EncryptedItem::encrypt(&item, "i", "v", &vk).unwrap();
             assert_eq!(again.decrypt(&vk).unwrap().rev, top, "{rev}: encrypt");
@@ -658,7 +646,7 @@ mod tests {
         edited.name = "GitHub work".into();
         let upd = enc.update(&edited, &vk).unwrap();
         assert_eq!(upd.decrypt(&vk).unwrap().name, "GitHub work");
-        let moved = upd.move_to(&vk, "v2", &vk2).unwrap();
+        let moved = EncryptedItem::encrypt(&upd.decrypt(&vk).unwrap(), "i1", "v2", &vk2).unwrap();
         assert_eq!(moved.decrypt(&vk2).unwrap().name, "GitHub work");
         assert!(moved.decrypt(&vk).is_err());
     }
