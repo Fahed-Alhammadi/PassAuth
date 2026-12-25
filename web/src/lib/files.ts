@@ -510,7 +510,7 @@ function setTasks(next: UploadTask[]) {
 }
 const patchTask = (key: string, patch: Partial<UploadTask>) => setTasks(tasks.map((t) => (t.key === key ? { ...t, ...patch } : t)));
 const dropTask = (key: string) => setTasks(tasks.filter((t) => t.key !== key));
-const subscribeTasks = (fn: () => void) => {
+export const onUploads = (fn: () => void) => {
   taskSubs.add(fn);
   return () => {
     taskSubs.delete(fn);
@@ -520,12 +520,12 @@ const tasksSnapshot = () => tasks;
 
 /** The uploads of item `itemId` (running, waiting or failed), oldest first. */
 export function useUploads(itemId: string): UploadTask[] {
-  const all = useSyncExternalStore(subscribeTasks, tasksSnapshot);
+  const all = useSyncExternalStore(onUploads, tasksSnapshot);
   return useMemo(() => all.filter((t) => t.itemId === itemId), [all, itemId]);
 }
 
 /** Whether an upload is running or waiting (the page asks before it is closed then). */
-const busy = () => tasks.some((t) => t.state !== "failed");
+export const uploading = () => tasks.some((t) => t.state !== "failed");
 
 /** Attach `files` to item `itemId`, one after the other. Check their sizes first (`tooLarge`). */
 export function attachFiles(itemId: string, files: File[]) {
@@ -597,6 +597,6 @@ onVaultChange(() => {
 
 if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", (e) => {
-    if (busy()) e.preventDefault();
+    if (uploading()) e.preventDefault();
   });
 }

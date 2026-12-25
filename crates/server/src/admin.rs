@@ -3,9 +3,10 @@
 //! session token. There are deliberately no settings here that execute programs or
 //! touch the filesystem.
 
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::{Argon2, PasswordVerifier};
 use axum::extract::{FromRequestParts, Path, State};
-use axum::http::{HeaderMap, StatusCode, request::Parts};
+use axum::http::{HeaderMap, request::Parts};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ use crate::admin_security;
 use crate::auth::{bearer, client_app, client_ip, site_bucket, visitor_ip};
 use crate::config::{SignupPolicy, SmtpConfig, SmtpSecurity};
 use crate::db::{self, now};
-use crate::error::{ApiError, ApiResult, code};
+use crate::error::{ApiError, ApiResult};
 use crate::events::{self, Event};
 use crate::mail::{Email, Mailer};
 use crate::settings::{self, BREACH_CHECK, EVENT_IP, Flag, Num};
@@ -43,6 +44,10 @@ pub fn routes() -> Router<AppState> {
         .route("/users/{id}/two-factor/reset", post(reset_two_factor))
         .route("/users/{id}/email/resend", post(resend_confirmation))
         .route("/users/{id}/email/confirm", post(confirm_email))
+        .route(
+            "/users/{id}/former-emails/{email}",
+            delete(release_former_email),
+        )
         .route("/invites", get(list_invites).post(invite))
         .route("/invites/{email}", delete(delete_invite))
         .route("/smtp/test", post(smtp_test))
@@ -366,10 +371,13 @@ struct UserRow {
     item_count: i64,
     storage_bytes: i64,
     two_factor: i64,
+    /// Addresses the account had before, kept for it (newest first).
+    #[sqlx(skip)]
+    former_emails: Vec<String>,
 }
 
 async fn list_users(State(state): State<AppState>, _: Admin) -> ApiResult<Json<Value>> {
-    let users: Vec<UserRow> = sqlx::query_as(
+    let mut users: Vec<UserRow> = sqlx::query_as(
         "SELECT u.id, u.email, u.name, u.email_verified, u.disabled, u.created_at,
            (SELECT MAX(last_seen) FROM devices d WHERE d.user_id = u.id) AS last_seen,
            (SELECT COUNT(*) FROM items i JOIN vault_members m ON m.vault_id = i.vault_id
@@ -393,6 +401,17 @@ async fn list_users(State(state): State<AppState>, _: Admin) -> ApiResult<Json<V
     )
     .fetch_all(&state.db)
     .await?;
+    let former: Vec<(String, String)> =
+        sqlx::query_as("SELECT user_id, email FROM former_emails ORDER BY changed_at DESC, email")
+            .fetch_all(&state.db)
+            .await?;
+    let mut by_user: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for (user, email) in former {
+        by_user.entry(user).or_default().push(email);
+    }
+    for user in &mut users {
+        user.former_emails = by_user.remove(&user.id).unwrap_or_default();
+    }
     Ok(Json(json!({ "users": users })))
 }
 
@@ -612,6 +631,26 @@ async fn confirm_email(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// `DELETE /admin/users/{id}/former-emails/{email}`: the account no longer keeps an
+/// address it had before. It stops signing in to the account and anyone can use it; people
+/// who shared vaults with the account may be warned when another account does.
+async fn release_former_email(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path((id, email)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let mut tx = state.db.begin().await?;
+    crate::email_change::release(&mut tx, &id, &normalize_email(&email)).await?;
+    Event::new("admin.former_email_released")
+        .by_admin(&admin)
+        .target(&id)
+        .record(&mut tx, &state)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(user = %id, "admin released a former email address");
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 struct InviteBody {
     email: String,
@@ -654,7 +693,7 @@ async fn list_invites(State(state): State<AppState>, _: Admin) -> ApiResult<Json
 /// (the admin page lists it anyway). `{invited, email_sent, email_error, link}`: the
 /// invitation is saved whether or not the mail server took the email, and `link` is what
 /// the email opens, to pass on by hand. 409 `account_exists` for an address that has an
-/// account (nothing is saved or sent).
+/// account, now or as a former address (nothing is saved or sent).
 async fn invite(
     State(state): State<AppState>,
     admin: Admin,
@@ -668,12 +707,14 @@ async fn invite(
         .bind(&email)
         .fetch_one(&state.db)
         .await?;
-    if exists > 0 {
-        return Err(ApiError::coded(
-            StatusCode::CONFLICT,
-            code::ACCOUNT_EXISTS,
-            "an account with this email already exists",
-        ));
+    let reserved = {
+        let mut conn = state.db.acquire().await?;
+        crate::email_change::former_owner(&mut conn, &email)
+            .await?
+            .is_some()
+    };
+    if exists > 0 || reserved {
+        return Err(crate::email_change::taken());
     }
     let t = now();
     let mut tx = state.db.begin().await?;
@@ -762,8 +803,9 @@ async fn smtp_test(
         .await;
     if let Err(e) = sent {
         let check = state.mailer.check_connection().await.unwrap_or_default();
+        let why = crate::mail::reason(&e);
         return Err(ApiError::bad(
-            format!("SMTP error: {e:#}. {check}").trim_end().to_string(),
+            format!("SMTP error: {why}. {check}").trim_end().to_string(),
         ));
     }
     Ok(Json(json!({ "sent": true })))
@@ -1132,7 +1174,7 @@ async fn set_smtp(
         },
     };
     // Checked now, used only once it is saved.
-    let next = Mailer::prepare(Some(&smtp)).map_err(|e| ApiError::bad(format!("{e:#}")))?;
+    let next = Mailer::prepare(Some(&smtp)).map_err(|e| ApiError::bad(crate::mail::reason(&e)))?;
     let json = serde_json::to_string(&smtp).map_err(|e| anyhow::anyhow!(e))?;
     let mut tx = state.db.begin().await?;
     db::set_setting(&mut *tx, "smtp", &json).await?;

@@ -36,3 +36,15 @@ export function watchIdle(ms: number, lock: () => void, win: EventTarget = windo
     doc.removeEventListener("visibilitychange", check);
   };
 }
+
+/**
+ * What activity at `now` means for a lock due at `deadline` that was last set at `armedAt` (the desktop app's timeout):
+ * past the deadline the time is up, and activity never starts it over (the computer slept, the timers stood still).
+ * Mouse moves arrive constantly, so the time starts over at most once a second. `deadline` 0: no time runs.
+ */
+export function activityStep(now: number, deadline: number, armedAt: number): "expired" | "restart" | "nothing" {
+  if (!deadline) return "nothing";
+  if (now >= deadline) return "expired";
+  // A clock set back makes `armedAt` lie ahead: start over from the new time.
+  return now - armedAt >= 1000 || now < armedAt ? "restart" : "nothing";
+}

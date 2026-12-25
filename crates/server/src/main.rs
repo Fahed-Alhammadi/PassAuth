@@ -6,6 +6,7 @@ mod auth_requests;
 mod config;
 mod db;
 mod disk;
+mod email_change;
 mod emergency;
 mod error;
 mod events;
@@ -166,7 +167,7 @@ async fn serve() -> Result<()> {
 /// minutes the trash (admin setting `trash_days`), old tombstones
 /// (`tombstone_days`), old activity-log entries (`event_days`), Sends past their
 /// deletion date, attachment uploads left pending, vault memberships without an
-/// account, expired "remember this device"
+/// account, vault key replacements left unfinished, expired "remember this device"
 /// tokens and devices without a session that haven't been seen for
 /// [`FORGET_DEVICES_DAYS`]; every hour attachment files without an attachment.
 /// Each step runs on its own ([`sweep_step`]): one that fails or panics doesn't
@@ -202,6 +203,10 @@ async fn sweeper(state: AppState) {
                 "removing expired email codes",
                 "DELETE FROM email_tokens WHERE expires_at < $1",
             ),
+            (
+                "removing expired email changes",
+                "DELETE FROM email_changes WHERE expires_at < $1",
+            ),
         ] {
             sweep_step(what, sqlx::query(sql).bind(cutoff).execute(&state.db)).await;
         }
@@ -229,6 +234,11 @@ async fn sweeper(state: AppState) {
             sweep_step(
                 "removing memberships of deleted accounts",
                 vault::drop_ghost_members(&state),
+            )
+            .await;
+            sweep_step(
+                "removing unfinished vault key replacements",
+                vault::sweep_rekeys(&state),
             )
             .await;
             sweep_step("forgetting old devices", forget_old_devices(&state.db)).await;
@@ -613,8 +623,9 @@ const API_VERSION: u32 = 2;
 /// personal vaults, not the account key; `account_wraps_v2`: `/sync` `user` says
 /// whether every app signed in to the account reads epoch-bound account wraps;
 /// `send_v2`: Sends keep `owner_content_key`, so apps may encrypt a Send with its
-/// password; `vault_manifest`: vaults may carry a manifest, see `vault/manifest.rs`),
-/// plus
+/// password; `vault_manifest`: vaults may carry a manifest, see `vault/manifest.rs`;
+/// `email_change`: an account can change its email address, see `email_change.rs`;
+/// `staged_rekey`: a vault key can be replaced in parts, see `vault/rekey.rs`), plus
 /// `breach_check` while the admin allows it, `item_history` while the admin
 /// keeps item versions (`item_versions_kept` above 0), `sends` while Send is on,
 /// `attachments` while attachments are on and have a folder, `emergency_access`
@@ -638,6 +649,8 @@ const FEATURES: &[&str] = &[
     "account_wraps_v2",
     "send_v2",
     "vault_manifest",
+    "email_change",
+    "staged_rekey",
 ];
 
 async fn public_config(State(state): State<AppState>) -> Json<Value> {
@@ -680,6 +693,8 @@ async fn public_config(State(state): State<AppState>) -> Json<Value> {
         "signups_allowed": state.signups.read().expect("signup policy lock").allowed,
         "email_enabled": state.mailer.enabled(),
         "trash_days": state.trash_days(),
+        // How long "Don't ask again on this device" skips two-step login.
+        "remember_device_days": state.num(settings::Num::RememberDeviceDays),
         // What clients split their requests by.
         "limits": {
             "max_import_items": state.num(settings::Num::MaxImportItems),
@@ -756,15 +771,14 @@ async fn backup(target: String) -> Result<()> {
 }
 
 fn hash_admin_token() -> Result<()> {
-    use argon2::password_hash::{PasswordHasher, SaltString, rand_core::OsRng};
+    use argon2::PasswordHasher;
     let mut token = String::new();
     eprint!("Admin token: ");
     std::io::stdin().read_line(&mut token)?;
     let token = token.trim_end_matches(['\r', '\n']);
     anyhow::ensure!(token.len() >= 16, "use at least 16 characters");
-    let salt = SaltString::generate(&mut OsRng);
     let hash = argon2::Argon2::default()
-        .hash_password(token.as_bytes(), &salt)
+        .hash_password(token.as_bytes())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("{hash}");
     Ok(())

@@ -205,6 +205,7 @@ test("S2: which requests restart the vault timeout (reading never does; unlockin
     "twoStepKey:status",
     "signIn:pending",
     "signIn:window",
+    "device:window",
     "signIn:cancel",
     "generated:list",
     "twoStepKey:cancel",
@@ -232,6 +233,7 @@ test("S2: which requests restart the vault timeout (reading never does; unlockin
     "account:switch",
     "account:cancelAdd",
     "account:forgetBrowser",
+    "device:remove",
     "avatar:set",
     "avatar:remove",
     "securityKeys:remove",
@@ -245,7 +247,7 @@ test("S2: which requests restart the vault timeout (reading never does; unlockin
   ]) {
     expect(activity(type), type).toBe("restart");
   }
-  for (const type of ["settings", "unlock", "login", "verify2fa", "twoStepKey:start", "deviceSignIn:finish"]) expect(activity(type), type).toBe("force");
+  for (const type of ["settings", "unlock", "device:unlock", "device:set", "device:check", "login", "verify2fa", "twoStepKey:start", "deviceSignIn:finish"]) expect(activity(type), type).toBe("force");
   // Requests from pages and frames never count: a fill from the inline menu and a save from the prompt restart it themselves.
   for (const [type, r] of table) if (!r.from.includes("popup")) expect(r.activity, type).toBe(null);
   expect(table.has("no-such-request")).toBe(false);
@@ -328,6 +330,11 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
     "pin:set": { pin: "123456", password: "pw" },
     "pin:unlock": { pin: "123456" },
     "pin:remove": {},
+    "device:check": { password: "pw" },
+    "device:set": { password: "pw", credentialId: "AQID", prf: `${"A".repeat(42)}E=` },
+    "device:unlock": { accountId: "a1", credentialId: "AQID", prf: `${"A".repeat(42)}E=` },
+    "device:remove": {},
+    "device:window": { quick: "unlock", windowId: 1 },
     sharingIdentity: {},
     "sharing:trust": { userId: "u-2", fingerprint: "F" },
     "sharing:accept": { vaultId: "v1", token: "F" },

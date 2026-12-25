@@ -40,6 +40,9 @@ pub mod code {
     pub const SIGNUPS_CLOSED: &str = "signups_closed";
     /// 409: the request used a vault key that has since been replaced; nothing was written.
     pub const VAULT_KEY_CHANGED: &str = "vault_key_changed";
+    /// 409: the caller has no such key replacement under way (`vault/rekey.rs`): never
+    /// begun, replaced by a newer one, given up, or its parts aren't what the app sent.
+    pub const REKEY_GONE: &str = "rekey_gone";
     /// 409: an item write carried a revision that is no longer the stored one.
     pub const REVISION_CONFLICT: &str = "revision_conflict";
     /// 409: an item with this id already exists with different contents.
@@ -48,6 +51,13 @@ pub mod code {
     pub const VAULT_EXISTS: &str = "vault_exists";
     /// 409: an account with this email already exists.
     pub const ACCOUNT_EXISTS: &str = "account_exists";
+    /// 409: the new email address can't be used: the account gets its two-step codes by
+    /// email and the server can't send any now.
+    pub const EMAIL_TWO_STEP_NEEDS_MAIL: &str = "email_two_step_needs_mail";
+    /// 403: the admin limits addresses to other email domains (and no invitation exists).
+    pub const EMAIL_DOMAIN_NOT_ALLOWED: &str = "email_domain_not_allowed";
+    /// 409: the account already keeps as many former addresses as it can.
+    pub const FORMER_EMAILS_FULL: &str = "former_emails_full";
     /// 409: the user's last own vault can't be deleted.
     pub const LAST_VAULT: &str = "last_vault";
     /// 409: the two-step method is already on.

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import QRCode from "qrcode";
 import { Wordmark } from "../components/Logo";
@@ -111,6 +111,8 @@ interface User {
   item_count: number;
   storage_bytes: number;
   two_factor: number;
+  /** Addresses the account had before: they still sign in, and nobody else can use them (absent from older servers). */
+  former_emails?: string[];
 }
 
 interface Invite {
@@ -474,9 +476,14 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
     }
   }, [call, onAuthLost]);
 
+  // People sign up while this page is open: the pages that count or list them ask again when they open.
+  const lists = section === undefined || ["overview", "users", "invitations"].includes(section);
+  const loaded = useRef(false);
   useEffect(() => {
+    if (loaded.current && !lists) return;
+    loaded.current = true;
     load();
-  }, [load]);
+  }, [load, lists, section]);
 
   if (!overview || !users || !invites || !settings || !twoStep) {
     return (
@@ -959,6 +966,7 @@ function UsersCard({
   const q = query.trim().toLowerCase();
   const list = users.filter((u) => USER_FILTERS[filter].match(u) && (!q || u.email.toLowerCase().includes(q) || u.name.toLowerCase().includes(q)));
   const [confirming, setConfirming] = useState<User | null>(null);
+  const [releasing, setReleasing] = useState<{ user: User; address: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
@@ -1033,7 +1041,9 @@ function UsersCard({
             <thead>
               <tr>
                 <th scope="col">User</th>
-                <th scope="col">Two-step login</th>
+                <th scope="col" className="col-two-step">
+                  Two-step login
+                </th>
                 <th scope="col" className="col-wide">
                   Items
                 </th>
@@ -1064,10 +1074,11 @@ function UsersCard({
                             <div className="row-title">{u.name || u.email}</div>
                             {u.name && <div className="row-sub">{u.email}</div>}
                             {!u.email_verified && <div className="row-sub">Email not confirmed</div>}
+                            <div className="row-sub two-step-line">Two-step login {u.two_factor ? "on" : "off"}</div>
                           </div>
                         </div>
                       </td>
-                      <td>{u.two_factor ? <span className="badge badge-ok">On</span> : <span className="badge">Off</span>}</td>
+                      <td className="col-two-step">{u.two_factor ? <span className="badge badge-ok">On</span> : <span className="badge">Off</span>}</td>
                       <td className="col-wide num">{u.item_count.toLocaleString()}</td>
                       <td className="col-wide num" title="Encrypted size of the items in the vaults this user owns, trash included">
                         {formatBytes(u.storage_bytes)}
@@ -1131,6 +1142,25 @@ function UsersCard({
                               Delete account…
                             </button>
                           </div>
+                          {!!u.former_emails?.length && (
+                            <div className="field">
+                              <span>Former addresses</span>
+                              {u.former_emails.map((address) => (
+                                <div className="row row-wrap" key={address}>
+                                  <span className="wrap-anywhere">{address}</span>
+                                  <button
+                                    type="button"
+                                    className="btn btn-text btn-sm"
+                                    aria-label={`Release ${address}`}
+                                    disabled={busy === u.id}
+                                    onClick={() => setReleasing({ user: u, address })}
+                                  >
+                                    Release…
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                           {!u.email_verified && !smtp && (
                             <p className="small muted">Email is off, so no confirmation link can be sent. The account can sign in without it.</p>
                           )}
@@ -1165,6 +1195,28 @@ function UsersCard({
             with it. If someone else signed up with the address, those vaults would go to the wrong person.
           </p>
           <p className="small muted">Do this only if you know the person and confirmed it with them. If email works, sending a new link is safer.</p>
+        </ConfirmDialog>
+      )}
+      {releasing && (
+        <ConfirmDialog
+          title="Release this address?"
+          subtitle={releasing.address}
+          icon="mail"
+          action="Release address"
+          busyAction="Releasing…"
+          onClose={() => setReleasing(null)}
+          onConfirm={async () => {
+            const { user: u, address } = releasing;
+            await call(`/users/${encodeURIComponent(u.id)}/former-emails/${encodeURIComponent(address)}`, { method: "DELETE" });
+            setReleasing(null);
+            toast(`${address} is released`);
+            await reload();
+          }}
+        >
+          <p className="card-text">
+            Someone else can then use this address. Signing in to this account with it stops working. People who shared vaults with this account may be warned
+            when another account uses the address.
+          </p>
         </ConfirmDialog>
       )}
       {deleting && <DeleteUserModal user={deleting} call={call} onClose={() => setDeleting(null)} onDeleted={reload} />}
@@ -1841,10 +1893,10 @@ const LIMIT_GROUPS: {
       },
       {
         name: "max_vault_timeout_minutes",
-        label: "Longest vault timeout",
+        label: "Longest time before locking",
         unit: "minutes",
         zero: "no limit",
-        hint: "The apps lock after this much inactivity at the latest and stop offering longer timeouts or Never.",
+        hint: "The apps lock after this much inactivity at the latest and offer no longer time under Lock after, and no Never.",
       },
       {
         name: "min_kdf_memory_mib",

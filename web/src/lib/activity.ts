@@ -173,7 +173,7 @@ const SETTING_NAMES: Record<string, string> = {
   master_password_min_length: "shortest master password",
   min_kdf_iterations: "key derivation strength",
   min_kdf_memory_mib: "key derivation memory",
-  max_vault_timeout_minutes: "longest vault timeout",
+  max_vault_timeout_minutes: "longest time before locking",
   login_with_device: "approving sign-ins from another device",
   push_enabled: "sign-in request notifications",
   push_relay_url: "push relay address",
@@ -305,6 +305,8 @@ export function describeEvent(e: ActivityEvent, ctx: DescribeContext): EventText
         ]),
       };
     }
+    case "account.email_changed":
+      return { text: `${S} changed ${you ? "your" : "their"} email address`, detail: d.confirmed === false ? "Not checked: the server had no email." : undefined };
     case "account.two_step_enabled": {
       const noun = typeof d.method === "string" ? METHOD_NOUN[d.method] : undefined;
       return {
@@ -316,6 +318,8 @@ export function describeEvent(e: ActivityEvent, ctx: DescribeContext): EventText
       const noun = typeof d.method === "string" ? METHOD_NOUN[d.method] : undefined;
       return { text: `${S} turned off two-step login${noun ? ` with ${noun}` : ""}` };
     }
+    case "account.identity_created":
+      return { text: `${S} got a signing identity`, detail: "PassAuth makes it once for each account. It signs the vaults they share." };
     case "account.recovery_codes_created":
       return { text: `${S} made new recovery codes for two-step login` };
     case "account.security_key_added":
@@ -487,6 +491,8 @@ export function describeEvent(e: ActivityEvent, ctx: DescribeContext): EventText
       return { text: `${S} deleted ${VV(e.vault_id, "a vault")}` };
     case "vault.key_rotated":
       return { text: `${S} replaced the key of ${VV()}`, detail: "Every item in it was encrypted again." };
+    case "vault.resigned":
+      return { text: `${S} signed the member list of ${VV()} again` };
     // Vault manifests: a vault's first record of changes, and a new baseline ("Use the server's copy").
     case "vault.manifest_started":
       return { text: `Change tracking turned on for ${VV()}`, detail: "PassAuth apps now notice when the server's copy of this vault doesn't match what its members saved." };
@@ -559,10 +565,16 @@ export function describeEvent(e: ActivityEvent, ctx: DescribeContext): EventText
         tone: "warn",
       };
     }
+    case "admin.invite_created":
+      return { text: `${S} invited ${str(d.email) ?? "someone"} to create an account` };
+    case "admin.invite_deleted":
+      return { text: `${S} revoked the invitation for ${str(d.email) ?? "someone"}` };
     case "admin.confirmation_resent":
       return { text: `${S} sent a new confirmation email to ${accountRef(e, ctx)}` };
     case "admin.email_confirmed":
       return { text: `${S} marked the email address of ${accountRef(e, ctx)} as confirmed` };
+    case "admin.former_email_released":
+      return { text: `${S} released a former email address of ${accountRef(e, ctx)}` };
     case "admin.two_step_enabled":
       return { text: `${S} turned on two-step login for the admin page` };
     case "admin.two_step_disabled":
@@ -626,7 +638,9 @@ export const EVENT_TYPES: { category: string; label: string; types: [type: strin
     types: [
       ["account.created", "Account created"],
       ["account.deleted", "Account deleted by its owner"],
+      ["account.identity_created", "Signing identity made"],
       ["account.password_changed", "Master password or Secret Key changed"],
+      ["account.email_changed", "Email address changed"],
       ["account.two_step_enabled", "Two-step login turned on"],
       ["account.two_step_disabled", "Two-step login turned off"],
       ["account.recovery_codes_created", "Recovery codes made"],
@@ -642,6 +656,7 @@ export const EVENT_TYPES: { category: string; label: string; types: [type: strin
       ["vault.renamed", "Vault renamed"],
       ["vault.deleted", "Vault deleted"],
       ["vault.key_rotated", "Vault key replaced"],
+      ["vault.resigned", "Member list signed again"],
       ["vault.manifest_started", "Change tracking turned on"],
       ["vault.manifest_reset", "Vault record reset to the server's copy"],
     ],
@@ -724,8 +739,11 @@ export const EVENT_TYPES: { category: string; label: string; types: [type: strin
       ["admin.recovery_codes_created", "Admin page recovery codes made"],
       ["admin.sign_in_failed", "Wrong two-step code on the admin page"],
       ["admin.two_step_locked", "Admin page two-step codes paused"],
+      ["admin.invite_created", "Invited to create an account"],
+      ["admin.invite_deleted", "Invitation to create an account revoked"],
       ["admin.confirmation_resent", "Confirmation email sent again"],
       ["admin.email_confirmed", "Email address confirmed by the admin"],
+      ["admin.former_email_released", "Former email address released"],
     ],
   },
 ];

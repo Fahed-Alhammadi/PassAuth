@@ -19,7 +19,9 @@ function ev(type: string, more: Partial<ActivityEvent> = {}): ActivityEvent {
 const SERVER_TYPES = [
   "account.created",
   "account.deleted",
+  "account.identity_created",
   "account.password_changed",
+  "account.email_changed",
   "account.recovery_codes_created",
   "account.security_key_added",
   "account.security_key_removed",
@@ -27,6 +29,9 @@ const SERVER_TYPES = [
   "account.two_step_enabled",
   "admin.confirmation_resent",
   "admin.email_confirmed",
+  "admin.invite_created",
+  "admin.invite_deleted",
+  "admin.former_email_released",
   "admin.recovery_codes_created",
   "admin.sessions_revoked",
   "admin.settings_changed",
@@ -88,6 +93,7 @@ const SERVER_TYPES = [
   "vault.manifest_reset",
   "vault.manifest_started",
   "vault.renamed",
+  "vault.resigned",
 ];
 
 describe("readEventPage", () => {
@@ -205,6 +211,7 @@ describe("describeEvent", () => {
     expect(code("admin.sign_in_failed", { reason: "two_step", step: "settings" }).text).toContain("settings");
     expect(code("admin.two_step_locked", { seconds: 3600 })).toMatchObject({ detail: "For 1 hour. A recovery code still works.", tone: "warn" });
     const target_user = { id: "u", email: "kim@example.com" };
+    expect(describeEvent(ev("admin.former_email_released", { actor: null, target_user }), admin).text).toBe("The admin released a former email address of kim@example.com");
     expect(describeEvent(ev("admin.email_confirmed", { actor: null, target_user }), admin).text).toBe("The admin marked the email address of kim@example.com as confirmed");
     expect(describeEvent(ev("session.refresh_retried", { actor: null, target_user: { id: ME, email: null } }), account).text).toContain("your account");
   });

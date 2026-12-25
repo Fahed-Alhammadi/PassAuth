@@ -794,19 +794,19 @@ struct MacPasskey: View {
 
 // MARK: Settings (configuration screen and the gear button)
 
-/// Default URI match options, as the iOS app's Settings → AutoFill (`ios/App/SettingsViews.swift`).
+/// The "Website matching" options, as the iOS app's Settings → AutoFill (`ios/App/SettingsViews.swift`).
 /// Same values as `DesktopSettings.matches` and the desktop app's Settings (`desktop/src/app.ts`).
 private let defaultMatches: [(UrlMatch, String)] = [
-    (.domain, "Base domain"), (.host, "Host"), (.startsWith, "Starts with"), (.regex, "Regular expression"), (.exact, "Exact"), (.never, "Never"),
+    (.domain, "Base domain"), (.host, "Host"), (.startsWith, "Starts with"), (.exact, "Exact"), (.regex, "Regular expression"), (.never, "Never"),
 ]
 
 private func matchHelp(_ m: UrlMatch) -> String {
     switch m {
     case .host: "Same host name and port only: login.example.com doesn't match www.example.com."
-    case .startsWith: "The page address must start with the saved website address."
+    case .startsWith: "The page address must start with the saved website address: https://example.com/shop also matches https://example.com/shop/cart."
     case .regex: "A saved website written as a pattern (such as ^https://example\\.com/) is tested against the page address; a plain address matches by base domain. Advanced."
-    case .exact: "The page address must be exactly the saved website address."
-    case .never: "Never suggest or fill logins automatically. Items can still set their own matching."
+    case .exact: "The page address must be exactly the saved website address, such as https://example.com/login."
+    case .never: "Never suggest or fill logins automatically. A login can still have its own matching, such as Host."
     default: "login.example.com and www.example.com both match example.com."
     }
 }
@@ -839,7 +839,7 @@ struct MacSettings: View {
                 LabeledContent("Vault", value: state.status == .unlocked ? "Unlocked" : "Locked")
             }
             Section {
-                Picker("Vault timeout", selection: Binding(get: { state.settings.vaultTimeout }, set: { setTimeout($0) })) {
+                Picker("Lock after", selection: Binding(get: { state.settings.vaultTimeout }, set: { setTimeout($0) })) {
                     ForEach(TimedUnlockPolicy.choices, id: \.self) { Text($0.label).tag($0) }
                 }
                 if bio.available {
@@ -864,7 +864,7 @@ struct MacSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                Picker("Default URI match detection", selection: Binding(get: { state.settings.defaultMatch }, set: { v in
+                Picker("Website matching", selection: Binding(get: { state.settings.defaultMatch }, set: { v in
                     Task { await DesktopSettings.set(v, model.repo) } // also shown in the desktop app's Settings
                 })) {
                     ForEach(defaultMatches, id: \.0) { Text($0.1).tag($0.0) }

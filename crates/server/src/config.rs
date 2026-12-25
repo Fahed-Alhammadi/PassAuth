@@ -410,11 +410,16 @@ pub struct SignupPolicy {
 impl SignupPolicy {
     /// Whether `email` may self-register (invites bypass this).
     pub fn permits(&self, email: &str) -> bool {
-        self.allowed
-            && (self.domains.is_empty()
-                || email
-                    .rsplit_once('@')
-                    .is_some_and(|(_, d)| self.domains.iter().any(|w| w == d)))
+        self.allowed && self.accepts_domain(email)
+    }
+
+    /// Whether accounts may use an address at `email`'s domain, sign-ups open or not (an
+    /// existing account changing its address; invites bypass this too).
+    pub fn accepts_domain(&self, email: &str) -> bool {
+        self.domains.is_empty()
+            || email
+                .rsplit_once('@')
+                .is_some_and(|(_, d)| self.domains.iter().any(|w| w == d))
     }
 }
 

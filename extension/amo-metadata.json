@@ -1,5 +1,5 @@
 {
-  "summary": { "en-US": "Fill passwords, one-time codes and passkeys from your self-hosted PassAuth vault. End-to-end encrypted: your server never sees your passwords." },
+  "summary": { "en-US": "Fill passwords, verification codes and passkeys from your self-hosted PassAuth vault. End-to-end encrypted: your server never sees your passwords." },
   "categories": ["privacy-security"],
   "homepage": { "en-US": "https://fahed-alhammadi.github.io/PassAuth/" },
   "support_url": { "en-US": "https://fahed-alhammadi.github.io/PassAuth/support.html" },

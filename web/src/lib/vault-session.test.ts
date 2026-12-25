@@ -5,6 +5,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadCore } from "./test-core";
+import * as core from "../wasm/passauth_core";
 
 type Opts = { method?: string; body?: unknown };
 const h = vi.hoisted(() => ({
@@ -12,6 +13,8 @@ const h = vi.hoisted(() => ({
   signOut: null as null | (() => Promise<void>),
   tokens: null as null | { access: string; refresh: string },
   bundle: null as unknown,
+  /** What the server's /config does at start-up. */
+  config: "answers" as "answers" | "error" | "no connection",
 }));
 
 vi.mock("../wasm/passauth_core", async (importOriginal) => {
@@ -41,7 +44,8 @@ vi.mock("./api", async (importOriginal) => {
     signOutSession: () => h.signOut!(),
     knownPublicConfig: () => config,
     loadPublicConfig: async () => config,
-    refreshPublicConfig: async () => config,
+    refreshPublicConfig: async () => (h.config === "answers" ? config : null),
+    noConnection: () => h.config === "no connection",
   };
 });
 
@@ -75,18 +79,25 @@ import {
   changeKeys,
   getState,
   holdsKeys,
+  lastEmail,
   lock,
   login,
   logout,
   onVaultChange,
   reauth,
   register,
+  rememberKey,
+  rememberSecretKey,
   rememberedSecretKey,
   resync,
+  secretKeyKey,
   secretKeySaved,
   sync as syncNow,
   unlock,
   usesKeptKey,
+  OTHER_ADDRESS,
+  confirmEmailChange,
+  startEmailChange,
 } from "./vault";
 
 const EMAIL = "ada@example.com";
@@ -95,6 +106,15 @@ const ACCOUNT = "00000000-0000-4000-8000-0000000000a1";
 type Bundle = { secret_key_enabled: boolean; wrapped_account_key: string; kdf: unknown };
 
 interface World {
+  /** The account's address now, and the ones it had (they still sign in, and are answered). */
+  email: string;
+  former: string[];
+  /** The address the last sign-in typed. */
+  typed: string;
+  /** A started email change, and whose id `/sync` names. */
+  change: string | null;
+  statement: unknown;
+  syncUser: string;
   bundle: Bundle | null;
   vault: { id: string; meta: string; wrapped_key: string } | null;
   identity: unknown;
@@ -126,12 +146,24 @@ function handle(path: string, body: Record<string, unknown>): unknown {
     case "/auth/prelogin":
       return { account_id: ACCOUNT, kdf: w.bundle!.kdf, secret_key_required: w.bundle!.secret_key_enabled };
     case "/auth/login/start":
+      w.typed = String(body.email).trim().toLowerCase();
+      if (w.typed !== w.email && !w.former.includes(w.typed)) throw new ApiError(401, "invalid_credentials", "no such account");
       h.bundle = w.bundle;
       return { login_id: "l", message: "m" };
     case "/auth/login/finish":
       if (body.purpose === "reauth") return { reauth_token: "t" };
       w.sessions++;
-      return { user_id: ACCOUNT, email: EMAIL, access_token: "a", refresh_token: "r", bundle: w.bundle };
+      return { user_id: ACCOUNT, email: w.typed, access_token: "a", refresh_token: "r", bundle: w.bundle };
+    case "/account/email/start":
+      w.change = String(body.email);
+      return { email: w.change.toLowerCase(), seq: 1, code_required: true, email_sent: true, email_error: null };
+    case "/account/email/confirm":
+      if (!w.change) throw new ApiError(400, "expired", "start again");
+      if (body.code !== "123456") throw new ApiError(400, "invalid_code", "invalid code");
+      w.statement = body.statement;
+      changeTo(w.change.toLowerCase());
+      w.change = null;
+      return { ok: true };
     case "/sync/revision":
       return { revision: w.revision };
     case "/account":
@@ -145,7 +177,7 @@ function handle(path: string, body: Record<string, unknown>): unknown {
     case "/sync":
       return {
         revision: w.revision,
-        user: { id: ACCOUNT, email: EMAIL, name: "Ada", email_verified: true, identity: w.identity, key_pins_seq: w.pins.seq },
+        user: { id: w.syncUser, email: w.email, name: "Ada", email_verified: true, identity: w.identity, key_pins_seq: w.pins.seq },
         bundle: w.bundle,
         vaults: [{ ...w.vault, role: "owner", key_kind: "account", rotation_pending: 0, key_epoch: 0, member_roster: null, member_roster_seq: 0, share: null }],
         items: [],
@@ -155,6 +187,13 @@ function handle(path: string, body: Record<string, unknown>): unknown {
   throw new ApiError(404, "not_found", path);
 }
 
+/** The account's address changes on the server. */
+function changeTo(email: string) {
+  w.former.push(w.email);
+  w.email = email;
+  w.revision++;
+}
+
 /** The next request to `path` fails; `lost`: the server did its part and only the answer is gone. */
 const failNext = (path: string, lost = false, error: Error = new UnreachableError()) => w.fail.push({ path, lost, error });
 
@@ -162,7 +201,8 @@ beforeAll(() => loadCore());
 afterAll(() => vi.unstubAllGlobals());
 beforeEach(async () => {
   h.signOut = async () => {};
-  w = { bundle: null, vault: null, identity: null, pins: { key_pins: null, seq: 0 }, revision: 1, sessions: 0, calls: [], fail: [] };
+  h.config = "answers";
+  w = { email: EMAIL, former: [], typed: "", change: null, statement: null, syncUser: ACCOUNT, bundle: null, vault: null, identity: null, pins: { key_pins: null, seq: 0 }, revision: 1, sessions: 0, calls: [], fail: [] };
   h.api = async (path, opts) => {
     w.calls.push(path);
     const i = w.fail.findIndex((f) => f.path === path);
@@ -400,5 +440,167 @@ describe("a vault whose key can't be opened", () => {
     await syncNow();
     expect(getState().vaults).toEqual([]);
     expect(getState().blockedVaults).toHaveLength(1);
+  });
+});
+
+describe("the account's email address changed", () => {
+  const NEW = "ada@new.example";
+
+  it("on another device: the next sync moves the Secret Key and the remember token", async () => {
+    const key = await signUp(true);
+    storage.set(rememberKey(EMAIL), "token");
+    changeTo(NEW);
+    await syncNow();
+    expect(getState()).toMatchObject({ status: "unlocked", email: NEW });
+    expect([lastEmail(), rememberedSecretKey(NEW), rememberedSecretKey(EMAIL)]).toEqual([NEW, key, null]);
+    expect([storage.get(rememberKey(NEW)), storage.has(rememberKey(EMAIL))]).toEqual(["token", false]);
+    expect(await reauth(PASSWORD)).toBe("t");
+    lock();
+    await unlock(PASSWORD, rememberedSecretKey(getState().email));
+    expect(getState().status).toBe("unlocked");
+  });
+
+  it("while the app was closed: it starts locked with the address it knows, finds the key, and moves it once unlocked", async () => {
+    const key = await signUp(true);
+    lock();
+    changeTo(NEW);
+    await boot();
+    expect(getState()).toMatchObject({ status: "locked", email: EMAIL });
+    expect(rememberedSecretKey(getState().email)).toBe(key);
+    await unlock(PASSWORD, key);
+    expect(getState().email).toBe(NEW);
+    expect([rememberedSecretKey(NEW), rememberedSecretKey(EMAIL)]).toEqual([key, null]);
+  });
+
+  it("signing in with the old address keeps the Secret Key through a lock", async () => {
+    const key = await signUp(true);
+    await logout();
+    storage.clear();
+    changeTo(NEW);
+    await login(EMAIL, PASSWORD, key);
+    expect(getState().email).toBe(NEW);
+    lock();
+    expect(rememberedSecretKey(getState().email)).toBe(key);
+  });
+
+  it("nothing moves for an answer about another account", async () => {
+    const key = await signUp(true);
+    changeTo(NEW);
+    w.syncUser = "00000000-0000-4000-8000-0000000000ff";
+    await expect(syncNow()).rejects.toThrow();
+    expect([getState().email, lastEmail(), rememberedSecretKey(EMAIL)]).toEqual([EMAIL, EMAIL, key]);
+  });
+
+  it("nothing moves while the stored address is another account's (another tab signed in to it meanwhile)", async () => {
+    await signUp(true);
+    const BOB = "bob@example.com";
+    storage.set("pa.email", BOB);
+    storage.set(secretKeyKey(BOB), "PA1-BOB");
+    changeTo(NEW);
+    await syncNow();
+    expect([lastEmail(), rememberedSecretKey(BOB), rememberedSecretKey(NEW)]).toEqual([BOB, "PA1-BOB", null]);
+  });
+
+  it("changed while a new Secret Key is on its way: the new key ends up under the new address", async () => {
+    await signUp();
+    const api = h.api!;
+    h.api = async (path, opts) => {
+      if (path === "/account/keys/start") {
+        changeTo(NEW);
+        await syncNow();
+      }
+      return api(path, opts);
+    };
+    const key = (await changeKeys(PASSWORD, PASSWORD, true))!;
+    expect(getState()).toMatchObject({ email: NEW, unsavedSecretKey: { email: NEW, key } });
+    expect([rememberedSecretKey(NEW), rememberedSecretKey(EMAIL)]).toEqual([key, null]);
+    expect([pendingKeys(NEW).map((p) => p.key), pendingKeys(EMAIL)]).toEqual([[key], []]);
+    lock();
+    await unlock(PASSWORD, rememberedSecretKey(getState().email));
+    expect(getState().status).toBe("unlocked");
+  });
+
+  it("another tab, locked, looks under the new address as soon as this one moved it", async () => {
+    await signUp(true);
+    const heard: unknown[] = [];
+    const other = new BroadcastChannel("passauth");
+    other.onmessage = (e) => heard.push(e.data);
+    changeTo(NEW);
+    await syncNow();
+    await vi.waitFor(() => expect(heard).toContainEqual({ type: "email", user: ACCOUNT, old: EMAIL, next: NEW }));
+    // The same message from another tab, while this one is locked.
+    lock();
+    other.postMessage({ type: "email", user: "someone", old: NEW, next: "x@evil.example" });
+    other.postMessage({ type: "email", user: ACCOUNT, old: NEW, next: "ada@third.example" });
+    await vi.waitFor(() => expect(getState().email).toBe("ada@third.example"));
+    other.close();
+  });
+
+  it("changed here: the statement is signed by this account, and the address follows", async () => {
+    await signUp();
+    const change = await startEmailChange(" Ada@New.example ", PASSWORD, null);
+    expect(change).toMatchObject({ email: NEW, seq: 1, codeRequired: true, emailSent: true });
+    await expect(confirmEmailChange(change, "000000")).rejects.toMatchObject({ code: "invalid_code" });
+    expect(getState().email).toBe(EMAIL);
+    await confirmEmailChange(change, " 123456 ");
+    expect(getState().email).toBe(NEW);
+    const me = { ...(w.identity as object), user_id: ACCOUNT, public_key: (w.bundle as unknown as { public_key: string }).public_key } as core.PublicIdentity;
+    const pins = core.pinSet(null, me, EMAIL, false, 1);
+    expect(core.pinsNoteEmail(pins, me, w.statement as core.EmailStatement).pins[0].moved).toEqual({ seq: 1, email: NEW });
+  });
+
+  it("a lost answer to the confirmation, or a second try, counts when the vault says so", async () => {
+    await signUp();
+    const change = await startEmailChange(NEW, PASSWORD, null);
+    failNext("/account/email/confirm", true);
+    await confirmEmailChange(change, "123456");
+    expect(getState().email).toBe(NEW);
+    await confirmEmailChange(change, "123456");
+    // Never arrived: still an error, and nothing changed.
+    const again = await startEmailChange("ada@third.example", PASSWORD, null);
+    failNext("/account/email/confirm");
+    await expect(confirmEmailChange(again, "123456")).rejects.toThrow(UnreachableError);
+    expect(getState().email).toBe(NEW);
+  });
+
+  it("an address other than the one typed is never signed", async () => {
+    await signUp();
+    const api = h.api!;
+    h.api = async (path, opts) => {
+      const a = await api(path, opts);
+      return path === "/account/email/start" ? { ...(a as object), email: "ada@evil.example" } : a;
+    };
+    await expect(startEmailChange(NEW, PASSWORD, null)).rejects.toThrow(OTHER_ADDRESS);
+    expect(w.calls).not.toContain("/account/email/confirm");
+  });
+
+  it("says that another account has the address, and asks for the Secret Key when none is kept", async () => {
+    const key = await signUp(true);
+    failNext("/account/email/start", false, new ApiError(409, "account_exists", "exists"));
+    await expect(startEmailChange(NEW, PASSWORD, null)).rejects.toThrow("Another account on this server uses that address");
+    rememberSecretKey(EMAIL, null);
+    await expect(startEmailChange(NEW, PASSWORD, null)).rejects.toThrow("secret_key_required");
+    await startEmailChange(NEW, PASSWORD, key);
+    expect(rememberedSecretKey(EMAIL)).toBe(key);
+  });
+});
+
+describe("starting while the server doesn't answer", () => {
+  it("no connection: not asked for the vault too, which would only wait as long again", async () => {
+    await signUp();
+    lock();
+    h.config = "no connection";
+    w.calls = [];
+    await boot();
+    expect(getState().status).toBe("unreachable");
+    expect(w.calls).toEqual([]);
+  });
+
+  it("an error on the settings alone doesn't keep a working server away", async () => {
+    await signUp();
+    lock();
+    h.config = "error";
+    await boot();
+    expect(getState().status).toBe("locked");
   });
 });

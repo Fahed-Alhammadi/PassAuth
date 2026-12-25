@@ -35,7 +35,15 @@ export function clearDraft() {
 let editorDirty = false;
 export const setEditorDirty = (dirty: boolean) => {
   editorDirty = dirty;
+  unsavedChanged();
 };
+/** Told whenever what would be lost by closing may have changed (leave-guard.ts; the desktop app asks before it quits). */
+const unsavedListeners = new Set<() => void>();
+export const unsavedChanged = () => unsavedListeners.forEach((fn) => fn());
+export function onUnsavedChange(fn: () => void): () => void {
+  unsavedListeners.add(fn);
+  return () => unsavedListeners.delete(fn);
+}
 export const hasUnsavedEdit = () => editorDirty;
 
 /** Drop the draft once its item's route (`/vault/<filter>/<itemId>`) is no longer open. */

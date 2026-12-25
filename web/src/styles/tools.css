@@ -87,6 +87,7 @@
 .table-wrap { overflow-x: auto; }
 .table td.actions { white-space: nowrap; text-align: right; }
 .table td.num { font-variant-numeric: tabular-nums; }
+.user-cell .two-step-line { display: none; }
 .user-cell { display: flex; align-items: center; gap: var(--space-3); min-width: 200px; }
 .users-table tr.is-open > td { border-bottom-color: transparent; }
 .users-table tr.row-detail > td { padding-top: 0; }
@@ -113,4 +114,7 @@
   .users-table .col-wide { display: none; }
   .user-cell { min-width: 0; }
   .user-cell .avatar { display: none; }
+  /* Phones: the two-step state goes under the name, which needs the width. */
+  .users-table .col-two-step { display: none; }
+  .user-cell .two-step-line { display: block; }
 }

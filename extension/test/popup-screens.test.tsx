@@ -16,6 +16,16 @@ import { PasskeyConfirm } from "../src/popup/Passkey";
 import { SaveOffer } from "../src/popup/save-offer";
 import { type FakeChrome, installChrome } from "./chrome";
 
+const device = vi.hoisted(() => ({ off: null as string | null, unlock: async (): Promise<unknown> => true, setUp: async (_password: string) => {}, asked: 0 }));
+vi.mock("../src/popup/device-unlock", async (original) => ({
+  ...(await original<typeof import("../src/popup/device-unlock")>()),
+  deviceUnlockOff: async () => device.off,
+  unlockByDevice: () => {
+    device.asked++;
+    return device.unlock();
+  },
+  setUpDeviceUnlock: (password: string) => device.setUp(password),
+}));
 vi.mock("../src/popup/core", () => ({ popupCore: () => new Promise(() => {}) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -218,6 +228,162 @@ test("the passkey window offers a field for the current Secret Key when the one 
   type("input.mono:not([type=password])", "PA1-NEW");
   await click("Unlock");
   expect(sent.at(-1)).toStrictEqual({ type: "unlock", password: "pw", secretKey: "PA1-NEW" });
+});
+
+// ------------------------------------------------------------------ quick unlock
+
+const DEVICE = "Unlock with fingerprint, face or device PIN";
+const popupState = (over: Record<string, unknown> = {}, settings: Record<string, unknown> = {}) => ({
+  status: "unlocked",
+  activeId: "a1",
+  accounts: [{ id: "a1", email: "alex@example.com", name: "", server: "https://vault.test", status: "unlocked" }],
+  name: "",
+  server: "https://vault.test",
+  email: "alex@example.com",
+  secretKeyRequired: false,
+  secretKeyStored: false,
+  rememberedDevice: false,
+  settings: { vaultTimeout: 15, timeoutAction: "lock", clearClipboard: 0, density: "comfortable", theme: "system", defaultMatch: "domain", ...settings },
+  lastSync: 0,
+  neverSave: [],
+  hiddenSites: [],
+  ...over,
+});
+const row = () => [...document.querySelectorAll<HTMLLabelElement>("label.setting")].find((l) => l.textContent?.includes(DEVICE));
+const settingsPage = async (over: Record<string, unknown> = {}, settings: Record<string, unknown> = {}) => {
+  const { SettingsPage } = await import("../src/popup/settings");
+  const notes: string[] = [];
+  const ctx = { state: popupState(over, settings), notify: (t: string) => notes.push(t), reload: () => {}, go: () => {}, signOut: () => {} } as unknown as Ctx;
+  await draw(<SettingsPage key={JSON.stringify([over, settings, device.off])} ctx={ctx} section="security" />);
+  return notes;
+};
+const locked = (over: Record<string, unknown> = {}) => popupState({ status: "locked", deviceUnlock: { accountId: "a1", credentialId: "AQID" }, ...over });
+
+beforeEach(() => {
+  Object.assign(device, { off: null, unlock: async () => true, setUp: async () => {}, asked: 0 });
+  history.replaceState(null, "", "?");
+});
+
+test("Settings, quick unlock: off by default, off with its reason, hidden with Never, and one that is on can be turned off", async () => {
+  await settingsPage();
+  const box = () => row()!.querySelector("input")!;
+  expect([box().checked, box().disabled]).toStrictEqual([false, false]);
+  expect(row()!.textContent).toContain("Anyone who can pass that check can open your vault.");
+  device.off = "Firefox doesn't offer this to extensions. You can set a PIN instead.";
+  await settingsPage();
+  expect([box().checked, box().disabled, row()!.textContent]).toStrictEqual([false, true, DEVICE + device.off]);
+  await settingsPage({}, { timeoutAction: "logout" });
+  expect(box().disabled).toBe(true);
+  expect(row()!.textContent).toContain('Not used when "When time is up" is set to "Sign out", because signing out removes your keys.');
+  await settingsPage({}, { vaultTimeout: "never" });
+  expect(row()).toBeUndefined();
+  answers["device:remove"] = () => undefined;
+  const notes = await settingsPage({ deviceUnlock: { accountId: "a1", credentialId: "AQID" } });
+  expect([box().checked, box().disabled]).toStrictEqual([true, false]);
+  act(() => box().click());
+  await pause();
+  expect(sent.at(-1)).toStrictEqual({ type: "device:remove" });
+  expect(notes).toStrictEqual(['Quick unlock is off. You can also delete the passkey "PassAuth quick unlock" where you saved it.']);
+});
+
+test("turning it on from the toolbar popup goes to PassAuth's own window; there the dialog asks for the master password", async () => {
+  const closed = vi.spyOn(window, "close").mockImplementation(() => {});
+  answers["device:window"] = () => undefined;
+  await settingsPage();
+  act(() => row()!.querySelector("input")!.click());
+  await pause();
+  expect(sent.at(-1)).toStrictEqual({ type: "device:window", quick: "setup", windowId: 1 });
+  expect(closed).toHaveBeenCalledTimes(1);
+
+  history.replaceState(null, "", "?popout=1");
+  const notes = await settingsPage({ name: "Alex" });
+  act(() => row()!.querySelector("input")!.click());
+  await pause();
+  expect(text()).toContain("Your computer then asks you twice: once to create a passkey for PassAuth, and once to test it.");
+  const tried: string[] = [];
+  device.setUp = async (p) => {
+    tried.push(p);
+    if (tried.length === 1) throw new Error("Nothing was turned on.");
+  };
+  type("#quick-master", "pw");
+  await click("Turn on");
+  expect(text()).toContain("Nothing was turned on.");
+  expect(notes).toStrictEqual([]);
+  await click("Turn on");
+  expect(tried).toStrictEqual(["pw", "pw"]);
+  expect(notes).toStrictEqual(["Quick unlock is on."]);
+  expect(document.querySelector("#quick-master")).toBe(null);
+});
+
+test("the window opened for the setup starts at the dialog, once", async () => {
+  history.replaceState(null, "", "?popout=1&quick=setup");
+  answers.state = () => popupState();
+  await draw(<App />);
+  await pause();
+  expect(document.querySelector("#quick-master")).not.toBe(null);
+  await click("Cancel");
+  await click("Back");
+  await click("Account security");
+  expect(row()).toBeDefined();
+  expect(document.querySelector("#quick-master")).toBe(null);
+});
+
+test("lock screen: quick unlock first, the other ways beside it; from the toolbar popup its own window asks", async () => {
+  vi.spyOn(window, "close").mockImplementation(() => {});
+  answers.state = () => locked({ pinUnlock: true });
+  answers["device:window"] = () => undefined;
+  await draw(<App />);
+  expect(button("Use PIN")).toBeDefined();
+  await click("Use master password");
+  expect(document.querySelector('input[type="password"]')).not.toBe(null);
+  await click("Use fingerprint, face or device PIN");
+  await click(DEVICE);
+  expect(sent.at(-1)).toStrictEqual({ type: "device:window", quick: "unlock", windowId: 1 });
+  expect(device.asked).toBe(0);
+});
+
+test("the unlock window asks once by itself; a cancel keeps the button, a removed copy leaves the master password", async () => {
+  history.replaceState(null, "", "?popout=1&quick=unlock");
+  answers.state = () => locked();
+  device.unlock = async () => ({ text: "Not unlocked. Try again or use your master password.", gone: false });
+  await draw(<App />);
+  await pause();
+  expect(device.asked).toBe(1);
+  expect(text()).toContain("Not unlocked. Try again");
+  // Reloaded: the prompt doesn't come back by itself.
+  await draw(<App key="reload" />);
+  await pause();
+  expect(device.asked).toBe(1);
+  device.unlock = async () => ({ text: "Quick unlock is off because your keys changed.", gone: true });
+  await click(DEVICE);
+  expect(text()).toContain("Quick unlock is off because your keys changed.");
+  expect(button(DEVICE)).toBeUndefined();
+  expect(button("Use fingerprint, face or device PIN")).toBeUndefined();
+  expect(document.querySelector('input[type="password"]')).not.toBe(null);
+});
+
+test("the unlock window finishes a fill that waited, and closes", async () => {
+  history.replaceState(null, "", "?popout=1&quick=unlock");
+  const closed = vi.spyOn(window, "close").mockImplementation(() => {});
+  answers.state = () => locked();
+  answers.afterUnlock = () => ({ filled: true });
+  await draw(<App />);
+  await pause();
+  expect(sent.map((m) => m.type)).toContain("afterUnlock");
+  expect(closed).toHaveBeenCalledTimes(1);
+});
+
+test("the passkey window's unlock step offers it, but only a click asks", async () => {
+  const base = { kind: "get", origin: "https://example.com", rpId: "example.com", userName: "", candidates: [], needsPassword: false, server: "", showIcons: false };
+  answers["passkey:pending"] = () => ({ ...base, unlock: { email: "alex@example.com", pin: false, secretKey: false, deviceUnlock: { accountId: "a1", credentialId: "AQID" } } });
+  answers["passkey:unlocked"] = () => ({ ...base, candidates: [{ credentialId: "c1", userName: "alex", itemName: "Example" }] });
+  await draw(<PasskeyConfirm requestId="r1" />);
+  await pause();
+  expect(device.asked).toBe(0);
+  expect(button("Use master password")).toBeDefined();
+  await click(DEVICE);
+  expect(device.asked).toBe(1);
+  expect(text()).toContain("Sign in with a passkey");
 });
 
 test("an earlier password without a date never shows 1 January 1970", async () => {

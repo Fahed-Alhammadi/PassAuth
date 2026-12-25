@@ -114,7 +114,7 @@ Using version 0.19 on a Mac? It doesn't find updates any more: [download the new
 
 ### Keep everything in one place
 
-<img src="docs/assets/vault.png" alt="The desktop app with a list of logins, and Northwind Mail open: username, hidden password, a one-time code with six seconds left, website and attachments" width="100%">
+<img src="docs/assets/vault.png" alt="The desktop app with a list of logins, and Northwind Mail open: username, hidden password, a verification code with six seconds left, website and attachments" width="100%">
 
 - Logins, cards, identities, secure notes and SSH keys, sorted in folders
 - Files attached to the item they belong to, encrypted before they are uploaded

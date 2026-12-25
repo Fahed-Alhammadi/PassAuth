@@ -1,4 +1,4 @@
-/** Why an authenticator key can't make codes, for the item editor. `totp` is the core's `totpCode`, which decides. */
+/** Why a setup key can't make codes, for the item editor. `totp` is the core's `totpCode`, which decides. */
 export function totpKeyProblem(totp: (key: string, now: number) => unknown, key: string): string | null {
   const typed = key.trim();
   if (!typed) return null;

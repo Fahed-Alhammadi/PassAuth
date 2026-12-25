@@ -179,7 +179,7 @@ pub struct Login {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UrlMatch {
-    /// Use the client's "default match detection" setting.
+    /// Use the client's "Website matching" setting.
     #[default]
     Default,
     /// Same registrable domain (example.com matches login.example.com).

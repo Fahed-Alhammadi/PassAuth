@@ -529,6 +529,18 @@ test("locked, with a user gesture: the unlock step says nothing about the vault,
   expect("result" in (await reply)).toBe(true);
 });
 
+test("locked, with quick unlock set up: the unlock step carries it, and not with a setting that ends it", async () => {
+  await withPasskey();
+  await lock();
+  await chrome.storage.local.set({ "deviceUnlock:a1": { v: 1, credentialId: "AQID", sealed: "s", wrappedAccountKey: "w" } });
+  const { id } = await signIn(++tab, true);
+  expect((await pendingRequest(id!))?.unlock).toStrictEqual({ email: "alex@example.com", pin: false, secretKey: false, deviceUnlock: { accountId: "a1", credentialId: "AQID" } });
+  await chrome.storage.local.set({ settings: { timeoutAction: "logout" } });
+  expect((await pendingRequest(id!))?.unlock).toStrictEqual({ email: "alex@example.com", pin: false, secretKey: false });
+  await chrome.storage.local.remove(["settings", "deviceUnlock:a1"]);
+  await decide(id!, false);
+});
+
 test("locked: without a passkey for the site the unlock step is the same, and the browser takes over after it", async () => {
   await withPasskey();
   await lock();

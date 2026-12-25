@@ -122,8 +122,21 @@ pub async fn open(url: &str, max_connections: u32) -> Result<Db> {
     } else {
         max_connections.max(1)
     };
+    let sqlite = url.starts_with("sqlite");
     let pool = AnyPoolOptions::new()
         .max_connections(max)
+        .after_connect(move |conn, _| {
+            Box::pin(async move {
+                // SQLite writers take turns. A large vault getting a new key holds the
+                // turn for some seconds, longer than the driver's own 5.
+                if sqlite {
+                    sqlx::query("PRAGMA busy_timeout = 30000")
+                        .execute(&mut *conn)
+                        .await?;
+                }
+                Ok(())
+            })
+        })
         .connect(url)
         .await
         .with_context(|| {
@@ -133,12 +146,8 @@ pub async fn open(url: &str, max_connections: u32) -> Result<Db> {
                 "connecting to database (if it was just restored, its file may belong to another user: run `sudo chown -R PUID:PGID ./data` on the host with the PUID and PGID from .env, default 1000:1000)".to_owned()
             }
         })?;
-    if url.starts_with("sqlite") {
-        for pragma in [
-            "PRAGMA journal_mode = WAL",
-            "PRAGMA foreign_keys = ON",
-            "PRAGMA busy_timeout = 5000",
-        ] {
+    if sqlite {
+        for pragma in ["PRAGMA journal_mode = WAL", "PRAGMA foreign_keys = ON"] {
             sqlx::query(pragma).execute(&pool).await.ok();
         }
     }
@@ -167,6 +176,8 @@ const MIGRATIONS: &[(i64, &[&str])] = &[
     (18, SCHEMA_V18),
     (19, SCHEMA_V19),
     (20, SCHEMA_V20),
+    (21, SCHEMA_V21),
+    (22, SCHEMA_V22),
 ];
 
 /// Server-wide settings the admin can change at runtime (override the env defaults).
@@ -524,6 +535,60 @@ const SCHEMA_V20: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS spent_refresh_tokens (
         token_hash TEXT PRIMARY KEY,
         session_id TEXT NOT NULL)",
+];
+
+/// Changing the email address (`email_change.rs`). `users.email_seq` counts an account's
+/// changes, `email_statement` is the last one as its identity signed it (JSON, NULL =
+/// none). `former_emails`: confirmed addresses an account had, kept for it and good for
+/// signing in only. `sessions.email`: the former address the session's app knows (NULL =
+/// the account's current one); never for mail. `auth_requests.sign_in_email`: the former
+/// address a device asked with (NULL = the current one, or no account). `email_changes`:
+/// a started change, one per account (`code_hash` NULL = started while the server had no
+/// email).
+const SCHEMA_V21: &[&str] = &[
+    "ALTER TABLE users ADD COLUMN email_seq BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN email_statement TEXT",
+    "ALTER TABLE sessions ADD COLUMN email TEXT",
+    "ALTER TABLE auth_requests ADD COLUMN sign_in_email TEXT",
+    "CREATE TABLE IF NOT EXISTS former_emails (
+        email TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        changed_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS former_emails_user ON former_emails (user_id)",
+    "CREATE TABLE IF NOT EXISTS email_changes (
+        user_id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        code_hash TEXT,
+        attempts BIGINT NOT NULL,
+        expires_at BIGINT NOT NULL)",
+];
+
+/// Replacing a vault key in parts (`vault/rekey.rs`): one stage per user, for one vault
+/// and the key epoch being replaced (`state`: `open`, or `done` once committed), and the
+/// re-encrypted items waiting in it, each made from the item's `revision`. Nothing ever
+/// serves these rows. `digest`: SHA-256 over `item_key`, a zero byte and `data`; it and
+/// the sizes come before the long columns, so SQLite reads them without the rest.
+const SCHEMA_V22: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS vault_rekeys (
+        user_id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
+        vault_id TEXT NOT NULL,
+        key_epoch BIGINT NOT NULL,
+        state TEXT NOT NULL,
+        bytes BIGINT NOT NULL DEFAULT 0,
+        max_bytes BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS vault_rekeys_vault ON vault_rekeys (vault_id)",
+    "CREATE TABLE IF NOT EXISTS vault_rekey_items (
+        rekey_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        revision BIGINT NOT NULL,
+        bytes BIGINT NOT NULL,
+        digest TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (rekey_id, item_id))",
 ];
 
 /// Migration 12: the ids of vaults deleted before it, as far as the database still

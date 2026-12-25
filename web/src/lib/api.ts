@@ -1,6 +1,6 @@
 /** PassAuth HTTP client: bearer auth, automatic refresh-token rotation shared by every open tab. */
 import { useEffect, useState } from "react";
-import { clientId, clientName, isDesktop, secretStore } from "./platform";
+import { clientId, clientName, isDesktop, reloadText, secretStore } from "./platform";
 import { isTwoStepRequired, readPolicies, type Policies } from "./policies";
 import { server } from "./server";
 import { oneLine } from "./text";
@@ -286,7 +286,13 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
       sessionLost();
     }
   }
-  const text = await res.text();
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (e) {
+    // The connection broke in the middle of the answer: what the server did isn't known, as without one.
+    throw new UnreachableError(0, nativeFailure(e) ?? undefined);
+  }
   const json = parseBody(text) as { error?: string; message?: string; request_id?: unknown } | null | undefined;
   if (!res.ok) {
     const requestId = (typeof json?.request_id === "string" ? json.request_id : res.headers.get("x-request-id")) || undefined;
@@ -328,13 +334,17 @@ const CODE_TEXT = new Map<string, string>([
   ["quota_exceeded", QUOTA_EXCEEDED],
   ["insufficient_storage", OUT_OF_STORAGE],
   ["expired", "This took too long and expired. Start again."],
-  ["invalid_code", "That code didn't work. Enter the code that's showing now and try again."],
+  ["invalid_code", "That code didn't work. Enter the newest code and try again."],
   ["invalid_credentials", "That master password is wrong. Check it and try again."],
   ["unauthorized", "You're signed out. Sign in again, then try again."],
   ["session_expired", "Your session has ended. Sign in again."],
   ["account_disabled", "This account is turned off on this server. Ask the server's admin."],
   ["signups_closed", "This server doesn't take new accounts at the moment. Ask the server's admin."],
   ["account_exists", "An account with this email address already exists. Sign in instead."],
+  // Changing the email address (servers with `email_change`).
+  ["email_two_step_needs_mail", "You use email codes for two-step login, and this server can't send email now. Set up another method and turn email codes off first."],
+  ["email_domain_not_allowed", "This server doesn't allow addresses at that domain."],
+  ["former_emails_full", "Your account already keeps 10 addresses it had before. Ask the server's admin to release one, then try again."],
   ["not_found", "Your PassAuth server couldn't find this. It may have been deleted on another device."],
   ["item_exists", "An item with the same id already exists. Try again."],
   ["vault_exists", "A vault with the same id already exists. Try again."],
@@ -388,6 +398,7 @@ const MESSAGE_TEXT = new Map<string, string>([
   ["you can register at most 10 security keys", "You can add at most 10 security keys. Remove one first."],
   ["the owner cannot be removed", "The owner of a vault can't be removed."],
   ["invalid email address", "Enter a valid email address."],
+  ["this is your email address already", "This is your email address already."],
   ["name too long", "That name is too long. Shorten it and try again."],
   [
     "this person has too many invitations waiting; ask them to accept or decline some first",
@@ -420,6 +431,9 @@ function apiErrorText(e: ApiError): string {
 
 /** Human-readable message for any thrown value. */
 export function errorMessage(e: unknown): string {
+  return reloadText(messageOf(e));
+}
+function messageOf(e: unknown): string {
   if (e instanceof UnreachableError) return e.detail ?? `Can't reach your PassAuth server at ${server.host()}. Check your connection, then try again.`;
   if (e instanceof ApiError) return apiErrorText(e);
   if (e instanceof Error) {
@@ -432,7 +446,7 @@ export function errorMessage(e: unknown): string {
 
 /** One wording for errors across the web vault: says what happened and how to fix it. */
 export function friendlyError(e: unknown): string {
-  if (e instanceof ApiError) return apiErrorText(e);
+  if (e instanceof ApiError) return errorMessage(e);
   const m = errorMessage(e);
   switch (m) {
     case "secret_key_required":
@@ -461,6 +475,8 @@ export interface PublicConfig {
   features?: string[];
   /** Days items stay in the trash before the server deletes them; 0 = never (servers with `trash_retention`). */
   trash_days?: number;
+  /** Days "Don't ask again on this device" skips two-step login; older servers omit it. */
+  remember_device_days?: number;
   /**
    * What the server takes (older servers omit it): items per import request, KiB per encrypted item, the longest a
    * Send stays and its largest encrypted text, the largest attachment (encrypted, in MB).
@@ -480,6 +496,8 @@ export interface PublicConfig {
 let configCache: { base: string; request: Promise<PublicConfig | null> } | null = null;
 /** The last answer, by server: kept while a refresh is on its way or fails, so policies and features don't flicker. */
 let configKnown: { base: string; config: PublicConfig } | null = null;
+/** The last request for the settings found no server at all (not even an error answer came). */
+let configUnanswered = false;
 const configListeners = new Set<() => void>();
 
 /** The server's public settings, fetched once per server (the desktop app can change server); a failure is retried on the next call. */
@@ -489,12 +507,14 @@ export function loadPublicConfig(): Promise<PublicConfig | null> {
   const request: Promise<PublicConfig | null> = api<PublicConfig>("/config", { auth: false }).then(
     (config) => {
       if (server.base === base) {
+        configUnanswered = false;
         configKnown = { base, config };
         configListeners.forEach((fn) => fn());
       }
       return config;
     },
-    () => {
+    (e) => {
+      if (server.base === base) configUnanswered = e instanceof UnreachableError && !e.status;
       if (configCache?.request === request) configCache = null;
       return null;
     },
@@ -516,6 +536,9 @@ export function refreshPublicConfig(): Promise<PublicConfig | null> {
 export function knownPublicConfig(): PublicConfig | null {
   return configKnown?.base === server.base ? configKnown.config : null;
 }
+
+/** Whether the last request for the settings failed for lack of a connection: the next request would only wait as long again. */
+export const noConnection = (): boolean => configUnanswered;
 
 /** Run `fn` whenever a new answer from the server's /config arrives; returns the unsubscribe. */
 export function onPublicConfig(fn: () => void) {

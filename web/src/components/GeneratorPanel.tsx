@@ -83,7 +83,10 @@ export function GeneratorResult({ gen }: { gen: Generator }) {
   return (
     <>
       <output className="gen-output" aria-live="polite" aria-label={`Generated ${mode}`}>
-        <Highlighted value={value} />
+        {/* One box: the letters, digits and symbols wrap together, not each group for itself. */}
+        <span className="grow">
+          <Highlighted value={value} />
+        </span>
       </output>
       <div className="stack-s">
         <div className="meter" aria-hidden="true">

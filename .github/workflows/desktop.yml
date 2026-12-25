@@ -107,12 +107,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev libssl-dev
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # The root workspace builds the core for the browser; the app is its own workspace.
           workspaces: |
@@ -124,7 +124,7 @@ jobs:
           cargo install wasm-bindgen-cli --version "$v" --locked
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 10.34.9
+          version: 10.34.10
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -159,11 +159,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             .
@@ -174,7 +174,7 @@ jobs:
           cargo install wasm-bindgen-cli --version "$v" --locked
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 10.34.9
+          version: 10.34.10
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -201,7 +201,7 @@ jobs:
       # Plain cargo-audit, not rustsec/audit-check: that action's own "Security audit" check run failed with
       # "Not Found - update-a-check-run" whenever there were warnings (core.yml does the same). Fails on
       # vulnerabilities only; ignores come from .cargo/audit.toml (run from the repo root).
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-audit
       - run: cargo audit --file desktop/src-tauri/Cargo.lock
@@ -217,14 +217,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: '^27.0'
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install XcodeGen and the wasm-bindgen CLI (version from Cargo.lock)
         run: |
           brew install xcodegen
@@ -232,7 +232,7 @@ jobs:
           cargo install wasm-bindgen-cli --version "$v" --locked
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 10.34.9
+          version: 10.34.10
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -352,11 +352,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           targets: ${{ matrix.targets }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # The root workspace builds the core for the browser; the app is its own workspace.
           workspaces: |
@@ -373,7 +373,7 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev libssl-dev
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 10.34.9
+          version: 10.34.10
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -389,7 +389,7 @@ jobs:
       # macOS: Developer ID certificate into a temporary keychain, the three provisioning profiles and the App Store
       # Connect API key for notarization (Tauri reads APPLE_SIGNING_IDENTITY and APPLE_API_* from the environment).
       # A tag build refuses to go on without them; a manual run without them builds unsigned, without extensions.
-      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         if: runner.os == 'macOS'
         with:
           xcode-version: '^27.0'
@@ -526,6 +526,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Copy each installer under its fixed name
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -549,15 +552,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
           case "$GITHUB_REF_NAME" in
             *-*)
               gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false ;;
             *)
-              # The updater reads releases/latest/download/latest.json: every system must be in it.
-              grep -qx latest.json <<< "$assets" || { echo "::error::latest.json is missing from the release"; exit 1; }
-              rm -rf json && gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir json
-              jq -e '.platforms | has("windows-x86_64") and has("linux-x86_64") and has("darwin-aarch64") and has("darwin-x86_64")' json/latest.json > /dev/null ||
-                { echo "::error::latest.json lacks a system: $(jq -c '.platforms | keys' json/latest.json)"; exit 1; }
+              # Installed apps read releases/latest/download/latest.json: it must be this version, with every system,
+              # and its links must be plain release links (scripts/updater-json.mjs).
+              rm -rf json && mkdir json
+              gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir json ||
+                { echo "::error::latest.json is missing from the release"; exit 1; }
+              gh release view "$GITHUB_REF_NAME" --json assets > json/assets.json
+              node scripts/updater-json.mjs json/latest.json json/assets.json "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+              # --clobber deletes the old file first: a failed upload would leave the draft without one, and a rerun of
+              # this job could not make it again.
+              for try in 1 2 3 4 5; do
+                gh release upload "$GITHUB_REF_NAME" json/latest.json --clobber && break
+                [ "$try" -lt 5 ] || { echo "::error::latest.json wasn't uploaded: rerun all jobs of this run"; exit 1; }
+                sleep 15
+              done
               gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --latest ;;
           esac

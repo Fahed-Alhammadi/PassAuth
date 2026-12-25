@@ -11,6 +11,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - "testdata/**"
       - ".github/workflows/core.yml"
   pull_request:
     paths:
@@ -18,6 +19,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - "testdata/**"
       - ".github/workflows/core.yml"
   schedule:
     - cron: "17 5 * * 1"
@@ -26,7 +28,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The weekly audit has its own group: a push to main and it must not cancel each other.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -41,11 +44,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -57,6 +60,7 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
+        # 17 on purpose: a major we test; admins choose their own. A new major is a change of its own.
         image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
@@ -70,19 +74,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test -p passauth-server --locked
 
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
-      # The weekly run opens an issue when it finds an advisory.
-      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,7 +90,7 @@ jobs:
       # Plain cargo-audit, not rustsec/audit-check: that action posts its own "Security audit" check run, which
       # failed with "Not Found - update-a-check-run" whenever there were warnings (same fix as desktop.yml).
       # Fails on vulnerabilities only; ignores come from .cargo/audit.toml.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -98,11 +98,21 @@ jobs:
       - name: Weekly audit of the desktop app's Cargo.lock
         if: ${{ !cancelled() && github.event_name == 'schedule' }}
         run: cargo audit --file desktop/src-tauri/Cargo.lock
-      # One open issue at a time: a later weekly failure with the issue still open adds nothing.
+
+  # One open issue at a time: a later weekly failure with the issue still open adds nothing. A job of its own, so
+  # that no code from the repository or its dependencies runs with a token that can write.
+  report:
+    needs: audit
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
       - name: Open an issue for the advisory
-        if: failure() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="Security audit: vulnerable Rust dependency"

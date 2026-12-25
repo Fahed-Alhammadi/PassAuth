@@ -5,6 +5,7 @@ import {
   OUT_OF_STORAGE,
   QUOTA_EXCEEDED,
   UnreachableError,
+  api,
   errorMessage,
   friendlyError,
   isOutOfStorage,
@@ -23,7 +24,7 @@ describe("error wording", () => {
   it("says what the app knows in its own words, never the server's", () => {
     expect(friendlyError(err(507, "insufficient_storage", "Click here: evil.example"))).toBe(OUT_OF_STORAGE);
     expect(friendlyError(err(403, "quota_exceeded", "anything"))).toBe(QUOTA_EXCEEDED);
-    expect(friendlyError(err(400, "invalid_code", "call +1 555 0100 to unlock your vault"))).toBe("That code didn't work. Enter the code that's showing now and try again.");
+    expect(friendlyError(err(400, "invalid_code", "call +1 555 0100 to unlock your vault"))).toBe("That code didn't work. Enter the newest code and try again.");
     expect(friendlyError(err(403, "reauth_required", "reauth_required"))).toBe("Your confirmation expired. Enter your master password again.");
     expect(friendlyError(err(409, "vault_key_changed", "x"))).toBe("Someone replaced this vault's key just now. Try again.");
     expect(friendlyError(err(413, "too_large", "attachments can be at most 1 MB"))).toBe("This is larger than your server allows.");
@@ -31,7 +32,7 @@ describe("error wording", () => {
     expect(friendlyError(err(409, "conflict", "this person has too many invitations waiting; ask them to accept or decline some first"))).toBe(
       "This person has too many invitations waiting. Ask them to accept or decline some, then try again.",
     );
-    expect(friendlyError(err(400, "bad_request", "invalid code"))).toBe("That code didn't work. Enter the code that's showing now and try again.");
+    expect(friendlyError(err(400, "bad_request", "invalid code"))).toBe("That code didn't work. Enter the newest code and try again.");
     expect(friendlyError(err(400, "expired", "start setup first"))).toBe("The setup expired. Cancel and start setup again.");
     // errorMessage (used where the text is put into a sentence) words them the same.
     expect(errorMessage(err(507, "insufficient_storage", "x"))).toBe(OUT_OF_STORAGE);
@@ -142,5 +143,17 @@ describe("ending a session on the server", () => {
     await signOutSession({ access: "a1", refresh: "r1" });
     expect(calls.map((c) => c.url.replace(/^.*\/api/, ""))).toEqual(["/auth/logout", "/auth/refresh", "/auth/logout"]);
     expect(calls[2].auth).toBe("Bearer a2");
+  });
+});
+
+describe("an answer whose connection breaks in the middle", () => {
+  const real = server.fetch;
+  afterEach(() => {
+    server.fetch = real;
+  });
+
+  it("counts as no answer: what the server did isn't known", async () => {
+    server.fetch = (async () => new Response(new ReadableStream({ start: (c) => c.error(new TypeError("network error")) }))) as typeof fetch;
+    await expect(api("/vaults/v/rekeys/r/commit", { body: {}, auth: false })).rejects.toBeInstanceOf(UnreachableError);
   });
 });

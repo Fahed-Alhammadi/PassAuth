@@ -536,6 +536,38 @@ describe("the save prompt after a page load (no content script asks)", () => {
     expect(show?.message.afterLoad).toBe(undefined);
   });
 
+  test("the next page had finished loading before the login was kept: shown all the same", async () => {
+    // The page the login was typed in is gone; the one there now has its content script.
+    fake.setTabResponder((s: SentToTab) => {
+      if (s.options?.documentId) throw new Error("Could not establish connection. Receiving end does not exist.");
+      return null;
+    });
+    // The tab is still loading: the page load shows it (onTabUpdated).
+    fake.tabs.set(TAB.id, { ...TAB, url: "https://shop.example/home", status: "loading" });
+    await fake.deliver({ type: "page:submitted", username: "alex", password: "pw-5" }, page(0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent("showSave")).toHaveLength(0);
+    fake.tabs.set(TAB.id, { ...TAB, url: "https://shop.example/home", status: "complete" });
+    await fake.deliver({ type: "page:submitted", username: "alex", password: "pw-6" }, page(0));
+    await vi.waitFor(() => expect(sent("showSave").map((s) => [s.options, s.message.afterLoad])).toStrictEqual([[{ frameId: 0 }, true]]));
+    // On another site by now: nothing in the page.
+    fake.sentToTabs.length = 0;
+    fake.tabs.set(TAB.id, { ...TAB, url: "https://elsewhere.example/", status: "complete" });
+    await fake.deliver({ type: "page:submitted", username: "alex", password: "pw-7" }, page(0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent("showSave")).toHaveLength(0);
+  });
+
+  test("the page it was typed in is still there: nothing is shown before it is known that the sign-in worked", async () => {
+    frames();
+    fake.tabs.set(TAB.id, { ...TAB, status: "complete" });
+    await fake.deliver({ type: "page:submitted", username: "alex", password: "pw-8" }, page(0));
+    // A browser that names no documents: the same address says the same.
+    await fake.deliver({ type: "page:submitted", username: "alex", password: "pw-9" }, { ...page(0), documentId: undefined });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent("showSave")).toHaveLength(0);
+  });
+
   test("no content script yet: asked again, at most three times", async () => {
     await fake.deliver({ type: "page:submitted", username: "alex", password: "pw-3" }, page(0));
     let tries = 0;

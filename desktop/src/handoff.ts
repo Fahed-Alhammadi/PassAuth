@@ -1,7 +1,8 @@
 /**
  * macOS: leave the AutoFill extension what it needs to sign in as its own device (server address,
  * email, remembered Secret Key; never tokens or vault keys) in its Keychain access group, whenever the
- * vault is unlocked. The extension then asks only for the master password. Cleared on "Change server".
+ * vault is unlocked. The extension then asks only for the master password. Cleared on "Change server" and
+ * when the account is deleted; signing out keeps it, as the app keeps the email and Secret Key for the next sign-in.
  */
 import { invoke } from "@tauri-apps/api/core";
 import { secretStore } from "@web/lib/platform";
@@ -30,6 +31,7 @@ export function installAutofillHandoff() {
   onVaultChange(update);
 }
 
+/** Only once the vault is no longer unlocked: every change of an open vault writes the item again. */
 export async function clearAutofillHandoff() {
   if (!isMac) return;
   written = "";

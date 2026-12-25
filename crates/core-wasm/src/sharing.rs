@@ -7,8 +7,8 @@
 //! docs).
 
 use passauth_core::sharing::{
-    self as core, EpochPin, GrandfatherCandidate, IdentityRecord, KeyPins, PublicIdentity,
-    RosterMemberInput, SignedRoster, VaultObservation,
+    self as core, EmailStatement, EpochPin, GrandfatherCandidate, IdentityRecord, KeyPins,
+    PublicIdentity, RosterMemberInput, SignedRoster, VaultObservation,
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -31,14 +31,16 @@ export interface RosterMemberInput extends PublicIdentity { role: string; email?
 export type RosterHead = { status: "unsigned" } | { status: "same" } | { status: "fetch"; after: number };
 /** `compareMembers`' answer (user ids). Clean when `unknown`, `identity_changed` and `role_changed` are empty. */
 export interface MemberDiff { unknown: string[]; identity_changed: string[]; role_changed: string[]; missing: string[] }
-/** One member of a `RosterReview`. Show `pinned_email` first; `listed_email` (the server's) as "listed by your server as …" when it differs, never next to "Verified". */
-export interface ReviewMember { user_id: string; role: string; identity: string; fingerprint: string; is_self: boolean; pin: PinStatus; verified: boolean; pinned_email: string | null; listed_email: string | null; change: "same" | "added" | "identity_changed" | "role_changed" }
+/** One member of a `RosterReview`. Show `pinned_email` first; `listed_email` (the server's) as "listed by your server as …" when it differs, never next to "Verified"; `moved_email` (absent when none): the address this person signed as their new one, "now uses …" when the server lists it or `pinned_email`. */
+export interface ReviewMember { user_id: string; role: string; identity: string; fingerprint: string; is_self: boolean; pin: PinStatus; verified: boolean; pinned_email: string | null; listed_email: string | null; moved_email?: string; change: "same" | "added" | "identity_changed" | "role_changed" }
 /** A trusted-roster member the server no longer lists (confirm by user id). */
 export interface ReviewMissing { user_id: string; role: string; identity: string; pinned_email: string | null }
 /** `rosterReview`'s answer: show it (always when `first`), stop when `blocked`, sign with `digest`. */
 export interface RosterReview { vault_id: string; version: number; first: boolean; blocked: boolean; members: ReviewMember[]; missing: ReviewMissing[]; digest: string }
-/** One pinned identity. */
-export interface KeyPin { user_id: string; email: string; public_key: string; signing_key?: string | null; identity: string; verified: boolean; first_seen: number; [extra: string]: unknown }
+/** "My email address is now `email`, change number `seq`", signed by an account's identity (`signEmail`). */
+export interface EmailStatement { email: string; seq: number; signature: string }
+/** One pinned identity. `moved`: the newest address this identity signed for itself (`pinsNoteEmail`); `email` never changes. */
+export interface KeyPin { user_id: string; email: string; public_key: string; signing_key?: string | null; identity: string; verified: boolean; first_seen: number; moved?: { seq: number; email: string }; [extra: string]: unknown }
 /** A vault the account left or deleted. */
 export interface Tombstone { pin: EpochPin | null; roster_version: number; left_at: number }
 /** An account's key pins. `epochs` keys = the vaults it accepted; `grandfathered` = `{vault id: key id}` written once at the first signed sync. */
@@ -145,6 +147,23 @@ impl SigningIdentity {
                 &sealed_key,
             )
             .map_err(js_err)
+    }
+
+    /// Sign that this account's email address is now `email` (as the server stores it),
+    /// change number `seq`. Throws for an address a statement can't name.
+    #[wasm_bindgen(js_name = signEmail, unchecked_return_type = "EmailStatement")]
+    pub fn sign_email(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] email: JsValue,
+        seq: f64,
+    ) -> R<JsValue> {
+        let email = string(email)?;
+        to_js(
+            &self
+                .0
+                .sign_email(&email, number(seq, "email change number")?)
+                .map_err(js_err)?,
+        )
     }
 
     /// Seal `vaultKey` to `recipient` (their identity must verify; check its pin first)
@@ -575,6 +594,26 @@ pub fn pin_set(
             .set(&identity, &email, verified, now)
             .map_err(js_err)?,
     )
+}
+
+/// The pins with the address `identity` signed as its new one remembered (`moved`), if this
+/// exact identity is pinned and the statement is valid, newer than the remembered one and
+/// not someone else's pinned address; else the pins unchanged. A malformed identity or
+/// statement never throws. Call it for every row before `pinCheck` of any.
+#[wasm_bindgen(js_name = pinsNoteEmail, unchecked_return_type = "KeyPins")]
+pub fn pins_note_email(
+    #[wasm_bindgen(unchecked_param_type = "KeyPins | null | undefined")] pins: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "PublicIdentity")] identity: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "EmailStatement | null | undefined")] statement: JsValue,
+) -> R<JsValue> {
+    let pins = pins_or_empty(pins)?;
+    let (Ok(identity), Ok(statement)) = (
+        from_js::<PublicIdentity>(identity),
+        from_js::<EmailStatement>(statement),
+    ) else {
+        return to_js(&pins);
+    };
+    to_js(&pins.note_email(&identity, &statement))
 }
 
 /// Merge this device's **unsent** changes (`ours`) into the server's newest (`base`):

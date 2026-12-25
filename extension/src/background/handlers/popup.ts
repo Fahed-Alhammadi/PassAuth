@@ -16,6 +16,7 @@ import { fileAccess, keptFiles, missingFiles, withoutFiles } from "../attachment
 import { copy } from "../clipboard";
 import { afterUnlock, orderedMatches } from "../commands";
 import { createDeviceRequest, discardDeviceSession, keyDeviceTwoStep, pollDeviceRequest, startDeviceSignIn, verifyDeviceTwoStep } from "../device-sign-in";
+import { checkDevice, removeDevice, setDevice, unlockWithDevice } from "../device-unlock";
 import { fill } from "../fill";
 import { fillProblem } from "../fill-problems";
 import { noteGenerated, recentPasswords } from "../generated";
@@ -30,10 +31,10 @@ import type { Handlers } from "../router";
 import { answerFromPopup, popupOffer } from "../save-prompt";
 import type { SenderKind } from "../senders";
 import { answerSignIn, refreshSignInRequests, signInRequests } from "../sign-in-requests";
-import { moveSignIn } from "../sign-in-window";
+import { moveSignIn, openQuick } from "../sign-in-window";
 import { baseDomain, parse, regexError } from "../site";
 import { isHidden } from "../sites";
-import { activeId, getSettings, local, scratch } from "../storage";
+import { activeId, deviceUnlocks, getSettings, local, scratch } from "../storage";
 import { cancelKeySignIn, keyPageOffered, keySignInStatus, resetKeySignIn, startKeySignIn } from "../two-step-key";
 import * as vault from "../vault";
 
@@ -202,7 +203,7 @@ export const popupHandlers = {
     unlock: true,
     run({ id }) {
       const secret = vault.getEntry(id)?.item.login?.totp;
-      if (!secret) throw new AppError(NOT_FOUND, "No authenticator key.");
+      if (!secret) throw new AppError(NOT_FOUND, "No setup key.");
       // The popup counts down to `expires` itself and asks again only then.
       return vault.totp(secret);
     },
@@ -253,6 +254,8 @@ export const popupHandlers = {
       // Again after saving: a new timeout length applies from now.
       await touch(true);
       await vault.persistForNever();
+      // Quick unlock goes too (with "Never": in `persistForNever`), after the setting is stored: a setup that finishes now sees it.
+      if (patch.timeoutAction === "logout") await deviceUnlocks.removeAll();
       return written?.settings ?? getSettings();
     },
   },
@@ -315,6 +318,12 @@ export const popupHandlers = {
   "pin:set": { from: POPUP, unlock: true, activity: "force", run: ({ pin, password }) => setPin(pin, password) },
   "pin:unlock": { from: POPUP, activity: "force", run: ({ pin }) => unlockWithPin(pin) },
   "pin:remove": { from: POPUP, activity: "restart", run: () => removePin() },
+  // Quick unlock: setting it up needs the master password in the request that writes the copy; unlocking restarts the timer at once.
+  "device:check": { from: POPUP, unlock: true, activity: "force", run: ({ password }) => checkDevice(String(password)) },
+  "device:set": { from: POPUP, unlock: true, activity: "force", run: ({ password, credentialId, prf }) => setDevice(String(password), credentialId, prf) },
+  "device:unlock": { from: POPUP, activity: "force", run: ({ accountId, credentialId, prf }) => unlockWithDevice(accountId, credentialId, prf) },
+  "device:remove": { from: POPUP, activity: "restart", run: () => removeDevice() },
+  "device:window": { from: POPUP, run: ({ quick, windowId }) => openQuick(quick === "setup" ? "setup" : "unlock", typeof windowId === "number" ? windowId : undefined) },
   sharingIdentity: { from: POPUP, unlock: true, run: () => vault.sharingIdentity() },
   "sharing:trust": { from: POPUP, unlock: true, activity: "restart", run: ({ userId, fingerprint }) => vault.trustNewKey(userId, fingerprint) },
   "sharing:accept": { from: POPUP, unlock: true, activity: "restart", run: ({ vaultId, token }) => vault.acceptSharedVault(vaultId, token) },

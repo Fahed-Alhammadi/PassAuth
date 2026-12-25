@@ -224,7 +224,7 @@ export interface MergeChoice {
 }
 
 export class MergeError extends Error {}
-export const PICK_TOTP = "Choose which 2FA code to keep.";
+export const PICK_TOTP = "Choose which verification code to keep.";
 
 /** The notes of the combined login: equal or one empty → that one, else the keeper's, a blank line, the others'. */
 export function mergeNotes(notes: readonly string[]): string {

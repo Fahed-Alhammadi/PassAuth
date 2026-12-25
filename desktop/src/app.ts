@@ -9,7 +9,7 @@
  *   and when the window comes back after a while, the app asks the server for its revision, reconnects the
  *   live connection and syncs if anything changed (`resync`). Nothing runs while the vault is locked: there is
  *   no offline copy on desktop, so there is nothing to refresh.
- * - AutoFill on this Mac: the AutoFill extension's "Default URI match detection" and its two switches ("Fill at once
+ * - AutoFill on this Mac: the AutoFill extension's "Website matching" and its two switches ("Fill at once
  *   when one login matches", "Suggest every login in Safari's AutoFill list"), in a Keychain item both sides
  *   write (`autofill_settings_*` commands; `desktop/macos/AutoFill/DesktopSettings.swift`); the last change counts,
  *   and the extension takes it on its next request.
@@ -40,10 +40,18 @@ const AUTOFILL_MATCHES: [string, string][] = [
   ["domain", "Base domain"],
   ["host", "Host"],
   ["starts_with", "Starts with"],
-  ["regex", "Regular expression"],
   ["exact", "Exact"],
+  ["regex", "Regular expression"],
   ["never", "Never"],
 ];
+const AUTOFILL_MATCH_HELP: Record<string, string> = {
+  domain: "A login for login.example.com also fills on www.example.com.",
+  host: "A login for login.example.com fills only there, not on www.example.com.",
+  starts_with: "A login for https://example.com/shop fills on every page whose address starts like that.",
+  exact: "A login for https://example.com/login fills only on exactly that address.",
+  regex: "The saved website is a pattern, such as ^https://example\\.com/.",
+  never: "Logins are never offered by themselves.",
+};
 /** The timer checks once a minute; a tick this late means the computer slept. */
 const TICK_MS = 60_000;
 const SLEPT_MS = 5 * 60_000;
@@ -80,17 +88,33 @@ function saveInterval(minutes: number) {
 
 type AutofillShared = { autofillDefaultMatch: string; autofillFillSingleMatch: boolean; autofillSuggestAll: boolean };
 
-/** The AutoFill extension's settings as last written by either side; its defaults for what wasn't written yet. */
-async function readAutofill(): Promise<AutofillShared> {
+/** The AutoFill extension's settings as last written by either side (its defaults for what wasn't written yet); null: none readable. */
+async function readAutofillItem(): Promise<AutofillShared | null> {
   const item = await invoke<{ defaultMatch: string; fillSingleMatch?: boolean; suggestAllLogins?: boolean } | null>("autofill_settings_get").catch(
     () => null,
   );
-  const m = item?.defaultMatch;
+  if (!item) return null;
+  const m = item.defaultMatch;
   return {
-    autofillDefaultMatch: m !== undefined && AUTOFILL_MATCHES.some(([v]) => v === m) ? m : AUTOFILL_MATCHES[0][0],
-    autofillFillSingleMatch: item?.fillSingleMatch ?? true,
-    autofillSuggestAll: item?.suggestAllLogins ?? true,
+    autofillDefaultMatch: AUTOFILL_MATCHES.some(([v]) => v === m) ? m : AUTOFILL_MATCHES[0][0],
+    autofillFillSingleMatch: item.fillSingleMatch ?? true,
+    autofillSuggestAll: item.suggestAllLogins ?? true,
   };
+}
+const AUTOFILL_DEFAULTS: AutofillShared = { autofillDefaultMatch: AUTOFILL_MATCHES[0][0], autofillFillSingleMatch: true, autofillSuggestAll: true };
+
+/** Take over what the extension changed meanwhile; what can't be read changes nothing here. */
+async function refreshAutofill() {
+  const a = await readAutofillItem();
+  if (
+    !a ||
+    (a.autofillDefaultMatch === settings.autofillDefaultMatch &&
+      a.autofillFillSingleMatch === settings.autofillFillSingleMatch &&
+      a.autofillSuggestAll === settings.autofillSuggestAll)
+  )
+    return;
+  settings = { ...settings, ...a };
+  notify();
 }
 
 /** Read what the OS and the shell hold (login item, Dock setting). Call once before the hooks are registered. */
@@ -99,7 +123,7 @@ export async function appHook(): Promise<DesktopAppHook> {
   const [startAtLogin, shell, autofill] = await Promise.all([
     isEnabled().catch(() => false),
     invoke<{ keepDock: boolean }>("shell_settings_get").catch(() => ({ keepDock: false })),
-    mac ? readAutofill() : Promise.resolve(undefined),
+    mac ? readAutofillItem().then((a) => a ?? AUTOFILL_DEFAULTS) : Promise.resolve(undefined),
   ]);
   // The login item stores this executable's path. Rewrite it once per launch so it follows the app when it was
   // moved (Downloads → Applications) or a new AppImage was downloaded by hand; `isEnabled` only checks existence.
@@ -112,17 +136,8 @@ export async function appHook(): Promise<DesktopAppHook> {
     syncOptions: SYNC_OPTIONS,
     ...(mac && {
       autofillMatchOptions: AUTOFILL_MATCHES,
-      async refresh() {
-        const a = await readAutofill();
-        if (
-          a.autofillDefaultMatch === settings.autofillDefaultMatch &&
-          a.autofillFillSingleMatch === settings.autofillFillSingleMatch &&
-          a.autofillSuggestAll === settings.autofillSuggestAll
-        )
-          return;
-        settings = { ...settings, ...a };
-        notify();
-      },
+      autofillMatchHelp: AUTOFILL_MATCH_HELP,
+      refresh: refreshAutofill,
     }),
     get: () => settings,
     subscribe(fn) {
@@ -158,10 +173,13 @@ export async function appHook(): Promise<DesktopAppHook> {
         (patch.autofillDefaultMatch !== undefined || patch.autofillFillSingleMatch !== undefined || patch.autofillSuggestAll !== undefined) &&
         (patch.autofillDefaultMatch === undefined || AUTOFILL_MATCHES.some(([v]) => v === patch.autofillDefaultMatch))
       ) {
+        // All three are written together: the two that weren't changed here as the extension last left them, not as this
+        // window last saw them.
+        const now = await readAutofillItem();
         const next: AutofillShared = {
-          autofillDefaultMatch: patch.autofillDefaultMatch ?? settings.autofillDefaultMatch ?? AUTOFILL_MATCHES[0][0],
-          autofillFillSingleMatch: patch.autofillFillSingleMatch ?? settings.autofillFillSingleMatch ?? true,
-          autofillSuggestAll: patch.autofillSuggestAll ?? settings.autofillSuggestAll ?? true,
+          autofillDefaultMatch: patch.autofillDefaultMatch ?? now?.autofillDefaultMatch ?? settings.autofillDefaultMatch ?? AUTOFILL_DEFAULTS.autofillDefaultMatch,
+          autofillFillSingleMatch: patch.autofillFillSingleMatch ?? now?.autofillFillSingleMatch ?? settings.autofillFillSingleMatch ?? true,
+          autofillSuggestAll: patch.autofillSuggestAll ?? now?.autofillSuggestAll ?? settings.autofillSuggestAll ?? true,
         };
         try {
           await invoke("autofill_settings_set", {
@@ -225,5 +243,10 @@ export function installBackgroundSync() {
   });
   void listen("system-wake", () => check("wake"));
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && check("focus"));
-  void getCurrentWindow().onFocusChanged(({ payload: focused }) => focused && check("focus"));
+  void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+    if (!focused) return;
+    check("focus");
+    // The user may come back from the AutoFill extension's own settings.
+    if (platform === "macos") void refreshAutofill();
+  });
 }

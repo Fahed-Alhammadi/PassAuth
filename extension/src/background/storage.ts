@@ -22,9 +22,9 @@
  *   `/api/config` this browser read.
  */
 import type { Bundle, SyncResponse } from "@web/lib/types";
-import { isSafari } from "../shared/browser";
+import { isFirefox, isSafari } from "../shared/browser";
 import { log, logged } from "../shared/log";
-import { AVATAR_OPEN_PREFIX, AVATAR_PREFIX, OFFLINE_CHANGES_PREFIX } from "../shared/storage-keys";
+import { AVATAR_OPEN_PREFIX, AVATAR_PREFIX, DEVICE_UNLOCK_PREFIX, OFFLINE_CHANGES_PREFIX } from "../shared/storage-keys";
 import type { Settings } from "../shared/types";
 import { forgetLastUsed } from "./last-used";
 import type { StoredSync } from "./sync-rules";
@@ -44,6 +44,8 @@ export interface AccountData {
   secretKeyEnabled?: boolean;
   /** The account id the core authenticated at unlock (signed sharing: names the trust memory removed with the account). */
   userId?: string;
+  /** The server ended the session (signed out from another device, say): the sign-in form says so. Goes with the next sign-in or sign-out here. */
+  sessionEnded?: boolean;
 }
 
 export interface Shared {
@@ -73,7 +75,7 @@ export interface LocalData extends Shared, AccountData {
 /** A change to shared fields and to fields of one account. */
 export type LocalPatch = Partial<Shared & AccountData>;
 
-export const ACCOUNT_FIELDS = ["server", "email", "name", "tokens", "lastSync", "persistedKeys", "secretKeyEnabled", "userId"] as const;
+export const ACCOUNT_FIELDS = ["server", "email", "name", "tokens", "lastSync", "persistedKeys", "secretKeyEnabled", "userId", "sessionEnded"] as const;
 
 export const defaultSettings: Settings = {
   vaultTimeout: 15,
@@ -133,7 +135,9 @@ async function read(): Promise<LocalData> {
   };
 }
 
-/** Write `patch`: shared fields as they are, account fields into `accountId`'s record (default: the active one; one is created if none). */
+/**
+ * Write `patch` in one go (a move of an account's Secret Key must never be stored without its new address): shared
+ * fields as they are, account fields into `accountId`'s record (default: the active one; one is created if none). */
 async function write(patch: LocalPatch, accountId?: string) {
   const shared: Record<string, unknown> = {};
   const own: Record<string, unknown> = {};
@@ -141,17 +145,19 @@ async function write(patch: LocalPatch, accountId?: string) {
     if ((ACCOUNT_FIELDS as readonly string[]).includes(k)) own[k] = v;
     else shared[k] = v;
   }
-  if (Object.keys(shared).length) await chrome.storage.local.set(shared);
-  if (!Object.keys(own).length) return;
+  const setShared = async () => {
+    if (Object.keys(shared).length) await chrome.storage.local.set(shared);
+  };
+  if (!Object.keys(own).length) return setShared();
   const raw = (await chrome.storage.local.get(["accounts", "active"])) as Stored;
   const accounts = raw.accounts ?? {};
   let id = accountId ?? raw.active ?? "";
   if (!id || !accounts[id]) {
-    if (accountId) return; // that account was removed meanwhile
+    if (accountId) return setShared(); // that account was removed meanwhile
     id = crypto.randomUUID();
-    await chrome.storage.local.set({ active: id });
+    shared.active = id;
   }
-  await chrome.storage.local.set({ accounts: { ...accounts, [id]: { ...emptyAccount, ...accounts[id], ...own } } });
+  await chrome.storage.local.set({ ...shared, accounts: { ...accounts, [id]: { ...emptyAccount, ...accounts[id], ...own } } });
 }
 
 /** Read-modify-write of one entry of a shared map, in the write queue (concurrent writers don't drop each other's entries). */
@@ -170,6 +176,32 @@ export const sharesDevice = (others: Record<string, AccountData>, a: Pick<Accoun
 /** The same for what is kept by account id (trust and device memory); a record without an id (never opened since 0.12) goes by its email. */
 const sharesMemory = (others: Record<string, AccountData>, a: AccountData): boolean =>
   Object.values(others).some((o) => o.server === a.server && (o.userId ? o.userId === a.userId : !!o.email && accountKey(o.server, o.email) === accountKey(a.server, a.email)));
+
+/**
+ * The server knows the account of record `id` by another address than this browser (its email was changed): the patch
+ * that moves its Secret Key and remember-device token to `email` and stores that address, for one `local.update`.
+ * What is stored under the new address is replaced (the entries under the old one are the ones this account uses);
+ * without an old entry it stays. The old entries stay while another record of the same address uses them. Null when
+ * there is nothing to do: the same address, or another record on this server already uses the new one (the old address
+ * keeps signing in then).
+ */
+export function adoptEmail(l: Pick<LocalData, "accounts" | "secretKeys" | "rememberTokens">, id: string, email: string): LocalPatch | null {
+  const { [id]: own, ...others } = l.accounts;
+  const next = email.trim();
+  if (!own?.server || !own.email || !next) return null;
+  const from = accountKey(own.server, own.email);
+  const to = accountKey(own.server, next);
+  if (from === to || sharesDevice(others, { server: own.server, email: next })) return null;
+  const keep = sharesDevice(others, own);
+  const move = (map: Record<string, string>) => {
+    const kept = map[from];
+    if (kept === undefined) return map;
+    const out = { ...map, [to]: kept };
+    if (!keep) delete out[from];
+    return out;
+  };
+  return { email: next, secretKeys: move(l.secretKeys), rememberTokens: move(l.rememberTokens) };
+}
 
 export const local = {
   async get(): Promise<LocalData> {
@@ -221,6 +253,14 @@ export const local = {
   /** Store (or with `null` forget) the Secret Key of the account `server|email`. */
   setSecretKey: (server: string, email: string, secretKey: string | null) => setEntry("secretKeys", accountKey(server, email), secretKey),
 
+  /** Store the Secret Key of the account in record `id`, under the address the record has at that moment. */
+  setSecretKeyOf: (id: string, secretKey: string) =>
+    serial(async () => {
+      const { accounts, secretKeys } = await read();
+      const own = accounts[id];
+      if (own?.server && own.email) await chrome.storage.local.set({ secretKeys: { ...secretKeys, [accountKey(own.server, own.email)]: secretKey } });
+    }),
+
   /** Store (or with `null` forget) the two-step "remember this device" token of the account `server|email`. */
   setRememberToken: (server: string, email: string, token: string | null) => setEntry("rememberTokens", accountKey(server, email), token),
 
@@ -251,6 +291,8 @@ export const local = {
         const { [key]: _rt, ...rememberTokens } = raw.rememberTokens ?? {};
         Object.assign(patch, { secretKeys, rememberTokens });
       }
+      // First: a worker stopped in the middle never leaves the sealed keys of an account that is gone.
+      await chrome.storage.local.remove(deviceUnlockKey(id));
       await chrome.storage.local.set(patch);
       await chrome.storage.local.remove([`${AVATAR_PREFIX}${id}`, `${OFFLINE_CHANGES_PREFIX}${id}`]);
       await chrome.storage.session.remove([`unlocked:${id}`, pinKey(id), `${AVATAR_OPEN_PREFIX}${id}`]);
@@ -386,6 +428,73 @@ export const pinCopies = {
       return next;
     }),
   remove: (ids: string[]): Promise<void> => serial(() => chrome.storage.session.remove(ids.filter(Boolean).map(pinKey))),
+};
+
+/**
+ * One account's keys sealed for quick unlock (device-unlock.ts), in chrome.storage.local: on disk, readable by
+ * PassAuth's own pages and worker only, never synced by the browser or sent anywhere.
+ */
+export interface DeviceUnlock {
+  v: 1;
+  /** The passkey whose secret opens it, base64url. */
+  credentialId: string;
+  /** The core's `sealForDevice`. */
+  sealed: string;
+  /** The bundle's `wrapped_account_key` it was made under: every new master password or Secret Key makes another one. */
+  wrappedAccountKey: string;
+}
+
+/** Nothing locks by itself with "Never", and "Sign out" removes what quick unlock opens. Firefox and Safari have no passkeys for an extension's own id. */
+export const quickUnlockAllowed = (s: Pick<Settings, "vaultTimeout" | "timeoutAction">): boolean => !isFirefox() && !isSafari() && s.vaultTimeout !== "never" && s.timeoutAction !== "logout";
+
+const deviceUnlockKey = (id: string) => `${DEVICE_UNLOCK_PREFIX}${id}`;
+
+const filled = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+/** A stored copy with exactly the known shape; anything else counts as none. */
+const readDeviceUnlock = async (id: string): Promise<DeviceUnlock | null> => {
+  const c = (await chrome.storage.local.get(deviceUnlockKey(id)))[deviceUnlockKey(id)] as Partial<DeviceUnlock> | null | undefined;
+  return c && typeof c === "object" && c.v === 1 && filled(c.credentialId) && filled(c.sealed) && filled(c.wrappedAccountKey)
+    ? { v: 1, credentialId: c.credentialId, sealed: c.sealed, wrappedAccountKey: c.wrappedAccountKey }
+    : null;
+};
+
+/** Every quick unlock copy's key in storage, whatever it holds. */
+async function deviceUnlockKeys(): Promise<string[]> {
+  // Chrome 130 lists the keys alone.
+  const area = chrome.storage.local as typeof chrome.storage.local & { getKeys?: () => Promise<string[]> };
+  const keys = area.getKeys ? await area.getKeys() : Object.keys(await area.get(null));
+  return keys.filter((k) => k.startsWith(DEVICE_UNLOCK_PREFIX));
+}
+
+/** Quick unlock copies per account. Changes go through the storage write queue, like the PIN copies: a removed one can't come back. */
+export const deviceUnlocks = {
+  get: async (id: string): Promise<DeviceUnlock | null> => (id ? readDeviceUnlock(id) : null),
+  /**
+   * Read-modify-write in the queue: `fn` gets the stored copy (or null) and the accounts and settings as they are in
+   * that same step; it returns the new copy, null to delete it, undefined to leave it. Resolves with what is stored afterwards.
+   */
+  update: (id: string, fn: (current: DeviceUnlock | null, now: LocalData) => DeviceUnlock | null | undefined): Promise<DeviceUnlock | null> =>
+    serial(async () => {
+      const current = await readDeviceUnlock(id);
+      const next = fn(current, await read());
+      if (next === undefined) return current;
+      if (next === null) await chrome.storage.local.remove(deviceUnlockKey(id));
+      else await chrome.storage.local.set({ [deviceUnlockKey(id)]: next });
+      return next;
+    }),
+  remove: (ids: string[]): Promise<void> => serial(() => chrome.storage.local.remove(ids.filter(Boolean).map(deviceUnlockKey))),
+  /** For every account (the timeout "Never" or the action "Sign out" was chosen). */
+  removeAll: (): Promise<void> => serial(async () => chrome.storage.local.remove(await deviceUnlockKeys())),
+  /** At worker start (the worker may have stopped halfway): the copies of accounts that are gone or signed out, and all of them with a setting that ends quick unlock. */
+  prune: (): Promise<void> =>
+    serial(async () => {
+      const keys = await deviceUnlockKeys();
+      if (!keys.length) return;
+      const { accounts, settings } = await read();
+      const old = keys.filter((k) => !quickUnlockAllowed(settings) || !accounts[k.slice(DEVICE_UNLOCK_PREFIX.length)]?.tokens);
+      if (old.length) await chrome.storage.local.remove(old);
+    }),
 };
 
 /** Short-lived state that must survive a service-worker restart (extension-private, memory-only). */

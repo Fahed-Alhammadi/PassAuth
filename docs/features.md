@@ -13,6 +13,8 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - A generator for passwords and passphrases in every app, with the EFF word list. The browser extension also lists the ones you
   used lately until it locks
 - A profile picture that is encrypted like your items, so the server can't see it
+- Unlock the browser extension with your computer's fingerprint, face or device PIN check, if you turn it on (Chrome, Edge and Brave;
+  Firefox and Safari don't offer it to extensions, a PIN works there)
 - Several accounts in the extension and the phone apps, up to five, on the same or different servers
 
 ## Filling and saving
@@ -45,6 +47,7 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - **Duplicate logins** can be combined in the web vault and the desktop app
 - **Emergency Kit** to print, with your server's address, your email and your Secret Key
 - **Sign in with another device:** approve a new device from one you're signed in on, with a matching phrase and a code
+- Change your email address: PassAuth sends a code to the new one, tells the old one, and people you share vaults with see that you moved
 - Two-step login with an authenticator app, an email code, a security key or a passkey, and recovery codes
 - A list of signed-in devices that you can sign out
 
@@ -82,8 +85,8 @@ Every setting is explained in [Self-hosting](SELF_HOSTING.md).
   [are recent enough](SELF_HOSTING.md#vaults-that-dont-start-keeping-a-record-of-changes). After you restore your server from a backup,
   each device asks you once per changed vault to accept the server's copy.
 - **Filling in web pages:** the extension's menu inside a page closes if the page covers, hides or moves it. Logins fill only on the site
-  they were saved for; cards and identities fill only after your browser's own dialog asks you to confirm and lists what goes in, which a page can't fake or
-  hide.
+  they were saved for; cards and identities picked in that menu fill only after your browser's own dialog asks you to confirm and lists what goes in,
+  which a page can't fake or hide. From the toolbar and the right-click menu they fill at once.
 - **Server:** runs as your PUID:PGID user on a read-only filesystem with no Linux capabilities (it starts as root only to prepare its data
   folder).
 - **Admin page:** user name and password, optional two-step login with an authenticator app and recovery codes, and optionally reachable
@@ -91,7 +94,7 @@ Every setting is explained in [Self-hosting](SELF_HOSTING.md).
 
 ### What the server can see
 
-Your email address and the name you add, how many items you have, their types and when they change, which vaults you share and with whom,
+Your email address (and the ones you had before), the name you add, how many items you have, their types and when they change, which vaults you share and with whom,
 your IP address when a device connects, and the websites whose icons you ask it to fetch (icons can be turned off).
 
 The full design, with the limits it accepts on purpose, is in [Architecture](ARCHITECTURE.md).
@@ -102,10 +105,15 @@ The full design, with the limits it accepts on purpose, is in [Architecture](ARC
   purpose.
 - **iPhone and iPad:** beta on TestFlight, not in the App Store yet.
 - **Windows:** the installer isn't code-signed, so SmartScreen warns on the first run ("More info", then "Run anyway").
-- **The email address of an account can't be changed yet.** To move to another address, create a new account, then export and import your
-  vault and share your vaults again.
+- **Changing your email address** works in the web vault and the desktop app; the phone apps and the extension follow the change. Your old
+  address keeps signing you in, and your server keeps it for your account until its admin releases it or the account is deleted. Letters
+  outside the basic Latin alphabet aren't possible in the new address.
 - **English only.** The apps and the web vault aren't translated yet.
+- **Desktop app:** it needs your server to open the vault; the extension and the phone apps also work without it. "On system lock" is
+  offered on Linux only where the desktop tells PassAuth about its screen lock.
 - **Not in the phone apps:** creating and sharing vaults, and importing. The phone apps open the web vault for that.
+- **Very large vaults:** the web vault and the desktop app can give a vault of any size they can load a new key (tested with 100 MB of
+  items). The phone apps send people to them for a vault above about 60 MB.
 - **Web vault only:** the admin page, and adding a security key for two-step login (every app can use one).
 - **One server instance per database.** Sign-ins in progress, rate limits and live sync live in the server process, so PassAuth can't run
   behind a load balancer.

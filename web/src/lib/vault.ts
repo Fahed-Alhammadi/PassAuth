@@ -59,6 +59,7 @@ import {
   isOutOfStorage,
   knownPublicConfig,
   loadPublicConfig,
+  noConnection,
   onSessionLost,
   onTwoStepRequired,
   refreshPublicConfig,
@@ -68,6 +69,7 @@ import {
   signOutSession,
   type PublicConfig,
 } from "./api";
+import { EMAIL_KEY, adoptEmail, dropMoved, rememberKey, sameEmail, secretKeyKey } from "./adopt-email";
 import { stripAttachments } from "./attachments";
 import { avatars } from "./avatar";
 import { afterTwoStepSetup, isTwoStepClose, isTwoStepNotice, readPolicies, readViolations, type Violation } from "./policies";
@@ -129,6 +131,7 @@ import {
   readIdentity,
   readMemberDiff,
   readMembersAnswer,
+  readSignedEmail,
   type MembersAnswer,
   type PublicIdentity,
   type SignedMemberRow,
@@ -169,8 +172,21 @@ import {
 } from "./offline-changes";
 import { addPendingKey, clearPendingKeys, dropPendingKey, loadPendingKeys, pendingKeyKey, pendingKeys, settlePendingKeys } from "./pending-key";
 import { getDesktop, secretStore } from "./platform";
+import {
+  BaseMoved,
+  ONE_REQUEST_MAX,
+  REKEY_LOCKED,
+  REKEY_RUNNING,
+  RekeyStopped,
+  RekeyUnknown,
+  STAGE_ABOVE,
+  replaceInParts,
+  type Base,
+  type RekeyPhase,
+} from "./rekey";
 import { server } from "./server";
 import { encryptedSizeBound } from "./sizes";
+import { holdPage } from "./leave-guard";
 import { NOT_IN_TRASH } from "./trash";
 import { getCredential } from "./webauthn";
 import {
@@ -341,6 +357,23 @@ export interface State {
    * (`secretKeySaved`), again after unlocking, and also when the server's answer to the change got lost.
    */
   unsavedSecretKey: { email: string; key: string } | null;
+  /** A large vault getting a new key in parts (`rekey.ts`), whichever action started it. */
+  rekeying: Rekeying | null;
+  /** How the last such replacement ended when a lock took its page away (kept while locked, until dismissed). */
+  rekeyNotice: string | null;
+}
+
+export interface Rekeying {
+  vaultId: string;
+  vaultName: string;
+  /** Items encrypted and uploaded so far, and the vault's items. */
+  done: number;
+  total: number;
+  phase: RekeyPhase;
+  /** Someone's access ends with it, not before. */
+  removing: boolean;
+  /** The user asked to stop. */
+  stopping?: boolean;
 }
 
 const initial: State = {
@@ -370,6 +403,8 @@ const initial: State = {
   lockedReason: null,
   signingOut: false,
   unsavedSecretKey: null,
+  rekeying: null,
+  rekeyNotice: null,
 };
 let state: State = initial;
 let account: core.Account | null = null;
@@ -506,10 +541,7 @@ const read = localGet;
 
 // ------------------------------------------------------------- Secret Key
 
-/** Keys of the secrets kept per account (see `secretStore`); the desktop app preloads them from its keychain. */
-export const EMAIL_KEY = "pa.email";
-export const secretKeyKey = (email: string) => `pa.sk.${email.trim().toLowerCase()}`;
-export const rememberKey = (email: string) => `pa.remember.${email.trim().toLowerCase()}`;
+export { EMAIL_KEY, rememberKey, secretKeyKey };
 
 export function rememberedSecretKey(email: string): string | null {
   return secretStore.get(secretKeyKey(email));
@@ -560,6 +592,113 @@ export function normalizeSecretKey(input: string): string {
   return `PA1${t.slice(3).replace(/0/g, "O").replace(/8/g, "B")}`;
 }
 
+// ---------------------------------------------------------- email address
+
+/** The account goes by `next` here from now on (what is stored was moved already). */
+function takeEmail(next: string) {
+  const unsaved = state.unsavedSecretKey;
+  set({ email: next, ...(unsaved ? { unsavedSecretKey: { ...unsaved, email: next } } : {}) });
+}
+
+/**
+ * After a live sync answer was taken over (the account is unlocked and is the one the core authenticated): when the
+ * server knows it by another address than this device, move what is stored here (`adopt-email.ts`), then use the new
+ * address. Failing changes nothing: the old address still signs in, and the next sync tries again.
+ */
+async function followEmail(next: string) {
+  const user = state.userId;
+  const old = lastEmail() || state.email;
+  if (!next || !user) return;
+  if (sameEmail(old, next)) {
+    // Moved already, by another tab.
+    if (!sameEmail(state.email, next)) takeEmail(next);
+    // Old entries the desktop app couldn't let go of yet.
+    return dropMoved(next);
+  }
+  // The stored address is neither this account's as this tab knows it nor the new one: another tab signed in to
+  // another account meanwhile, and what is stored under it is that account's.
+  if (!sameEmail(old, state.email)) return;
+  const current = () => state.userId === user && sameEmail(lastEmail() || old, old);
+  await adoptEmail(old, next, current, () => {
+    takeEmail(next);
+    channel?.postMessage({ type: "email", user, old, next });
+  });
+}
+
+// Another tab moved what is stored to the account's new address: this one looks there too, also while locked.
+channel?.addEventListener("message", (e: MessageEvent<{ type?: string; user?: string; old?: string; next?: string }>) => {
+  const { type, user, old, next } = e.data ?? {};
+  if (type === "email" && next && old && user && user === state.userId && sameEmail(state.email, old)) takeEmail(next);
+});
+
+/** The address the last sync answer names (null before one). */
+const syncedEmail = (): string | null => synced?.user.email ?? null;
+
+/** A started email change (`startEmailChange`). */
+export interface EmailChange {
+  /** The new address as the server will store it: what gets signed. */
+  email: string;
+  seq: number;
+  /** The code sent there is needed (false: this server has no email). */
+  codeRequired: boolean;
+  emailSent: boolean;
+  /** Why the code's email wasn't sent, as the mail server says; null when it was. */
+  emailError: string | null;
+}
+
+/** The server answered a start with another address than the one asked for: it is never signed. */
+export const OTHER_ADDRESS = "Your server answered with a different address, so nothing was changed. Tell your server's admin.";
+
+/** `account_exists` here is about the new address, not about signing up. */
+function addressTaken(e: unknown): never {
+  if (hasErrorCode(e, "account_exists")) throw new Error("Another account on this server uses that address, or used it before.");
+  throw e;
+}
+
+/** Why this account's address can't be changed here right now, or null when it can. */
+export function emailChangeProblem(config: PublicConfig | null): string | null {
+  if (config && !hasFeature(config, "email_change")) return "Update your PassAuth server to change your email address.";
+  if (!signed.signingReady()) return "Sharing is paused on this device, so the address can't be changed here.";
+  return null;
+}
+
+/**
+ * Ask the server to change the account's address (servers with `email_change`): the master password (and the Secret
+ * Key, when this device has none stored) for a reauth token, then a code to the new address. Nothing changes until
+ * `confirmEmailChange`.
+ */
+export async function startEmailChange(email: string, password: string, secretKey: string | null): Promise<EmailChange> {
+  const token = await reauth(password, secretKey);
+  const a = await api<Record<string, unknown> | null>("/account/email/start", { body: { email: email.trim() }, headers: { "x-reauth-token": token } }).catch(addressTaken);
+  if (!a || typeof a.email !== "string" || !Number.isSafeInteger(a.seq) || typeof a.code_required !== "boolean") throw new Error(UNEXPECTED_RESPONSE);
+  if (core.normalizeEmail(a.email) !== core.normalizeEmail(email)) throw new Error(OTHER_ADDRESS);
+  return {
+    email: a.email,
+    seq: a.seq as number,
+    codeRequired: a.code_required,
+    emailSent: a.email_sent === true,
+    emailError: typeof a.email_error === "string" ? cleanText(a.email_error) || null : null,
+  };
+}
+
+/**
+ * Finish the change with the code (null when none is needed), signed with this account's identity. When the answer got
+ * lost, or a second try finds nothing waiting, the vault's next answer says whether it went through.
+ */
+export async function confirmEmailChange(change: EmailChange, code: string | null): Promise<void> {
+  const statement = signed.signEmail(change.email, change.seq);
+  try {
+    await api("/account/email/confirm", { body: { code: change.codeRequired ? (code ?? "").trim() : null, statement } });
+  } catch (e) {
+    if (!(e instanceof UnreachableError) && !hasErrorCode(e, "expired")) return addressTaken(e);
+    await sync().catch(() => {});
+    if (syncedEmail() !== change.email) throw e;
+    return;
+  }
+  // The address is changed; a sync that fails now follows it later.
+  await sync().catch(() => {});
+}
+
 // ---------------------------------------------------------------- startup
 
 export async function boot() {
@@ -569,7 +708,10 @@ export async function boot() {
   // the vault at all (a config that can't be fetched decides nothing: the request below then says what is wrong).
   let config: PublicConfig | null;
   try {
-    config = usableConfig((await refreshPublicConfig()) ?? knownPublicConfig());
+    const fresh = await refreshPublicConfig();
+    // Nothing answers: asking for the vault too would only double the wait. An error answer decides nothing here.
+    if (!fresh && noConnection()) return set({ status: "unreachable", email: lastEmail(), serverOutdated: false });
+    config = usableConfig(fresh ?? knownPublicConfig());
   } catch {
     // The server's settings can't be fetched and this device never saw it list signed sharing: nothing of it is used.
     return set({ status: "unreachable", email: lastEmail(), serverOutdated: false });
@@ -588,8 +730,11 @@ export async function boot() {
         /* unusable: the first sync after unlocking fetches everything */
       }
     }
-    settlePendingKey(bundle, sync.user.email);
-    set({ status: "locked", email: sync.user.email, userId: sync.user.id, name: sync.user.name, emailVerified: sync.user.email_verified });
+    // The address this device knows, not the one in the answer: while locked everything stored here is still under it.
+    // After an email change the first sync once unlocked moves it (`followEmail`).
+    const email = lastEmail() || sync.user.email;
+    settlePendingKey(bundle, email);
+    set({ status: "locked", email, userId: sync.user.id, name: sync.user.name, emailVerified: sync.user.email_verified });
   } catch (e) {
     // The server requires two-step login and the account has none: the session stays, for setting a method up.
     if (getTokens() && twoStepRequired(e)) return showTwoStepGate();
@@ -670,7 +815,8 @@ async function showTwoStepGate() {
     const a = await api<{ email?: unknown; name?: unknown; user_id?: unknown; email_verified?: unknown }>("/account");
     if (state.status !== "two-step" || !a) return;
     set({
-      email: typeof a.email === "string" ? a.email : lastEmail(),
+      // As in `boot`: the Secret Key here is stored under the address this device knows.
+      email: lastEmail() || (typeof a.email === "string" ? a.email : ""),
       name: typeof a.name === "string" ? a.name : "",
       userId: typeof a.user_id === "string" ? a.user_id : "",
       emailVerified: a.email_verified !== false,
@@ -781,6 +927,9 @@ function dropKeys() {
   if (state.offlineChanges.length || state.offlineNotice) set({ offlineChanges: [], offlineNotice: null });
   if (state.unsavedSecretKey) set({ unsavedSecretKey: null });
   if (state.lockedReason) set({ lockedReason: null });
+  if (state.rekeying) set({ rekeying: null });
+  // Not when the request it waits for ends: that can take minutes.
+  freeRekeyKey();
   liveTries = 0;
   if (old.length || state.items.length || state.invitations.length || state.blockedVaults.length || state.consents.length || state.unopenable.length || state.deviceRecordUnreadable)
     set({ vaults: [], items: [], invitations: [], emergencyWaiting: 0, blockedVaults: [], consents: [], keyChanges: [], signingNotice: null, unopenable: [], deviceRecordUnreadable: false });
@@ -1303,15 +1452,16 @@ export async function restoreUnlocked(accountId: string, keys: Uint8Array) {
   if (opened) connectSocket();
 }
 
-/** Fresh proof of the master password for sensitive settings. */
-export async function reauth(password: string): Promise<string> {
+/** Fresh proof of the master password for sensitive settings. `secretKey`: typed, when none is stored here. */
+export async function reauth(password: string, secretKey: string | null = null): Promise<string> {
   // A key change whose answer got lost: the server's bundle says whether the account uses the new Secret Key now.
   if (account && bundle && !bundle.secret_key_enabled && pendingKeys(state.email).length) await sync().catch(() => {});
   // Before the first sync of a session (the two-step screen at start-up) the bundle isn't known: the server's
   // prelogin says whether the Secret Key is needed, and the one this app remembers is used then.
-  const sk = bundle && !bundle.secret_key_enabled ? null : rememberedSecretKey(state.email);
-  const { master, result } = await opaqueLogin(state.email, password, sk ? [sk] : [], "reauth");
+  const sk = bundle && !bundle.secret_key_enabled ? null : secretKey || rememberedSecretKey(state.email);
+  const { master, result, secretKey: used } = await opaqueLogin(state.email, password, sk ? [sk] : [], "reauth");
   master.free();
+  if (used && secretKey) rememberSecretKey(state.email, used);
   if (typeof result.reauth_token !== "string" || !result.reauth_token) throw new Error("reauth_required");
   return result.reauth_token;
 }
@@ -1567,6 +1717,8 @@ async function doSync() {
       continue;
     }
     adopt(snap, checked, checks, whole);
+    await followEmail(snap.user.email).catch(() => {});
+    if (gen !== generation || !account) return;
     void manifestUpkeep(snap, gen);
     return;
   }
@@ -3741,6 +3893,8 @@ export async function lookupUser(email: string): Promise<FoundUser> {
   const found = readFoundUser(answer);
   const identity = readIdentity(answer);
   if (!found || !identity) throw new Error(UNEXPECTED_RESPONSE);
+  signed.noteEmails([readSignedEmail(answer)]);
+  void signed.flushPins().catch(() => {});
   return { ...identity, name: cleanText(found.name) };
 }
 
@@ -3748,6 +3902,9 @@ export async function lookupUser(email: string): Promise<FoundUser> {
 export async function loadMembers(vaultId: string): Promise<MembersAnswer> {
   const answer = readMembersAnswer(await api(`/vaults/${vaultId}/members`));
   if (!answer) throw new Error(UNEXPECTED_RESPONSE);
+  // Every row before any of them is checked against the pins.
+  signed.noteEmails(answer.members.map((m) => (m.signing_key && m.email_statement ? { identity: m, statement: m.email_statement } : null)));
+  void signed.flushPins().catch(() => {});
   return answer;
 }
 
@@ -4009,7 +4166,7 @@ export async function removeMember(vaultId: string, userId: string, opts: Rotati
     );
   }
   // Removal and the new key in one request, so nobody is ever removed without the key change.
-  await sendRotation(vaultId, `/vaults/${vaultId}/members/${userId}/remove`, userId, opts);
+  await sendRotation(vaultId, userId, opts);
   setPendingRotation(vaultId, false);
   await sync();
   // Without its last other member the vault may be personal again.
@@ -4018,6 +4175,18 @@ export async function removeMember(vaultId: string, userId: string, opts: Rotati
 
 /** The combined request of `removeMember` is larger than the server (or a proxy in front of it) takes: nobody was removed. */
 export const removalTooLarge = (e: unknown): boolean => e instanceof ApiError && e.status === 413;
+
+/**
+ * Nobody was removed because the vault couldn't get a new key now, and taking the access away without one is offered:
+ * why, or null when that isn't offered.
+ */
+export function removalWithoutKey(e: unknown): { why: string | null } | null {
+  if (removalTooLarge(e)) return { why: null };
+  return e instanceof RekeyStopped && e.removeNow ? { why: e.message } : null;
+}
+
+/** Whether this server can replace a large vault's key in parts. */
+export const replacesInParts = (): boolean => hasFeature(knownPublicConfig(), "staged_rekey");
 
 /** What to do about a vault whose items don't fit in one request: its key can't be replaced until it is smaller. */
 const TOO_LARGE_TO_REKEY =
@@ -4041,7 +4210,7 @@ export async function removeMemberKeepKey(vaultId: string, userId: string) {
 
 /** Replace a vault's key and re-encrypt its items (finishes a member removal). */
 export async function rotateVaultKey(vaultId: string, opts: RotationOptions = {}) {
-  await sendRotation(vaultId, `/vaults/${vaultId}/rotate`, undefined, opts);
+  await sendRotation(vaultId, undefined, opts);
   setPendingRotation(vaultId, false);
   await sync();
   vaultKeysChanged();
@@ -4060,7 +4229,7 @@ export async function rotateVaultKeys(vaultIds: readonly string[], members?: Rea
     for (const id of vaultIds) {
       const v = state.vaults.find((x) => x.id === id);
       if (!v || (v.role !== "owner" && v.role !== "admin")) continue;
-      await sendRotation(id, `/vaults/${id}/rotate`, undefined, { automatic: true, ...(members?.has(id) ? { expectMembers: members.get(id) } : {}) });
+      await sendRotation(id, undefined, { automatic: true, ...(members?.has(id) ? { expectMembers: members.get(id) } : {}) });
       setPendingRotation(id, false);
     }
   } finally {
@@ -4074,113 +4243,191 @@ const ROTATION_TRIES = 3;
 const LOCKED_DURING = "The vault was locked. Unlock it and try again.";
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && new Set([...a, ...b]).size === a.length;
 
+/** What a key replacement is made from: the vault as one sync verified it, and the reviewed members who remain. */
+interface RotationBase {
+  epoch: number;
+  name: string;
+  answer: MembersAnswer;
+  /** The remaining members, `plan` null when the only one is this account and the vault has no roster. */
+  members: readonly SignedMemberRow[];
+  plan: signed.ChangePlan | null;
+  /** The vault's items as shown, each with the stored text it came from. */
+  items: readonly { entry: VaultEntry; row: SyncItemRow }[];
+  /** For a vault that has a manifest: the version and link of the next one. */
+  manifest: { seq: number; prev: string | null } | null;
+}
+
 /**
- * Make a new vault key, seal it to every member except `without`, re-encrypt all
- * items and the vault name with it, and POST that to `path` (rotate, or remove + rotate).
+ * Sync, and check everything a replacement of `vaultId`'s key needs. Null: the vault or its members moved between the
+ * requests, so ask again.
  *
  * Signed sharing (step 5): only from the state this same sync verified (key, items, name, epoch), with the members
  * answer at that epoch and roster. The remaining members are reviewed against the trusted roster (`planChange`):
  * anyone it doesn't list or lists otherwise stops it, people who left and a vault's first signed list need the
  * user's confirmation; a vault without a roster whose only remaining member is this account is re-keyed for it alone
- * (nothing sealed, nothing signed). Every sealed key is signed at the new key epoch, the next roster lists exactly the
- * remaining members, and every item carries its revision, so an edit made meanwhile is never overwritten (409
+ * (nothing sealed, nothing signed).
+ */
+async function rotationBase(vaultId: string, gen: number, without: string | undefined, opts: RotationOptions, what: string): Promise<RotationBase | null> {
+  await sync();
+  if (gen !== generation || !account) throw new Error(LOCKED_DURING);
+  // A vault whose warning is unresolved takes no writes, a new key included.
+  if (unresolved(manifestStatus.get(vaultId))) throw new Error(MANIFEST_HELD);
+  // Nor one whose check this sync couldn't finish.
+  if (unchecked.has(vaultId)) throw new Error(MANIFEST_UNCHECKED);
+  if (undecryptable.get(vaultId)) {
+    // Only rows from a newer app (nothing that doesn't decrypt): say what to do about them.
+    if (!unopenableRows.get(vaultId)) throw new Error(NEWER_ITEMS_REKEY);
+    throw new Error("Some items in this vault can't be decrypted, so its key can't be replaced yet.");
+  }
+  // Every member and invitee gets the new key: a row that can't be read stops the replacement (nobody is skipped).
+  const answer = await loadMembers(vaultId);
+  if (gen !== generation || !account) throw new Error(LOCKED_DURING);
+  if (opts.expectMembers && !sameSet(answer.members.map((m) => m.user_id), opts.expectMembers))
+    throw new Error("This vault's members changed just now, so PassAuth didn't replace its key automatically. Check the vault in Settings, under Vaults.");
+  const members = answer.members.filter((m) => m.user_id !== without);
+  // The vault as this sync verified it: its key handle, epoch, items and name, looked up after the request.
+  const v = state.vaults.find((x) => x.id === vaultId);
+  // The key changed between the sync and the members list.
+  if (v?.epoch === undefined || answer.keyEpoch !== v.epoch) return null;
+  let plan: signed.ChangePlan | null = null;
+  const trusted = signed.verifiedRoster(vaultId);
+  if (trusted === undefined) throw new Error(signed.CHECK_LATER);
+  const others = members.some((m) => m.user_id !== state.userId);
+  if (trusted !== null || others) {
+    try {
+      plan = signed.planChange({
+        vaultId,
+        answer,
+        rows: rowsOf(members),
+        keyEpoch: v.epoch,
+        ...(without ? { removed: without } : {}),
+        automatic: !!opts.automatic,
+        confirmed: opts.confirmed,
+        what,
+        nameOf: nameFrom(answer.members),
+      });
+    } catch (e) {
+      if (e instanceof RaceError) return null;
+      throw e;
+    }
+    signed.pinReviewed(plan);
+  }
+  // No roster and nobody else: re-keyed for this account alone, nothing sealed or signed (the server accepts it
+  // unsigned while the vault has no roster).
+  const items = serverItems
+    .filter((e) => e.vaultId === vaultId)
+    .map((entry) => ({ entry, row: synced?.items.get(entry.id) }))
+    .filter((i): i is { entry: VaultEntry; row: SyncItemRow } => i.row !== undefined);
+  const row = vaultRow(vaultId);
+  let manifest: RotationBase["manifest"] = null;
+  if (row && manifestSeq(row)) {
+    const held = [...(synced?.items.values() ?? [])].filter((r) => r.vault_id === vaultId).length;
+    // Every item of the vault is re-encrypted (none hidden as undecryptable), at the epoch this sync verified.
+    if (manifestStatus.get(vaultId) !== "ok" || row.key_epoch !== v.epoch || held !== items.length) throw new Error(MANIFEST_HELD);
+    // It names the manifest it replaces by its link (sealed with the old key: the chain crosses keys by hashes alone).
+    manifest = { seq: manifestSeq(row) + 1, prev: rowLink(row) };
+  }
+  return { epoch: v.epoch, name: v.name, answer, members, plan, items, manifest };
+}
+
+/**
+ * What a replacement sends besides the items, made with the new key `fresh`: every sealed key signed at the new key
+ * epoch, the next roster over exactly the remaining members, the vault's name, and for a vault that has a manifest a
+ * whole new one (the new key makes new manifest keys), one version up, over every item as re-encrypted (`rows`, their
+ * trash state kept).
+ */
+function rotationHead(vaultId: string, base: RotationBase, fresh: core.VaultKey, rows: readonly ManifestRow[]) {
+  if (!account) throw new Error(LOCKED_DURING);
+  const next = base.epoch + 1;
+  // The own wrap bound (v2) to the epoch the vault has after this write, when all the account's apps read that.
+  const wrapped = accountWrapsV2 ? fresh.wrapForBound(account, vaultId, next) : fresh.wrapFor(account, vaultId);
+  let keys: { user_id: string; wrapped_key: string; key_kind: string; signature?: string }[];
+  let roster: string | undefined;
+  if (base.plan) {
+    ({ keys, roster } = signed.signedRotationKeys(fresh, wrapped, vaultId, base.plan, next));
+  } else {
+    // Re-keyed for this account alone, unsigned on purpose (see `rotationBase`): never with anyone else in the vault.
+    keys = base.members.filter((m) => m.user_id === state.userId).map((m) => ({ user_id: m.user_id, wrapped_key: wrapped, key_kind: "account" }));
+    if (keys.length !== base.members.length) throw new Error(KEY_CHANGED_AGAIN);
+  }
+  const manifest = base.manifest ? startEntry(fresh, vaultId, next, base.manifest.seq, base.manifest.prev, rows) : null;
+  // key_epoch: the epoch of the key being replaced, from the same sync as the items re-encrypted.
+  return { keys, meta: fresh.encryptMeta(vaultId, { name: base.name }), key_epoch: base.epoch, ...(roster ? { roster } : {}), ...manifestsOf(manifest) };
+}
+
+/** The replacement is done: remember what was signed, and the new key as this device's own. */
+function rotationDone(vaultId: string, base: RotationBase, fresh: core.VaultKey, roster: string | undefined) {
+  if (roster) signed.rememberSigned(vaultId, roster);
+  // Pinned with the roster it signed (persisted unsent first, written below).
+  signed.recordOwnKey(vaultId, "account", fresh.epochPin(vaultId, base.epoch + 1), roster ?? null);
+  void signed.flushPins().catch(() => {});
+}
+
+/** A new vault key for `vaultId`; the caller frees it. */
+function newVaultKey(vaultId: string): core.VaultKey {
+  if (!account) throw new Error(LOCKED_DURING);
+  const made = account.newVaultKey(vaultId);
+  try {
+    return made.takeKey();
+  } finally {
+    made.free();
+  }
+}
+
+/** Why the server refused a replacement, in words (nothing was changed). */
+async function rotationRefused(e: unknown, vaultId: string, without: string | undefined, members: MembersAnswer["members"] | null, what: string): Promise<unknown> {
+  if (members && hasErrorCode(e, "members_changed")) return membersChangedError(e, vaultId, members, what);
+  if (hasErrorCode(e, "update_required")) return new Error(MEMBERS_SIGNED_UPDATE);
+  // 30 key replacements per vault and hour (signed sharing's retired key ids stay bounded).
+  if (hasErrorCode(e, "rate_limited") || (e instanceof ApiError && e.status === 429)) return new Error(KEY_REPLACEMENTS_LIMIT);
+  if (!keyChanged(e)) return e;
+  // Someone else replaced the key after our sync, and nothing was changed. Show the vault as it is now and let
+  // the user decide again. Their new key also finishes a removal this browser still had to secure.
+  if (!without) setPendingRotation(vaultId, false);
+  await sync().catch(() => {});
+  return new Error(
+    without
+      ? "Someone else replaced this vault's key just now, so nobody was removed. Check the members, then try again."
+      : "Someone else replaced this vault's key just now. If the vault still asks for a new key, replace it again.",
+  );
+}
+
+/**
+ * Make a new vault key, seal it to every member except `without` (who is removed with it), re-encrypt all items and the
+ * vault name, and send that: in one request, or in parts for a vault too large for one (`rotateInParts`; servers with
+ * `staged_rekey`). Every item carries its revision, so an edit made meanwhile is never overwritten (409
  * `revision_conflict`: synced and sent again, as after the roster moved, at most `ROTATION_TRIES` times).
  */
-async function sendRotation(vaultId: string, path: string, without?: string, opts: RotationOptions = {}) {
+async function sendRotation(vaultId: string, without?: string, opts: RotationOptions = {}) {
   if (!account) throw new Error("Vault is locked.");
   requireWritableServer();
+  // Another replacement of the same vault would void the one that runs.
+  if (state.rekeying?.vaultId === vaultId) throw new Error(REKEY_RUNNING);
   const gen = generation;
   const what = without ? "didn't remove anyone or change the key" : "didn't change the key";
   for (let attempt = 1; ; attempt++) {
-    await sync();
-    if (gen !== generation || !account) throw new Error(LOCKED_DURING);
-    // A vault whose warning is unresolved takes no writes, a new key included.
-    if (unresolved(manifestStatus.get(vaultId))) throw new Error(MANIFEST_HELD);
-    // Nor one whose check this sync couldn't finish.
-    if (unchecked.has(vaultId)) throw new Error(MANIFEST_UNCHECKED);
-    if (undecryptable.get(vaultId)) {
-      // Only rows from a newer app (nothing that doesn't decrypt): say what to do about them.
-      if (!unopenableRows.get(vaultId)) throw new Error(NEWER_ITEMS_REKEY);
-      throw new Error("Some items in this vault can't be decrypted, so its key can't be replaced yet.");
-    }
-    // Every member and invitee gets the new key: a row that can't be read stops the replacement (nobody is skipped).
-    const answer = await loadMembers(vaultId);
-    if (gen !== generation || !account) throw new Error(LOCKED_DURING);
-    if (opts.expectMembers && !sameSet(answer.members.map((m) => m.user_id), opts.expectMembers))
-      throw new Error("This vault's members changed just now, so PassAuth didn't replace its key automatically. Check the vault in Settings, under Vaults.");
-    const members = answer.members.filter((m) => m.user_id !== without);
-    // The vault as this sync verified it: its key handle, epoch, items and name, looked up after the request.
-    const v = state.vaults.find((x) => x.id === vaultId);
-    if (v?.epoch === undefined || answer.keyEpoch !== v.epoch) {
-      // The key changed between the sync and the members list: sync again.
+    const base = await rotationBase(vaultId, gen, without, opts, what);
+    if (!base) {
       if (attempt < ROTATION_TRIES) continue;
       throw new Error(KEY_CHANGED_AGAIN);
     }
-    let plan: signed.ChangePlan | null = null;
-    if (v?.epoch !== undefined) {
-      const trusted = signed.verifiedRoster(vaultId);
-      if (trusted === undefined) throw new Error(signed.CHECK_LATER);
-      const others = members.some((m) => m.user_id !== state.userId);
-      if (trusted !== null || others) {
-        try {
-          plan = signed.planChange({
-            vaultId,
-            answer,
-            rows: rowsOf(members),
-            keyEpoch: v.epoch,
-            ...(without ? { removed: without } : {}),
-            automatic: !!opts.automatic,
-            confirmed: opts.confirmed,
-            what,
-            nameOf: nameFrom(answer.members),
-          });
-        } catch (e) {
-          if (e instanceof RaceError && attempt < ROTATION_TRIES) continue;
-          throw e instanceof RaceError ? new Error(KEY_CHANGED_AGAIN) : e;
-        }
-        signed.pinReviewed(plan);
-      }
-      // No roster and nobody else: re-keyed for this account alone, nothing sealed or signed (the server accepts it
-      // unsigned while the vault has no roster).
-    }
-    // The own wrap bound (v2) to the epoch the vault has after this write, when all the account's apps read that.
-    const nv = accountWrapsV2 && v?.epoch !== undefined ? account.newVaultKeyBound(vaultId, v.epoch + 1) : account.newVaultKey(vaultId);
-    const fresh = nv.takeKey();
+    const inParts = replacesInParts();
+    const stored = base.items.reduce((n, i) => n + i.row.item_key.length + i.row.data.length, 0);
+    if (inParts && stored > STAGE_ABOVE) return rotateInParts(vaultId, gen, without, opts, what, base);
+    // Refused before it is sent: a server that closes the connection on a large upload looks like a lost network.
+    if (stored + 200 * base.items.length > ONE_REQUEST_MAX) throw without ? new ApiError(413, "too_large", "vault too large") : new Error(TOO_LARGE_TO_REKEY);
+    const fresh = newVaultKey(vaultId);
     try {
-      let keys: { user_id: string; wrapped_key: string; key_kind: string; signature?: string }[];
-      let roster: string | undefined;
-      if (plan && v?.epoch !== undefined) {
-        ({ keys, roster } = signed.signedRotationKeys(fresh, nv.wrapped, vaultId, plan, v.epoch + 1));
-      } else {
-        // Re-keyed for this account alone, unsigned on purpose (see above): never with anyone else in the vault.
-        keys = members.filter((m) => m.user_id === state.userId).map((m) => ({ user_id: m.user_id, wrapped_key: nv.wrapped, key_kind: "account" }));
-        if (keys.length !== members.length) throw new Error(KEY_CHANGED_AGAIN);
-      }
-      // Each item with the revision it was re-encrypted from (older servers ignore it).
-      const items = serverItems
-        .filter((e) => e.vaultId === vaultId)
-        .map((e) => ({ ...(fresh.encryptItem(e.item, e.id, vaultId) as EncryptedItem), revision: e.revision }));
-      const meta = v ? fresh.encryptMeta(vaultId, { name: v.name }) : undefined;
-      // Vault manifests: the new key makes new manifest keys, so a vault that has a manifest gets a whole new one, one
-      // version up, sealed with the new key for the new epoch over every item as re-encrypted (its trash state kept),
-      // and naming the manifest it replaces.
-      const row = vaultRow(vaultId);
-      let manifest: ManifestEntry | null = null;
-      if (row && manifestSeq(row)) {
-        const stored = serverItems.filter((e) => e.vaultId === vaultId);
-        const held = [...(synced?.items.values() ?? [])].filter((r) => r.vault_id === vaultId).length;
-        // Every item of the vault is re-encrypted (none hidden as undecryptable), at the epoch this sync verified.
-        if (manifestStatus.get(vaultId) !== "ok" || v?.epoch === undefined || row.key_epoch !== v.epoch || held !== items.length) throw new Error(MANIFEST_HELD);
-        const seq = manifestSeq(row) + 1;
-        const rows = items.map((i, n) => ({ id: i.id, deleted_at: stored[n].deletedAt ?? null, data: i.data }));
-        // It names the manifest it replaces by its link (sealed with the old key: the chain crosses keys by hashes alone).
-        manifest = startEntry(fresh, vaultId, v.epoch + 1, seq, rowLink(row), rows);
-      }
+      const items = base.items.map(({ entry: e }) => ({ ...(fresh.encryptItem(e.item, e.id, vaultId) as EncryptedItem), revision: e.revision }));
+      const head = rotationHead(
+        vaultId,
+        base,
+        fresh,
+        items.map((i, n) => ({ id: i.id, deleted_at: base.items[n].entry.deletedAt ?? null, data: i.data })),
+      );
       try {
-        // key_epoch: the epoch of the key being replaced, from the same sync as the items re-encrypted above.
-        await api<{ key_epoch?: number } | null>(path, { body: { keys, items, meta, ...epochOf(v), ...(roster ? { roster } : {}), ...manifestsOf(manifest) } });
+        await api<{ key_epoch?: number } | null>(without ? `/vaults/${vaultId}/members/${without}/remove` : `/vaults/${vaultId}/rotate`, { body: { ...head, items } });
       } catch (e) {
-        if (roster && hasErrorCode(e, "members_changed")) throw await membersChangedError(e, vaultId, answer.members, what);
         // The vault changed while this was being sent (another write, or its first manifest): nothing was changed.
         if (manifestRaced(e)) {
           if (attempt < ROTATION_TRIES) continue;
@@ -4188,28 +4435,148 @@ async function sendRotation(vaultId: string, path: string, without?: string, opt
         }
         // An item was edited, or the roster moved, while this was being sent: nothing was changed, so sync and redo it.
         if (attempt < ROTATION_TRIES && (revisionConflict(e) || hasErrorCode(e, "member_roster_changed"))) continue;
-        if (hasErrorCode(e, "update_required")) throw new Error(MEMBERS_SIGNED_UPDATE);
-        // 30 key replacements per vault and hour (signed sharing's retired key ids stay bounded).
-        if (hasErrorCode(e, "rate_limited") || (e instanceof ApiError && e.status === 429)) throw new Error(KEY_REPLACEMENTS_LIMIT);
-        if (!without && removalTooLarge(e)) throw new Error(TOO_LARGE_TO_REKEY);
-        if (!keyChanged(e)) throw e;
-        // Someone else replaced the key after our sync, and nothing was changed. Show the vault as it is now and let
-        // the user decide again. Their new key also finishes a removal this browser still had to secure.
-        if (!without) setPendingRotation(vaultId, false);
-        await sync().catch(() => {});
-        throw new Error(
-          without
-            ? "Someone else replaced this vault's key just now, so nobody was removed. Check the members, then try again."
-            : "Someone else replaced this vault's key just now. If the vault still asks for a new key, replace it again.",
-        );
+        if (removalTooLarge(e)) {
+          // Often a proxy with a smaller limit than the server's own.
+          if (inParts) return await rotateInParts(vaultId, gen, without, opts, what);
+          if (!without) throw new Error(TOO_LARGE_TO_REKEY);
+        }
+        throw await rotationRefused(e, vaultId, without, base.answer.members, what);
       }
-      if (roster) signed.rememberSigned(vaultId, roster);
-      // The new key is this device's own: pinned with the roster it signed (persisted unsent first, written below).
-      if (v?.epoch !== undefined) signed.recordOwnKey(vaultId, "account", fresh.epochPin(vaultId, v.epoch + 1), roster ?? null);
-      void signed.flushPins().catch(() => {});
+      rotationDone(vaultId, base, fresh, head.roster);
       return;
     } finally {
       fresh.free();
+    }
+  }
+}
+
+/** The new key of the replacement in parts that runs, until it ends or the vault locks. */
+let rekeyKey: core.VaultKey | null = null;
+function freeRekeyKey() {
+  const key = rekeyKey;
+  rekeyKey = null;
+  key?.free();
+}
+
+/** Set by `cancelRekey`, read between the parts of the replacement that runs. */
+let rekeyCancelled = false;
+
+/** Stop the replacement that runs, unless it is finishing already (then nothing can take it back). */
+export function cancelRekey() {
+  if (!state.rekeying || state.rekeying.phase === "finishing") return;
+  rekeyCancelled = true;
+  set({ rekeying: { ...state.rekeying, stopping: true } });
+}
+
+export const dismissRekeyNotice = () => set({ rekeyNotice: null });
+
+/** The hash of a stored row's `data`, kept with the row: a large vault is compared before every commit. */
+const dataHashes = new WeakMap<SyncItemRow, string>();
+function dataHash(row: SyncItemRow): string {
+  let hash = dataHashes.get(row);
+  if (hash === undefined) {
+    hash = core.manifestDataHash(row.data);
+    dataHashes.set(row, hash);
+  }
+  return hash;
+}
+
+/**
+ * `sendRotation` for a vault too large for one request (`rekey.ts` has the order of things). The new key exists only
+ * here until the commit seals it to the members, and goes with a lock. Progress is in `State.rekeying`, because
+ * sharing and emergency access start this too and have no dialog for it.
+ */
+async function rotateInParts(vaultId: string, gen: number, without: string | undefined, opts: RotationOptions, what: string, first?: RotationBase) {
+  if (state.rekeying) throw new Error(REKEY_RUNNING);
+  const path = `/vaults/${vaultId}/rekeys`;
+  const me = state.userId;
+  const key = (): core.VaultKey => {
+    if (!rekeyKey || gen !== generation) throw new Error(REKEY_LOCKED);
+    return rekeyKey;
+  };
+  let members: MembersAnswer["members"] | null = null;
+  const alive = () => {
+    if (gen !== generation || !account) throw new Error(REKEY_LOCKED);
+  };
+  const baseOf = (b: RotationBase): Base => {
+    members = b.answer.members;
+    let roster: string | undefined;
+    return {
+      epoch: b.epoch,
+      items: b.items.map(({ entry: e, row }) => ({
+        id: e.id,
+        revision: e.revision,
+        source: `${dataHash(row)} ${revOf(e.item)}`,
+        deletedAt: e.deletedAt ?? null,
+        encrypt: () => {
+          const enc = key().encryptItem(e.item, e.id, vaultId) as EncryptedItem;
+          return { key: enc.key, data: enc.data };
+        },
+      })),
+      recipients: b.members.map((m) => `${m.user_id} ${m.public_key}`),
+      head: (rows) => {
+        const head = rotationHead(vaultId, b, key(), rows);
+        roster = head.roster;
+        return { ...head, ...(without ? { remove: without } : {}) };
+      },
+      done: () => rotationDone(vaultId, b, key(), roster),
+    };
+  };
+  rekeyCancelled = false;
+  const show = (done: number, total: number, phase: RekeyPhase) => {
+    if (gen !== generation) return;
+    const vaultName = state.vaults.find((v) => v.id === vaultId)?.name ?? "";
+    set({ rekeying: { vaultId, vaultName, done, total, phase, removing: !!without, ...(rekeyCancelled && phase === "items" ? { stopping: true } : {}) } });
+  };
+  show(0, first?.items.length ?? serverItems.filter((e) => e.vaultId === vaultId).length, "items");
+  set({ rekeyNotice: null });
+  const release = holdPage();
+  try {
+    await replaceInParts(
+      {
+        base: async () => {
+          const b = await rotationBase(vaultId, gen, without, opts, what);
+          if (!b) throw new BaseMoved();
+          return baseOf(b);
+        },
+        newKey: () => {
+          alive();
+          freeRekeyKey();
+          rekeyKey = newVaultKey(vaultId);
+        },
+        begin: async (epoch) => expectStrings(await api(path, { body: { key_epoch: epoch } }), "id").id,
+        put: async (stage, items) => {
+          const a = await api<{ stale?: unknown } | null>(`${path}/${stage}/items`, { method: "PUT", body: { items } });
+          if (!Array.isArray(a?.stale)) throw new Error(UNEXPECTED_RESPONSE);
+          return a.stale.filter((id): id is string => typeof id === "string");
+        },
+        commit: (stage, body) => api(`${path}/${stage}/commit`, { body }),
+        cancel: async (stage) => void (await api(`${path}/${stage}`, { method: "DELETE" })),
+        sha256: (text) => core.manifestDataHash(text),
+        alive,
+        cancelled: () => rekeyCancelled,
+        progress: show,
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        now: () => Date.now(),
+      },
+      first && baseOf(first),
+    );
+  } catch (e) {
+    if (gen !== generation) {
+      // Locked: the page that started it is gone, so what happened is said after unlocking (not to someone signed out,
+      // nor to the next account).
+      const text = e instanceof RekeyUnknown ? e.message : REKEY_LOCKED;
+      if (state.status !== "logged-out" && state.userId === me) set({ rekeyNotice: text });
+      throw new Error(text);
+    }
+    // Shown as it is now, whichever way it ended.
+    if (e instanceof RekeyUnknown) await sync().catch(() => {});
+    throw e instanceof RekeyStopped || e instanceof RekeyUnknown ? e : await rotationRefused(e, vaultId, without, members, what);
+  } finally {
+    release();
+    if (gen === generation) {
+      freeRekeyKey();
+      if (state.rekeying) set({ rekeying: null });
     }
   }
 }
@@ -4294,7 +4661,10 @@ export async function changeKeys(currentPassword: string, newPassword: string, w
   const existing = bundle.secret_key_enabled ? rememberedSecretKey(state.email) : null;
   const next = account.rewrapWithKdf(bundle, newPassword, withSecretKey, existing ?? undefined, kdf.memory, kdf.iterations);
   const master = next.takeMaster();
-  const email = state.email;
+  const [user, before] = [state.userId, state.email];
+  // The address at that moment: a sync during the requests may move what is stored to a new one (`followEmail`), and a
+  // new key kept under the old one would never be found again. Signed out meanwhile: the one this began with.
+  const here = () => (state.userId === user ? state.email : before);
   const created = next.secretKey ?? null;
   const wrapped = String((next.bundle as Bundle).wrapped_account_key);
   changingKeys++;
@@ -4303,28 +4673,28 @@ export async function changeKeys(currentPassword: string, newPassword: string, w
     const resp = expectStrings(await api("/account/keys/start", { body: { message: start.message } }), "message");
     const upload = core.opaqueRegisterFinish(start.state, master, resp.message);
     // From here on the server may use the new Secret Key: kept until the user saved it (`secretKeySaved`).
-    if (created) await addPendingKey(email, created, wrapped);
+    if (created) await addPendingKey(here(), created, wrapped);
     try {
       await api("/account/keys/finish", { body: { upload, bundle: next.bundle }, headers: { "x-reauth-token": reauthToken } });
     } catch (e) {
       if (refusedByServer(e)) {
-        if (created) dropPendingKey(email, created);
+        if (created) dropPendingKey(here(), created);
         throw e;
       }
       // No answer: the change may have been made all the same. When that can't be told now, the pending key stays and
       // the next sync, start-up or sign-in tells (`settlePendingKey`).
       const made = await serverUsesBundle(wrapped);
-      if (!made && created) watchPendingKey(email, generation);
+      if (!made && created) watchPendingKey(here(), generation);
       if (made === null && created) throw new Error(NEW_KEY_UNCONFIRMED);
       if (!made) throw e;
     }
     bundle = next.bundle as Bundle;
     if (!withSecretKey) {
-      rememberSecretKey(email, null);
-      clearPendingKeys(email);
+      rememberSecretKey(here(), null);
+      clearPendingKeys(here());
     } else if (created) {
-      rememberSecretKey(email, created);
-      if (account) set({ unsavedSecretKey: { email, key: created } });
+      rememberSecretKey(here(), created);
+      if (account) set({ unsavedSecretKey: { email: here(), key: created } });
     }
     // New keys may meet policies the old ones didn't (Secret Key, key derivation).
     void refreshPolicyViolations().catch(() => {});

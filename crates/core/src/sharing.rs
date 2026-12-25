@@ -27,6 +27,11 @@
 //!   vault's key epoch, key id and retired key ids), the vaults it left, and the
 //!   shared vaults it already had when it first checked signatures, sealed with its
 //!   Account Key so they follow the account to every device.
+//! - **Email statements**: an account's signing identity signs "my address is now X,
+//!   number N" when its email changes. Others believe it only from the identity they
+//!   pinned, and it only adds a second line to that pin ([`KeyPins::note_email`]). It
+//!   proves that the holder of the identity claims the address, not that they own the
+//!   mailbox.
 //!
 //! Everything signed is encoded canonically: a sequence of fields, each a 4-byte
 //! big-endian length and its bytes, the first field the domain tag (e.g.
@@ -60,6 +65,7 @@ const COMMITMENT_TAG: &[u8] = b"passauth/vault-key-commitment/v1";
 const KEY_ID_TAG: &[u8] = b"passauth/vault-key-id/v1";
 const MEMBER_LIST_TAG: &[u8] = b"passauth/member-list/v2";
 const ROSTER_HASH_TAG: &[u8] = b"passauth/member-roster-hash/v1";
+const EMAIL_TAG: &[u8] = b"passauth/email/v1";
 const SIGNING_KEY_AAD: &str = "passauth/signing-key/v1/";
 const KEY_PINS_AAD: &str = "passauth/key-pins/v1/";
 
@@ -76,6 +82,12 @@ pub const MAX_ROSTER_CHAIN: usize = 1000;
 pub const MAX_KEY_PINS_JSON: usize = 190 * 1024;
 /// Longest email address kept in a pin (bytes).
 pub const MAX_PIN_EMAIL: usize = 320;
+/// Longest email address an [`EmailStatement`] names (bytes; also the longest the server
+/// takes for an account).
+pub const MAX_STATEMENT_EMAIL: usize = 254;
+/// Highest number of an [`EmailStatement`]: the largest whole number JavaScript keeps
+/// exactly (a higher one in the pins would make them unreadable for the web apps).
+pub const MAX_EMAIL_SEQ: u64 = 9_007_199_254_740_991;
 /// Retired key ids kept per vault (the oldest go first).
 pub const MAX_RETIRED_KEY_IDS: usize = 1024;
 /// Retired key ids kept in a tombstone's pin (the newest; review round 4 L5). A re-join
@@ -655,6 +667,18 @@ impl SigningIdentity {
         Ok(self.sign(&bytes))
     }
 
+    /// Sign that this account's email address is now `email`, change number `seq` (from
+    /// 1, one more each time; the server says which). The address must be in its stored
+    /// form: see [`is_statement_email`].
+    pub fn sign_email(&self, email: &str, seq: u64) -> Result<EmailStatement> {
+        let bytes = email_statement(&self.identity_hash(), email, seq)?;
+        Ok(EmailStatement {
+            email: email.to_owned(),
+            seq,
+            signature: self.sign(&bytes),
+        })
+    }
+
     /// Seal `vault_key` to `recipient` (their identity must verify) and sign the share.
     pub fn seal_and_sign_share(
         &self,
@@ -776,6 +800,57 @@ impl SigningIdentity {
 }
 
 // ----------------------------------------------------------------- shares
+
+/// "My email address is now `email`", signed by an account's identity. It says
+/// what the holder of the identity claims, not that they own the mailbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailStatement {
+    /// In its stored form ([`is_statement_email`]).
+    pub email: String,
+    /// 1 for the first change, then one more each time.
+    pub seq: u64,
+    /// Ed25519 over the canonical bytes, base64url.
+    pub signature: String,
+}
+
+/// Whether an email statement can name `email`: one `@` with text on both sides, at most
+/// [`MAX_STATEMENT_EMAIL`] bytes of printable ASCII without spaces, and already in the form
+/// [`normalize_email`] gives (lower case, no trailing dot; an internationalized domain in
+/// its `xn--` form). So look-alike letters can't be signed, and every app and the server
+/// read the same bytes.
+pub fn is_statement_email(email: &str) -> bool {
+    email.len() <= MAX_STATEMENT_EMAIL
+        && email.bytes().all(|b| b.is_ascii_graphic())
+        && email
+            .split_once('@')
+            .is_some_and(|(l, d)| !l.is_empty() && !d.is_empty() && !d.contains('@'))
+        && normalize_email(email) == email
+}
+
+/// The bytes an [`EmailStatement`] signs: the signer's identity hash (which covers the user
+/// id and both keys), the address and the number.
+fn email_statement(identity: &[u8; 32], email: &str, seq: u64) -> Result<Vec<u8>> {
+    if !is_statement_email(email) {
+        return Err(Error::Malformed("email statement address"));
+    }
+    if seq == 0 || seq > MAX_EMAIL_SEQ {
+        return Err(Error::Malformed("email statement number"));
+    }
+    Ok(Canon::new(EMAIL_TAG)
+        .field(identity)
+        .text(email)
+        .number(seq)
+        .bytes())
+}
+
+impl EmailStatement {
+    /// That `signer` (a signing identity; it must verify) signed this statement.
+    pub fn verify(&self, signer: &PublicIdentity) -> Result<()> {
+        let signer = signer.verify()?;
+        let bytes = email_statement(&signer.hash(), &self.email, self.seq)?;
+        verify(signer.signing_key()?, &bytes, &signature(&self.signature)?)
+    }
+}
 
 /// What a share signature covers (see [`share_statement`]).
 pub struct ShareStatement<'a> {
@@ -1409,6 +1484,11 @@ pub struct ReviewMember {
     /// The email the server lists now (show "listed by your server as …" when it
     /// differs from `pinned_email`; never next to "Verified").
     pub listed_email: Option<String>,
+    /// The address this identity signed as its new one ([`KeyPin::moved`]), if one is
+    /// remembered: show "now uses …" when the server lists it or `pinned_email`. Absent
+    /// when none, and unless `pin` is `match`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_email: Option<String>,
     pub change: MemberChange,
 }
 
@@ -1526,6 +1606,10 @@ pub fn roster_review(
                 pinned.map(|p| p.email.clone())
             },
             listed_email: row.email.clone(),
+            moved_email: pinned
+                .filter(|_| !is_self && pin == PinStatus::Match)
+                .and_then(|p| p.moved.as_ref())
+                .map(|m| m.email.clone()),
             change,
         });
     }
@@ -1807,6 +1891,13 @@ pub fn epoch_check(pinned: Option<&EpochPin>, current: &EpochPin) -> EpochStatus
 
 // --------------------------------------------------------------- key pins
 
+/// The address a pinned identity signed as its new one ([`KeyPins::note_email`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MovedEmail {
+    pub seq: u64,
+    pub email: String,
+}
+
 /// One identity this account has seen for another user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyPin {
@@ -1823,9 +1914,24 @@ pub struct KeyPin {
     pub verified: bool,
     /// Unix seconds when this identity was first pinned.
     pub first_seen: i64,
+    /// The newest address this identity signed for itself; absent when none. A second line
+    /// beside `email`, which never changes and stays the person's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<MovedEmail>,
     /// Fields of newer apps, kept.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl KeyPin {
+    /// Whether this person goes by `email` (normalized): pinned with it or moved to it.
+    fn uses_email(&self, email: &str) -> bool {
+        normalize_email(&self.email) == email
+            || self
+                .moved
+                .as_ref()
+                .is_some_and(|m| normalize_email(&m.email) == email)
+    }
 }
 
 /// A vault this account left or deleted ([`KeyPins::leave`]): never accepted again
@@ -1883,7 +1989,7 @@ pub enum PinStatus {
     /// identity for that).
     Upgraded,
     /// No pin for this user id, but the email the server lists for it is pinned for
-    /// another user id: stop and ask (a server-made account posing as a known person).
+    /// another user id (as its address or as the one it moved to): stop and ask (a server-made account posing as a known person).
     EmailConflict,
 }
 
@@ -2245,6 +2351,9 @@ impl KeyPins {
                 return Err(Error::Malformed("a user is pinned twice"));
             }
             check_email(&p.email)?;
+            if let Some(m) = &p.moved {
+                check_email(&m.email)?;
+            }
             let public_key = key32(&p.public_key, "public key length")?;
             let signing = p
                 .signing_key
@@ -2798,8 +2907,8 @@ impl KeyPins {
 
     /// How `identity` (which must verify) compares with this account's pin for its
     /// user. `email` is the one the server lists with it: a user id without a pin whose
-    /// email (trimmed, case-insensitive) is pinned for another user id is
-    /// `email_conflict`.
+    /// email ([`normalize_email`]) is pinned for another user id, as its address or as the
+    /// one it moved to, is `email_conflict`.
     pub fn check_identity(
         &self,
         identity: &PublicIdentity,
@@ -2809,7 +2918,7 @@ impl KeyPins {
         let Some(pin) = self.get(verified.user_id()) else {
             let listed = email.map(normalize_email).filter(|e| !e.is_empty());
             if let Some(e) = listed
-                && self.pins.iter().any(|p| normalize_email(&p.email) == e)
+                && self.pins.iter().any(|p| p.uses_email(&e))
             {
                 return Ok(PinStatus::EmailConflict);
             }
@@ -2827,10 +2936,43 @@ impl KeyPins {
         })
     }
 
+    /// The pins with `statement` remembered for `identity` ([`KeyPin::moved`]), only if all
+    /// of this holds: this user id is pinned with exactly this signing identity, the
+    /// signature verifies, its number is above the remembered one, and the address isn't
+    /// pinned for another user id (as its address or as the one it moved to). Otherwise the
+    /// pins come back unchanged, also for a malformed or badly signed statement: a server
+    /// or member can't break a member list with one. Call it for every row before
+    /// [`check_identity`](Self::check_identity) of any of them.
+    pub fn note_email(&self, identity: &PublicIdentity, statement: &EmailStatement) -> KeyPins {
+        let mut out = self.clone();
+        let Ok(verified) = identity.verify() else {
+            return out;
+        };
+        let email = normalize_email(&statement.email);
+        let taken = self
+            .pins
+            .iter()
+            .any(|p| p.user_id != verified.user_id() && p.uses_email(&email));
+        if let Some(pin) = out.pins.iter_mut().find(|p| {
+            p.user_id == verified.user_id()
+                && p.signing_key.is_some()
+                && verified.is_exactly_b64(&p.identity)
+        }) && !taken
+            && pin.moved.as_ref().is_none_or(|m| statement.seq > m.seq)
+            && statement.verify(identity).is_ok()
+        {
+            pin.moved = Some(MovedEmail {
+                seq: statement.seq,
+                email: statement.email.clone(),
+            });
+        }
+        out
+    }
+
     /// Pin `identity` (which must verify) for its user with `email`: a new pin, or one
     /// replacing another identity (first seen `now`, `verified` as given), or the same
-    /// identity again (keeps when it was first seen and its email; verified stays
-    /// verified).
+    /// identity again (keeps when it was first seen, its email and the address it moved to;
+    /// verified stays verified). Another identity starts without a moved address.
     pub fn set(
         &self,
         identity: &PublicIdentity,
@@ -2849,6 +2991,7 @@ impl KeyPins {
             identity: v.hash_b64(),
             verified,
             first_seen: now,
+            moved: None,
             extra: serde_json::Map::new(),
         };
         match out.pins.iter_mut().find(|p| p.user_id == pin.user_id) {
@@ -2865,7 +3008,7 @@ impl KeyPins {
     /// Merge this device's **unsent** changes (`ours`: pins it changed and couldn't write
     /// yet, e.g. after a 409 `key_pins_changed`) into `self` (the server's newest): pins
     /// only one has are kept; for the same identity, verified if either is and first seen
-    /// at the earlier time; for different identities, `ours` wins (this device's newer,
+    /// at the earlier time, with the newest signed address; for different identities, `ours` wins (this device's newer,
     /// unsent decision). Everything else as [`merge_last_known`](Self::merge_last_known).
     /// Only for unsent changes: merging a device's whole last-known copy this way would
     /// overwrite another device's newer trust decision and make two devices rewrite the
@@ -2882,7 +3025,7 @@ impl KeyPins {
     /// epoch pin as in [`merge`](Self::merge)), the grandfathered list (the union; a
     /// vault listed with two keys keeps the server copy's), the own identity, person pins
     /// the server copy lacks, and for a person pinned with the **same** identity on both
-    /// `verified` (either) and `first_seen` (the earlier). For a person pinned with **another** identity the
+    /// `verified` (either), `first_seen` (the earlier) and `moved` (the higher number). For a person pinned with **another** identity the
     /// server copy wins (another device decided later). The version is the higher one.
     /// When the result equals `self`, nothing needs writing (two devices that differ only
     /// in person pins don't rewrite each other's).
@@ -2910,6 +3053,9 @@ impl KeyPins {
                 Some(o) if same(&o.identity, &p.identity) => {
                     o.verified |= p.verified;
                     o.first_seen = o.first_seen.min(p.first_seen);
+                    // The higher number; for the same number (one identity signed two
+                    // addresses with it) a fixed order, so merges converge.
+                    o.moved = o.moved.take().max(p.moved.clone());
                 }
                 Some(o) if ours_wins_people => *o = p.clone(),
                 Some(_) => {}
@@ -5898,5 +6044,259 @@ mod tests {
         assert!(serde_json::from_str::<VaultObservation>(good).is_ok());
         let typo = r#"{"vault_id":"v","key_kind":"sealed","key":null,"roster_version":null,"chain_hash":{},"signed_share":false,"paused":false}"#;
         assert!(serde_json::from_str::<VaultObservation>(typo).is_err());
+    }
+
+    fn email_pins() -> (SigningIdentity, PublicIdentity, KeyPins) {
+        let (_, alice, alice_pub) = signer("alice", 1);
+        let (_, _, bob_pub) = signer("bob", 2);
+        let pins = KeyPins::default()
+            .set(&alice_pub, "alice@old.example", true, 1)
+            .unwrap()
+            .set(&bob_pub, "bob@example.com", false, 1)
+            .unwrap();
+        (alice, alice_pub, pins)
+    }
+
+    #[test]
+    fn email_statements_bind_identity_address_and_number() {
+        let (alice, alice_pub, _) = email_pins();
+        let (_, _, bob_pub) = signer("bob", 2);
+        let st = alice.sign_email("alice@new.example", 1).unwrap();
+        st.verify(&alice_pub).unwrap();
+        assert!(matches!(st.verify(&bob_pub), Err(Error::BadSignature)));
+        for bad in [
+            EmailStatement {
+                email: "alice@other.example".into(),
+                ..st.clone()
+            },
+            EmailStatement {
+                seq: 2,
+                ..st.clone()
+            },
+        ] {
+            assert!(matches!(bad.verify(&alice_pub), Err(Error::BadSignature)));
+        }
+        // A legacy identity signs nothing.
+        assert!(st.verify(&account("alice", 1).legacy_identity()).is_err());
+        assert!(alice.sign_email("a@b.example", 0).is_err());
+        assert!(alice.sign_email("a@b.example", MAX_EMAIL_SEQ).is_ok());
+        assert!(alice.sign_email("a@b.example", MAX_EMAIL_SEQ + 1).is_err());
+        let long = format!("{}@b.example", "a".repeat(244));
+        assert_eq!(long.len(), 254);
+        assert!(alice.sign_email(&long, 1).is_ok());
+        assert!(alice.sign_email(&format!("a{long}"), 1).is_err());
+        for email in [
+            "Alice@b.example",
+            "a b@b.example",
+            " a@b.example",
+            "a@b.example.",
+            "\u{430}@b.example",
+            "a@b\u{fc}cher.example",
+            "a\t@b.example",
+            "a@b@c.example",
+            "@b.example",
+            "a@",
+            "boss",
+            "",
+        ] {
+            assert!(alice.sign_email(email, 1).is_err(), "{email:?}");
+        }
+    }
+
+    #[test]
+    fn a_move_is_noted_only_for_the_pinned_identity() {
+        let (alice, alice_pub, pins) = email_pins();
+        let one = alice.sign_email("alice@new.example", 1).unwrap();
+        let noted = pins.note_email(&alice_pub, &one);
+        let pin = noted.get("alice").unwrap();
+        assert_eq!(pin.email, "alice@old.example");
+        assert!(pin.verified);
+        assert_eq!(pin.moved.as_ref().unwrap().email, "alice@new.example");
+        assert_eq!(noted.get("bob"), pins.get("bob"));
+
+        // An equal or lower number.
+        let two = alice.sign_email("alice@two.example", 2).unwrap();
+        let later = noted.note_email(&alice_pub, &two);
+        assert_eq!(later.get("alice").unwrap().moved.as_ref().unwrap().seq, 2);
+        assert_eq!(later.note_email(&alice_pub, &one), later);
+        let other_two = alice.sign_email("alice@three.example", 2).unwrap();
+        assert_eq!(later.note_email(&alice_pub, &other_two), later);
+
+        // A bad signature, malformed fields, an identity that doesn't verify.
+        for bad in [
+            EmailStatement {
+                seq: 9,
+                ..one.clone()
+            },
+            EmailStatement {
+                email: "Alice@new.example".into(),
+                ..one.clone()
+            },
+            EmailStatement {
+                signature: "x".into(),
+                ..one.clone()
+            },
+        ] {
+            assert_eq!(pins.note_email(&alice_pub, &bad), pins);
+        }
+        let forged = PublicIdentity {
+            x25519_signature: None,
+            ..alice_pub.clone()
+        };
+        assert_eq!(pins.note_email(&forged, &one), pins);
+
+        // Not pinned, pinned as legacy, pinned with another identity.
+        let nobody = KeyPins::default();
+        assert_eq!(nobody.note_email(&alice_pub, &one), nobody);
+        let legacy = KeyPins::default()
+            .set(
+                &account("alice", 1).legacy_identity(),
+                "a@b.example",
+                true,
+                1,
+            )
+            .unwrap();
+        assert_eq!(legacy.note_email(&alice_pub, &one), legacy);
+        let (_, _, other_alice) = signer("alice", 7);
+        let changed = KeyPins::default()
+            .set(&other_alice, "a@b.example", true, 1)
+            .unwrap();
+        assert_eq!(changed.note_email(&alice_pub, &one), changed);
+
+        // An address that is someone else's here, as pinned or as moved to.
+        let claim = alice.sign_email("bob@example.com", 1).unwrap();
+        assert_eq!(pins.note_email(&alice_pub, &claim), pins);
+        let (_, bob, bob_pub) = signer("bob", 2);
+        let bob_pins = pins.set(&bob_pub, "bob@example.com", false, 1).unwrap();
+        let bob_moved = bob_pins.note_email(&bob_pub, &bob.sign_email("b@new.example", 1).unwrap());
+        assert_ne!(bob_moved, bob_pins);
+        let claim = alice.sign_email("b@new.example", 1).unwrap();
+        assert_eq!(bob_moved.note_email(&alice_pub, &claim), bob_moved);
+        // Back to the pinned address is a move like any other.
+        let back = alice.sign_email("alice@old.example", 3).unwrap();
+        let back = later.note_email(&alice_pub, &back);
+        assert_eq!(
+            back.get("alice").unwrap().moved.as_ref().unwrap().email,
+            "alice@old.example"
+        );
+    }
+
+    #[test]
+    fn moved_addresses_conflict_only_for_strangers() {
+        let (alice, alice_pub, pins) = email_pins();
+        let st = alice.sign_email("alice@new.example", 1).unwrap();
+        let noted = pins.note_email(&alice_pub, &st);
+        let (_, _, eve) = signer("eve", 5);
+        let status = |p: &KeyPins, who, email| p.check_identity(who, Some(email)).unwrap();
+        for email in ["alice@old.example", " Alice@NEW.example"] {
+            assert_eq!(status(&noted, &eve, email), PinStatus::EmailConflict);
+        }
+        assert_eq!(status(&pins, &eve, "alice@new.example"), PinStatus::New);
+        for email in ["alice@old.example", "alice@new.example", "x@y.example"] {
+            assert_eq!(status(&noted, &alice_pub, email), PinStatus::Match);
+            assert_eq!(status(&pins, &alice_pub, email), PinStatus::Match);
+        }
+    }
+
+    #[test]
+    fn moved_addresses_survive_setting_and_merging() {
+        let (alice, alice_pub, pins) = email_pins();
+        let move_to =
+            |p: &KeyPins, e: &str, n| p.note_email(&alice_pub, &alice.sign_email(e, n).unwrap());
+        let one = move_to(&pins, "alice@one.example", 1);
+        let two = move_to(&pins, "alice@two.example", 2);
+        let moved = |p: &KeyPins| p.get("alice").unwrap().moved.clone();
+
+        // The same identity again keeps it, another identity drops it.
+        let again = one.set(&alice_pub, "alice@one.example", true, 9).unwrap();
+        assert_eq!(moved(&again), moved(&one));
+        assert_eq!(again.get("alice").unwrap().email, "alice@old.example");
+        let (_, _, other_alice) = signer("alice", 7);
+        let replaced = one.set(&other_alice, "a@b.example", false, 9).unwrap();
+        assert_eq!(moved(&replaced), None);
+
+        // Both merges: the higher number, in both orders, and nothing more the second time.
+        for merge in [KeyPins::merge, KeyPins::merge_last_known] {
+            for (a, b) in [(&one, &two), (&two, &one), (&pins, &two), (&two, &pins)] {
+                let m = merge(a, b).unwrap();
+                assert_eq!(moved(&m), moved(&two));
+                assert_eq!(merge(&m, b).unwrap(), m);
+                assert_eq!(merge(&m, a).unwrap(), m);
+            }
+            // Two addresses signed with one number still converge.
+            let twin = move_to(&pins, "alice@twin.example", 2);
+            assert_eq!(merge(&two, &twin).unwrap(), merge(&twin, &two).unwrap());
+        }
+        // Against another identity the usual winner's pin is taken whole.
+        assert_eq!(moved(&one.merge(&replaced).unwrap()), None);
+        assert_eq!(
+            moved(&one.merge_last_known(&replaced).unwrap()),
+            moved(&one)
+        );
+    }
+
+    /// The pin as released apps read it (0.12 to today): `moved` is one of the fields they
+    /// don't know, kept in `extra`.
+    #[derive(Serialize, Deserialize)]
+    struct ReleasedKeyPin {
+        user_id: String,
+        email: String,
+        public_key: String,
+        #[serde(default)]
+        signing_key: Option<String>,
+        identity: String,
+        verified: bool,
+        first_seen: i64,
+        #[serde(flatten)]
+        extra: serde_json::Map<String, serde_json::Value>,
+    }
+
+    #[test]
+    fn released_apps_keep_a_moved_address() {
+        let (alice, alice_pub, pins) = email_pins();
+        let noted = pins.note_email(&alice_pub, &alice.sign_email("a@new.example", 4).unwrap());
+        // Absent when there is none.
+        assert!(!serde_json::to_string(&pins).unwrap().contains("moved"));
+        for (pin, plain) in noted.pins.iter().zip(&pins.pins) {
+            let old: ReleasedKeyPin =
+                serde_json::from_str(&serde_json::to_string(pin).unwrap()).unwrap();
+            assert_eq!(old.extra.contains_key("moved"), pin != plain);
+            let back: KeyPin = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+            assert_eq!(&back, pin);
+        }
+        // Sealed and opened.
+        let a = account("me", 3);
+        let sealed = a.seal_key_pins(&noted, 5).unwrap();
+        assert_eq!(a.open_key_pins(&sealed, 5).unwrap().pins, noted.pins);
+    }
+
+    #[test]
+    fn reviews_show_a_moved_address_and_sign_the_same_list() {
+        let (alice, alice_pub, pins) = email_pins();
+        let (_, _, me) = signer("me", 3);
+        let mut rows = inputs(&[(&me, "owner"), (&alice_pub, "write")]);
+        rows[1].email = Some("alice@new.example".into());
+        let review = |p: &KeyPins| roster_review(VAULT, None, &me, &rows, p).unwrap();
+        let before = review(&pins);
+        assert!(!before.blocked);
+        assert!(!serde_json::to_string(&before).unwrap().contains("moved"));
+        let noted = pins.note_email(
+            &alice_pub,
+            &alice.sign_email("alice@new.example", 1).unwrap(),
+        );
+        let after = review(&noted);
+        assert!(!after.blocked);
+        assert_eq!(after.digest, before.digest);
+        let row = after.members.iter().find(|m| m.user_id == "alice").unwrap();
+        assert_eq!(row.pin, PinStatus::Match);
+        assert_eq!(row.pinned_email.as_deref(), Some("alice@old.example"));
+        assert_eq!(row.moved_email.as_deref(), Some("alice@new.example"));
+        assert!(row.verified);
+        // Another identity under that user id: nothing of the old one's move beside it.
+        let (_, _, other_alice) = signer("alice", 7);
+        rows[1].identity = other_alice;
+        let blocked = roster_review(VAULT, None, &me, &rows, &noted).unwrap();
+        assert!(blocked.blocked);
+        assert!(blocked.members.iter().all(|m| m.moved_email.is_none()));
     }
 }

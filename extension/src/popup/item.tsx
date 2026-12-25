@@ -149,6 +149,7 @@ function SignerLine({ signer }: { signer: VaultSigner }) {
     <p className="small muted">
       {signer.pinned ? `Shared by ${signer.email}` : `Shared by ${signer.email || "someone"} (as your server lists them)`}
       {signer.deleted ? " (account deleted since)" : ""}
+      {signer.pinned && signer.nowUses ? `, now uses ${signer.nowUses}` : ""}
       {signer.pinned && signer.listedAs ? `, listed by your server as ${signer.listedAs}` : ""}, signed with fingerprint <span className="mono">{signer.fingerprint}</span>
       {signer.verified ? " (verified)." : ". Compare it with them to be sure the share is theirs."}
     </p>

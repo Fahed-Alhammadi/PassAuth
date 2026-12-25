@@ -8,7 +8,7 @@ import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { installCapture } from "../src/content/capture";
 import { installContextField } from "../src/content/context-field";
 import { fillGenerated } from "../src/content/fill";
-import { inlineMenuOff, installInlineMenu } from "../src/content/inline";
+import { inlineMenuOff, installInlineMenu, suppressInlineMenu } from "../src/content/inline";
 import { installedChrome } from "./chrome";
 import { fakeLayout } from "./dom";
 
@@ -18,12 +18,18 @@ vi.mock("../src/content/guard", async (original) => ({ ...(await original<typeof
 fakeLayout();
 const fake = installedChrome();
 const sent: { type: string; [k: string]: unknown }[] = [];
+/** The menu setting, and how long the background takes to allow a menu (null: it doesn't). */
+let menus: { mode: string; opens: number | null } = { mode: "click", opens: null };
 
 beforeAll(() => {
   fake.chrome.runtime.sendMessage = (async (m: { type: string }) => {
     sent.push(m);
-    if (m.type === "page:inlineInfo") return { ok: true, data: { mode: "click", status: "unlocked" } };
+    if (m.type === "page:inlineInfo") return { ok: true, data: { mode: menus.mode, status: "unlocked" } };
     if (m.type === "page:submitted") return { ok: true, data: true };
+    if (m.type === "page:inlineOpen" && menus.opens !== null) {
+      await new Promise((r) => setTimeout(r, menus.opens!));
+      return { ok: true, data: "nonce-1234" };
+    }
     return { ok: true, data: null };
   }) as unknown as typeof fake.chrome.runtime.sendMessage;
   Object.defineProperty(navigator, "userActivation", { value: { isActive: true }, configurable: true });
@@ -106,6 +112,64 @@ test("an ordinary page: a click into a field asks the background once", async ()
   await settle();
   expect(iconTops()).toHaveLength(1);
   expect(sent.filter((m) => m.type === "page:inlineOpen")).toHaveLength(0);
+});
+
+test("right after a fill the page moving the focus shows nothing, the user's own click on the next field does", async () => {
+  document.body.innerHTML = `<form><input id="u" name="username"><input id="p" type="password" autocomplete="new-password"></form>`;
+  const [u, p] = ["u", "p"].map((id) => document.getElementById(id) as HTMLInputElement) as [HTMLInputElement, HTMLInputElement];
+  // The click that opened the menu on the user name comes before the fill: it doesn't count.
+  u.dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })));
+  await settle();
+  suppressInlineMenu();
+  u.focus();
+  await settle();
+  expect(iconTops()).toHaveLength(0);
+  p.dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })));
+  p.focus();
+  await settle();
+  expect(iconTops()).toHaveLength(1);
+});
+
+test("a menu that is slow to open stays away once the user types: it would cover the page's button", async () => {
+  menus = { mode: "focus", opens: 60 };
+  try {
+    for (const typing of [false, true]) {
+      inlineMenuOff();
+      document.body.innerHTML = `<form><input id="p" type="password"></form>`;
+      const p = document.getElementById("p") as HTMLInputElement;
+      p.dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })));
+      p.focus();
+      await settle();
+      if (typing) p.dispatchEvent(trusted(new KeyboardEvent("keydown", { key: "s", bubbles: true, composed: true })));
+      await new Promise((r) => setTimeout(r, 80));
+      // The icon, and the menu under it.
+      expect(iconTops()).toHaveLength(typing ? 1 : 2);
+    }
+  } finally {
+    menus = { mode: "click", opens: null };
+  }
+});
+
+test("the browser's own autofill sends key events without a key: nothing breaks, and the menu still opens", async () => {
+  menus = { mode: "focus", opens: 30 };
+  const errors: unknown[] = [];
+  const onError = (e: Event) => errors.push(e);
+  window.addEventListener("error", onError);
+  try {
+    inlineMenuOff();
+    document.body.innerHTML = `<form><input id="p" type="password"></form>`;
+    const p = document.getElementById("p") as HTMLInputElement;
+    p.dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })));
+    p.focus();
+    await settle();
+    expect(() => p.dispatchEvent(trusted(new Event("keydown", { bubbles: true, composed: true })))).not.toThrow();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(errors).toHaveLength(0);
+    expect(iconTops()).toHaveLength(2);
+  } finally {
+    window.removeEventListener("error", onError);
+    menus = { mode: "click", opens: null };
+  }
 });
 
 test("a strong password first, the email after it: the submit is sent with both; one the page changed isn't", async () => {

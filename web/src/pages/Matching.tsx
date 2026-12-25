@@ -1,6 +1,6 @@
 /**
  * Password health: the "Website matching" section. Lists logins whose websites have their own match, grouped by base
- * domain, and sets the checked groups to "Default" so each app's "Default URI match detection" setting applies. The
+ * domain, and sets the checked groups to "Default" so each app's "Website matching" setting applies. The
  * rules are in `lib/matching.ts`; the write is the vault's own `updateItem`.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -95,7 +95,7 @@ export function MatchingSection() {
         </div>
       </div>
       <p className="card-text">
-        Websites set to Default follow the Default URI match detection setting of each app (Host, Base domain…). Websites with their own match ignore it.
+        Websites set to Default follow the Website matching setting of each app (Host, Base domain…). Websites with their own match ignore it.
       </p>
 
       {problem && (
@@ -143,7 +143,7 @@ export function MatchingSection() {
           onClose={() => setConfirming(false)}
         >
           <p>
-            {count(chosenWebsites, "website", "websites")} in {count(chosenLogins, "login", "logins")} will follow the Default URI match detection setting of each
+            {count(chosenWebsites, "website", "websites")} in {count(chosenLogins, "login", "logins")} will follow the Website matching setting of each
             app. You can change a website's match again in the login.
           </p>
           {widens && (

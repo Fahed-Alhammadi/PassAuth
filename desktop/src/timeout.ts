@@ -1,8 +1,10 @@
 /**
- * Vault timeout for the desktop app, with the extension's options and meaning:
+ * The vault timeout ("Lock after") of the desktop app, with the extension's options and meaning:
  * - minutes: counted from the last keyboard or mouse activity in the window, also while it's hidden;
  * - "immediately": as soon as the window is closed to the tray or minimised;
- * - "system-lock" (macOS): when the screen locks, the Mac sleeps or the user session is switched;
+ * - "system-lock": when the screen locks, the computer sleeps or the user session is switched. Offered only where the
+ *   shell is told about it (`system_lock_watched`: macOS, Windows, most Linux desktops); a saved choice counts as the
+ *   default time elsewhere;
  * - "restart": only when the app quits (keys live in memory);
  * - "never": the unlocked account keys are kept in the OS keychain (`pa.keys`, scoped to the server like
  *   the other secrets) and the vault opens by itself at launch. They are removed on every lock, sign-out,
@@ -16,15 +18,18 @@
  * so, and "never" keeps no keys. The last limit learned is kept per server (localStorage `desktop.timeoutLimit`), so it
  * also applies while the server can't be reached.
  */
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { SERVER_UPDATE_NEEDED, getTokens, knownPublicConfig, loadPublicConfig, onPublicConfig } from "@web/lib/api";
 import { fromBase64, toBase64 } from "@web/lib/base64";
+import { DEFAULT_TIMEOUT, keepableTimeout } from "@web/lib/desktop-timeout";
+import { activityStep } from "@web/lib/idle";
 import { secretStore, type TimeoutSettings, type VaultTimeout, type VaultTimeoutHook } from "@web/lib/platform";
 import { clampTimeout, readPolicies } from "@web/lib/policies";
 import { server } from "@web/lib/server";
 import { UnreachableError, getState, holdsKeys, lock, logout, onVaultChange, restoreUnlocked, sessionKeys, type Status } from "@web/lib/vault";
-import { keychainAvailable } from "./secrets";
+import { keychainAvailable, keychainUnsure, recoverKeychain } from "./secrets";
 
 export const KEYS_KEY = "pa.keys";
 const SETTINGS_KEY = "desktop.vaultTimeout";
@@ -33,10 +38,9 @@ const LIMIT_KEY = "desktop.timeoutLimit";
 const MAX_MINUTES = 43_200;
 const TICK_MS = 30_000;
 const RETRY_MS = 30_000;
-const NO_KEYCHAIN = "Not available: this computer has no keychain service.";
-const isMac = navigator.platform.startsWith("Mac");
+const NO_KEYCHAIN = "this computer has no keychain service.";
 
-const defaults: TimeoutSettings = { vaultTimeout: 15, timeoutAction: "lock" };
+const defaults: TimeoutSettings = { vaultTimeout: DEFAULT_TIMEOUT, timeoutAction: "lock" };
 
 const OPTIONS: [VaultTimeout, string][] = [
   ["immediately", "Immediately"],
@@ -46,7 +50,7 @@ const OPTIONS: [VaultTimeout, string][] = [
   [30, "30 minutes"],
   [60, "1 hour"],
   [240, "4 hours"],
-  ...(isMac ? ([["system-lock", "On system lock"]] as [VaultTimeout, string][]) : []),
+  ["system-lock", "On system lock"],
   ["restart", "On app restart"],
   ["never", "Never"],
 ];
@@ -54,7 +58,7 @@ const OPTIONS: [VaultTimeout, string][] = [
 const MINUTES_HELP = "Counted from your last keyboard or mouse activity in this window, also while it's hidden in the tray.";
 const HELP: VaultTimeoutHook["help"] = {
   immediately: "Locks as soon as the window is closed to the tray or minimised.",
-  "system-lock": "Locks when you lock the screen, the Mac goes to sleep or you switch to another user.",
+  "system-lock": "Locks when you lock the screen, the computer goes to sleep or you switch to another user.",
   restart: "Stays unlocked until you quit the app.",
   minutes: MINUTES_HELP,
   ...Object.fromEntries(OPTIONS.filter(([v]) => typeof v === "number").map(([v]) => [String(v), MINUTES_HELP])),
@@ -67,6 +71,34 @@ const savedMinutes = (v: unknown): v is number => typeof v === "number" && Numbe
 
 let settings = load();
 const listeners = new Set<() => void>();
+
+/** Whether the shell learns about screen locks on this computer. */
+let systemLockWatched = false;
+let options = OPTIONS;
+/** What Settings shows: the saved choice, or what counts instead of it on this computer. */
+let shown = settings;
+
+function refreshShown() {
+  options = systemLockWatched ? OPTIONS : OPTIONS.filter(([v]) => v !== "system-lock");
+  shown = { ...settings, vaultTimeout: keepableTimeout(settings.vaultTimeout, systemLockWatched) };
+}
+refreshShown();
+
+function setSystemLockWatched(watched: boolean) {
+  if (watched === systemLockWatched) return;
+  const before = effective();
+  systemLockWatched = watched;
+  refreshShown();
+  listeners.forEach((fn) => fn());
+  applyChange(before, effective());
+}
+
+/** Ask the shell before anything uses the setting. */
+export async function loadSystemLock() {
+  // Listening first: an observer that starts late must not be missed in between.
+  await listen<boolean>("system-lock-watched", ({ payload }) => setSystemLockWatched(payload));
+  setSystemLockWatched(await invoke<boolean>("system_lock_watched").catch(() => false));
+}
 
 function load(): TimeoutSettings {
   try {
@@ -104,7 +136,10 @@ function loadLimit(): { base: string; minutes: number } {
 const maxMinutes = (): number => (limit.base === server.base ? limit.minutes : 0);
 
 /** The timeout that applies: the saved choice, or the server's limit when the choice is above it. */
-const effective = (value: VaultTimeout = settings.vaultTimeout): VaultTimeout => clampTimeout(value, maxMinutes());
+const effective = (value: VaultTimeout = shown.vaultTimeout): VaultTimeout => clampTimeout(value, maxMinutes());
+
+/** The same, for the close notice (closing.tsx). */
+export const effectiveTimeout = (): VaultTimeout => effective();
 
 /** Take the limit from the server's latest /config answer (none when it can't be reached: the last one stays). */
 function learnLimit() {
@@ -137,6 +172,7 @@ function applyChange(before: VaultTimeout, after: VaultTimeout) {
 function save(next: TimeoutSettings) {
   const before = effective();
   settings = next;
+  refreshShown();
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
   } catch {
@@ -147,11 +183,13 @@ function save(next: TimeoutSettings) {
 }
 
 export const vaultTimeoutHook: VaultTimeoutHook = {
-  options: OPTIONS,
+  get options() {
+    return options;
+  },
   help: HELP,
   disabledReason: (value) => (value === "never" && !neverAllowed() ? NO_KEYCHAIN : null),
   maxMinutes,
-  get: () => settings,
+  get: () => shown,
   set: (patch) => save({ ...settings, ...patch }),
   subscribe(fn) {
     listeners.add(fn);
@@ -174,7 +212,14 @@ function persistKeys() {
 
 /** Remove the keys kept for "never"; resolves once the keychain entry is gone (no-op when there is none). */
 export function clearPersistedKeys(): Promise<void> {
-  return secretStore.get(KEYS_KEY) === null ? Promise.resolve() : secretStore.set(KEYS_KEY, null);
+  return secretStore.get(KEYS_KEY) === null && !keychainUnsure(KEYS_KEY) ? Promise.resolve() : secretStore.set(KEYS_KEY, null);
+}
+
+/** The vault opened or closed: finish deletes the keychain refused, and go back to it if this run had to use memory. */
+async function useKeychainAgain() {
+  if (!(await recoverKeychain())) return;
+  if (effective() === "never" && getState().status === "unlocked") persistKeys();
+  listeners.forEach((fn) => fn());
 }
 
 let restoring: Promise<void> | null = null;
@@ -212,8 +257,14 @@ function maybeRestore(): Promise<void> {
  * for the "lock" action). A server that couldn't be reached changes nothing: the next `boot()` retries.
  */
 export async function applyTimeoutAtStart() {
-  // The server's limit first (`boot()` asked for it): "never" may no longer apply.
-  if (!knownPublicConfig()) await loadPublicConfig();
+  // The server's limit first (`boot()` asked for it): "never" may no longer apply. A server that can't be reached was
+  // just asked and the last limit counts; signed out, `boot()` didn't ask, and nothing waits for the answer
+  // (`onPublicConfig` takes it).
+  const { status } = getState();
+  if (!knownPublicConfig() && status !== "unreachable") {
+    if (status === "logged-out") void loadPublicConfig();
+    else await loadPublicConfig();
+  }
   learnLimit();
   if (effective() === "never") return maybeRestore();
   await clearPersistedKeys();
@@ -228,7 +279,7 @@ let timer: number | undefined;
 let ticker: number | undefined;
 
 /** Whether the keys are open here: the vault, or the two-step screen in front of it (server policy). */
-function unlockedHere(): boolean {
+export function unlockedHere(): boolean {
   const { status } = getState();
   return status === "unlocked" || (status === "two-step" && holdsKeys());
 }
@@ -268,9 +319,11 @@ function disarm() {
   deadline = 0;
 }
 
-/** Mouse moves arrive constantly; restarting the timers once a second is plenty. */
+/** The first activity after the computer slept may come before any timer: past the deadline it locks, never starts over. */
 const onActivity = () => {
-  if (deadline && Date.now() - armedAt >= 1000) arm();
+  const step = activityStep(Date.now(), deadline, armedAt);
+  if (step === "expired") void timeout();
+  else if (step === "restart") arm();
 };
 
 function onHidden() {
@@ -293,6 +346,7 @@ export function installVaultTimeout() {
     if (status === previous) return;
     const was = previous;
     previous = status;
+    if (status !== "loading") void useKeychainAgain();
     if (status === "unlocked") {
       if (effective() === "never") persistKeys();
       arm();
@@ -314,12 +368,14 @@ export function installVaultTimeout() {
   });
 
   const events = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"];
-  events.forEach((e) => window.addEventListener(e, onActivity, { passive: true }));
+  // Captured: the lock comes before what the click or key would do.
+  events.forEach((e) => window.addEventListener(e, onActivity, { passive: true, capture: true }));
   document.addEventListener("visibilitychange", () => (document.visibilityState === "hidden" ? onHidden() : check()));
   void listen("window-hidden", onHidden);
   void listen("system-lock", () => {
     if (effective() === "system-lock") void timeout();
   });
+  void listen("system-wake", check);
   // A policy change reaches the app with every /config answer (start-up, sign-in, unlock).
   onPublicConfig(learnLimit);
   void getCurrentWindow().onFocusChanged(({ payload: focused }) => (focused ? check() : void onFocusLost()));

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use passauth_core::item::b64;
 use passauth_core::keys;
 use passauth_core::sharing::{
-    self as core, EpochPin, GrandfatherCandidate, IdentityRecord, KeyPins, PublicIdentity,
-    RosterMemberInput, SignedRoster, VaultObservation, VerifiedIdentity,
+    self as core, EmailStatement, EpochPin, GrandfatherCandidate, IdentityRecord, KeyPins,
+    PublicIdentity, RosterMemberInput, SignedRoster, VaultObservation, VerifiedIdentity,
 };
 
 use super::{Account, CoreError, R, VaultKey, json_in, json_out};
@@ -100,6 +100,12 @@ impl SigningIdentity {
         Ok(self
             .0
             .sign_share(&vault_id, &recipient, &role, key_epoch, &sealed_key)?)
+    }
+
+    /// Sign that this account's email address is now `email` (as the server stores it),
+    /// change number `seq`: `{email, seq, signature}`.
+    pub fn sign_email_json(&self, email: String, seq: u64) -> R<String> {
+        json_out(&self.0.sign_email(&email, seq)?)
     }
 
     /// Seal `vault_key` to the member `recipient_json` (a member or lookup row; its
@@ -398,6 +404,27 @@ pub fn pin_set(
 ) -> R<String> {
     let identity: PublicIdentity = json_in(&identity_json)?;
     json_out(&pins_or_empty(pins_json)?.set(&identity, &email, verified, now)?)
+}
+
+/// The key pins (JSON) with the address the identity signed as its new one remembered
+/// (`moved`), if this exact identity is pinned and the statement is valid, newer than the
+/// remembered one and not someone else's pinned address; else the pins unchanged. A
+/// malformed identity or statement is never an error. Call it for every row before
+/// `pin_check` of any.
+#[uniffi::export]
+pub fn pins_note_email(
+    pins_json: Option<String>,
+    identity_json: String,
+    statement_json: String,
+) -> R<String> {
+    let pins = pins_or_empty(pins_json)?;
+    let (Ok(identity), Ok(statement)) = (
+        json_in::<PublicIdentity>(&identity_json),
+        json_in::<EmailStatement>(&statement_json),
+    ) else {
+        return json_out(&pins);
+    };
+    json_out(&pins.note_email(&identity, &statement))
 }
 
 /// Merge this device's **unsent** changes (`ours_json`) into the server's newest
@@ -997,6 +1024,19 @@ mod tests {
             .unwrap(),
             "email_conflict"
         );
+        let moved = theirs
+            .identity
+            .sign_email_json("bob@new.example".into(), 1)
+            .unwrap();
+        let noted =
+            json(&pins_note_email(Some(pins.clone()), bob_pub.clone(), moved.clone()).unwrap());
+        assert_eq!(noted["pins"][0]["moved"]["email"], "bob@new.example");
+        for (who, statement) in [(owner_pub.clone(), moved), (bob_pub.clone(), "null".into())] {
+            assert_eq!(
+                pins_note_email(Some(pins.clone()), who, statement).unwrap(),
+                pins
+            );
+        }
         let merged = merge_pins(pins.clone(), pins.clone()).unwrap();
         let sealed = owner.seal_key_pins(merged, 3).unwrap();
         let back = json(&owner.open_key_pins(sealed.clone(), 3).unwrap());

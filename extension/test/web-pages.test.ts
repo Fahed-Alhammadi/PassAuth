@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 // More of the web vault's pages in a page with a DOM: signing in and what helps when that fails, emergency access,
 // members of a vault, the lock time, and the admin page. Left out of the type check like web-vault-page.test.ts.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ToastHost } from "@web/components/ui";
+import { EVENT_TYPES } from "@web/lib/activity";
 import { readPolicies } from "@web/lib/policies";
 import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -26,10 +27,15 @@ const h = vi.hoisted(() => {
     login: (): unknown => ({ done: true }),
     members: [] as Record<string, unknown>[],
     removal: null as unknown,
+    inParts: false,
     /** What an email for two-step login waits for. */
     mail: null as Promise<void> | null,
     /** The pin of every other person. */
     pin: "match",
+    /** Why the email address can't be changed (undefined: as the app decides). */
+    emailProblem: undefined as string | null | undefined,
+    change: null as unknown,
+    confirm: null as unknown,
   };
 });
 
@@ -67,6 +73,12 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     lastEmail: () => "sam@example.test",
     usesKeptKey: () => false,
     rememberedSecretKey: () => null,
+    emailChangeProblem: (config: unknown) => (h.emailProblem === undefined ? (orig as { emailChangeProblem: (c: unknown) => string | null }).emailChangeProblem(config) : h.emailProblem),
+    startEmailChange: async (email: string, password: string) => {
+      h.calls.push(`start ${email} ${password}`);
+      return h.change;
+    },
+    confirmEmailChange: (change: { email: string }, code: string) => failing(`confirm ${change.email} ${code}`, h.confirm),
     sendTwoFactorEmail: async (token: string) => {
       h.calls.push(`mail ${token}`);
       await h.mail;
@@ -79,6 +91,8 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     loadMembers: async () => ({ members: h.members, keyEpoch: 0, roster: null, rosterSeq: 1 }),
     shareVault: (vaultId: string, who: { user_id: string }, role: string, opts: { existing?: boolean }) => failing(`share ${vaultId} ${who.user_id} ${role}${opts.existing ? " existing" : ""}`),
     removeMember: (vaultId: string, user: string) => failing(`remove ${vaultId} ${user}`, h.removal),
+    replacesInParts: () => h.inParts,
+    cancelRekey: () => h.calls.push("stop"),
     removeMemberKeepKey: (vaultId: string, user: string) => failing(`drop ${vaultId} ${user}`),
   };
 });
@@ -101,6 +115,7 @@ const { createMemoryRouter, RouterProvider } = await import("@web-router");
 const { initSync } = await import("@web/wasm/passauth_core");
 const { ApiError } = await import("@web/lib/api");
 const { WRONG_CREDENTIALS } = await import("@web/lib/vault");
+const { REKEY_BUSY, REKEY_CANCELLED, REKEY_LOCKED, RekeyStopped } = await import("@web/lib/rekey");
 
 let root: Root;
 beforeEach(() => {
@@ -108,7 +123,20 @@ beforeEach(() => {
   initSync({ module: readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../web/src/wasm/passauth_core_bg.wasm")) });
   localStorage.clear();
   sessionStorage.clear();
-  Object.assign(h, { calls: [], api: [], answers: {}, members: [], removal: null, mail: null, pin: "match", login: () => ({ done: true }) });
+  Object.assign(h, {
+    calls: [],
+    api: [],
+    answers: {},
+    members: [],
+    removal: null,
+    inParts: false,
+    mail: null,
+    pin: "match",
+    emailProblem: undefined,
+    change: null,
+    confirm: null,
+    login: () => ({ done: true }),
+  });
   h.config = { features: ["signed_sharing", "emergency_access"], email_enabled: true, signups_allowed: true };
   h.state = {
     status: "unlocked",
@@ -216,9 +244,13 @@ test("the email code: asking for it is the first step, once, and then the field 
   await signIn();
   expect(field("#two-step-code")).toBeNull();
   expect(h.calls).toEqual([]);
+  // The admin sets how long a device is remembered; an older server doesn't say.
+  expect(text(".check")).toBe("Don't ask again on this device");
+  h.config = { ...h.config, remember_device_days: 7 };
   await click("Email me a code");
   expect(h.calls).toEqual(["mail tok"]);
   expect(text()).toContain("We sent a code to sam@example.test");
+  expect(text(".check")).toBe("Don't ask again on this device for 7 days");
   expect(document.activeElement).toBe(field("#two-step-code"));
   expect(control("Send again in 30 s").disabled).toBe(true);
   await act(async () => vi.advanceTimersByTime(30_000));
@@ -312,6 +344,7 @@ test("the lock time follows the choice, and the server's limit wins", async () =
   const select = () => all<HTMLSelectElement>('[aria-labelledby="lock-title"] select')[0];
   expect([...select().options].map((o) => o.value)).toEqual(["1", "5", "15"]);
   expect(select().value).toBe("15");
+  expect(text('[aria-labelledby="lock-title"]')).toMatch(/^LockingLock after/);
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   await put(select(), "5");
   expect(localStorage.getItem("passauth.lockMinutes")).toBe("5");
@@ -331,9 +364,72 @@ test("the lock time follows the choice, and the server's limit wins", async () =
   expect(select().value).toBe("10");
 });
 
-test("the Account page says that the address can't be changed", async () => {
+test("changing the email address: off with a reason on an older server and while sharing is paused", async () => {
   await open("/settings/account");
-  expect(text()).toContain("The address of an account can't be changed yet.");
+  expect(control<HTMLButtonElement>("Change email address").disabled).toBe(true);
+  expect(text()).toContain("Update your PassAuth server to change your email address.");
+  h.emailProblem = "Sharing is paused on this device, so the address can't be changed here.";
+  await open("/settings/account");
+  expect(text()).toContain(h.emailProblem);
+});
+
+test("changing the email address: the form, a code, a wrong one, and what still names the old address", async () => {
+  h.emailProblem = null;
+  h.change = { email: "sam@new.test", seq: 1, codeRequired: true, emailSent: true, emailError: null };
+  await open("/settings/account");
+  await click("Change email address");
+  expect(text("dialog")).toContain("You'll sign in with the new address.");
+  await click("Continue");
+  expect(text("dialog")).toContain("Enter your new email address.");
+  await put(field("#new-email"), "Sam@New.test");
+  await put(field("#email-change-password"), "pw");
+  await click("Continue");
+  expect(h.calls).toContain("start Sam@New.test pw");
+  expect(text("dialog")).toContain("Enter the code we sent to sam@new.test.");
+  await click("Send again");
+  expect(h.calls.filter((c) => c === "start Sam@New.test pw")).toHaveLength(2);
+  h.confirm = new ApiError(400, "invalid_code", "invalid code");
+  await put(field("#email-change-code"), "111111");
+  await click("Change email address");
+  expect(text("dialog")).toContain("That code didn't work.");
+  h.confirm = null;
+  await put(field("#email-change-code"), "123456");
+  await click("Change email address");
+  expect(h.calls).toContain("confirm sam@new.test 123456");
+  expect(text("dialog")).toContain("Your email address is now sam@new.test. You can still sign in with sam@example.test.");
+  await click("Done");
+  expect(all("dialog")).toEqual([]);
+});
+
+test("changing the email address: one that was never confirmed isn't said to keep signing in", async () => {
+  const { EmailChangeDialog } = await import("../../web/src/components/EmailChange");
+  h.change = { email: "sam@new.test", seq: 1, codeRequired: false, emailSent: false, emailError: null };
+  const props = { current: "typo@example.test", confirmed: false, mail: false, onChanged: async () => {}, onClose: () => {} };
+  await act(async () => root.render(createElement(EmailChangeDialog, props)));
+  await put(field("#new-email"), "sam@new.test");
+  await put(field("#email-change-password"), "pw");
+  await click("Continue");
+  await click("Change email address");
+  expect(text("dialog")).toContain("typo@example.test was never confirmed, so it no longer signs you in.");
+  expect(text("dialog")).not.toContain("You can still sign in");
+});
+
+test("changing the email address: a mail that wasn't sent keeps the form, and a server without mail shows the address once more", async () => {
+  h.emailProblem = null;
+  h.change = { email: "sam@new.test", seq: 1, codeRequired: true, emailSent: false, emailError: "no such mailbox" };
+  await open("/settings/account");
+  await click("Change email address");
+  await put(field("#new-email"), "sam@new.test");
+  await put(field("#email-change-password"), "pw");
+  await click("Continue");
+  expect(text("dialog")).toContain("couldn't send a code to sam@new.test");
+  expect(text("dialog")).toContain("no such mailbox");
+  expect(field("#new-email").value).toBe("sam@new.test");
+  h.change = { ...h.change, codeRequired: false, emailError: null };
+  await click("Continue");
+  expect(text("dialog")).toContain("This server can't send email, so PassAuth can't check the address.");
+  await click("Change email address");
+  expect(h.calls).toContain("confirm sam@new.test ");
 });
 
 const member = (id: string, role: string, status = "active") => ({ user_id: id, email: `${id}@example.test`, name: "", role, status, public_key: `key-${id}`, key_kind: "sealed", share: {} });
@@ -377,6 +473,58 @@ test("a vault too large to send: the second step is asked for, never taken by it
   await click("Remove access, keep the key");
   expect(h.calls).toEqual(["remove fam bob", "drop fam bob"]);
   expect(document.querySelector("dialog")).toBeNull();
+});
+
+test("a server that replaces keys in parts: the reason is shown, and what to do afterwards", async () => {
+  h.members = [member("u", "owner"), member("bob", "read")];
+  h.removal = new RekeyStopped(REKEY_BUSY, true);
+  h.inParts = true;
+  await manage();
+  await click("Remove bob@example.test");
+  expect(text("dialog")).toContain("takes their access away in the same step");
+  await click("Remove from vault");
+  expect(text("dialog")).toContain(`${REKEY_BUSY} Nobody was removed.`);
+  expect(text("dialog")).toContain("Then choose Replace vault key here.");
+  expect(text("dialog")).not.toContain("make the vault smaller");
+  expect(h.calls).toEqual(["remove fam bob"]);
+  // Stopped by the user: only said, nothing offered.
+  h.removal = new RekeyStopped(REKEY_CANCELLED);
+  await click("Cancel");
+  await click("Remove bob@example.test");
+  await click("Remove from vault");
+  expect(text("dialog .alert-error")).toBe(REKEY_CANCELLED);
+});
+
+test("a large vault getting a new key: its progress, with Stop until the last step", async () => {
+  h.members = [member("u", "owner"), member("bob", "read")];
+  const run = { vaultId: "fam", vaultName: "Family", done: 1200, total: 8400, phase: "items", removing: false };
+  const now = async (rekeying: object | null, more: object = {}) =>
+    act(async () => {
+      h.state = { ...h.state, rekeying, ...more };
+      for (const fn of h.subs) fn();
+    });
+  // Above the item list, whoever started it.
+  await open("/");
+  await now(run);
+  expect(text("[data-rekey-notice]")).toContain('Encrypting "Family" again with a new key: 1,200 of 8,400 items. Keep PassAuth open and unlocked until it is done.');
+  expect(document.querySelector("[data-rekey-notice] [role=progressbar]")?.getAttribute("aria-valuenow")).toBe("1200");
+  await click("Stop");
+  expect(h.calls).toEqual(["stop"]);
+  await now({ ...run, stopping: true });
+  expect(control("Stopping…").disabled).toBe(true);
+  // In the vault's card, and what a removal adds.
+  await manage();
+  await now({ ...run, removing: true });
+  expect(text("[data-rekey=fam]")).toContain("Encrypting this vault again");
+  expect(text("[data-rekey=fam]")).toContain("They keep access until this is finished.");
+  await now({ ...run, done: 8400, phase: "finishing" });
+  expect(text("[data-rekey=fam]")).toContain("Finishing. This can take a minute.");
+  expect(all("[data-rekey=fam] button")).toEqual([]);
+  await now({ ...run, vaultId: "other" });
+  expect(document.querySelector("[data-rekey]")).toBeNull();
+  // A lock took the page away: said after unlocking, until it is dismissed.
+  await now(null, { rekeyNotice: REKEY_LOCKED });
+  expect(text("[data-rekey-ended]")).toContain(REKEY_LOCKED);
 });
 
 // ------------------------------------------------------------- admin page
@@ -518,6 +666,36 @@ test("DOMAIN left at its default is said on Overview, Email delivery and Invitat
   expect(copied).toEqual(["https://vault.example.test/register?email=lee%40example.test"]);
 });
 
+test("People who signed up while the admin page was open show when the list is opened", async () => {
+  const users = [user("ann")];
+  await admin("/admin/features", { users });
+  users.push(user("new"));
+  await act(async () =>
+    all("nav a")
+      .find((a) => a.textContent?.startsWith("Users"))
+      ?.click(),
+  );
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(text("main")).toContain("new@example.test");
+});
+
+test("The admin's activity log has words for everything the server writes", async () => {
+  const dir = join(dirname(fileURLToPath(import.meta.url)), "../../crates/server/src");
+  const written = readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(".rs") && !f.startsWith("tests"))
+    .flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/Event::new\(\s*"([^"]+)"/g)].map((m) => m[1]));
+  const known = new Set(EVENT_TYPES.flatMap((c) => c.types.map(([type]) => type)));
+  expect(written.length).toBeGreaterThan(40);
+  expect(written.filter((type) => !known.has(type))).toEqual([]);
+});
+
+test("a generated password is one block of text, so it wraps like one", async () => {
+  await open("/generator");
+  const output = field("output.gen-output");
+  expect(output?.childNodes.length).toBe(1);
+  expect(output?.textContent?.length).toBeGreaterThan(8);
+});
+
 test("Users: search and filters, and what helps an account that never confirmed its address", async () => {
   const users = [user("ann"), user("bob", { two_factor: 0 }), user("kim", { email_verified: 0, name: "Kim Lee" })];
   const sent = await admin("/admin/users", {
@@ -539,6 +717,19 @@ test("Users: search and filters, and what helps an account that never confirmed 
   expect(sent.map((c) => c.path)).toEqual(["/users/kim/email/resend"]);
   await click("Mark as confirmed");
   expect(sent.map((c) => c.path)).toEqual(["/users/kim/email/resend", "/users/kim/email/confirm"]);
+});
+
+test("Users: an account's former addresses are listed, and released after a warning", async () => {
+  const sent = await admin("/admin/users", { users: [user("ann", { former_emails: ["old+1@example.test"] }), user("bob")] });
+  await click("Manage ann@example.test");
+  expect(text(".row-detail")).toContain("Former addressesold+1@example.test");
+  await click("Release old+1@example.test");
+  expect(text("dialog")).toContain("Someone else can then use this address. Signing in to this account with it stops working.");
+  expect(sent).toEqual([]);
+  await click("Release address");
+  expect(sent.map((c) => [c.method, c.path])).toEqual([["DELETE", "/users/ann/former-emails/old%2B1%40example.test"]]);
+  await click("Manage bob@example.test");
+  expect(text(".row-detail")).not.toContain("Former addresses");
 });
 
 test("Users: with email off the resend button stays, off, with the reason; an empty list leads to Invitations", async () => {

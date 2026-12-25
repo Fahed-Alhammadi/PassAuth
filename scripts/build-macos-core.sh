@@ -15,7 +15,7 @@ flag=(); [ "$PROFILE" = release ] && flag=(--release)
 export MACOSX_DEPLOYMENT_TARGET=14.0
 
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
-  rustup target list --installed | grep -qx "$t" || rustup target add "$t"
+  grep -qx "$t" <<<"$(rustup target list --installed)" || rustup target add "$t"
   cargo build -p passauth-core-ffi --lib --target "$t" ${flag[@]+"${flag[@]}"}
 done
 
