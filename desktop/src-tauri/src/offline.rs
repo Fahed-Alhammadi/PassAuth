@@ -10,8 +10,9 @@ use tauri::{AppHandle, Manager};
 
 /// Longest sealed list accepted: the core seals at most 8 MiB of JSON, which is about 10.7 MiB as base64url.
 pub const MAX_LEN: usize = 12 * 1024 * 1024;
-/// Longest name (`<server host>|<account id>`).
-const MAX_NAME: usize = 512;
+/// Longest name (`<server host>|<account id>`): a host of 253 characters, a port and an id make 296. Written as hex, it
+/// has to fit in a path, and macOS allows 1024 bytes for the whole path.
+const MAX_NAME: usize = 320;
 /// Hex digits per part of the path: file systems allow 255 bytes for one name. (Up to this length earlier versions could
 /// write the one file, and it stays where it is.)
 const PART: usize = 216;
@@ -198,9 +199,9 @@ mod tests {
     fn a_long_host_name_is_kept_like_any_other() {
         let dir = scratch("long");
         let id = "0b5d9d6e-2c2a-4f6e-9a51-6f1f0c6d8e21";
-        // The longest host name there can be, one on each side of the first cut, and the longest name accepted.
+        // The longest host name there can be (with a port), one on each side of the first cut, and the longest name accepted.
         for name in [
-            format!("{}|{id}", "h".repeat(253)),
+            format!("{}:65535|{id}", "h".repeat(253)),
             format!("{}|{id}", "h".repeat(71)),
             format!("{}|{id}", "h".repeat(72)),
             "x".repeat(MAX_NAME),
