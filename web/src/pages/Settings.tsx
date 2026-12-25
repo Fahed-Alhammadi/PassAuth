@@ -7,6 +7,7 @@ import QRCode from "qrcode";
 import { About, ABOUT_LINKS } from "../components/About";
 import { SignInRequestsCard } from "../components/DeviceSignIn";
 import { KitActions } from "../components/KitActions";
+import { RekeyEnded, RekeyProgress } from "../components/RekeyProgress";
 import { PersonTrust, PinBadge, ReviewDialog, SignerTrust, SigningNotices, TrustBadge, VerifyDialog, conflictText, personLabel, runReviewed, signerText } from "../components/SignedSharing";
 import { CodeField, MasterPasswordField, RecoveryCodesModal } from "../components/TwoStep";
 import { AccountPicture, ConfirmDialog, ConfirmPassword, CopyButton, ErrorText, Icon, Modal, PasswordInput, SheetActions, StrengthMeter, toast } from "../components/ui";
@@ -71,10 +72,11 @@ import {
   notePolicyViolations,
   reauth,
   rememberedSecretKey,
-  removalTooLarge,
+  removalWithoutKey,
   removeMember,
   removeMemberKeepKey,
   renameVault,
+  replacesInParts,
   rotateVaultKey,
   sealAvatar,
   shareVault,
@@ -1660,6 +1662,7 @@ function VaultsTab() {
 
   return (
     <>
+      <RekeyEnded />
       <SigningNotices />
       <ManifestNotices />
       <InvitationsCard />
@@ -2151,8 +2154,8 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
   const [unsigned, setUnsigned] = useState(false);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
-  /** The vault is too large to be sent whole: nobody was removed, and the user decides about the second step. */
-  const [tooLarge, setTooLarge] = useState<Member | null>(null);
+  /** The vault couldn't get a new key now (`why`; null: too large to be sent whole): nobody was removed, and the user decides about the second step. */
+  const [keyLater, setKeyLater] = useState<{ who: Member; why: string | null } | null>(null);
   const [changing, setChanging] = useState<{ member: Member; role: Role } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -2193,9 +2196,10 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
     try {
       await removeMember(vault.id, who.user_id, { confirmed });
     } catch (e) {
-      if (removalTooLarge(e)) {
+      const without = removalWithoutKey(e);
+      if (without) {
         setRemoving(null);
-        return setTooLarge(who);
+        return setKeyLater({ who, why: without.why });
       }
       if (!(e instanceof ReviewNeededError)) throw e;
       setRemoving(null);
@@ -2239,6 +2243,7 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
 
   return (
     <div className="vault-manage">
+      <RekeyProgress vaultId={vault.id} />
       {needsRotation && (
         <div className="alert alert-warn stack-s" role="alert">
           <strong>Finish securing this vault</strong>
@@ -2384,9 +2389,10 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
           onClose={() => setRemoving(null)}
         >
           <p className="card-text">
-            They can no longer accept it. The invitation already gave their account the vault's key, so PassAuth then replaces the key and re-encrypts every
-            item.
+            They can no longer accept it. The invitation already gave their account the vault's key, so PassAuth replaces the key and encrypts every item
+            again in the same step.
           </p>
+          <RekeyProgress vaultId={vault.id} />
         </ConfirmDialog>
       )}
       {removing && removing.status !== "invited" && (
@@ -2400,37 +2406,40 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
           onClose={() => setRemoving(null)}
         >
           <p className="card-text">
-            They lose access right away. PassAuth then replaces the vault key and re-encrypts every item, so they can't read any future changes.
+            PassAuth replaces the vault key, encrypts every item again and takes their access away in the same step, so they can't read any future changes.
             Anything they already copied or saw stays with them, so change important passwords if needed.
           </p>
+          <RekeyProgress vaultId={vault.id} />
         </ConfirmDialog>
       )}
 
-      {tooLarge && (
+      {keyLater && (
         <ConfirmDialog
-          title={tooLarge.status === "invited" ? "Cancel the invitation now, replace the key later?" : "Remove access now, replace the key later?"}
-          subtitle={`${memberTitle(tooLarge)}, ${vault.name}`}
+          title={keyLater.who.status === "invited" ? "Cancel the invitation now, replace the key later?" : "Remove access now, replace the key later?"}
+          subtitle={`${memberTitle(keyLater.who)}, ${vault.name}`}
           icon="person"
-          action={tooLarge.status === "invited" ? "Cancel invitation, keep the key" : "Remove access, keep the key"}
+          action={keyLater.who.status === "invited" ? "Cancel invitation, keep the key" : "Remove access, keep the key"}
           busyAction="Removing…"
           onConfirm={async () => {
-            await removeMemberKeepKey(vault.id, tooLarge.user_id);
-            setTooLarge(null);
+            await removeMemberKeepKey(vault.id, keyLater.who.user_id);
+            setKeyLater(null);
             toast("Access removed. The vault still needs a new key.");
             await reloadMembers();
           }}
-          onClose={() => setTooLarge(null)}
+          onClose={() => setKeyLater(null)}
         >
           <p className="card-text">
-            This vault is too large to be encrypted again in one step, so nobody was removed. You can take their access away now, without a new key.
+            {keyLater.why ? `${keyLater.why} Nobody was removed.` : "This vault is too large to be encrypted again in one step, so nobody was removed."} You can
+            take their access away now, without a new key.
           </p>
           <div className="alert alert-warn small" role="note">
             They may have kept the vault's key, and it works until it is replaced: they could still read items added from now on if they got hold of the
             server's data.
           </div>
           <p className="card-text">
-            To replace the key afterwards, make the vault smaller: empty the trash, delete large items or move them to another vault. Then choose Replace vault
-            key here. If the vault is small, a proxy in front of the server may refuse large requests: ask the server's admin.
+            {replacesInParts()
+              ? "Then choose Replace vault key here."
+              : "To replace the key afterwards, make the vault smaller: empty the trash, delete large items or move them to another vault. Then choose Replace vault key here. If the vault is small, a proxy in front of the server may refuse large requests: ask the server's admin."}
           </p>
         </ConfirmDialog>
       )}

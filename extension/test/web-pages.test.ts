@@ -26,6 +26,7 @@ const h = vi.hoisted(() => {
     login: (): unknown => ({ done: true }),
     members: [] as Record<string, unknown>[],
     removal: null as unknown,
+    inParts: false,
     /** What an email for two-step login waits for. */
     mail: null as Promise<void> | null,
     /** The pin of every other person. */
@@ -79,6 +80,8 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     loadMembers: async () => ({ members: h.members, keyEpoch: 0, roster: null, rosterSeq: 1 }),
     shareVault: (vaultId: string, who: { user_id: string }, role: string, opts: { existing?: boolean }) => failing(`share ${vaultId} ${who.user_id} ${role}${opts.existing ? " existing" : ""}`),
     removeMember: (vaultId: string, user: string) => failing(`remove ${vaultId} ${user}`, h.removal),
+    replacesInParts: () => h.inParts,
+    cancelRekey: () => h.calls.push("stop"),
     removeMemberKeepKey: (vaultId: string, user: string) => failing(`drop ${vaultId} ${user}`),
   };
 });
@@ -101,6 +104,7 @@ const { createMemoryRouter, RouterProvider } = await import("@web-router");
 const { initSync } = await import("@web/wasm/passauth_core");
 const { ApiError } = await import("@web/lib/api");
 const { WRONG_CREDENTIALS } = await import("@web/lib/vault");
+const { REKEY_BUSY, REKEY_CANCELLED, REKEY_LOCKED, RekeyStopped } = await import("@web/lib/rekey");
 
 let root: Root;
 beforeEach(() => {
@@ -108,7 +112,7 @@ beforeEach(() => {
   initSync({ module: readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../web/src/wasm/passauth_core_bg.wasm")) });
   localStorage.clear();
   sessionStorage.clear();
-  Object.assign(h, { calls: [], api: [], answers: {}, members: [], removal: null, mail: null, pin: "match", login: () => ({ done: true }) });
+  Object.assign(h, { calls: [], api: [], answers: {}, members: [], removal: null, inParts: false, mail: null, pin: "match", login: () => ({ done: true }) });
   h.config = { features: ["signed_sharing", "emergency_access"], email_enabled: true, signups_allowed: true };
   h.state = {
     status: "unlocked",
@@ -377,6 +381,58 @@ test("a vault too large to send: the second step is asked for, never taken by it
   await click("Remove access, keep the key");
   expect(h.calls).toEqual(["remove fam bob", "drop fam bob"]);
   expect(document.querySelector("dialog")).toBeNull();
+});
+
+test("a server that replaces keys in parts: the reason is shown, and what to do afterwards", async () => {
+  h.members = [member("u", "owner"), member("bob", "read")];
+  h.removal = new RekeyStopped(REKEY_BUSY, true);
+  h.inParts = true;
+  await manage();
+  await click("Remove bob@example.test");
+  expect(text("dialog")).toContain("takes their access away in the same step");
+  await click("Remove from vault");
+  expect(text("dialog")).toContain(`${REKEY_BUSY} Nobody was removed.`);
+  expect(text("dialog")).toContain("Then choose Replace vault key here.");
+  expect(text("dialog")).not.toContain("make the vault smaller");
+  expect(h.calls).toEqual(["remove fam bob"]);
+  // Stopped by the user: only said, nothing offered.
+  h.removal = new RekeyStopped(REKEY_CANCELLED);
+  await click("Cancel");
+  await click("Remove bob@example.test");
+  await click("Remove from vault");
+  expect(text("dialog .alert-error")).toBe(REKEY_CANCELLED);
+});
+
+test("a large vault getting a new key: its progress, with Stop until the last step", async () => {
+  h.members = [member("u", "owner"), member("bob", "read")];
+  const run = { vaultId: "fam", vaultName: "Family", done: 1200, total: 8400, phase: "items", removing: false };
+  const now = async (rekeying: object | null, more: object = {}) =>
+    act(async () => {
+      h.state = { ...h.state, rekeying, ...more };
+      for (const fn of h.subs) fn();
+    });
+  // Above the item list, whoever started it.
+  await open("/");
+  await now(run);
+  expect(text("[data-rekey-notice]")).toContain('Encrypting "Family" again with a new key: 1,200 of 8,400 items. Keep PassAuth open and unlocked until it is done.');
+  expect(document.querySelector("[data-rekey-notice] [role=progressbar]")?.getAttribute("aria-valuenow")).toBe("1200");
+  await click("Stop");
+  expect(h.calls).toEqual(["stop"]);
+  await now({ ...run, stopping: true });
+  expect(control("Stopping…").disabled).toBe(true);
+  // In the vault's card, and what a removal adds.
+  await manage();
+  await now({ ...run, removing: true });
+  expect(text("[data-rekey=fam]")).toContain("Encrypting this vault again");
+  expect(text("[data-rekey=fam]")).toContain("They keep access until this is finished.");
+  await now({ ...run, done: 8400, phase: "finishing" });
+  expect(text("[data-rekey=fam]")).toContain("Finishing. This can take a minute.");
+  expect(all("[data-rekey=fam] button")).toEqual([]);
+  await now({ ...run, vaultId: "other" });
+  expect(document.querySelector("[data-rekey]")).toBeNull();
+  // A lock took the page away: said after unlocking, until it is dismissed.
+  await now(null, { rekeyNotice: REKEY_LOCKED });
+  expect(text("[data-rekey-ended]")).toContain(REKEY_LOCKED);
 });
 
 // ------------------------------------------------------------- admin page

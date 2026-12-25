@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { SignInRequestSheet } from "../components/DeviceSignIn";
+import { RekeyNotice } from "../components/RekeyProgress";
 import { SigningNotices } from "../components/SignedSharing";
 import { StartNewListButton, UseServerListButton } from "../components/EmergencyRoster";
 import { Wordmark } from "../components/Logo";
@@ -459,6 +460,7 @@ export function Notices() {
     <>
       <OfflineStatus />
       <ImportRunNotice />
+      <RekeyNotice />
       {serverOutdated && (
         <div className="alert alert-warn small notice" role="alert" data-server-outdated>
           <div className="grow">
