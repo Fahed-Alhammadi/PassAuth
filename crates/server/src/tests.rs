@@ -4672,6 +4672,7 @@ async fn a_full_sync_keeps_its_shape_for_older_apps() {
         [
             "bundle",
             "cursor",
+            "emergency_waiting",
             "invitations",
             "items",
             "revision",

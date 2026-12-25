@@ -6,8 +6,11 @@
 //! grantor's account key (`grantor_key`, for the grantor's apps), and each of the
 //! grantor's personal vault keys wrapped with it (`emergency_vault_keys`); the
 //! server can open none of it. When the contact asks for access, the grantor is
-//! emailed and may approve or reject at once; with no answer, the sweeper approves
-//! the request once `wait_days` have passed. An approved contact can read the sealed
+//! emailed (when email is set up), sees it in their apps (`emergency_waiting` in
+//! `/sync`, with a new sync revision) and may approve or reject at once; with no
+//! answer, the sweeper approves the request once `wait_days` have passed. While the
+//! grantor's account is disabled nothing is approved, and the waiting period starts
+//! again when the admin enables it, because they couldn't answer. An approved contact can read the sealed
 //! key and the grantor's personal vaults that have a wrap for the access (vaults the
 //! grantor owns that nobody else is in, not even invited: names, wrapped keys and
 //! items, trash included) and their attachments, and nothing else: no shared vaults,
@@ -511,6 +514,72 @@ pub(crate) async fn vaults_wrapped_for_contact(
     .bind(user_id)
     .fetch_all(&mut *conn)
     .await?)
+}
+
+/// How many emergency access requests wait for `user_id`'s answer.
+pub(crate) async fn waiting_for(conn: &mut AnyConnection, user_id: &str) -> ApiResult<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM emergency_access WHERE grantor_id = $1 AND status = $2",
+    )
+    .bind(user_id)
+    .bind(REQUESTED)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
+/// The admin is about to enable `user_id`'s account, inside that transaction: requests
+/// waiting for them wait their whole period from now, since they couldn't answer while
+/// it was disabled. Nothing for an account that isn't disabled.
+pub(crate) async fn restart_waiting(conn: &mut AnyConnection, user_id: &str) -> ApiResult<()> {
+    sqlx::query(
+        "UPDATE emergency_access SET requested_at = $1, updated_at = $1
+         WHERE grantor_id = $2 AND status = $3
+           AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND disabled = 1)",
+    )
+    .bind(now())
+    .bind(user_id)
+    .bind(REQUESTED)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Account deletion of `user_id`, inside its transaction (the vaults locked): lock
+/// every access they are on. Returns the grantors their requests are waiting for.
+pub(crate) async fn lock_accesses_of(
+    conn: &mut AnyConnection,
+    user_id: &str,
+) -> ApiResult<Vec<String>> {
+    sqlx::query(
+        "UPDATE emergency_access SET updated_at = updated_at WHERE grantor_id = $1 OR grantee_id = $1",
+    )
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(sqlx::query_scalar(
+        "SELECT grantor_id FROM emergency_access WHERE grantee_id = $1 AND status = $2 ORDER BY grantor_id",
+    )
+    .bind(user_id)
+    .bind(REQUESTED)
+    .fetch_all(&mut *conn)
+    .await?)
+}
+
+/// A new sync revision for the grantor, whose number of waiting requests changed with
+/// this transaction, and the notice for their apps once it is committed (`by`: the
+/// session that made the change, when it is theirs). Call it after locking the access.
+async fn bump_grantor(
+    tx: &mut AnyConnection,
+    state: &AppState,
+    g: &Grant,
+    by: Option<&AuthUser>,
+) -> ApiResult<Vec<(String, SyncNotice)>> {
+    let revision = crate::vault::bump_user(tx, &g.grantor_id).await?;
+    let origin = by.map(|u| state.origin(&u.session_id));
+    Ok(revision
+        .map(|r| (g.grantor_id.clone(), SyncNotice::new(r, origin)))
+        .into_iter()
+        .collect())
 }
 
 /// Account deletion of `user_id`, inside its transaction (the vaults locked): every
@@ -1130,6 +1199,12 @@ async fn remove(
         is_postgres(&state.config.database_url),
         &rotate,
         &[],
+        // A request that was waiting is gone from the grantor's apps.
+        if status == REQUESTED {
+            std::slice::from_ref(&grantor)
+        } else {
+            &[]
+        },
     )
     .await?
     .into_iter()
@@ -1161,8 +1236,10 @@ async fn remove(
 }
 
 /// `POST /emergency-access/{id}/request` (the contact): `confirmed` or `rejected` →
-/// `requested`; the grantor is emailed. Asking again while a request waits, or once
-/// approved, changes nothing.
+/// `requested`; the grantor is emailed when email is set up, and their apps learn it
+/// from `/sync` (`emergency_waiting`). Asking again while a request waits, or once
+/// approved, changes nothing. The answer is the access with `owner_emailed`: whether
+/// this server can email them at all (false: the contact should tell them).
 async fn request(
     State(state): State<AppState>,
     user: AuthUser,
@@ -1172,7 +1249,7 @@ async fn request(
     let (mut tx, g) = begin(&state, &id, &user.user_id, Side::Grantee).await?;
     match g.status.as_str() {
         CONFIRMED | REJECTED => {}
-        REQUESTED | APPROVED => return Ok(Json(g.json())),
+        REQUESTED | APPROVED => return Ok(Json(request_answer(&state, &g))),
         _ => {
             return Err(ApiError::Conflict(
                 "they haven't confirmed you as their emergency contact yet".into(),
@@ -1202,7 +1279,9 @@ async fn request(
         .record(&mut tx, &state)
         .await?;
     let g = load(&mut tx, &id).await?;
+    let notices = bump_grantor(&mut tx, &state, &g, None).await?;
     tx.commit().await?;
+    state.notify_sync(notices);
     tell(
         &state,
         &g.grantor_email,
@@ -1213,7 +1292,14 @@ async fn request(
             days(g.wait_days)
         ),
     );
-    Ok(Json(g.json()))
+    Ok(Json(request_answer(&state, &g)))
+}
+
+/// The contact's access as [`request`] answers it.
+fn request_answer(state: &AppState, g: &Grant) -> Value {
+    let mut v = g.json();
+    v["owner_emailed"] = state.mailer.enabled().into();
+    v
 }
 
 /// `POST /emergency-access/{id}/approve` (the grantor): `requested` → `approved` now.
@@ -1250,8 +1336,10 @@ async fn approve(
         .record(&mut tx, &state)
         .await?;
     let g = load(&mut tx, &id).await?;
+    let notices = bump_grantor(&mut tx, &state, &g, Some(&user)).await?;
     require_reauth_or(&state, &user, reauth, REAUTH_FIRST)?;
     tx.commit().await?;
+    state.notify_sync(notices);
     tell(
         &state,
         &g.grantee_email,
@@ -1294,7 +1382,13 @@ async fn reject(
         .await?;
     let was_approved = g.status == APPROVED;
     let g = load(&mut tx, &id).await?;
+    let notices = if was_approved {
+        Vec::new() // no waiting request was answered
+    } else {
+        bump_grantor(&mut tx, &state, &g, Some(&user)).await?
+    };
     tx.commit().await?;
+    state.notify_sync(notices);
     let (subject, body) = if was_approved {
         (
             "Your emergency access was ended",
@@ -1475,8 +1569,9 @@ async fn attachment(
 // -------------------------------------------------------------------- sweeper
 
 /// Approve the requests whose waiting period has passed without an answer (the
-/// sweeper, every minute), unless the admin turned emergency access off. Each side
-/// gets an event and an email. Returns how many.
+/// sweeper, every minute), unless the admin turned emergency access off or the
+/// grantor's account is disabled (they can't say no; see [`restart_waiting`]). Each
+/// side gets an event and an email. Returns how many.
 pub async fn approve_waited(state: &AppState) -> ApiResult<u64> {
     if !state.flag(Flag::EmergencyAccess) {
         return Ok(0);
@@ -1484,7 +1579,8 @@ pub async fn approve_waited(state: &AppState) -> ApiResult<u64> {
     let t = now();
     // Most minutes there is nothing to do: no write transaction for that.
     let due: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM emergency_access WHERE status = $1 AND requested_at + wait_days * 86400 <= $2",
+        "SELECT COUNT(*) FROM emergency_access WHERE status = $1 AND requested_at + wait_days * 86400 <= $2
+           AND grantor_id NOT IN (SELECT id FROM users WHERE disabled = 1)",
     )
     .bind(REQUESTED)
     .bind(t)
@@ -1497,6 +1593,7 @@ pub async fn approve_waited(state: &AppState) -> ApiResult<u64> {
     let approved: Vec<(String, String, String)> = sqlx::query_as(
         "UPDATE emergency_access SET status = $1, approved_at = $2, updated_at = $2
          WHERE status = $3 AND requested_at + wait_days * 86400 <= $2
+           AND grantor_id NOT IN (SELECT id FROM users WHERE disabled = 1)
          RETURNING id, grantor_id, grantee_id",
     )
     .bind(APPROVED)
@@ -1517,7 +1614,20 @@ pub async fn approve_waited(state: &AppState) -> ApiResult<u64> {
     for (id, ..) in &approved {
         granted.push(load(&mut tx, id).await?);
     }
+    let grantors: Vec<String> = approved.iter().map(|(_, g, _)| g.clone()).collect();
+    let notices = crate::vault::bump_members(
+        &mut tx,
+        is_postgres(&state.config.database_url),
+        &[],
+        &[],
+        &grantors,
+    )
+    .await?
+    .into_iter()
+    .map(|(u, revision)| (u, SyncNotice::new(revision, None)))
+    .collect();
     tx.commit().await?;
+    state.notify_sync(notices);
     for g in &granted {
         tell(
             state,

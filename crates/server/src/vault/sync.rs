@@ -88,6 +88,10 @@ pub(super) struct SyncResponse {
     /// itself, except in vaults with a manifest, where the members' apps do.
     server_time: i64,
     trash_days: i64,
+    /// Emergency access requests waiting for the account's answer (as the owner of the
+    /// vaults), so its apps can show them without email; the details are in `GET
+    /// /emergency-access`.
+    emergency_waiting: i64,
 }
 
 #[derive(Serialize)]
@@ -417,6 +421,7 @@ pub(super) async fn sync(
         v.manifest_ok = !waiting.contains(&v.id);
     }
     let invitations = invitations(&mut tx, &user.user_id).await?;
+    let emergency_waiting = crate::emergency::waiting_for(&mut tx, &user.user_id).await?;
     let (mut items, deleted, reset) = match &since {
         None => (
             all_items(&mut tx, &user.user_id, summary).await?,
@@ -461,6 +466,7 @@ pub(super) async fn sync(
         delta: since.is_some(),
         server_time: now(),
         trash_days: state.trash_days(),
+        emergency_waiting,
     }))
 }
 

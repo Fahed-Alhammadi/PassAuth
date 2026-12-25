@@ -906,13 +906,15 @@ fn own_revision(notices: &[(String, SyncNotice)], me: Option<&str>) -> i64 {
         .map_or_else(now_ms, |(_, n)| n.revision)
 }
 
-/// New sync revisions for the active members of `vaults` and the invitees of
-/// `invitations_of`, inside the caller's transaction (account deletion).
+/// New sync revisions for the active members of `vaults`, the invitees of
+/// `invitations_of` and the users in `also`, inside the caller's transaction
+/// (account deletion, emergency access).
 pub(crate) async fn bump_members(
     conn: &mut AnyConnection,
     postgres: bool,
     vaults: &[String],
     invitations_of: &[String],
+    also: &[String],
 ) -> ApiResult<Vec<(String, i64)>> {
     let mut users: BTreeSet<String> = members_of(conn, postgres, vaults)
         .await?
@@ -925,6 +927,7 @@ pub(crate) async fn bump_members(
             .into_iter()
             .map(|(user, _)| user),
     );
+    users.extend(also.iter().cloned());
     bump_users(conn, postgres, &users.into_iter().collect::<Vec<_>>()).await
 }
 
