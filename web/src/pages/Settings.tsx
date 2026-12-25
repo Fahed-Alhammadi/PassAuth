@@ -568,10 +568,10 @@ function WebLockCard() {
   const minutes = webLockMinutes(max, useLockMinutes());
   return (
     <section className="card" aria-labelledby="lock-title">
-      <h2 id="lock-title">Vault timeout</h2>
+      <h2 id="lock-title">Locking</h2>
       <Setting
         as="label"
-        title="Lock the vault after"
+        title="Lock after"
         control={
           <select className="select" value={String(minutes)} onChange={(e) => setLockMinutes(Number(e.target.value))}>
             {webLockOptions(max, minutes).map(([v, label]) => (
@@ -584,7 +584,7 @@ function WebLockCard() {
       >
         Counted from the last click or key press in this tab. Reloading or closing the page locks it at once. Applies to this browser.
       </Setting>
-      {max > 0 && <p className="small muted">Your server's admin allows a vault timeout of at most {minutesLabel(max)}.</p>}
+      {max > 0 && <p className="small muted">Your server's admin allows at most {minutesLabel(max)}.</p>}
     </section>
   );
 }

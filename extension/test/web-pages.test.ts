@@ -312,6 +312,7 @@ test("the lock time follows the choice, and the server's limit wins", async () =
   const select = () => all<HTMLSelectElement>('[aria-labelledby="lock-title"] select')[0];
   expect([...select().options].map((o) => o.value)).toEqual(["1", "5", "15"]);
   expect(select().value).toBe("15");
+  expect(text('[aria-labelledby="lock-title"]')).toMatch(/^LockingLock after/);
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   await put(select(), "5");
   expect(localStorage.getItem("passauth.lockMinutes")).toBe("5");

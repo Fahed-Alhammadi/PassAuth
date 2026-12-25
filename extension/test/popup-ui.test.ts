@@ -572,3 +572,31 @@ test("Ask again on a never-save site confirms it, or says why it failed", async 
   expect(button("Ask again on a.test")).toBeUndefined();
   expect(text()).toContain("PassAuth asks again on a.test.");
 });
+
+test("the settings every app has carry the same names, and keep their stored values", async () => {
+  state = { ...state, timeoutLimit: 60, settings: { ...state.settings, vaultTimeout: 15, timeoutAction: "lock" } };
+  answers.settings = (m) => ({ ...state.settings, ...m.patch });
+  const names = () => [...document.querySelectorAll("label.field > span:first-child")].map((s) => s.textContent);
+  const choose = async (name: string, value: string) => {
+    const select = [...document.querySelectorAll("label.field")].find((l) => l.firstElementChild?.textContent === name)!.querySelector("select")!;
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await wait();
+    return sent("settings").at(-1);
+  };
+  await open();
+  await settingsPage("Account security");
+  expect(names()).toEqual(expect.arrayContaining(["Lock after", "When time is up"]));
+  expect(text()).toContain("Your server's admin allows at most 1 hour.");
+  expect(await choose("Lock after", "5")).toMatchObject({ patch: { vaultTimeout: 5 } });
+  expect(await choose("When time is up", "logout")).toMatchObject({ patch: { timeoutAction: "logout" } });
+  await click("Back");
+  await settingsPage("Autofill");
+  expect(names()).toContain("Website matching");
+  expect(toggle("Copy verification code after filling")).toBeTruthy();
+  expect(await choose("Website matching", "host")).toMatchObject({ patch: { defaultMatch: "host" } });
+  expect(text()).toContain("login.example.com doesn't match www.example.com");
+  expect(text()).not.toMatch(/vault timeout|timeout action|URI match|authenticator key/i);
+});

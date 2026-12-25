@@ -125,7 +125,7 @@ fingerprint on their Account page is a different one.
 ## Lock and unlock
 
 Unlock with the master password, or with Touch ID, Face ID, a fingerprint or a PIN where the app offers it. How long the vault stays
-open is in each app's settings. In the web vault it is in **Settings → Preferences**: 1, 5 or 15 minutes without activity, or less if
+open is **Lock after** in each app's settings. In the web vault it is in **Settings → Preferences**: 1, 5 or 15 minutes without activity, or less if
 the server's admin set a shorter limit.
 
 **You can't sign in?** Choose **Can't sign in?** on the web vault's sign-in page. It lists what still helps when you forgot the master

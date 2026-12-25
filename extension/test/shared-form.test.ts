@@ -81,9 +81,10 @@ const editor = (over: Partial<Parameters<typeof ItemEditor>[0]> = {}) =>
   createElement(ItemEditor, { initial: item, isNew: true, vaults: [{ id: "v", name: "Family" }], defaultVault: "v", folders: [], onSave: async () => {}, onCancel: () => {}, ...over });
 const item = emptyItem("login");
 
-test("the form explains the authenticator key and the folder, and shows the caller's notes", () => {
+test("the form explains the setup key and the folder, and shows the caller's notes", () => {
   show(editor({ totpNote: (key) => createElement("b", { id: "note" }, key), vaultNote: () => "Saves to Family, shared with others.", focusName: true }));
   const key = find("input[id$=totp]");
+  expect(document.querySelector(`label[for="${key.id}"]`)?.textContent).toBe("Setup key");
   expect(document.getElementById(key.getAttribute("aria-describedby") ?? "")?.textContent).toContain("setup key");
   expect(document.body.textContent).toContain("Type a new name to create a folder.");
   expect(find("#note")).toBeNull();

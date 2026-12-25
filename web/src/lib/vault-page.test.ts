@@ -1,4 +1,4 @@
-/** The vault page's small rules: where a new item goes, the trash's texts, the authenticator key's check, a copy for Send. */
+/** The vault page's small rules: where a new item goes, the trash's texts, the setup key's check, a copy for Send. */
 import { beforeAll, describe, expect, it } from "vitest";
 import { totpCode } from "../wasm/passauth_core";
 import { DEFAULT_GENERATOR_SETTINGS, tidyGeneratorSettings } from "./generator";
@@ -48,7 +48,7 @@ describe("the trash says when items are deleted", () => {
   });
 });
 
-describe("the authenticator key's check", () => {
+describe("the setup key's check", () => {
   it("takes what the core takes, and names the usual mistake", () => {
     for (const ok of ["", "  ", "JBSWY3DPEHPK3PXP", "otpauth://totp/Example:sam?secret=JBSWY3DPEHPK3PXP&issuer=Example"]) expect(totpKeyProblem(totpCode, ok), ok).toBeNull();
     for (const code of ["492817", "492 817", "234567"]) expect(totpKeyProblem(totpCode, code)).toContain("6-digit code");

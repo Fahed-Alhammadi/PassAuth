@@ -1841,10 +1841,10 @@ const LIMIT_GROUPS: {
       },
       {
         name: "max_vault_timeout_minutes",
-        label: "Longest vault timeout",
+        label: "Longest time before locking",
         unit: "minutes",
         zero: "no limit",
-        hint: "The apps lock after this much inactivity at the latest and stop offering longer timeouts or Never.",
+        hint: "The apps lock after this much inactivity at the latest and offer no longer time under Lock after, and no Never.",
       },
       {
         name: "min_kdf_memory_mib",

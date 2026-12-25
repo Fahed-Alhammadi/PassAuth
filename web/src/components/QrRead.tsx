@@ -38,7 +38,7 @@ export function QrReadButton({ icon, label, busy, said, onClick, children }: Pic
   );
 }
 
-/** "Read from a picture" next to the authenticator key: a screenshot or photo of the website's QR code. */
+/** "Read from a picture" next to the setup key: a screenshot or photo of the website's QR code. */
 export function QrFromPicture({ onKey }: { onKey: (key: string) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const { run, ...state } = useQrRead("No QR code found in this picture. Choose one that shows the whole code.", onKey);

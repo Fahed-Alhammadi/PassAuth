@@ -4721,7 +4721,7 @@ export function weakPassword(password: string) {
 
 /** The current code; `expires`: when it changes (ms, see shared/totp.ts). */
 export function totp(secret: string, now = Date.now()): TotpCode {
-  if (typeof secret !== "string") throw new Error("This verification code key can't be read.");
+  if (typeof secret !== "string") throw new Error("This setup key can't be read.");
   const t = core.totpCode(secret, now / 1000) as { code: string; remaining: number; period: number };
   return { ...t, expires: totpExpiry(t.period, now) };
 }

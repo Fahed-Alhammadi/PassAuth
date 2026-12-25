@@ -22,8 +22,9 @@ const MAX_LENGTH = 2048;
 
 /**
  * The setup address in `text`, if it is one of a time-based code with a base32 secret, as authenticator apps get it, else
- * null. Written the way every PassAuth app's code reader takes it (crates/core/src/totp.rs): `otpauth://totp/` in small
- * letters, the secret without escapes, spaces or padding, nothing after a `#`. The rest stays as the website wrote it.
+ * null. Written the way every PassAuth app's code reader takes it, also in versions before the core read capitals and
+ * escapes (crates/core/src/totp.rs): `otpauth://totp/` in small letters, the secret without escapes, spaces or padding,
+ * nothing after a `#`. The rest stays as the website wrote it.
  */
 export function totpAddress(text: string): string | null {
   const address = text.trim();

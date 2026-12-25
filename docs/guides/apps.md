@@ -47,7 +47,7 @@ the new device.
 - What you copy from PassAuth is cleared from the clipboard after 30 seconds, and so is anything you copied in the meantime. To keep
   that, turn on **Only clear what PassAuth copied** under **Settings → Account security** (not in Safari); your browser asks whether PassAuth
   may read the clipboard.
-- The vault locks after the time you choose. **On system lock** works in Chrome, Edge and other Chromium browsers. Firefox and Safari
+- The vault locks after the time you choose under **Lock after**. **On system lock** works in Chrome, Edge and other Chromium browsers. Firefox and Safari
   don't tell extensions when the computer locks, so choose a time there.
 - To stop the browser from offering to save passwords itself, turn on **Make PassAuth your default password manager** in the
   extension's settings.
@@ -86,7 +86,7 @@ and your Secret Key on the computer, never your master password.
 ### AutoFill on macOS
 
 The app includes an AutoFill extension for Safari and other apps. Turn on PassAuth in **System Settings → General → AutoFill &
-Passwords**. It fills passwords, passkeys and one-time codes, and unlocks with your master password or Touch ID for the time you
+Passwords**. It fills passwords, passkeys and verification codes, and unlocks with your master password or Touch ID for the time you
 choose.
 
 It signs in once on its own. The server address, email and Secret Key come from the desktop app, so you only type the master password.

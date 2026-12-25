@@ -406,7 +406,7 @@ function fieldsOf(i: Item | null): [string, string, boolean][] {
   if (i.login) {
     out.push(["User name", i.login.username ?? "", false], ["Password", i.login.password ?? "", true]);
     out.push(["Websites", (i.login.urls ?? []).map((u) => u.url).join("\n"), false]);
-    out.push(["Verification code key", i.login.totp ?? "", true]);
+    out.push(["Setup key", i.login.totp ?? "", true]);
     const passkeys = i.login.passkeys?.length ?? 0;
     out.push(["Passkeys", passkeys ? String(passkeys) : "", false]);
   }

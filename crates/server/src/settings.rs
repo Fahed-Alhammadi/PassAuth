@@ -190,7 +190,7 @@ impl Num {
                 0,
                 0,
                 43_200,
-                "Longest vault timeout the apps offer, in minutes (0 = no limit)",
+                "Longest time before the apps lock (\"Lock after\"), in minutes (0 = no limit)",
             ),
             // Encrypted size (what the app uploads), checked before the upload starts.
             Num::MaxAttachmentMb => (

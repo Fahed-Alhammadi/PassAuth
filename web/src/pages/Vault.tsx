@@ -73,7 +73,7 @@ function subtitle(i: Item): string {
 
 const KIND_ICON: Record<ItemKind, IconName> = { login: "globe", note: "note", card: "card", identity: "person", ssh_key: "terminal" };
 const KIND_HINT: Record<ItemKind, string> = {
-  login: "Password, one-time codes and passkeys for a site or app",
+  login: "Password, verification codes and passkeys for a site or app",
   note: "Free text kept encrypted",
   card: "Number, expiry date and security code",
   identity: "Name, address and documents for filling forms",
@@ -785,7 +785,7 @@ export function ItemFields({ item: i, afterLogin }: { item: Item; afterLogin?: R
           <Row label="Username" value={i.login.username} />
           <Row label="Password" value={i.login.password} secret />
           {i.login.totp && (
-            <Row label="One-time code">
+            <Row label="Verification code">
               <TotpView secret={i.login.totp} />
             </Row>
           )}
@@ -1029,7 +1029,7 @@ function VersionSheet({ entry, version, canWrite, onClose }: { entry: VaultEntry
  */
 const websiteNote = (url: string, match: LoginUrl["match"]) => patternNote(core, url, match, "domain");
 
-/** Under the authenticator key in the form: the code it makes now, or why it makes none. */
+/** Under the setup key in the form: the code it makes now, or why it makes none. */
 const totpNote = (key: string) => {
   const problem = totpKeyProblem(totpCode, key);
   return problem ? (

@@ -392,7 +392,7 @@ export function TotpView({ secret }: { secret: string }) {
   try {
     code = totpCode(secret, now);
   } catch {
-    return <span className="small muted">Invalid authenticator key</span>;
+    return <span className="small muted">Invalid setup key</span>;
   }
   const r = 16;
   const c = 2 * Math.PI * r;
