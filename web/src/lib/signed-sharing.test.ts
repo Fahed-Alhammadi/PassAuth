@@ -96,6 +96,7 @@ import {
   consentAcceptable,
   consentDeclinable,
   endSigning,
+  noteEmails,
   noteVaultsSeen,
   flushPins,
   identityFingerprint,
@@ -555,6 +556,81 @@ describe("invitations", () => {
     await as("bob");
     const inv = (await verifySnapshot([], [{ ...invitationOf(row), role: "admin" }]))!.invitations.get(VID());
     expect(inv).toMatchObject({ kind: "refused" });
+  });
+});
+
+describe("someone's email address changed", () => {
+  const NEW = "alice@new.example";
+  const move = (email = NEW, seq = 1, by = "alice") => ({ identity: pub("alice"), statement: signers.get(by)!.signEmail(email, seq) });
+  const pinAlice = () => trustPerson(pub("alice"), EMAIL.alice, { mode: "trust", shownHash: core.verifyIdentity(pub("alice")).hash });
+  const listed = (email: string) => personState(pub("alice"), email);
+
+  it("never looks like changed keys or an unknown account, with and without the signed statement", async () => {
+    const row = sharedRow("bob", "write");
+    await bobAccepts(row);
+    // Without a statement: the known address stays the name, and the server's is only what it lists.
+    expect(listed(NEW)).toMatchObject({ status: "match", pinnedEmail: EMAIL.alice, movedEmail: null });
+    expect(await verdict(row)).toMatchObject({ status: "ok" });
+    noteEmails([move()]);
+    expect(listed(NEW)).toMatchObject({ status: "match", pinnedEmail: EMAIL.alice, movedEmail: NEW });
+    expect(listed(EMAIL.alice)).toMatchObject({ status: "match", movedEmail: NEW });
+    // A share signed before the change and one signed after it both check out.
+    const signed = row.share as { signer: object };
+    for (const email of [EMAIL.alice, NEW]) {
+      const share = { ...signed, signer: { ...signed.signer, email } };
+      const v = (await verdict({ ...row, share })) as Extract<VaultVerdict, { status: "ok" }>;
+      expect(v).toMatchObject({ status: "ok", trust: { kind: "signed", signer: { label: EMAIL.alice, listedAs: `now uses ${NEW}` } } });
+    }
+  });
+
+  it("a stranger at the known or the new address is a conflict", async () => {
+    await as("bob");
+    pinAlice();
+    expect(personState(pub("dave"), NEW).status).toBe("new");
+    noteEmails([move()]);
+    for (const email of [EMAIL.alice, NEW]) expect(personState(pub("dave"), email).status).toBe("email_conflict");
+  });
+
+  it("notes nothing from someone else's signature, a known person's address or someone not pinned, and never throws", async () => {
+    await as("bob");
+    noteEmails([move()]);
+    pinAlice();
+    trustPerson(pub("carol"), EMAIL.carol, { mode: "trust", shownHash: core.verifyIdentity(pub("carol")).hash });
+    noteEmails([null, undefined, move(NEW, 1, "carol"), move(EMAIL.carol), { ...move(), statement: { email: "x", seq: 9, signature: "?" } }]);
+    expect(listed(NEW).movedEmail).toBeNull();
+  });
+
+  it("is written to the server's key pins, follows the newest number, and reaches another device", async () => {
+    await as("bob");
+    pinAlice();
+    noteEmails([move("alice@two.example", 2)]);
+    noteEmails([move(NEW, 1)]);
+    await flushPins();
+    const seq = h.server.pins.get(h.server.user)!.seq;
+    noteEmails([move("alice@two.example", 2)]);
+    await flushPins();
+    expect(h.server.pins.get(h.server.user)!.seq).toBe(seq);
+    endSigning();
+    local.clear();
+    await as("bob");
+    expect(listed("alice@two.example").movedEmail).toBe("alice@two.example");
+  });
+
+  it("the member review shows it, isn't blocked and signs the same list", async () => {
+    await as("bob");
+    pinAlice();
+    const rows = [
+      { ...pub("bob"), role: "owner", email: EMAIL.bob },
+      { ...pub("alice"), role: "read", email: NEW },
+    ];
+    const review = () => core.rosterReview(VID(), null, pub("bob"), rows, acct("bob").account.openKeyPins(h.server.pins.get(h.server.user)!.key_pins!, h.server.pins.get(h.server.user)!.seq));
+    await flushPins();
+    const before = review();
+    noteEmails([move()]);
+    await flushPins();
+    const after = review();
+    expect(after).toMatchObject({ blocked: false, digest: before.digest });
+    expect(after.members.find((m) => !m.is_self)).toMatchObject({ pinned_email: EMAIL.alice, moved_email: NEW, pin: "match" });
   });
 });
 

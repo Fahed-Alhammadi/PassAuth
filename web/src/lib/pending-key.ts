@@ -83,6 +83,14 @@ export function settlePendingKeys(email: string, wrapped: unknown, now = Date.no
   return used?.key ?? null;
 }
 
+/** The account's address changed and the stored list was moved with it: the same for one only this page's memory has. */
+export function movedPendingKeys(old: string, next: string) {
+  const list = unstored.get(pendingKeyKey(old));
+  unstored.delete(pendingKeyKey(old));
+  if (list) unstored.set(pendingKeyKey(next), list);
+  else unstored.delete(pendingKeyKey(next));
+}
+
 /** Desktop: read the account's pending keys from the keychain, for an address that wasn't known at start-up. */
 export async function loadPendingKeys(email: string): Promise<void> {
   if (!getDesktop() || pendingKeys(email).length) return;

@@ -335,6 +335,10 @@ const CODE_TEXT = new Map<string, string>([
   ["account_disabled", "This account is turned off on this server. Ask the server's admin."],
   ["signups_closed", "This server doesn't take new accounts at the moment. Ask the server's admin."],
   ["account_exists", "An account with this email address already exists. Sign in instead."],
+  // Changing the email address (servers with `email_change`).
+  ["email_two_step_needs_mail", "You use email codes for two-step login, and this server can't send email now. Set up another method and turn email codes off first."],
+  ["email_domain_not_allowed", "This server doesn't allow addresses at that domain."],
+  ["former_emails_full", "Your account already keeps 10 addresses it had before. Ask the server's admin to release one, then try again."],
   ["not_found", "Your PassAuth server couldn't find this. It may have been deleted on another device."],
   ["item_exists", "An item with the same id already exists. Try again."],
   ["vault_exists", "A vault with the same id already exists. Try again."],
@@ -388,6 +392,7 @@ const MESSAGE_TEXT = new Map<string, string>([
   ["you can register at most 10 security keys", "You can add at most 10 security keys. Remove one first."],
   ["the owner cannot be removed", "The owner of a vault can't be removed."],
   ["invalid email address", "Enter a valid email address."],
+  ["this is your email address already", "This is your email address already."],
   ["name too long", "That name is too long. Shorten it and try again."],
   [
     "this person has too many invitations waiting; ask them to accept or decline some first",

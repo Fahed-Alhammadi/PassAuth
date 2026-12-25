@@ -1,4 +1,5 @@
 /** Mirrors `passauth_core::item` (snake_case JSON). */
+import type { SignedEmail } from "./signing";
 
 export type UrlMatch = "default" | "domain" | "host" | "starts_with" | "exact" | "regex" | "never";
 export type FieldType = "text" | "hidden" | "boolean";
@@ -242,7 +243,7 @@ export interface SyncInvitation {
   /** The vault's name, encrypted with that key. */
   meta: string;
   /** Who shared it, with their public key for the fingerprint; null once their account is deleted. */
-  invited_by: { id: string; email: string; name: string; public_key: string } | null;
+  invited_by: { id: string; email: string; name: string; public_key: string; signed?: SignedEmail } | null;
   invited_at: number | null;
   /** Signed sharing: the vault's key epoch (signed into the share), the share signature (`readShare`) and the latest roster. */
   key_epoch?: number;
@@ -252,8 +253,8 @@ export interface SyncInvitation {
 
 export interface SyncResponse {
   revision: number;
-  /** `identity` and `key_pins_seq`: signed sharing (servers with `signed_sharing`), read by `signed-sharing.ts`. `avatar_seq`: profile picture (servers with `avatar`; 0 = none). `account_wraps_v2`: every signed-in app of the account reads epoch-bound own-vault wraps (a hint; only `true` counts). */
-  user: { id: string; email: string; name: string; email_verified: boolean; identity?: unknown; key_pins_seq?: unknown; avatar_seq?: unknown; account_wraps_v2?: unknown };
+  /** `identity` and `key_pins_seq`: signed sharing (servers with `signed_sharing`), read by `signed-sharing.ts`. `avatar_seq`: profile picture (servers with `avatar`; 0 = none). `account_wraps_v2`: every signed-in app of the account reads epoch-bound own-vault wraps (a hint; only `true` counts). `email_statement`: the account's own signed address change (servers with `email_change`). */
+  user: { id: string; email: string; name: string; email_verified: boolean; identity?: unknown; key_pins_seq?: unknown; avatar_seq?: unknown; account_wraps_v2?: unknown; email_statement?: unknown };
   bundle: Bundle;
   vaults: SyncVaultRow[];
   items: SyncItemRow[];

@@ -5,6 +5,7 @@ import { Link, Navigate, useLocation, useParams } from "react-router";
 import type { VaultSettingsState } from "../lib/routes";
 import QRCode from "qrcode";
 import { About, ABOUT_LINKS } from "../components/About";
+import { EmailChangeDialog } from "../components/EmailChange";
 import { SignInRequestsCard } from "../components/DeviceSignIn";
 import { KitActions } from "../components/KitActions";
 import { PersonTrust, PinBadge, ReviewDialog, SignerTrust, SigningNotices, TrustBadge, VerifyDialog, conflictText, personLabel, runReviewed, signerText } from "../components/SignedSharing";
@@ -56,6 +57,7 @@ import {
   declineInvitation,
   deleteOfflineChanges,
   deleteVault,
+  emailChangeProblem,
   forgetDevice,
   getAccount,
   getBundle,
@@ -414,10 +416,13 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [changingEmail, setChangingEmail] = useState(false);
+  const config = usePublicConfig();
   // Worked out from this app's own key, never taken from the server: it is what others compare a key the server gave them with.
   // The identity fingerprint (user id, encryption and signing key); before the account has a signing key, the encryption key's.
   useVault();
   const identityFp = identityFingerprint();
+  const emailProblem = emailChangeProblem(config);
   const fp = identityFp ?? getAccount()?.fingerprint() ?? (typeof account.fingerprint === "string" ? account.fingerprint : null);
 
   async function saveName(e: FormEvent) {
@@ -469,7 +474,12 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
           {!account.email_verified && (
             <span className="field-hint">Others can't share vaults with you until you verify your email. Check your inbox for the verification link.</span>
           )}
-          <span className="field-hint">The address of an account can't be changed yet.</span>
+          <div className="row row-wrap">
+            <button type="button" className="btn btn-sm" onClick={() => setChangingEmail(true)} disabled={!!emailProblem}>
+              Change email address
+            </button>
+          </div>
+          {emailProblem && <span className="field-hint">{emailProblem}</span>}
         </div>
       </section>
 
@@ -504,6 +514,8 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
           undo this.
         </p>
       </section>
+
+      {changingEmail && <EmailChangeDialog current={account.email} mail={account.email_enabled} onChanged={reload} onClose={() => setChangingEmail(false)} />}
 
       {deleting && (
         <ConfirmPassword
@@ -2105,7 +2117,7 @@ function VaultCard({ vault, count, shareAsked }: { vault: Vault; count: number; 
 
 /** What to call a member in a message: the pinned email first, else the server's name or email (cleaned). */
 function memberTitle(m: Member): string {
-  return personLabel(personState(m, m.email).pinnedEmail, m.email, m.name).title;
+  return personLabel(personState(m, m.email), m.email, m.name).title;
 }
 
 function VaultManager({ vault, count }: { vault: Vault; count: number }) {
@@ -2292,7 +2304,7 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
               const canChange = !self && m.role !== "owner" && (vault.role === "owner" || m.role !== "admin");
               const trouble = !self && ["changed", "email_conflict", "invalid"].includes(personState(m, m.email).status);
               // A known person is called by the email pinned for them; the server's only as "listed by your server as …".
-              const label = !self ? personLabel(personState(m, m.email).pinnedEmail, m.email, m.name) : personLabel(null, m.email, m.name);
+              const label = !self ? personLabel(personState(m, m.email), m.email, m.name) : personLabel(null, m.email, m.name);
               return (
                 <div key={m.user_id} role="listitem">
                   {self ? (
@@ -2574,7 +2586,7 @@ function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[
         if (err instanceof ReviewNeededError) return setReview(err.review);
         throw err;
       }
-      const who = personLabel(person?.pinnedEmail ?? null, found.email, found.name).title;
+      const who = personLabel(person, found.email, found.name).title;
       if (before?.status === "invited") toast(`Invitation for ${who} changed`);
       else if (before) toast(`${who}'s access changed`);
       else if (status === "invited") toast(`Invitation sent to ${who}. "${vault.name}" reaches them once they accept.`);
@@ -2590,7 +2602,7 @@ function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[
   }
 
   const existing = found && members.find((m) => m.user_id === found.user_id);
-  const foundLabel = found ? personLabel(person?.pinnedEmail ?? null, found.email, found.name) : null;
+  const foundLabel = found ? personLabel(person, found.email, found.name) : null;
 
   return (
     <div className="stack-s">

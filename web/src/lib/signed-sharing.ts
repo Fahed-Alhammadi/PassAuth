@@ -67,6 +67,7 @@ import {
   type NameOf,
   type PublicIdentity,
   type ShareSigner,
+  type SignedEmail,
   type SignedMemberRow,
   type VaultMemory,
 } from "./signing";
@@ -85,6 +86,8 @@ export interface SignerView {
    */
   email: string;
   listedAs: string | null;
+  /** The address they signed as their new one (null: none known). */
+  movedEmail: string | null;
   fingerprint: string;
   hash: string;
   pin: string;
@@ -197,6 +200,7 @@ export interface SignedInvitationRow {
   key_epoch?: unknown;
   share?: unknown;
   member_roster?: unknown;
+  invited_by?: { signed?: SignedEmail } | null;
 }
 
 // ------------------------------------------------------------------ session
@@ -261,6 +265,8 @@ interface Session {
   notice: string | null;
   /** "Your list of known keys is missing" / "no earlier copy here", while such vaults wait. */
   missingNotice: string | null;
+  /** Signed address changes (user id → address) the pins had no room for: shown in this session only. */
+  moves: Map<string, { seq: number; email: string }>;
   /** Bumped whenever the pinned people change (cached verdicts depend on them). */
   peopleVersion: number;
   peopleJson: string;
@@ -417,6 +423,7 @@ export async function prepareSigning(
       held: false,
       notice: null,
       missingNotice: null,
+      moves: new Map(),
       peopleVersion: 0,
       peopleJson: "[]",
       cache: new Map(),
@@ -870,6 +877,8 @@ export interface PersonState {
   signing: boolean;
   /** The email pinned with this user id (shown first); null when not pinned. */
   pinnedEmail: string | null;
+  /** The address this identity signed as its new one: the second line "now uses …" (`listedAs`); null when none is known. */
+  movedEmail: string | null;
 }
 
 /** An email as compared and shown: `normalizeEmail` (internationalized domains in punycode, so a look-alike can't pass for a known one), cleaned. */
@@ -883,6 +892,52 @@ export function emailText(email: unknown): string {
   }
 }
 
+/** The address a pinned person signed as their new one: from the pins, or from this session when they had no room. */
+function movedEmailOf(s: Session, userId: string): string | null {
+  const pinned = pinOf(s, userId)?.moved;
+  const here = s.moves.get(userId);
+  const newest = here && (!pinned || here.seq > pinned.seq) ? here : pinned;
+  return emailText(newest?.email) || null;
+}
+
+/**
+ * Remember the address changes people signed (`pinsNoteEmail`: only from exactly the identity pinned, never an address
+ * that is someone else's here). For every row of a list before any of them is checked against the pins: a stranger at a
+ * known person's new address is then a conflict too. Changed pins are written like any other change; when they have no
+ * room for it, or can't be written here, it is kept for this session's display.
+ */
+export function noteEmails(people: readonly (SignedEmail | null | undefined)[]) {
+  const s = session;
+  if (!s?.pins || !s.loaded) return;
+  let pins = s.pins;
+  const noted: string[] = [];
+  for (const p of people) {
+    if (!p) continue;
+    const id = p.identity.user_id;
+    const known = pins.pins.find((x) => x.user_id === id);
+    if (!known || (known.moved && known.moved.seq >= p.statement.seq)) continue;
+    const next = core.pinsNoteEmail(pins, identityOf(p.identity), p.statement) as KeyPins;
+    if (next.pins.find((x) => x.user_id === id)?.moved?.seq !== p.statement.seq) continue;
+    pins = next;
+    noted.push(id);
+  }
+  if (!noted.length) return;
+  try {
+    // Too large to seal: throws here, before anything of it is kept.
+    s.account.sealKeyPins({ ...pins, version: s.pinsSeq }, s.pinsSeq);
+    if (s.frozen) throw new Error(SHARING_PAUSED);
+    setPins(s, pins);
+  } catch {
+    for (const id of noted) s.moves.set(id, pins.pins.find((x) => x.user_id === id)!.moved!);
+    s.cache.clear();
+  }
+}
+
+/** Sign that this account's address is now `email` (as the server stores it), change number `seq`. */
+export function signEmail(email: string, seq: number): core.EmailStatement {
+  return signer().identity.signEmail(email, seq);
+}
+
 const pinOf = (s: Session | null, userId: string) => s?.pins?.pins.find((p) => p.user_id === userId) ?? null;
 
 /** Someone's identity against the pins, without changing anything (for display). `listedEmail`: the server's. */
@@ -893,23 +948,29 @@ export function personState(identity: PublicIdentity, listedEmail?: string | nul
   try {
     info = core.verifyIdentity(id);
   } catch {
-    return { status: "invalid", fingerprint: null, hash: null, verified: false, signing: false, pinnedEmail: null };
+    return { status: "invalid", fingerprint: null, hash: null, verified: false, signing: false, pinnedEmail: null, movedEmail: null };
   }
   const fp = info.signing ? info.fingerprint : core.fingerprint(id.public_key);
   const base = { fingerprint: fp, hash: info.hash, signing: info.signing };
-  if (!s) return { ...base, status: "new", verified: false, pinnedEmail: null };
+  if (!s) return { ...base, status: "new", verified: false, pinnedEmail: null, movedEmail: null };
   if (id.user_id === s.accountId) {
     const mine = s.identity ? s.identity.identityHash() : null;
-    return { ...base, status: mine && mine === info.hash ? "self" : "changed", verified: false, pinnedEmail: null };
+    return { ...base, status: mine && mine === info.hash ? "self" : "changed", verified: false, pinnedEmail: null, movedEmail: null };
   }
   let status: PersonStatus;
   try {
     status = core.pinCheck(s.pins, id, listedEmail ? emailText(listedEmail) : null) as PersonStatus;
   } catch {
-    return { ...base, status: "invalid", verified: false, pinnedEmail: null };
+    return { ...base, status: "invalid", verified: false, pinnedEmail: null, movedEmail: null };
   }
   const pin = pinOf(s, id.user_id);
-  return { ...base, status, verified: status === "match" && !!pin?.verified, pinnedEmail: pin ? emailText(pin.email) || null : null };
+  return {
+    ...base,
+    status,
+    verified: status === "match" && !!pin?.verified,
+    pinnedEmail: pin ? emailText(pin.email) || null : null,
+    movedEmail: status === "match" ? movedEmailOf(s, id.user_id) : null,
+  };
 }
 
 /**
@@ -944,6 +1005,7 @@ function signerView(s: Session, signer: ShareSigner, deleted: boolean): { view: 
   const status = core.pinCheck(s.pins, id, listed || null);
   const pin = pinOf(s, id.user_id);
   const pinned = pin ? emailText(pin.email) || null : null;
+  const moved = status === "match" ? movedEmailOf(s, id.user_id) : null;
   const label = pinned || listed || signer.name || "someone on this server";
   if (status === "changed" || status === "email_conflict")
     return { change: { identity: id, email: label, fingerprint: info.fingerprint, hash: info.hash, status } };
@@ -952,7 +1014,8 @@ function signerView(s: Session, signer: ShareSigner, deleted: boolean): { view: 
       identity: id,
       label,
       email: pinned || listed,
-      listedAs: listedAs(pinned, listed),
+      listedAs: listedAs(pinned, listed, moved),
+      movedEmail: moved,
       fingerprint: info.fingerprint,
       hash: info.hash,
       pin: status,
@@ -1067,6 +1130,7 @@ function remember(s: Session, vaultId: string, patch: VaultMemory) {
 export async function verifySnapshot(vaults: readonly SignedVaultRow[], invitations: readonly SignedInvitationRow[]): Promise<Verdicts | null> {
   const s = session;
   if (!s) return null;
+  noteEmails(invitations.map((i) => i.invited_by?.signed));
   const out: Verdicts = { vaults: new Map(), invitations: new Map() };
   const unwritten = s.pins?.grandfathered === null || s.pins?.grandfathered === undefined;
   if (s.loaded && !s.held && !s.paused && !s.broken && s.proven && unwritten && !s.skipGrandfather && (s.createdIdentity || s.identity)) {
@@ -1849,6 +1913,9 @@ export function planChange(input: ChangeInput): ChangePlan {
   return { trusted, review, rows: withShownEmails(input.rows, emails), emails };
 }
 
+/** A move only this session knows (`Session.moves`). */
+const movedHere = (userId: string): string | null => emailText(session?.moves.get(userId)?.email) || null;
+
 function reviewView(review: core.RosterReview, missing: core.ReviewMissing[], names: (id: string) => string | null): ReviewView {
   return {
     vaultId: review.vault_id,
@@ -1866,7 +1933,7 @@ function reviewView(review: core.RosterReview, missing: core.ReviewMissing[], na
         pin: m.pin,
         verified: m.verified,
         label: m.is_self ? "You" : pinned || listed || "Someone your server lists",
-        listedAs: m.is_self ? null : listedAs(pinned, listed),
+        listedAs: m.is_self ? null : listedAs(pinned, listed, emailText(m.moved_email) || movedHere(m.user_id)),
         change: m.change,
         email: m.is_self ? "" : pinned || listed,
       };
