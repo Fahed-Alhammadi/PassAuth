@@ -198,6 +198,36 @@ test("signing in with the old address keeps the Secret Key through a lock; one t
   expect(stored("secretKeys")).toStrictEqual({ [`${A}|${NEW}`]: "SK-A" });
 });
 
+test("signing in with the new address takes what the record kept under the old one along, except a newer remember token", async () => {
+  const { a } = servers();
+  renamed(a);
+  const record = { ...accountRecord(A, EMAIL), userId: "u-1", tokens: null };
+  const kept = { secretKeys: { [`${A}|${EMAIL}`]: "SK-A" }, rememberTokens: { [`${A}|${EMAIL}`]: "rt" } };
+  await fake.local.set({ accounts: { a1: record }, active: "a1", ...kept });
+  await vault.login(NEW, "pw", "SK-A");
+  // Nothing is left under the old address, where signing out wouldn't find it.
+  expect(stored("secretKeys")).toStrictEqual({ [`${A}|${NEW}`]: "SK-A" });
+  expect(stored("rememberTokens")).toStrictEqual({ [`${A}|${NEW}`]: "rt" });
+
+  await vault.lock();
+  await fake.local.set({ accounts: { a1: record }, active: "a1", ...kept });
+  a.handlers["POST /auth/login/finish"] = () => ({ body: { two_factor_required: true, two_factor_token: "tf", providers: ["totp"] } });
+  a.handlers["POST /auth/2fa/verify"] = () => ({ body: { access_token: "a", refresh_token: "r", email: NEW, bundle: a.bundle, remember_token: "rt-new" } });
+  await vault.login(NEW, "pw", "SK-A");
+  await vault.verifyTwoFactor("tf", "totp", "123456", true);
+  expect(stored("rememberTokens")).toStrictEqual({ [`${A}|${NEW}`]: "rt-new" });
+});
+
+test("a sign-in to another account from the record moves nothing of the one before", async () => {
+  const { a } = servers();
+  renamed(a);
+  const kept = { secretKeys: { [`${A}|kim@example.com`]: "SK-KIM" }, rememberTokens: { [`${A}|kim@example.com`]: "rt-kim" } };
+  await fake.local.set({ accounts: { k1: { ...accountRecord(A, "kim@example.com"), userId: "u-9", tokens: null } }, active: "k1", ...kept });
+  await vault.login(NEW, "pw", "SK-A");
+  expect(stored("secretKeys")).toStrictEqual({ ...kept.secretKeys, [`${A}|${NEW}`]: "SK-A" });
+  expect(stored("rememberTokens")).toStrictEqual(kept.rememberTokens);
+});
+
 test("nothing moves for a locked account or an answer about another one", async () => {
   const { a } = servers();
   await fake.local.set({ accounts: { a1: { ...accountRecord(A, EMAIL), tokens: null } }, active: "a1" });

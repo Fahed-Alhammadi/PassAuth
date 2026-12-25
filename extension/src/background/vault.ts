@@ -731,7 +731,15 @@ async function storeSession(id: string, server: string, userId: string, email: s
   const same = (a: AccountData | undefined) => !!a && a.server === server && (a.userId ? a.userId === userId : !!a.email && accountKey(server, a.email) === accountKey(server, email));
   const target = same(own) ? id : (Object.keys(accounts).find((o) => o !== id && same(accounts[o])) ?? id);
   const before = accounts[target]?.tokens ?? null;
-  await local.set({ tokens, email }, target);
+  // Signed in with another address of the same account than the one its record has (the email was changed): what this
+  // browser keeps for it goes along, or a stored Secret Key would be left where nothing looks for it or deletes it.
+  // A remember token that came with this sign-in is newer than the one moved.
+  await local.update((l) => {
+    const moved = same(l.accounts[target]) ? adoptEmail(l, target, email) : null;
+    const at = accountKey(server, email);
+    const fresh = l.rememberTokens[at];
+    return { ...moved, ...(moved?.rememberTokens && fresh !== undefined ? { rememberTokens: { ...moved.rememberTokens, [at]: fresh } } : {}), tokens, email };
+  }, target);
   if (target === id) return id || (await activeId());
   await local.setActive(target);
   // Never signed in to: nothing in it is anyone's.
