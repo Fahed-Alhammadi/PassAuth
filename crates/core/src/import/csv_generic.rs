@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use super::bitwarden::is_secret;
+use super::limits::{self, Taken};
 use super::{Format, ImportResult, drop_login, err, field, folder_name, login_item, words};
 use crate::Result;
 use crate::item::{Field, FieldType};
@@ -90,6 +91,7 @@ pub fn parse(text: &str) -> Result<ImportResult> {
         .headers()
         .map_err(|e| err(format!("invalid CSV: {e}")))?
         .clone();
+    limits::columns(headers.len())?;
     let cols = Columns(
         headers
             .iter()
@@ -154,6 +156,7 @@ pub fn parse(text: &str) -> Result<ImportResult> {
 
     let mut items = Vec::new();
     let mut warnings = Vec::new();
+    let mut taken = Taken::default();
     for (row, rec) in rdr.records().enumerate() {
         let rec = match rec {
             Ok(r) => r,
@@ -162,6 +165,16 @@ pub fn parse(text: &str) -> Result<ImportResult> {
                 continue;
             }
         };
+        limits::columns(rec.len())?;
+        // Lists in one cell, counted before they are taken apart.
+        let marks = |c: Option<usize>, marks: &[u8]| {
+            let cell = c.and_then(|i| rec.get(i)).unwrap_or("");
+            cell.bytes().filter(|b| marks.contains(b)).count()
+        };
+        taken.parts(marks(tags, b";,") + marks(fields, b"\n"))?;
+        if format == Format::BitwardenCsv {
+            taken.parts(marks(url, b",\r\n"))?;
+        }
         let get = |c: Option<usize>| c.and_then(|i| rec.get(i)).unwrap_or("").to_owned();
 
         let kind_v = get(kind).to_ascii_lowercase();
@@ -196,6 +209,8 @@ pub fn parse(text: &str) -> Result<ImportResult> {
             let column = &mut extra[i];
             if !column.skip && !cell.trim().is_empty() {
                 column.seen = true;
+                taken.parts(1)?;
+                taken.copy(&column.name)?;
                 item.fields.push(field(&column.name, cell, column.hidden));
             }
         }
@@ -230,6 +245,7 @@ pub fn parse(text: &str) -> Result<ImportResult> {
         if get(archived).eq_ignore_ascii_case("true") || !get(archived_date).trim().is_empty() {
             item.tags.push("archived".into());
         }
+        taken.item(item.folder.as_deref())?;
         items.push(item);
     }
     let kept: Vec<String> = extra

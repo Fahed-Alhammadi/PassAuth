@@ -30,6 +30,7 @@ use subtle::ConstantTimeEq;
 
 use super::err;
 use super::keepass::variant_dictionary;
+use super::limits::ITEMS;
 use super::zip_export::MAX_JSON;
 use crate::{Error, Result};
 
@@ -53,7 +54,7 @@ struct Limits {
 
 const LIMITS: Limits = Limits {
     bytes: MAX_JSON,
-    entries: 500_000,
+    entries: ITEMS,
     elements: 8_000_000,
     tags: 32 * 1024 * 1024,
     files: 100_000,

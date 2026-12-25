@@ -10,6 +10,7 @@ use keepass::error::{CryptographyError, DatabaseKeyError, DatabaseOpenError};
 use keepass::{Database, DatabaseKey};
 use sha2::{Digest, Sha256};
 
+use super::limits::Taken;
 use super::{Format, ImportResult, count, err, field, folder_name, kdbx, login_item};
 use crate::item::PasswordHistory;
 use crate::totp::Totp;
@@ -75,6 +76,7 @@ pub fn parse(data: &[u8], password: Option<&str>, key_file: Option<&[u8]>) -> Re
     let (mut deleted, mut files, mut expiring) = (0, 0, 0);
     let mut items = Vec::new();
     let mut warnings = Vec::new();
+    let mut taken = Taken::default();
     for entry in db.iter_all_entries() {
         let groups = groups_of(&db, entry.parent().id())?;
         if bin.is_some_and(|bin| groups.contains(&bin)) {
@@ -109,6 +111,7 @@ pub fn parse(data: &[u8], password: Option<&str>, key_file: Option<&[u8]>) -> Re
             &get("Notes"),
         );
         item.folder = group_path(&db, &groups);
+        taken.item(item.folder.as_deref())?;
         item.tags = entry
             .tags
             .iter()

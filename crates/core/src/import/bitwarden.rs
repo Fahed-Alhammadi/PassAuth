@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
 use super::dates::iso_to_unix;
+use super::limits::{self, Taken};
 use super::{Format, ImportResult, count, err, folder_name, words};
 use crate::item::{
     Card, Field, FieldType, Identity, Item, Login, LoginUrl, Passkey, PasswordHistory, SshKey,
@@ -30,8 +31,9 @@ pub fn parse_json(text: &str, password: Option<&str>) -> Result<ImportResult> {
             ));
         }
         let mut plain = decrypt_protected(&v, password.ok_or(Error::PasswordRequired)?)?;
-        let inner: Result<Value> =
-            serde_json::from_str(&plain).map_err(|_| err("decrypted export is not valid JSON"));
+        let inner: Result<Value> = limits::json(plain.as_bytes()).and_then(|()| {
+            serde_json::from_str(&plain).map_err(|_| err("decrypted export is not valid JSON"))
+        });
         plain.zeroize();
         return parse_plain(&inner?);
     }
@@ -61,6 +63,7 @@ fn parse_plain(v: &Value) -> Result<ImportResult> {
     }
     let mut items = Vec::new();
     let mut warnings = Vec::new();
+    let mut taken = Taken::default();
     for it in v["items"].as_array().into_iter().flatten() {
         if !it["deletedDate"].is_null() {
             continue;
@@ -76,6 +79,7 @@ fn parse_plain(v: &Value) -> Result<ImportResult> {
             created_at: iso_to_unix(&s(&it["creationDate"])),
             ..Default::default()
         };
+        taken.item(item.folder.as_deref())?;
         if !it["archivedDate"].is_null() {
             item.tags.push("archived".into());
         }

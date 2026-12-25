@@ -3,15 +3,18 @@
 use serde_json::Value;
 
 use super::dates::{unix_seconds, unix_to_date};
+use super::limits::{self, Taken};
 use super::{Format, ImportResult, SETUP_KEY, drop_login, err, field, folder_name, login_item};
 use crate::Result;
 use crate::item::{Card, Field, Identity, Item, PasswordHistory, SshKey};
 
 pub fn parse(json: &str) -> Result<ImportResult> {
+    limits::json(json.as_bytes())?;
     let v: Value = serde_json::from_str(json).map_err(|_| err("export.data is not valid JSON"))?;
 
     let mut items = Vec::new();
     let mut warnings = Vec::new();
+    let mut taken = Taken::default();
     for account in v["accounts"].as_array().into_iter().flatten() {
         for vault in account["vaults"].as_array().into_iter().flatten() {
             let vault_name = folder_name(&s(&vault["attrs"]["name"]));
@@ -19,6 +22,7 @@ pub fn parse(json: &str) -> Result<ImportResult> {
                 if s(&it["state"]) == "deleted" {
                     continue;
                 }
+                taken.item(Some(&vault_name))?;
                 let item = convert(it, &vault_name, &mut warnings);
                 items.push(item);
             }

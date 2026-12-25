@@ -7,6 +7,7 @@ mod csv_generic;
 mod dates;
 mod kdbx;
 mod keepass;
+pub(crate) mod limits;
 mod onepassword;
 mod zip_export;
 
@@ -80,6 +81,7 @@ pub fn import(
 
 /// A JSON export: PassAuth's own or the Bitwarden format.
 fn json(text: &str, password: Option<&str>) -> Result<ImportResult> {
+    limits::json(text.as_bytes())?;
     match passauth_export(text, password)? {
         Some(r) => Ok(r),
         None => bitwarden::parse_json(text, password),
