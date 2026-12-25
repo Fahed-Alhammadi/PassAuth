@@ -49,6 +49,9 @@ class UITestBase: XCTestCase {
         e.typeText(text)
     }
 
+    /// A shown secret as VoiceOver reads it, character by character (its label).
+    static func spelled(_ s: String) -> String { s.map(String.init).joined(separator: " ") }
+
     func button(_ label: String) -> XCUIElement { app.buttons[label].firstMatch }
 
     /// Tap the last hittable button with this label (confirmation dialogs repeat the label of the button that opened them).

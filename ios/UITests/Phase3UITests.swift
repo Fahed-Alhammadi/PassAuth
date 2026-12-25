@@ -52,7 +52,7 @@ final class Phase3UITests: UITestBase {
         // Back to the category list if a page is still open.
         while !app.buttons["settings.\(id)"].exists && app.navigationBars.buttons.count > 0 && !app.navigationBars["Settings"].exists { back() }
         // The list may still be scrolled down from the last page: the account card is at the top.
-        for _ in 0..<6 where !app.buttons["settings.\(id)"].exists { app.swipeDown(velocity: .slow) }
+        for _ in 0..<6 where !app.buttons["settings.\(id)"].exists { app.swipeDown(velocity: .fast) }
         // Large text: the lower categories are only loaded once scrolled to.
         scrollTo(app.buttons["settings.\(id)"])
         wait(app.buttons["settings.\(id)"]).tap()
@@ -113,10 +113,10 @@ final class Phase3UITests: UITestBase {
         shot("p3-05-item-history-row")
         wait(history).tap()
         wait(app.navigationBars["Password history"])
-        XCTAssertFalse(app.staticTexts["first-Pass-111"].exists)
+        XCTAssertFalse(app.staticTexts[Self.spelled("first-Pass-111")].exists)
         shot("p3-06-password-history")
         button("Show password 1").tap()
-        wait(app.staticTexts["first-Pass-111"])
+        wait(app.staticTexts[Self.spelled("first-Pass-111")])
         button("Copy password 1").tap()
         notice(contains: "Previous password copied")
         shot("p3-07-password-history-revealed")

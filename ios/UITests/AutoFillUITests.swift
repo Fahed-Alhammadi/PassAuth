@@ -485,7 +485,7 @@ final class AutoFillUITests: XCTestCase {
         sleep(1)
         shot("af-51-password-history")
         let old = (try? String(contentsOfFile: (env["PA_SHOTS"] ?? NSTemporaryDirectory()) + "/af6-password.txt", encoding: .utf8)) ?? ""
-        if !old.isEmpty { XCTAssertTrue(first(app.staticTexts, "label == %@", old).exists, "generated password in the history") }
+        if !old.isEmpty { XCTAssertTrue(first(app.staticTexts, "label == %@", UITestBase.spelled(old)).exists, "generated password in the history") }
     }
 
     /// Without site rules the generator's settings apply (here: passphrase preferred); "Never

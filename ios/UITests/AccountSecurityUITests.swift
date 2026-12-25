@@ -129,7 +129,7 @@ final class AccountSecurityUITests: UITestBase {
         let field = wait(app.secureTextFields["Master password"], 30)
         type(field, password)
         button("Unlock").tap()
-        wait(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Wrong master password'")).firstMatch, 60)
+        wait(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Check your master password'")).firstMatch, 60)
         shot("sec-06-old-password-rejected")
         replace(app.secureTextFields["Master password"], newPassword)
         button("Unlock").tap()
