@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import QRCode from "qrcode";
 import { Wordmark } from "../components/Logo";
@@ -474,9 +474,14 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
     }
   }, [call, onAuthLost]);
 
+  // People sign up while this page is open: the pages that count or list them ask again when they open.
+  const lists = section === undefined || ["overview", "users", "invitations"].includes(section);
+  const loaded = useRef(false);
   useEffect(() => {
+    if (loaded.current && !lists) return;
+    loaded.current = true;
     load();
-  }, [load]);
+  }, [load, lists, section]);
 
   if (!overview || !users || !invites || !settings || !twoStep) {
     return (
@@ -1033,7 +1038,9 @@ function UsersCard({
             <thead>
               <tr>
                 <th scope="col">User</th>
-                <th scope="col">Two-step login</th>
+                <th scope="col" className="col-two-step">
+                  Two-step login
+                </th>
                 <th scope="col" className="col-wide">
                   Items
                 </th>
@@ -1064,10 +1071,11 @@ function UsersCard({
                             <div className="row-title">{u.name || u.email}</div>
                             {u.name && <div className="row-sub">{u.email}</div>}
                             {!u.email_verified && <div className="row-sub">Email not confirmed</div>}
+                            <div className="row-sub two-step-line">Two-step login {u.two_factor ? "on" : "off"}</div>
                           </div>
                         </div>
                       </td>
-                      <td>{u.two_factor ? <span className="badge badge-ok">On</span> : <span className="badge">Off</span>}</td>
+                      <td className="col-two-step">{u.two_factor ? <span className="badge badge-ok">On</span> : <span className="badge">Off</span>}</td>
                       <td className="col-wide num">{u.item_count.toLocaleString()}</td>
                       <td className="col-wide num" title="Encrypted size of the items in the vaults this user owns, trash included">
                         {formatBytes(u.storage_bytes)}

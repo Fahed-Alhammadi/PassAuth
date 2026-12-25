@@ -2824,7 +2824,7 @@ function SessionsTab() {
             const isCurrent = s.id === data.current;
             const client = clientInfo(s.client);
             return (
-              <div key={s.id} role="listitem">
+              <div key={s.id} role="listitem" className="row-wraps">
                 <span className="tile" aria-hidden="true">
                   <Icon name={client?.icon ?? deviceKindInfo(s.device_kind).icon ?? "desktop"} />
                 </span>

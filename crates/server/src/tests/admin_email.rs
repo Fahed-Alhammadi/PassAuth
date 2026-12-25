@@ -101,12 +101,11 @@ async fn an_invitation_says_whether_its_email_went_out() {
     email_on(&state, port);
     let (s, v) = invite(&app, "new+me@example.com").await;
     assert_eq!((s, &v["email_sent"]), (StatusCode::OK, &json!(false)));
-    assert!(
-        v["email_error"]
-            .as_str()
-            .unwrap()
-            .contains("no such mailbox"),
-        "{v}"
+    let error = v["email_error"].as_str().unwrap();
+    assert_eq!(
+        error.matches("no such mailbox").count(),
+        1,
+        "said once: {v}"
     );
     assert_eq!(v["link"], link);
 
@@ -141,6 +140,33 @@ async fn an_invitation_says_whether_its_email_went_out() {
     };
     assert!(sent >= 1);
     assert_eq!(invitations(&inbox), 1, "nor sent");
+}
+
+/// A new account is sent to its inbox first only when it can't sign in without that.
+#[tokio::test]
+async fn signing_up_asks_for_the_confirmation_only_where_it_is_required() {
+    let (app, state) = app_with_state().await;
+    let (port, inbox) = mail_server(false).await;
+    email_on(&state, port);
+    for (email, on) in [("free@example.com", false), ("held@example.com", true)] {
+        admin_set(&app, json!({ "signups_verify": on })).await;
+        let (_, v) = register_answer(&app, email, "pw-new-1234").await;
+        assert_eq!(v["email_verification_required"], on, "{v}");
+        let expected = if on {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(login(&app, email, "pw-new-1234", "d").await.0, expected);
+    }
+    // The link is sent either way.
+    for _ in 0..50 {
+        if inbox.lock().unwrap().len() >= 2 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no confirmation emails");
 }
 
 /// The admin can send a new confirmation link or confirm the address; without email

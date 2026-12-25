@@ -592,8 +592,10 @@ async fn register_finish(
         send_verification(&state, &pending.account_id, &pending.email).await?;
     }
     tracing::info!(user = %pending.account_id, "account registered");
+    // Only when the sign-in would be refused: otherwise the apps open the new vault at once.
+    let required = state.must_confirm_email(verified as i64);
     Ok(Json(
-        json!({ "user_id": pending.account_id, "email_verification_required": !verified }),
+        json!({ "user_id": pending.account_id, "email_verification_required": required }),
     ))
 }
 

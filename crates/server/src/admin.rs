@@ -762,8 +762,9 @@ async fn smtp_test(
         .await;
     if let Err(e) = sent {
         let check = state.mailer.check_connection().await.unwrap_or_default();
+        let why = crate::mail::reason(&e);
         return Err(ApiError::bad(
-            format!("SMTP error: {e:#}. {check}").trim_end().to_string(),
+            format!("SMTP error: {why}. {check}").trim_end().to_string(),
         ));
     }
     Ok(Json(json!({ "sent": true })))
@@ -1132,7 +1133,7 @@ async fn set_smtp(
         },
     };
     // Checked now, used only once it is saved.
-    let next = Mailer::prepare(Some(&smtp)).map_err(|e| ApiError::bad(format!("{e:#}")))?;
+    let next = Mailer::prepare(Some(&smtp)).map_err(|e| ApiError::bad(crate::mail::reason(&e)))?;
     let json = serde_json::to_string(&smtp).map_err(|e| anyhow::anyhow!(e))?;
     let mut tx = state.db.begin().await?;
     db::set_setting(&mut *tx, "smtp", &json).await?;

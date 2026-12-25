@@ -19,6 +19,7 @@ function ev(type: string, more: Partial<ActivityEvent> = {}): ActivityEvent {
 const SERVER_TYPES = [
   "account.created",
   "account.deleted",
+  "account.identity_created",
   "account.password_changed",
   "account.recovery_codes_created",
   "account.security_key_added",
@@ -27,6 +28,8 @@ const SERVER_TYPES = [
   "account.two_step_enabled",
   "admin.confirmation_resent",
   "admin.email_confirmed",
+  "admin.invite_created",
+  "admin.invite_deleted",
   "admin.recovery_codes_created",
   "admin.sessions_revoked",
   "admin.settings_changed",
@@ -88,6 +91,7 @@ const SERVER_TYPES = [
   "vault.manifest_reset",
   "vault.manifest_started",
   "vault.renamed",
+  "vault.resigned",
 ];
 
 describe("readEventPage", () => {

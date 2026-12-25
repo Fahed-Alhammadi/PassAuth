@@ -680,6 +680,8 @@ async fn public_config(State(state): State<AppState>) -> Json<Value> {
         "signups_allowed": state.signups.read().expect("signup policy lock").allowed,
         "email_enabled": state.mailer.enabled(),
         "trash_days": state.trash_days(),
+        // How long "Don't ask again on this device" skips two-step login.
+        "remember_device_days": state.num(settings::Num::RememberDeviceDays),
         // What clients split their requests by.
         "limits": {
             "max_import_items": state.num(settings::Num::MaxImportItems),

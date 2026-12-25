@@ -408,6 +408,16 @@ test("a folder is renamed on every item the user can change, in the trash too", 
   expect(at()).toBe("/vault/all");
 });
 
+test.each(["Job", "Work/Clients", "50% off: a&b"])("the open folder %s is left when it goes away, with the address the sidebar's links have", async (folder) => {
+  h.state = { ...h.state, items: [entry("a", "Alpha", {}, { folder })] };
+  await open(`/vault/${encodeURIComponent(`folder:${folder}`)}`);
+  expect(text(".list-pane")).toContain("Alpha");
+  await click(`Rename or remove folder ${folder}`);
+  await click("Remove folder…");
+  await click("Remove folder");
+  expect(at()).toBe("/vault/all");
+});
+
 test("a new item in a folder or type view starts there; the search says where else to look", async () => {
   await open("/vault/login");
   await click("New login", ".list-head");

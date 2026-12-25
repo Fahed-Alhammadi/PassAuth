@@ -595,7 +595,7 @@ function Preview({
             </select>
           </label>
           <ErrorText error={error} />
-          <div className="row">
+          <div className="row row-wrap">
             <button type="button" className="btn btn-accent" onClick={onImport}>
               Import {fmt(fitting)} {fitting === 1 ? "item" : "items"}
             </button>

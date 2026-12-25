@@ -203,6 +203,7 @@ export function VaultPage() {
                 <label className="check check-center">
                   <input
                     type="checkbox"
+                    aria-label={`Select all (${editable.length.toLocaleString()})`}
                     checked={editable.length > 0 && chosen.length === editable.length}
                     disabled={!editable.length}
                     onChange={(e) => setPicked(new Set(e.target.checked ? editable.map((x) => x.id) : []))}

@@ -4,9 +4,11 @@
 .settings-intro { margin-bottom: calc(-1 * var(--space-2)); }
 .fingerprint {
   font-family: var(--mono); font-variant-ligatures: none; font-size: var(--text-title); letter-spacing: 0.02em;
-  padding: var(--space-3) var(--space-4); border-radius: var(--radius-s); background: var(--surface-2); word-break: break-all;
+  padding: var(--space-3) var(--space-4); border-radius: var(--radius-s); background: var(--surface-2);
+  /* Wrap at the hyphens, so the groups stay whole to be read aloud. */
+  overflow-wrap: anywhere;
 }
-.fingerprint-s { display: block; font-family: var(--mono); font-variant-ligatures: none; font-size: var(--text-caption); color: var(--ink-3); word-break: break-all; }
+.fingerprint-s { display: block; font-family: var(--mono); font-variant-ligatures: none; font-size: var(--text-caption); color: var(--ink-3); overflow-wrap: anywhere; }
 
 
 .totp-setup { display: flex; gap: var(--space-5); align-items: flex-start; flex-wrap: wrap; }
