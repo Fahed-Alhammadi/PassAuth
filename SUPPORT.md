@@ -11,6 +11,8 @@ PassAuth is made by one person. A question with the right details gets a good an
 | The admin page is off | `PASSAUTH_ADMIN_PASSWORD` is still the example, or shorter than 12 characters. Change it in `.env`, then run `docker compose up -d` |
 | "The admin page can only be opened from the networks set in …" | Your address isn't in `PASSAUTH_ADMIN_ALLOWED_NETWORKS`. Behind a proxy, also set `IP_HEADER` ([how](docs/SELF_HOSTING.md#https)) |
 | Larger attachments fail to upload | nginx accepts only 1 MB by default. Raise `client_max_body_size` ([more](docs/SELF_HOSTING.md#https)) |
+| "The upload was too slow" | Your connection is below about 260 kbit/s. Try a faster one, or a smaller file ([why](docs/SELF_HOSTING.md#https)) |
+| "Your PassAuth server is busy saving a large change" | Somebody saves something very large. Wait a moment and try again. You stay signed in |
 | You can't add a security key | `DOMAIN` in `.env` must be exactly the address in your browser ([more](docs/SELF_HOSTING.md#configuration-reference)) |
 | An app says your server is too old | Update the server first: `docker compose pull && docker compose up -d` |
 | "Your server's copy of this vault doesn't match its record of changes" | Did somebody restore the server from a backup? Then choose **Use the server's copy**, once for each device. If not, ask the person who runs the server before you accept ([more](docs/SELF_HOSTING.md#back-up)) |

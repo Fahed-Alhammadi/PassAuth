@@ -36,10 +36,9 @@ device, so somebody who breaks into that server can't read a single login.
 
 - [Why PassAuth](#why-passauth)
 - [Quick start](#quick-start): [install the server](#install-the-server), [get the apps](#get-the-apps), [desktop app](#desktop-app)
-- [Features](#features) and [how it works](#how-it-works)
-- [Updating](#updating) and [backup](#backup-and-restore)
-- [Documentation](#documentation), [screenshots](#screenshots) and [development](#development)
-- [Security](#security), [support](#support), [contributing](#contributing) and [license](#license)
+- [Features](#features), [how it works](#how-it-works), [updating](#updating) and [backup](#backup-and-restore)
+- [Documentation](#documentation), [screenshots](#screenshots), [development](#development), [security](#security), [support](#support),
+  [contributing](#contributing) and [license](#license)
 
 ## Why PassAuth
 
@@ -116,10 +115,10 @@ Using version 0.19 on a Mac? It doesn't find updates any more: [download the new
 
 <img src="docs/assets/vault.png" alt="The desktop app with a list of logins, and Northwind Mail open: username, hidden password, a verification code with six seconds left, website and attachments" width="100%">
 
-- Logins, cards, identities, secure notes and SSH keys, sorted in folders
+- Logins, cards, identities, secure notes and SSH keys, sorted in folders. Tidy up several at once
 - Files attached to the item they belong to, encrypted before they are uploaded
 - Earlier versions of an item, to look back at an old password
-- Import from other password managers: JSON, CSV, `.1pux` and KDBX
+- Import from other password managers: JSON, CSV, `.1pux` and KDBX, also with a key file
 
 ### Take it with you
 
@@ -129,8 +128,8 @@ Using version 0.19 on a Mac? It doesn't find updates any more: [download the new
   <img src="docs/assets/android-vault.png" width="260" alt="The vault on Android, with two favorites and the list of all items">
 </p>
 
-- Unlock with your fingerprint or face, and fill through the phone's own autofill
-- Open your vault and fill logins when the server is out of reach
+- Unlock with your fingerprint or face, also the extension in Chrome, Edge and Brave ([what was tested](docs/tested.md))
+- Fill through the phone's own autofill, also when the server is out of reach
 - Approve a new device from one you're already signed in on
 
 ### Share it, check it, get back in
@@ -171,8 +170,8 @@ docker compose pull && docker compose up -d
 ```
 
 Read [CHANGELOG.md](CHANGELOG.md) first: an entry says **Before you update** when you have to do something. Update the server before the apps.
-Going back to an older server doesn't work once a newer one has upgraded the database. The apps update through their stores, and the desktop
-app updates itself.
+Going back to an older server doesn't work once a newer one has upgraded the database, so make a [backup](#backup-and-restore) before. The
+apps update through their stores, and the desktop app updates itself.
 
 ## Backup and restore
 
@@ -246,7 +245,5 @@ license: the [EFF Large Wordlist](https://www.eff.org/dice) by the Electronic Fr
 ([MPL 2.0](https://mozilla.org/MPL/2.0/), unchanged in `crates/core/src/site/public_suffix_list.dat`), the
 [IBM Plex](https://github.com/IBM/plex) fonts ([OFL 1.1](https://openfontlicense.org)), and the libraries in `Cargo.lock` and the
 `pnpm-lock.yaml` files, mostly MIT or Apache-2.0.
-
----
 
 © 2026 Fahed Alhammadi. All rights reserved.

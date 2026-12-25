@@ -21,16 +21,33 @@ The dependencies are checked for known security problems when they change, and o
 
 ## By hand
 
+For the current versions (server 0.23.0, extension 0.21.0, desktop 0.21.0, iPhone and iPad 0.19.0, Android 0.18.0), on development builds
+made just before the release (2026-12-25 and 26):
+
+- **Server update** from 0.22.1, on SQLite and on PostgreSQL, with 3 accounts and 500 items: sign-in worked and every item was readable.
+  The data had no shared vaults, files, Sends or two-step login
+- **Desktop app**, the real app with a test server: on Windows from the installer, on Linux from the `.deb` on a virtual screen, on a Mac
+  as an unsigned test build. Sign in, items, files, offline changes, locking, quitting, **Change server**
+- **Desktop update** from 0.20.1 on Windows and Linux, by installing the new version over it. Account, settings and unsent changes stayed
+- **Web vault and browser extension** in Chromium with test servers: among others sign-in, saving and filling, import and locking
+- **Android** as a release build on an Android 15 emulator, also with a vault of 70 MB
+- **iPhone and iPad** in the simulator, with AutoFill in Safari there: filling a login and its code, and saving a new password
+
+Earlier, and not repeated for this version:
+
 - The commands under [Quick start](../README.md#quick-start) and the backup command, with server 0.22.1 on an x86-64 Linux machine in a
   new, empty folder (2026-12-22). HTTPS and a restore were not part of that run
-- Autofill and passkeys in real browsers and on real phones. CI can't do this, and not every release is repeated on every device
-- The Android release build, started once on an emulator before it is published
+- Autofill and passkeys on real phones. CI can't do this, and not every release is repeated on every device
 
 ## Not tested, or not on every release
 
 - The `linux/arm64` image is built for every release, but the tests don't start it on ARM hardware
-- The newest iPhone and iPad version runs in the simulator first. Face ID, the camera and AutoFill in Safari on a real device are where to
-  look twice
+- **Real phones and tablets:** the newest iPhone, iPad and Android versions ran only in the simulator and on an emulator. Face ID or
+  fingerprint, the camera, notifications and autofill on a real device are where to look twice. Updating a password through AutoFill in
+  Safari was not tested from start to end
+- **Desktop app:** the signed Mac app, the AppImage and the `.rpm`, the update through **Restart to update**, "On system lock" and sleep on a
+  real computer, and AutoFill and the Safari extension on a Mac by hand
+- **Browser extension** in Safari, Edge and Brave, and with a real security key. In Firefox the main steps ran on an earlier build
 - **Unlock with fingerprint, face or device PIN** in the browser extension: tested with Chromium's simulated authenticator only, not yet
   with a real Touch ID, Windows Hello or Google Password Manager, and not in Edge or Brave. Whether it works depends on where the
   passkey is saved, so PassAuth tests it when you turn it on, and your master password always works

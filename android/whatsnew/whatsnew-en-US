@@ -1,3 +1,6 @@
-• You stay signed in when your server sends an incomplete answer while renewing your session; PassAuth tries again later.
-• Signing out while switching accounts now always signs out the account you chose.
-• Clipboard: switching the clear delay to "Never" no longer lets an earlier timer clear a new copy.
+• An emergency contact's request for access now shows in your vault.
+• Filter by vault, share Send links and copy notes.
+• Unsaved items and Sends ask before you leave them.
+• On a web page inside another app, PassAuth goes by the page's website. If a login is missing there, add that website to it.
+• The notification card is gone: turn on sign-in request notifications in Settings, Account security.
+Bug fixes and performance improvements.
