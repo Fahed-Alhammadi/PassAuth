@@ -16,6 +16,8 @@ on:
       - "extension/firefox-manifest.mjs"
       - "website/**"
       - "docs/**"
+      # The README and the guides show these.
+      - "screenshots/**"
       - "relay/README.md"
       - "*.md"
   pull_request:
@@ -26,6 +28,8 @@ on:
       - "extension/firefox-manifest.mjs"
       - "website/**"
       - "docs/**"
+      # The README and the guides show these.
+      - "screenshots/**"
       - "relay/README.md"
       - "*.md"
 

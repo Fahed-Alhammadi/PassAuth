@@ -563,6 +563,12 @@ jobs:
                 { echo "::error::latest.json is missing from the release"; exit 1; }
               gh release view "$GITHUB_REF_NAME" --json assets > json/assets.json
               node scripts/updater-json.mjs json/latest.json json/assets.json "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
-              gh release upload "$GITHUB_REF_NAME" json/latest.json --clobber
+              # --clobber deletes the old file first: a failed upload would leave the draft without one, and a rerun of
+              # this job could not make it again.
+              for try in 1 2 3 4 5; do
+                gh release upload "$GITHUB_REF_NAME" json/latest.json --clobber && break
+                [ "$try" -lt 5 ] || { echo "::error::latest.json wasn't uploaded: rerun all jobs of this run"; exit 1; }
+                sleep 15
+              done
               gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --latest ;;
           esac
