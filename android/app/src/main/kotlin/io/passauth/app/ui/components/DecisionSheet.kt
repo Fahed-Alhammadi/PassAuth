@@ -78,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.passauth.app.SecureActivity
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Radius
@@ -94,6 +95,20 @@ import io.passauth.app.ui.theme.Space
 
 /** True inside a sheet: grouped cards and tiles use the sheet's colours. */
 val LocalOnSheet = staticCompositionLocalOf { false }
+
+/**
+ * A Secret Key as it is shown: on one line, or in two with [large] text, broken between its groups. (Copied by hand
+ * with the line break it still works: only letters and digits of a typed key count.)
+ */
+internal fun secretKeyLines(key: String, large: Boolean): String {
+    val groups = key.split('-')
+    if (!large || groups.size < 4) return key
+    val half = (groups.size + 1) / 2
+    return groups.take(half).joinToString("-") + "-\n" + groups.drop(half).joinToString("-")
+}
+
+/** The lines of [secretKeyLines] get smaller where they don't fit (a narrow phone, very large text); they are never cut. */
+val SecretKeySize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = 16.sp, stepSize = 0.5.sp)
 
 /** Large text: tiles and icons step aside so the words get the whole width. */
 @Composable

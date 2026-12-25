@@ -93,6 +93,9 @@ import io.passauth.app.ui.components.PromptText
 import io.passauth.app.ui.components.QuietActions
 import io.passauth.app.ui.components.QuietButton
 import io.passauth.app.ui.components.RadioRow
+import io.passauth.app.ui.components.SecretKeySize
+import io.passauth.app.ui.components.largeText
+import io.passauth.app.ui.components.secretKeyLines
 import io.passauth.app.ui.components.Tile
 import io.passauth.app.ui.components.ErrorText
 import io.passauth.app.ui.components.LogoMark
@@ -650,13 +653,24 @@ private fun RegisterScreen(ctx: UiCtx, vm: SignInViewModel, onSignIn: (String, S
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     SelectionContainer {
-                        Text(d.secretKey, fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center, modifier = Modifier.padding(14.dp))
+                        Text(
+                            secretKeyLines(d.secretKey, largeText()),
+                            fontFamily = FontFamily.Monospace,
+                            textAlign = TextAlign.Center,
+                            // Never broken inside a group: such a key is easy to copy down wrong.
+                            autoSize = SecretKeySize,
+                            maxLines = if (largeText()) 2 else 1,
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { ctx.graph.lock.expectSystemScreen(); saveKit.launch("PassAuth-Emergency-Kit.txt") }, modifier = Modifier.weight(1f)) { Text("Save Emergency Kit", textAlign = TextAlign.Center) }
-                    OutlinedButton(onClick = { ctx.copy(d.secretKey, "Secret Key") }, modifier = Modifier.weight(1f)) { Text("Copy Secret Key", textAlign = TextAlign.Center) }
+                val buttons: @Composable (Modifier) -> Unit = { m ->
+                    OutlinedButton(onClick = { ctx.graph.lock.expectSystemScreen(); saveKit.launch("PassAuth-Emergency-Kit.txt") }, modifier = m) { Text("Save Emergency Kit", textAlign = TextAlign.Center) }
+                    OutlinedButton(onClick = { ctx.copy(d.secretKey, "Secret Key") }, modifier = m) { Text("Copy Secret Key", textAlign = TextAlign.Center) }
                 }
+                // Side by side their words don't fit with large text.
+                if (largeText()) Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) { buttons(Modifier.fillMaxWidth()) }
+                else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) { buttons(Modifier.weight(1f)) }
                 CheckRow("I saved my Secret Key somewhere safe", saved, { saved = it; saveFirst = false })
                 ErrorText("Save your Secret Key first, then tick the box above.".takeIf { saveFirst })
             }

@@ -206,4 +206,14 @@ class ScreenRulesTest {
         assertEquals(16.dp, pageSide(PAGE_WIDTH, 16.dp))
         assertEquals(16.dp + (1280.dp - PAGE_WIDTH) / 2, pageSide(1280.dp, 16.dp))
     }
+
+    /** A key broken inside a group was easy to copy down wrong; the shown key opens the same account. */
+    @Test
+    fun aSecretKeyIsOnlyBrokenBetweenItsGroups() {
+        val key = "PA1-IXA3JQ-7A3SEJ-USCPZ4-YLBQZL-QM"
+        assertEquals(key, io.passauth.app.ui.components.secretKeyLines(key, large = false))
+        val two = io.passauth.app.ui.components.secretKeyLines(key, large = true)
+        assertEquals("PA1-IXA3JQ-7A3SEJ-\nUSCPZ4-YLBQZL-QM", two)
+        assertEquals(key, two.replace("\n", ""))
+    }
 }

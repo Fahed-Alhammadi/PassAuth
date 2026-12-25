@@ -114,6 +114,9 @@ import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.PromptText
 import io.passauth.app.ui.components.QuietActions
 import io.passauth.app.ui.components.QuietButton
+import io.passauth.app.ui.components.SecretKeySize
+import io.passauth.app.ui.components.largeText
+import io.passauth.app.ui.components.secretKeyLines
 import io.passauth.app.ui.components.SheetNote
 import io.passauth.app.ui.components.Tile
 import io.passauth.app.ui.Route
@@ -427,7 +430,7 @@ private fun SecretKeyDialog(ctx: UiCtx, once: ShowOnce<String>, update: (ShowOnc
                 "Save it now: without it, you can't sign in on a new device. This phone remembers it.",
         )
         Column {
-            SecretBox(once.value, "Secret Key")
+            SecretBox(once.value, "Secret Key", secretKey = true)
             QuietActions {
                 QuietButton("Save Emergency Kit", { saveKit(once.value) }, icon = Icons.Outlined.Download)
                 QuietButton("Copy", { error = null; note = ctx.copied(once.value, "Secret Key") }, icon = Icons.Outlined.ContentCopy)
@@ -502,7 +505,7 @@ private fun RecoveryCodesDialog(ctx: UiCtx, once: ShowOnce<List<String>>, update
 }
 
 @Composable
-private fun SecretBox(value: String, label: String) {
+private fun SecretBox(value: String, label: String, secretKey: Boolean = false) {
     val sheet = LocalOnSheet.current
     Surface(
         shape = RoundedCornerShape(Radius.control),
@@ -512,11 +515,13 @@ private fun SecretBox(value: String, label: String) {
     ) {
         SelectionContainer {
             Text(
-                value,
+                if (secretKey) secretKeyLines(value, largeText()) else value,
                 fontFamily = FontFamily.Monospace,
                 textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(14.dp).semantics { contentDescription = "$label: ${value.toCharArray().joinToString(" ")}" },
+                autoSize = if (secretKey) SecretKeySize else null,
+                maxLines = if (!secretKey) Int.MAX_VALUE else if (largeText()) 2 else 1,
+                modifier = Modifier.fillMaxWidth().padding(14.dp).semantics { contentDescription = "$label: ${value.toCharArray().joinToString(" ")}" },
             )
         }
     }
