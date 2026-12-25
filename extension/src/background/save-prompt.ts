@@ -40,7 +40,7 @@ import { forgetNonce, ownsNonce, thisFrame } from "./nonces";
 import { type Expiring, store } from "./pending";
 import { sameSiteAsTab, senderUrl } from "./senders";
 import { applyToLogin, baseDomain, chosenTarget, NEW_LOGIN, parse, planSave, type SaveTarget } from "./site";
-import { webFrame } from "./sites";
+import { isWebVault, webFrame } from "./sites";
 import { getSettings, local } from "./storage";
 import { type FrameTarget, isPrivate, TOP_FRAME, toTab, toTabQuietly } from "./tabs";
 import { notifyTab } from "./toast";
@@ -330,6 +330,15 @@ function sameAccountElsewhere(username: string, password: string): AddSiteTarget
     });
 }
 
+/** Whether `page` is the web vault of a server an account in this browser is on: the master password is typed there. */
+export async function onWebVault(page: URL): Promise<boolean> {
+  const { accounts } = await local.get();
+  return isWebVault(
+    Object.values(accounts).map((a) => a.server),
+    page,
+  );
+}
+
 /**
  * The page submitted a login form (page:submitted): keep what was typed for the prompt, if there is something to
  * offer. Page-supplied: at most 1 KiB of user name and 4 KiB of password; anything longer isn't offered at all.
@@ -339,6 +348,7 @@ export async function onSubmitted(sender: Sender, username: string, password: st
   const tabId = sender.tab?.id;
   const page = senderUrl(frame);
   if (tabId === undefined || !page || !credentialsFit(username, password) || !sameSiteAsTab(frame)) return false;
+  if (await onWebVault(page)) return false;
   const unlocked = await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault for a save"));
   const host = page.hostname;
   const { neverSave, settings, activeId, tokens } = await local.get();

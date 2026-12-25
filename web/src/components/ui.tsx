@@ -624,7 +624,7 @@ export function ConfirmPassword({
     <Modal title={title} subtitle={subtitle} icon={icon} tone={danger ? "danger" : undefined} onClose={close}>
       <form onSubmit={submit}>
         {children}
-        <div className="field">
+        <div className="field" data-passauth-no-save>
           <label htmlFor="confirm-password">Master password</label>
           <PasswordInput id="confirm-password" value={password} onChange={setPassword} autoFocus />
           <span className="field-hint">Confirms that it's you making this change.</span>

@@ -437,6 +437,16 @@ describe("Use a strong password", () => {
     expect(sent("fill:generated")).toHaveLength(0);
   });
 
+  test("never on the web vault of the account's own server: that would be a master password nobody knows", async () => {
+    frames();
+    await fake.local.set({ accounts: { a1: { server: "https://shop.example", email: "alex@example.com", name: "", tokens: { access: "a", refresh: "r" }, lastSync: 0, persistedKeys: null } } });
+    const nonce = await openMenu({ kind: "new-password" });
+    expect((await fake.deliver({ type: "inline:items", nonce }, menuFrame)).data.strongPassword).toBe(false);
+    expect((await fake.deliver({ type: "inline:generate", nonce }, menuFrame)).ok).toBe(false);
+    expect(sent("fill:generated")).toHaveLength(0);
+    expect([...fake.session.data.keys()].filter((k) => k.startsWith("save:"))).toStrictEqual([]);
+  });
+
   test("fills a password from the generator options within the field's limits, and keeps a pending save the prompt follows", async () => {
     frames();
     await fake.local.set({ generatorOptions: { mode: "password", password: { length: 40, symbols: false } } });

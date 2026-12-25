@@ -123,7 +123,9 @@ export function RegisterPage() {
   }
 
   return (
-    <main className="auth">
+    // data-passauth-no-save: the extension neither offers to save the master password typed here nor makes one up (its
+    // content/fields.ts `NO_SAVE`; also on the sign-in and unlock pages and around every other master password field).
+    <main className="auth" data-passauth-no-save>
       <div className="auth-card">
         <div className="auth-head">
           <LogoMark size={56} />

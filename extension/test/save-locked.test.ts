@@ -393,3 +393,17 @@ test("'Never' in the page's own prompt clears what was typed there while locked;
   expect(await saveWaiting("a1")).toBe(false);
   expect((await ask({ type: "saves:offer" })).data).toBe(null);
 });
+
+test("the web vault of the account's own server: the master password typed there is never kept, open or locked", async () => {
+  const own = "https://vault.test/";
+  fake.tabs.set(TAB.id, { ...TAB, url: own });
+  expect((await submit("alex@example.com", "master-pw", own)).data).toBe(false);
+  await vault.unlock("pw");
+  expect((await ask({ type: "saves:offer" })).data).toBe(null);
+  expect((await submit("alex@example.com", "master-pw", own)).data).toBe(false);
+  expect((await submit("alex@example.com", "master-pw", "https://vault.test/register")).data).toBe(false);
+  expect(everything()).not.toContain("master-pw");
+  // Its administration page has a login of its own, and so has another port of the same computer.
+  expect((await submit("admin", "admin-pw", "https://vault.test/admin")).data).toBe(true);
+  expect((await submit("alex", "nas-pw", "https://vault.test:5001/")).data).toBe(true);
+});

@@ -18,7 +18,7 @@
  */
 import { credentialsFit, MAX_USERNAME } from "../shared/limits";
 import { callContent } from "../shared/protocol";
-import { composedContains, composedParent, eventTarget, fieldKind, isPasswordField, Scan, scopeOf, usernameFieldFor, visible } from "./fields";
+import { composedContains, composedParent, eventTarget, fieldKind, isPasswordField, masterPasswordField, Scan, scopeOf, usernameFieldFor, visible } from "./fields";
 import { pageUrl } from "./origin";
 import { submittedPassword } from "./pick";
 
@@ -131,6 +131,8 @@ function capture(scope: Element | null, event: Event, keyboard: boolean, scan = 
   const pw = fields.find((f) => f.value === password);
   // Only a password the user typed (or pasted) into its field, and that nothing changed since.
   if (!pw || !typedNow(pw)) return;
+  // PassAuth's own sign-in, sign-up and unlock pages: the master password never leaves the page here.
+  if (masterPasswordField(pw, scan)) return;
   const user = usernameFieldFor(pw, scan);
   // At most 1 KiB of user name and 4 KiB of password are offered; longer values aren't sent at all (the background checks again).
   if (!credentialsFit(user?.value ?? "", password)) return;

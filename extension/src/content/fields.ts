@@ -21,6 +21,22 @@ export type FieldKind = "login" | "new-password" | "otp" | "card" | "identity";
 export const IGNORE = "[data-passauth-ignore]";
 
 /**
+ * Forms whose password PassAuth never offers to save, and never makes up: PassAuth's own sign-in, sign-up and unlock
+ * pages ask for the master password, which must not end up inside the vault it opens. Filling works there as anywhere.
+ * A page can only use it to turn the question off for its own fields.
+ */
+export const NO_SAVE = "[data-passauth-no-save]";
+/** The same pages of a server from before that mark: a PassAuth page (its logo) around a field named "Master password". */
+const OWN_PAGE = "main.auth, [data-shell], dialog.modal";
+const OWN_LOGO = 'svg[role="img"][aria-label="PassAuth"]';
+
+/** Whether the password field `el` takes a PassAuth master password (`NO_SAVE`, or an older server's page). */
+export function masterPasswordField(el: HTMLInputElement, scan: Scan): boolean {
+  if (el.closest(NO_SAVE)) return true;
+  return /master password/i.test(scan.hint(el)) && !!el.closest(OWN_PAGE)?.querySelector(OWN_LOGO);
+}
+
+/**
  * Whether the user can actually see the field. Fields that are tiny, placed off the page, transparent or hidden
  * by an ancestor are never filled or offered (a page could otherwise collect filled credentials from invisible
  * fields).
@@ -439,7 +455,9 @@ export function fieldKind(el: Element | null, scan: Scan): FieldKind | null {
   if (isPasswordField(el, scan)) {
     // A masked code that isn't the password (a saved card's security code, a PIN): nothing to offer there.
     if (!scan.loginPassword(el)) return null;
-    return passwordRole(el, scan) === "new" ? "new-password" : "login";
+    if (passwordRole(el, scan) !== "new") return "login";
+    // Nothing is saved for a new master password, so none is suggested either: it would be lost.
+    return masterPasswordField(el, scan) ? null : "new-password";
   }
   if (token === "username") return "login";
   const hint = scan.hint(el);

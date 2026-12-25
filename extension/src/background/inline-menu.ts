@@ -33,7 +33,7 @@ import { countMatching, matching } from "./matching";
 import { forgetNonce, ownsNonce, thisFrame } from "./nonces";
 import { type MenuPage, menuPasskeys, signInFromMenu } from "./passkey-handler";
 import { type Expiring, store } from "./pending";
-import { rememberGenerated } from "./save-prompt";
+import { onWebVault, rememberGenerated } from "./save-prompt";
 import { sameSiteAsTab, senderUrl } from "./senders";
 import { baseDomain, parse } from "./site";
 import { hideSite, isHidden, webFrame } from "./sites";
@@ -208,6 +208,12 @@ export async function items(sender: Sender, nonce: string): Promise<InlineItems>
   return list;
 }
 
+/** Whether `url` is a page of an account's own web vault: a new password there is a master password, never made or saved. */
+const onOwnPage = async (url: string) => {
+  const page = parse(url);
+  return !!page && (await onWebVault(page));
+};
+
 async function rows(sender: Sender, nonce: string): Promise<InlineItems> {
   const m = await menuFor(nonce, sender);
   const { server, settings, activeId } = await local.get();
@@ -221,7 +227,7 @@ async function rows(sender: Sender, nonce: string): Promise<InlineItems> {
     site: host.replace(/^www\./, ""),
     // "Hide on example.com": what "⋯ → Hide" hides is the whole site (its base domain), so it says which.
     ...(host ? { hides: baseDomain(host) } : {}),
-    strongPassword: kind === "new-password" && settings.inlineOnSignup,
+    strongPassword: kind === "new-password" && settings.inlineOnSignup && !(await onOwnPage(m.url)),
   };
   if (!(await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault for the inline menu")))) return { ...base, locked: true, items: [] };
   const used = await lastUsedMap(activeId);
@@ -400,6 +406,7 @@ export async function generateWithin(limits: LengthLimits): Promise<string> {
 export async function fillStrongPassword(tabId: number, frame: FrameTarget & { url: string }, field: "menu" | "context", limits: LengthLimits = {}) {
   const origin = parse(frame.url)?.origin;
   if (!origin || !/^https?:/.test(origin)) throw new AppError(CANT_FILL, "PassAuth can only fill on websites.", true);
+  if (await onOwnPage(frame.url)) throw new AppError(CANT_FILL, "PassAuth doesn't make or save a master password. Choose one you can remember.", true);
   let lengths = limits;
   if (field === "context") {
     const info = await toTab(tabId, { type: "context:field" }, frame).catch(() => null);

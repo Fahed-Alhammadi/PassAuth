@@ -6,7 +6,7 @@
  * changes are sent (per frame while it has the focus). No values, names or anything typed ever leave the page here.
  */
 import { callContent } from "../shared/protocol";
-import { deepActiveElement, eventTarget, isPasswordField, onFocusMayHaveMoved, Scan } from "./fields";
+import { deepActiveElement, eventTarget, isPasswordField, masterPasswordField, onFocusMayHaveMoved, Scan } from "./fields";
 
 /** The field the last right-click in this frame was on, and when. */
 let lastContext: { el: HTMLInputElement; at: number } | null = null;
@@ -16,8 +16,14 @@ let reported: boolean | null = null;
 /** A right-click this long ago still names the field "Fill a strong password" goes into. */
 const CONTEXT_MS = 2 * 60_000;
 
+/** A password field "Fill a strong password" is for: not PassAuth's own master password, which is never saved. */
+function takesPassword(el: Element | null): el is HTMLInputElement {
+  const scan = new Scan();
+  return !!el && isPasswordField(el, scan) && !masterPasswordField(el as HTMLInputElement, scan);
+}
+
 function report(el: Element | null) {
-  const password = !!el && isPasswordField(el, new Scan());
+  const password = takesPassword(el);
   if (password === reported) return;
   reported = password;
   // No answer (the extension was reloaded) changes nothing here.
@@ -64,6 +70,6 @@ export function contextField(): HTMLInputElement | null {
 /** context:field: whether that field is a password field, with its length limits. */
 export function contextFieldInfo(): { password: boolean; minLength?: number; maxLength?: number } {
   const el = contextField();
-  if (!el || !isPasswordField(el, new Scan())) return { password: false };
+  if (!takesPassword(el)) return { password: false };
   return { password: true, ...(el.minLength > 0 ? { minLength: el.minLength } : {}), ...(el.maxLength > 0 ? { maxLength: el.maxLength } : {}) };
 }

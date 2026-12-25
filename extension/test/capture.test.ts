@@ -50,6 +50,28 @@ test("a button in the same form as a typed password, whatever it says", () => {
   expect(submitted()).toStrictEqual([{ type: "page:submitted", username: "alex", password: "pw-1", keyboard: false }]);
 });
 
+test("PassAuth's own sign-in, sign-up and unlock pages: the master password is never sent", () => {
+  form(`<main data-passauth-no-save><form><input id="u" type="email"><input id="p" type="password"><button id="b">Sign in</button></form></main>`, "alex", "master-1");
+  click(document.getElementById("b")!);
+  document.getElementById("p")!.dispatchEvent(trusted(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true })));
+  // An older web vault, without the mark.
+  form(
+    `<main class="auth"><svg role="img" aria-label="PassAuth"></svg><form><input id="u" type="email"><label for="p">Master password</label><input id="p" type="password"><button id="b">Sign in</button></form></main>`,
+    "alex",
+    "master-2",
+  );
+  click(document.getElementById("b")!);
+  expect(submitted()).toStrictEqual([]);
+  // The administration page has a login of its own.
+  form(
+    `<main class="auth"><svg role="img" aria-label="PassAuth"></svg><form><input id="u" name="user"><label for="p">Password</label><input id="p" type="password"><button id="b">Sign in</button></form></main>`,
+    "admin",
+    "pw-a",
+  );
+  click(document.getElementById("b")!);
+  expect(submitted()).toMatchObject([{ username: "admin", password: "pw-a" }]);
+});
+
 test("no form: a button in the same container as the typed password", () => {
   form(`<div class="card"><div><input id="u" name="user"></div><div><input id="p" type="password"></div><div><span role="button" id="b">→</span></div></div>`, "sam", "pw-2");
   click(document.getElementById("b")!, 0);

@@ -10,7 +10,7 @@ import { MAX_USERNAME } from "../shared/limits";
 import type { CardFillCommand, FillCommand, IdentityFillCommand } from "../shared/protocol";
 import { markOwn, watchForm } from "./capture";
 import { contextField } from "./context-field";
-import { fieldKind, isPasswordField, loginPasswordField, otpBoxes, otpField, passwordRole, Scan, scopeOf, usernameFieldFor } from "./fields";
+import { fieldKind, isPasswordField, loginPasswordField, masterPasswordField, otpBoxes, otpField, passwordRole, Scan, scopeOf, usernameFieldFor } from "./fields";
 import { type CardPart, cardValue, type Field, type IdentityPart, identityValue } from "./forms";
 import { menuField, suppressInlineMenu, targetField } from "./inline";
 import { pageUrl } from "./origin";
@@ -216,7 +216,7 @@ export function fillGenerated(password: string, origin: string, field: "menu" | 
   const target = field === "context" ? contextField() : menuField();
   if (!target?.isConnected || !isPasswordField(target, scan)) return none;
   const role = passwordRole(target, scan);
-  if (field === "menu" && role !== "new") return none;
+  if ((field === "menu" && role !== "new") || masterPasswordField(target, scan)) return none;
   suppressInlineMenu();
   const targets = role === "new" && scan.loginPassword(target) ? scan.loginPasswords(scopeOf(target)).filter((p) => p === target || passwordRole(p, scan) === "new") : [target];
   for (const p of targets) {

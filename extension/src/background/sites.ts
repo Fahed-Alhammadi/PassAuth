@@ -5,11 +5,13 @@
  *   browser, never from the frame, so senders.ts then checks them like any other frame; sandboxed frames (origin
  *   "null"), data: documents and frames whose origin doesn't match their URL are left as they are and refused there.
  *   The content script applies the same rule to itself (content/origin.ts).
+ * - `isWebVault`: the web vault of a server an account here is on: nothing typed there is offered for saving. (Under
+ *   another address the page says so itself: content/fields.ts `masterPasswordField`.)
  * - Hidden sites: base domains in `hiddenSites` (chrome.storage.local), added by "Hide on this site" in the inline
  *   menu; no icon or menu shows there (Settings → Autofill lists them and can show them again).
  */
 import type { SenderInfo } from "./senders";
-import { baseDomain } from "./site";
+import { baseDomain, parse } from "./site";
 import { local } from "./storage";
 
 /** At most this many hidden sites are kept (the oldest go first). */
@@ -22,6 +24,21 @@ export function webFrame<S extends SenderInfo>(sender: S): S {
   const origin = sender.origin;
   if (!sender.url || !INHERITS.test(sender.url) || !origin || !/^https?:\/\/[^/]+$/.test(origin)) return sender;
   return { ...sender, url: `${origin}/` };
+}
+
+/**
+ * Whether `page` belongs to the web vault of one of `servers` (as stored: with the path of a server under a sub-path):
+ * what is typed into its sign-in, sign-up and unlock forms is the master password. Its administration page is left out:
+ * that has a login of its own.
+ */
+export function isWebVault(servers: readonly (string | undefined)[], page: URL): boolean {
+  return servers.some((s) => {
+    const server = parse(s ?? "");
+    if (!server || server.origin !== page.origin) return false;
+    const base = server.pathname.replace(/\/+$/, "");
+    if (page.pathname !== base && !page.pathname.startsWith(`${base}/`)) return false;
+    return !/^\/admin(\/|$)/.test(page.pathname.slice(base.length));
+  });
 }
 
 /** Whether the inline menu is hidden on the site of `host`. */

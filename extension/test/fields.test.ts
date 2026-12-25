@@ -4,7 +4,7 @@
 // from <label>, aria-labelledby and title; closed shadow roots through chrome.dom; one scan per event.
 
 import { describe, expect, test, vi } from "vitest";
-import { fieldKind, hasFields, loginPasswordField, otpBoxes, otpField, passwordRole, Scan, usernameFieldFor } from "../src/content/fields";
+import { fieldKind, hasFields, loginPasswordField, masterPasswordField, otpBoxes, otpField, passwordRole, Scan, usernameFieldFor } from "../src/content/fields";
 import { fillLogin } from "../src/content/fill";
 import { fakeLayout, page } from "./dom";
 
@@ -27,6 +27,36 @@ describe("forms marked data-passauth-ignore", () => {
   test("a field inside a marked container is left alone, others on the page still count", () => {
     const f = page(`<div data-passauth-ignore><input id="inner" type="password"></div><form><input id="user" name="login"><input id="pw" type="password"></form>`, "inner", "user", "pw");
     expect(kinds(f)).toStrictEqual({ inner: null, user: "login", pw: "login" });
+  });
+});
+
+describe("the master password of PassAuth's own pages", () => {
+  const LOGO = `<svg role="img" aria-label="PassAuth"></svg>`;
+  const is = (html: string) => {
+    const { pw } = page(html, "pw");
+    return masterPasswordField(pw, new Scan());
+  };
+  test("marked data-passauth-no-save: filled as anywhere, no new password made for it", () => {
+    const signIn = page(
+      `<main data-passauth-no-save><form><input id="user" type="email" autocomplete="username"><input id="pw" type="password" autocomplete="current-password"></form></main>`,
+      "user",
+      "pw",
+    );
+    expect(kinds(signIn)).toStrictEqual({ user: "login", pw: "login" });
+    expect(masterPasswordField(signIn.pw, new Scan())).toBe(true);
+    const signUp = page(`<main data-passauth-no-save><form><input id="user" type="email"><input id="pw" type="password" autocomplete="new-password"></form></main>`, "user", "pw");
+    expect(kinds(signUp)).toStrictEqual({ user: "login", pw: null });
+  });
+  test("a web vault from before the mark: PassAuth's page and logo around a field named Master password", () => {
+    const old = (page: string, label = "Master password", logo = LOGO) =>
+      `<${page}><div>${logo}</div><form><label for="pw">${label}</label><input id="pw" type="password" autocomplete="current-password"></form></${page.split(" ")[0]}>`;
+    expect(is(old('main class="auth"'))).toBe(true);
+    expect(is(old('main class="auth"', "Confirm master password"))).toBe(true);
+    expect(is(old("div data-shell", "New master password"))).toBe(true);
+    // The administration page's own login, a site that only looks a little like it, or asks for some other master password.
+    expect(is(old('main class="auth"', "Password"))).toBe(false);
+    expect(is(old('main class="auth"', "Master password", ""))).toBe(false);
+    expect(is(old('main class="page"'))).toBe(false);
   });
 });
 

@@ -1003,7 +1003,7 @@ function SecurityTab() {
               : "Your server asks for stronger encryption settings for your account than PassAuth supports. Ask the server's admin to check the minimum key settings."}
           </div>
         )}
-        <form className="stack" onSubmit={changePassword}>
+        <form className="stack" onSubmit={changePassword} data-passauth-no-save>
           <div className="field">
             <label htmlFor="pw-current">
               Current master password
@@ -1376,7 +1376,7 @@ export function AddPasskeyModal({ onAdded, onClose }: { onAdded: (recovery: stri
           />
           <span className="field-hint">Helps you tell your keys apart later.</span>
         </div>
-        <div className="field">
+        <div className="field" data-passauth-no-save>
           <label htmlFor="passkey-password">Master password</label>
           <PasswordInput id="passkey-password" value={password} onChange={setPassword} />
           <span className="field-hint">Confirms that it's you adding the key.</span>

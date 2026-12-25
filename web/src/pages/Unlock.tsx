@@ -50,7 +50,7 @@ export function UnlockPage() {
   }
 
   return (
-    <main className="auth">
+    <main className="auth" data-passauth-no-save>
       <div className="auth-card">
         <div className="auth-head">
           <LogoMark size={56} />

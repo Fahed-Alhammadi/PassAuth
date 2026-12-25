@@ -212,6 +212,31 @@ async function signIn() {
   await click("Sign in");
 }
 
+test("the extension never offers to save a master password: every page that asks for one says so", async () => {
+  const { masterPasswordField, Scan } = await import("../src/content/fields");
+  const marked = (where: string, count: number) => {
+    const fields = all<HTMLInputElement>("input[type=password]");
+    expect(fields, where).toHaveLength(count);
+    for (const f of fields) {
+      expect(f.closest("[data-passauth-no-save]"), where).not.toBeNull();
+      expect(masterPasswordField(f, new Scan()), where).toBe(true);
+    }
+  };
+  const status = (s: string) => {
+    h.state = { ...h.state, status: s };
+  };
+  await open("/settings/security");
+  marked("changing the master password", 3);
+  status("logged-out");
+  await open("/");
+  marked("signing in", 1);
+  await open("/register");
+  marked("signing up", 2);
+  status("locked");
+  await open("/vault");
+  marked("unlocking", 1);
+});
+
 test("a refused sign-in doesn't blame the master password alone", async () => {
   h.login = () => new Error(WRONG_CREDENTIALS);
   await signIn();

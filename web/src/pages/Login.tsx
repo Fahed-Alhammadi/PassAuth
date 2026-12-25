@@ -319,7 +319,7 @@ export function LoginPage() {
   const title = done ? "You're signed in" : twoFactor ? "Two-step login" : device ? "Sign in with another device" : "Sign in to PassAuth";
 
   return (
-    <main className="auth">
+    <main className="auth" data-passauth-no-save>
       <div className="auth-card">
         <div className="auth-head">
           <LogoMark size={56} />

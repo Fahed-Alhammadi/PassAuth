@@ -21,7 +21,7 @@ export function MasterPasswordField({
   hint?: string;
 }) {
   return (
-    <div className="field">
+    <div className="field" data-passauth-no-save>
       <label htmlFor={id}>Master password</label>
       <PasswordInput id={id} value={value} onChange={onChange} />
       <span className="field-hint">{hint}</span>
