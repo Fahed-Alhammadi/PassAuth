@@ -1445,6 +1445,85 @@ function signedSharingVectors(core) {
 
   vaultKey.free();
   vaultKey2.free();
+
+  // Email statements ("my address is now X, number N", `signEmail`): the bytes built here, the
+  // signature verified with node:crypto. Then what `pinsNoteEmail` remembers of them.
+  const emailStatement = (name, email, seq) => canon("passauth/email/v1", [field(identityHash(full(name))), text(email), num(seq)]);
+  const emailStatements = [
+    ["bob", "bob@new.example", 1],
+    ["bob", "bob@example.com", 2],
+    ["bob", "bob@xn--bcher-kva.example", 9007199254740991],
+    ["carol", "carol+tag@new.example", 1],
+  ].map(([signer, email, seq]) => {
+    const statement = signers[signer].signEmail(email, seq);
+    const bytes = emailStatement(signer, email, seq);
+    must(ed25519Verify(full(signer).signing_key, bytes, statement.signature), "an email statement doesn't verify independently");
+    return { signer, bytes: bytes.toString("hex"), statement };
+  });
+  const emailStatementsRefused = [
+    ["bob@new.example", 0],
+    ["Bob@new.example", 1],
+    ["bob@new.example.", 1],
+    ["bob smith@new.example", 1],
+    ["b\u043Eb@new.example", 1],
+    ["bob@b\u00FCcher.example", 1],
+    ["bob@one@two.example", 1],
+    ["bob", 1],
+    [`${"a".repeat(243)}@new.example`, 1],
+  ].map(([email, seq]) => {
+    must(outcome(() => signers.bob.signEmail(email, seq)).error?.startsWith("malformed"), `an email statement for ${email} was signed`);
+    return { email, seq };
+  });
+  const [bobFirst, bobBack, , carolMove] = emailStatements.map((c) => c.statement);
+  // Alice's pins from above, with Carol pinned with her signing identity instead.
+  const emailPins = core.pinSet(pins, full("carol"), "carol@example.com", false, 1000);
+  const emailMoved = core.pinsNoteEmail(emailPins, full("bob"), bobFirst);
+  must(emailMoved.pins[0].email === "bob@example.com" && emailMoved.pins[0].moved.email === "bob@new.example", "a move wasn't noted beside the pinned address");
+  const emailPinSets = { pins, emailPins, emailMoved };
+  const emailNotes = [
+    ["a first move", "emailPins", "bob", bobFirst],
+    ["back to the pinned address", "emailMoved", "bob", bobBack],
+    ["the same number again", "emailMoved", "bob", bobFirst],
+    ["another person's statement", "emailPins", "bob", carolMove],
+    ["a changed address", "emailPins", "bob", { ...bobFirst, email: "eve@new.example" }],
+    ["a changed number", "emailPins", "bob", { ...bobFirst, seq: 2 }],
+    ["an address pinned for someone else", "emailPins", "carol", signers.carol.signEmail("bob@example.com", 1)],
+    ["an address someone else moved to", "emailMoved", "carol", signers.carol.signEmail("bob@new.example", 1)],
+    ["a person who isn't pinned", "emailPins", "dave", signers.dave.signEmail("dave@new.example", 1)],
+    ["a person pinned as legacy", "pins", "carol", carolMove],
+  ].map(([name, set, identity, statement]) => {
+    const expected = core.pinsNoteEmail(emailPinSets[set], full(identity), statement);
+    const noted = JSON.stringify(expected) !== JSON.stringify(emailPinSets[set]);
+    must(noted === (name === "a first move" || name === "back to the pinned address"), `${name}: noted ${noted}`);
+    return { name, pins: set, identity, statement, expected };
+  });
+  const emailPinChecks = [
+    ["bob", "bob@example.com"],
+    ["bob", "bob@new.example"],
+    ["bob", "someone@else.example"],
+    ["dave", "bob@example.com"],
+    ["dave", "Bob@NEW.example"],
+    ["dave", "dave@example.com"],
+  ].map(([identity, email]) => ({ identity, email, expected: core.pinCheck(emailMoved, full(identity), email) }));
+  must(emailPinChecks.map((c) => c.expected).join() === "match,match,match,email_conflict,email_conflict,new", "a moved address was checked wrongly");
+  const emailReviewMembers = [["alice", "owner"], ["bob", "write", false, "bob@new.example"]];
+  const emailReview = (p) =>
+    core.rosterReview(vaultId, null, full("alice"), emailReviewMembers.map(([n, role, isLegacy, email]) => ({ ...who(n, isLegacy), role, ...(email ? { email } : {}) })), p);
+  must(emailReview(emailMoved).digest === emailReview(emailPins).digest && emailReview(emailMoved).members[1].moved_email === "bob@new.example", "a moved address changed what a review signs");
+  const emailMoves = {
+    statements: emailStatements,
+    refused: emailStatementsRefused,
+    pins: { emailPins, emailMoved },
+    notes: emailNotes,
+    pinChecks: emailPinChecks,
+    review: { members: emailReviewMembers, expected: emailReview(emailMoved) },
+    merges: [
+      [emailPins, emailMoved],
+      [emailMoved, emailPins],
+      [emailMoved, emailNotes[1].expected],
+      [emailNotes[1].expected, emailMoved],
+    ].map(([base, other]) => ({ base, other, merge: core.mergePins(base, other), lastKnown: core.pinsMergeLastKnown(base, other) })),
+  };
   for (const s of Object.values(signers)) s.free();
   for (const a of Object.values(accounts)) a.free();
 
@@ -1485,6 +1564,7 @@ function signedSharingVectors(core) {
     declines: declineCases,
     observations,
     emails: emailCases,
+    emailMoves,
     legacyWraps,
     ownIdentity: { hash: own, pins: withOwn, checks: ownIdentityCases },
   };

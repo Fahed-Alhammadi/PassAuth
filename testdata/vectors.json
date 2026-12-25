@@ -9236,6 +9236,1111 @@
         "expected": "al\\u{456}ce@b\\u{fc} cher.example"
       }
     ],
+    "emailMoves": {
+      "statements": [
+        {
+          "signer": "bob",
+          "bytes": "0000001170617373617574682f656d61696c2f76310000002075189c3b7c24e99ba6cbd7bf2eac17a0df6092a192ae2e4165662de8d076e1be0000000f626f62406e65772e6578616d706c65000000080000000000000001",
+          "statement": {
+            "email": "bob@new.example",
+            "seq": 1,
+            "signature": "LHYniitmwwdYJEyDlMl8_hfsNecYHLQqcKIOKtx__b0QXhQ0CvGnlR3B8MvNRaRg8JTmbdVplgLwqQtNhHNbCA"
+          }
+        },
+        {
+          "signer": "bob",
+          "bytes": "0000001170617373617574682f656d61696c2f76310000002075189c3b7c24e99ba6cbd7bf2eac17a0df6092a192ae2e4165662de8d076e1be0000000f626f62406578616d706c652e636f6d000000080000000000000002",
+          "statement": {
+            "email": "bob@example.com",
+            "seq": 2,
+            "signature": "lfJf-D0BfNTPw2oZC3_PYerFH5wlnnjfScRBZ9PlKqyD75SuaUob1cjKopFe1L8gI01VCnLLdBT27g0XZtsyCg"
+          }
+        },
+        {
+          "signer": "bob",
+          "bytes": "0000001170617373617574682f656d61696c2f76310000002075189c3b7c24e99ba6cbd7bf2eac17a0df6092a192ae2e4165662de8d076e1be00000019626f6240786e2d2d62636865722d6b76612e6578616d706c6500000008001fffffffffffff",
+          "statement": {
+            "email": "bob@xn--bcher-kva.example",
+            "seq": 9007199254740991,
+            "signature": "3bsstZZ14ATR6bvRBrB2ghhBkILC_JLvqDLfPeNC8Dw22cnfsr8FXlJ4kbruHfbg1oLZTqhocijfVAs1nocfBA"
+          }
+        },
+        {
+          "signer": "carol",
+          "bytes": "0000001170617373617574682f656d61696c2f763100000020527331bd7cb5c3f55bac6c4340315aa09d247265193e3f558f59e24da43792f0000000156361726f6c2b746167406e65772e6578616d706c65000000080000000000000001",
+          "statement": {
+            "email": "carol+tag@new.example",
+            "seq": 1,
+            "signature": "DhOFwTEh0Tm1EVowY9o0X0u048Ac-hApfsml8TBDOXZVLHpmkx9My8lMGZDUR1KKcAJF0Ord7WPFv0M7_nWSAw"
+          }
+        }
+      ],
+      "refused": [
+        {
+          "email": "bob@new.example",
+          "seq": 0
+        },
+        {
+          "email": "Bob@new.example",
+          "seq": 1
+        },
+        {
+          "email": "bob@new.example.",
+          "seq": 1
+        },
+        {
+          "email": "bob smith@new.example",
+          "seq": 1
+        },
+        {
+          "email": "bоb@new.example",
+          "seq": 1
+        },
+        {
+          "email": "bob@bücher.example",
+          "seq": 1
+        },
+        {
+          "email": "bob@one@two.example",
+          "seq": 1
+        },
+        {
+          "email": "bob",
+          "seq": 1
+        },
+        {
+          "email": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@new.example",
+          "seq": 1
+        }
+      ],
+      "pins": {
+        "emailPins": {
+          "version": 0,
+          "pins": [
+            {
+              "user_id": "00000000-0000-4000-8000-00000000000b",
+              "email": "bob@example.com",
+              "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+              "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+              "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+              "verified": true,
+              "first_seen": 1000
+            },
+            {
+              "user_id": "00000000-0000-4000-8000-00000000000c",
+              "email": "carol@example.com",
+              "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+              "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+              "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+              "verified": false,
+              "first_seen": 1000
+            }
+          ],
+          "epochs": {},
+          "own_identity": null,
+          "grandfathered": null,
+          "left": {}
+        },
+        "emailMoved": {
+          "version": 0,
+          "pins": [
+            {
+              "user_id": "00000000-0000-4000-8000-00000000000b",
+              "email": "bob@example.com",
+              "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+              "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+              "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+              "verified": true,
+              "first_seen": 1000,
+              "moved": {
+                "seq": 1,
+                "email": "bob@new.example"
+              }
+            },
+            {
+              "user_id": "00000000-0000-4000-8000-00000000000c",
+              "email": "carol@example.com",
+              "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+              "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+              "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+              "verified": false,
+              "first_seen": 1000
+            }
+          ],
+          "epochs": {},
+          "own_identity": null,
+          "grandfathered": null,
+          "left": {}
+        }
+      },
+      "notes": [
+        {
+          "name": "a first move",
+          "pins": "emailPins",
+          "identity": "bob",
+          "statement": {
+            "email": "bob@new.example",
+            "seq": 1,
+            "signature": "LHYniitmwwdYJEyDlMl8_hfsNecYHLQqcKIOKtx__b0QXhQ0CvGnlR3B8MvNRaRg8JTmbdVplgLwqQtNhHNbCA"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "name": "back to the pinned address",
+          "pins": "emailMoved",
+          "identity": "bob",
+          "statement": {
+            "email": "bob@example.com",
+            "seq": 2,
+            "signature": "lfJf-D0BfNTPw2oZC3_PYerFH5wlnnjfScRBZ9PlKqyD75SuaUob1cjKopFe1L8gI01VCnLLdBT27g0XZtsyCg"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 2,
+                  "email": "bob@example.com"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "name": "the same number again",
+          "pins": "emailMoved",
+          "identity": "bob",
+          "statement": {
+            "email": "bob@new.example",
+            "seq": 1,
+            "signature": "LHYniitmwwdYJEyDlMl8_hfsNecYHLQqcKIOKtx__b0QXhQ0CvGnlR3B8MvNRaRg8JTmbdVplgLwqQtNhHNbCA"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "name": "another person's statement",
+          "pins": "emailPins",
+          "identity": "bob",
+          "statement": {
+            "email": "carol+tag@new.example",
+            "seq": 1,
+            "signature": "DhOFwTEh0Tm1EVowY9o0X0u048Ac-hApfsml8TBDOXZVLHpmkx9My8lMGZDUR1KKcAJF0Ord7WPFv0M7_nWSAw"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "name": "a changed address",
+          "pins": "emailPins",
+          "identity": "bob",
+          "statement": {
+            "email": "eve@new.example",
+            "seq": 1,
+            "signature": "LHYniitmwwdYJEyDlMl8_hfsNecYHLQqcKIOKtx__b0QXhQ0CvGnlR3B8MvNRaRg8JTmbdVplgLwqQtNhHNbCA"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "name": "a changed number",
+          "pins": "emailPins",
+          "identity": "bob",
+          "statement": {
+            "email": "bob@new.example",
+            "seq": 2,
+            "signature": "LHYniitmwwdYJEyDlMl8_hfsNecYHLQqcKIOKtx__b0QXhQ0CvGnlR3B8MvNRaRg8JTmbdVplgLwqQtNhHNbCA"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "name": "an address pinned for someone else",
+          "pins": "emailPins",
+          "identity": "carol",
+          "statement": {
+            "email": "bob@example.com",
+            "seq": 1,
+            "signature": "smq3ilmDkZ_cYl-dEAfXyI40gmYzeybQksPNKmhxDlm76updjrKQ-YlPE8pJJzIwEaF5HRLJHFj9xuC0OdnKCQ"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "name": "an address someone else moved to",
+          "pins": "emailMoved",
+          "identity": "carol",
+          "statement": {
+            "email": "bob@new.example",
+            "seq": 1,
+            "signature": "1JybJLYjJmX_OpP0_neSglfeON_Rt7tDIvhvn9L254LFne1sqbuP52tDp-6XKn1pDwRwMmbpQnZZ13XaV6CSAA"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "name": "a person who isn't pinned",
+          "pins": "emailPins",
+          "identity": "dave",
+          "statement": {
+            "email": "dave@new.example",
+            "seq": 1,
+            "signature": "020Mbxd_qJIDH1G5LZhTC2wICVIFBUPjVFEXzL2voORl0j4hQ8naZqmiY1au8A7qHPwH5EApnRxXKtTOZrb-Dg"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "name": "a person pinned as legacy",
+          "pins": "pins",
+          "identity": "carol",
+          "statement": {
+            "email": "carol+tag@new.example",
+            "seq": 1,
+            "signature": "DhOFwTEh0Tm1EVowY9o0X0u048Ac-hApfsml8TBDOXZVLHpmkx9My8lMGZDUR1KKcAJF0Ord7WPFv0M7_nWSAw"
+          },
+          "expected": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": null,
+                "identity": "Ewotrw7ITjPh5IXvOT9sQcsiL4MRbyn8OPohLV6d3eM",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        }
+      ],
+      "pinChecks": [
+        {
+          "identity": "bob",
+          "email": "bob@example.com",
+          "expected": "match"
+        },
+        {
+          "identity": "bob",
+          "email": "bob@new.example",
+          "expected": "match"
+        },
+        {
+          "identity": "bob",
+          "email": "someone@else.example",
+          "expected": "match"
+        },
+        {
+          "identity": "dave",
+          "email": "bob@example.com",
+          "expected": "email_conflict"
+        },
+        {
+          "identity": "dave",
+          "email": "Bob@NEW.example",
+          "expected": "email_conflict"
+        },
+        {
+          "identity": "dave",
+          "email": "dave@example.com",
+          "expected": "new"
+        }
+      ],
+      "review": {
+        "members": [
+          [
+            "alice",
+            "owner"
+          ],
+          [
+            "bob",
+            "write",
+            false,
+            "bob@new.example"
+          ]
+        ],
+        "expected": {
+          "vault_id": "00000000-0000-4000-8000-0000000000f1",
+          "version": 1,
+          "first": true,
+          "blocked": false,
+          "members": [
+            {
+              "user_id": "00000000-0000-4000-8000-00000000000a",
+              "role": "owner",
+              "identity": "yOXMfqdyvq_URXyt53i-lD7GY_7qD9bqa1zoOjpYDeI",
+              "fingerprint": "ZDS4-Y7VH-OK7K-7VCF-PSW6-O6F6",
+              "is_self": true,
+              "pin": "match",
+              "verified": false,
+              "pinned_email": null,
+              "listed_email": null,
+              "change": "added"
+            },
+            {
+              "user_id": "00000000-0000-4000-8000-00000000000b",
+              "role": "write",
+              "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+              "fingerprint": "OUMJ-YO34-ETUZ-XJWL-267S-5LAX",
+              "is_self": false,
+              "pin": "match",
+              "verified": true,
+              "pinned_email": "bob@example.com",
+              "listed_email": "bob@new.example",
+              "moved_email": "bob@new.example",
+              "change": "added"
+            }
+          ],
+          "missing": [],
+          "digest": "uKTC4MY3dJRIoRSFObEoS3oR-4r_--4xweW6zhvfepU"
+        }
+      },
+      "merges": [
+        {
+          "base": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "other": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "merge": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "lastKnown": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "base": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "other": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "merge": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "lastKnown": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "base": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "other": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 2,
+                  "email": "bob@example.com"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "merge": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 2,
+                  "email": "bob@example.com"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "lastKnown": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 2,
+                  "email": "bob@example.com"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        },
+        {
+          "base": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 2,
+                  "email": "bob@example.com"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "other": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 1,
+                  "email": "bob@new.example"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "merge": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 2,
+                  "email": "bob@example.com"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          },
+          "lastKnown": {
+            "version": 0,
+            "pins": [
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000b",
+                "email": "bob@example.com",
+                "public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+                "signing_key": "8BnSHCGxjasEtmd6v59cR_gIc9jYNDCHBWO3Qe7jwk4",
+                "identity": "dRicO3wk6Zumy9e_LqwXoN9gkqGSri5BZWYt6NB24b4",
+                "verified": true,
+                "first_seen": 1000,
+                "moved": {
+                  "seq": 2,
+                  "email": "bob@example.com"
+                }
+              },
+              {
+                "user_id": "00000000-0000-4000-8000-00000000000c",
+                "email": "carol@example.com",
+                "public_key": "mkUDqYqxD-jTVMnELL0MnXlE9S59FNjqWXdefcnjv0s",
+                "signing_key": "1PpeglDfMKuLluHLdSxb0Ezx8RDTQJlbjyDmBJTtl9g",
+                "identity": "UnMxvXy1w_VbrGxDQDFaoJ0kcmUZPj9Vj1niTaQ3kvA",
+                "verified": false,
+                "first_seen": 1000
+              }
+            ],
+            "epochs": {},
+            "own_identity": null,
+            "grandfathered": null,
+            "left": {}
+          }
+        }
+      ]
+    },
     "legacyWraps": [
       {
         "pins": "none",
