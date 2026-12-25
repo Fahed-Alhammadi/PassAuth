@@ -113,7 +113,8 @@ in the middle or the vault locked first.
 In the web vault or the desktop app: **Settings → Account → Change email address**. Enter the new address and your master password, then
 the code PassAuth sends to the new address. If your server can't send email there is no code, so check the spelling twice.
 
-- You sign in with the new address from then on. The old one keeps working too, also in apps you haven't updated yet.
+- You sign in with the new address from then on. The old one keeps working too, also in apps you haven't updated yet (unless you had never
+  confirmed it).
 - Security alerts and sign-in codes go to the new address. The old one gets a last email that says it was changed.
 - Your saved Emergency Kit still shows the old address. Make a new one when PassAuth offers it.
 - People you share vaults with keep seeing the address they know, with "now uses" and the new one below it. In older apps it says "listed

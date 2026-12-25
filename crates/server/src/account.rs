@@ -980,6 +980,8 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
         "DELETE FROM email_tokens WHERE user_id = $1",
         "DELETE FROM sends WHERE user_id = $1",
         "DELETE FROM auth_requests WHERE user_id = $1",
+        "DELETE FROM email_changes WHERE user_id = $1",
+        "DELETE FROM former_emails WHERE user_id = $1",
     ] {
         sqlx::query(stmt).bind(user_id).execute(&mut *tx).await?;
     }
@@ -998,15 +1000,6 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
-    // After the account's row: a change of its address at the same moment is done by now and
-    // left the old one here, or it finds no account any more. Deleted before, that address
-    // would stay taken for good, by nobody.
-    for stmt in [
-        "DELETE FROM email_changes WHERE user_id = $1",
-        "DELETE FROM former_emails WHERE user_id = $1",
-    ] {
-        sqlx::query(stmt).bind(user_id).execute(&mut *tx).await?;
-    }
     if gone.rows_affected() > 0 {
         event.record(&mut tx, state).await?;
     }
