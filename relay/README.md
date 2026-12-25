@@ -16,14 +16,14 @@ this relay to wake the account's phones up. Approving still happens in the app (
 or `{"platform":"fcm","token":"<FCM registration token>","environment":"production","kind":"auth_request"}` (Android:
 Google gets a data-only message `{"kind":"auth_request"}`, the app shows the fixed text itself).
 
-| Status | Body                       | Meaning                                                                |
-| ------ | -------------------------- | ---------------------------------------------------------------------- |
-| 202    | `{"ok":true}`              | Sent to Apple or Google                                                |
-| 410    | `{"error":"unregistered"}` | The token is dead: the server forgets it                               |
-| 400    | `{"error":"bad_request"}`  | Not the shape above                                                    |
-| 413    | `{"error":"too_large"}`    | Body over 1 KB                                                         |
-| 429    | `{"error":"rate_limited"}` | 3 a minute per device, 300 a minute per server address (`Retry-After`) |
-| 502    | `{"error":"upstream"}`     | Apple, Google or the network failed                                    |
+| Status | Body                       | Meaning                                                                                |
+| ------ | -------------------------- | -------------------------------------------------------------------------------------- |
+| 202    | `{"ok":true}`              | Sent to Apple or Google                                                                |
+| 410    | `{"error":"unregistered"}` | The token is dead: the server forgets it                                               |
+| 400    | `{"error":"bad_request"}`  | Not the shape above                                                                    |
+| 413    | `{"error":"too_large"}`    | Body over 1 KB                                                                         |
+| 429    | `{"error":"rate_limited"}` | 3 a minute per device, 300 a minute per server address (IPv6: per /64) (`Retry-After`) |
+| 502    | `{"error":"upstream"}`     | Apple, Google or the network failed                                                    |
 
 `GET /v1/health` → `{"ok":true}`
 
@@ -43,9 +43,13 @@ Cloudflare token/account):
 
 ```sh
 cd relay
+npm ci && npm run typecheck && npm test
+(   # a shell of its own: the keys and the secrets file are gone when it ends, also after a failure
+set -e; secrets="$(mktemp)"; trap 'rm -f "$secrets"' EXIT
 export CLOUDFLARE_API_TOKEN="$(cat ../Keys/CLOUDFLARE_API_TOKEN)" CLOUDFLARE_ACCOUNT_ID="$(cat ../Keys/CLOUDFLARE_ACCOUNT_ID)"
-umask 077; python3 -c 'import json,sys;print(json.dumps({"APNS_KEY_P8":open(sys.argv[1]).read(),"FCM_SERVICE_ACCOUNT":open(sys.argv[2]).read()}))' ../Keys/APNS_KEY_P8 ../Keys/FCM_SERVICE_ACCOUNT_JSON.json > /tmp/relay-secrets.json
-npx cf deploy --secrets-file /tmp/relay-secrets.json; rm /tmp/relay-secrets.json
+python3 -c 'import json,sys;print(json.dumps({"APNS_KEY_P8":open(sys.argv[1]).read(),"FCM_SERVICE_ACCOUNT":open(sys.argv[2]).read()}))' ../Keys/APNS_KEY_P8 ../Keys/FCM_SERVICE_ACCOUNT_JSON.json > "$secrets"
+npx cf deploy --secrets-file "$secrets"
+)
 ```
 
 The key ID, team ID and app id are plain values in `cloudflare.config.ts`; the Apple key and the Firebase service

@@ -129,7 +129,9 @@ export async function sendAlert(
 				body,
 			});
 		} catch (e) {
-			return { kind: "failed", reason: `network: ${e instanceof Error ? e.message : String(e)}` };
+			// The address carries the device token: a message that quotes it must not reach a log.
+			const message = (e instanceof Error ? e.message : String(e)).replaceAll(token, "<token>");
+			return { kind: "failed", reason: `network: ${message}` };
 		}
 		if (res.status === 200) return { kind: "sent" };
 		const reason = await res

@@ -167,6 +167,16 @@ describe("POST /v1/notify (fcm)", () => {
 		expect(g.sendCalls()).toHaveLength(2);
 	});
 
+	it("an answer that isn't an object is a failure, not a crash", async () => {
+		const f = (async (url: string) =>
+			url.includes("oauth2")
+				? Response.json({ access_token: "t", expires_in: 3599 })
+				: new Response("null", { status: 500 })) as unknown as typeof fetch;
+		// A cache of its own: the shared one may still hold another test's token.
+		const { sa } = await account();
+		expect((await sendFcm(sa, new AccessTokenCache(), FCM, f)).kind).toBe("failed");
+	});
+
 	it("Google busy → 429; no account, refused sign-in or outage → 502", async () => {
 		expect(
 			(
