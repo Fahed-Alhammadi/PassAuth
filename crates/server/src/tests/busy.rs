@@ -1,7 +1,7 @@
 //! SQLite while one long write holds the database (`pool.rs`): what waits too long is
 //! refused with nothing written, no session is lost, a refresh token is good no more
-//! often than otherwise, and no guess is answered that wasn't counted. (PostgreSQL has
-//! no such queue: there these tests end at once.)
+//! often than otherwise, no guess is answered that wasn't counted, and nothing that works
+//! once is lost. (PostgreSQL has no such queue: there these tests end at once.)
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -171,5 +171,72 @@ async fn guesses_that_cannot_be_counted_are_not_answered() {
     assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
     let (s, v) = open_send(&app, "192.0.2.90", send, Some("right-verifier")).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A request that goes away during its write: the next one gets the turn only when SQLite
+/// is done, never while it would have to wait inside.
+#[tokio::test]
+async fn an_abandoned_write_keeps_its_turn_until_sqlite_is_done() {
+    let Some((_, state, dir)) = on_sqlite().await else {
+        return;
+    };
+    const SLOW: &str = "INSERT INTO server_settings (name, value)
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500000)
+        SELECT 'slow-' || $1, CAST(MAX(i) AS TEXT) FROM n";
+    let gone = Duration::from_millis(5);
+    // Two connections ready, so that opening one takes no time below.
+    drop((
+        state.db.acquire().await.unwrap(),
+        state.db.acquire().await.unwrap(),
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for abandoned in ["commit", "transaction", "statement"] {
+        match abandoned {
+            "commit" => {
+                let mut tx = state.db.begin().await.unwrap();
+                // All of it is written by the commit, none before.
+                sqlx::query("PRAGMA cache_size = -400000")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "INSERT INTO server_settings (name, value)
+                     VALUES ('large', CAST(zeroblob(150000000) AS TEXT))",
+                )
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                let cut = tokio::time::timeout(gone, tx.commit()).await;
+                assert!(cut.is_err(), "the commit was too quick for this test");
+            }
+            "transaction" => {
+                let mut tx = state.db.begin().await.unwrap();
+                let slow = sqlx::query(SLOW).bind("tx").execute(&mut *tx);
+                assert!(tokio::time::timeout(gone, slow).await.is_err());
+            }
+            _ => {
+                let slow = sqlx::query(SLOW).bind("one").execute(&state.db);
+                assert!(tokio::time::timeout(gone, slow).await.is_err());
+            }
+        }
+        let mut next = state.db.begin().await.unwrap();
+        sqlx::query("PRAGMA busy_timeout = 0")
+            .execute(&mut *next)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO server_settings (name, value) VALUES ($1, '1')")
+            .bind(abandoned)
+            .execute(&mut *next)
+            .await
+            .unwrap_or_else(|e| panic!("after the {abandoned}: {e}"));
+        next.commit().await.unwrap();
+    }
+    let written: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM server_settings WHERE name IN ('large', 'slow-tx')")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(written, ["large"], "a commit once begun counts");
     let _ = std::fs::remove_dir_all(&dir);
 }

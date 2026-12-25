@@ -11,6 +11,7 @@
 //!   themselves; [`Db::writer`] is a connection with the turn.
 //! - [`Db::snapshot`] and [`Db::acquire`] are for reading only and never wait. (In the
 //!   tests SQLite refuses a write on them.)
+//! - The turn goes back once SQLite is done, not when a request is dropped ([`Writing`]).
 //! - Never hold a connection, a transaction or the turn while asking for another: the
 //!   tests' in-memory pool has one connection, where that never ends.
 
@@ -22,7 +23,9 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use sqlx::any::{AnyArguments, AnyQueryResult, AnyRow, AnyStatement, AnyTypeInfo};
 use sqlx::pool::PoolConnection;
-use sqlx::{Any, AnyConnection, AnyPool, Either, Error, Execute, Executor, SqlStr, Transaction};
+use sqlx::{
+    Any, AnyConnection, AnyPool, Connection, Either, Error, Execute, Executor, SqlStr, Transaction,
+};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// How long a write waits for its turn: well below what the apps give a request (the
@@ -55,38 +58,99 @@ pub struct Db {
 
 type Turn = Option<OwnedSemaphorePermit>;
 
-/// A connection or transaction that may write, with the turn it holds until it is gone.
+/// A connection or transaction that may write, with the turn it holds until SQLite is done
+/// with it. SQLite works in a thread of its own and finishes what it was told (a commit, a
+/// statement, the rollback) also when the request that waited for it is gone. The next
+/// writer must not get the turn before that: it would wait inside SQLite.
 #[derive(Debug)]
-pub struct Writing<C> {
-    // Dropped in this order: the turn last.
-    conn: C,
-    _turn: Turn,
+pub struct Writing<C: Settle> {
+    /// Taken by [`WriteTx::commit`] and the drop only.
+    conn: Option<C>,
+    turn: Turn,
 }
 
 pub type WriteTx = Writing<Transaction<'static, Any>>;
 pub type Writer = Writing<PoolConnection<Any>>;
 
+/// What a [`Writing`] waits for before it gives its turn back.
+pub trait Settle: Send + 'static {
+    /// End what still runs; returns once SQLite has answered.
+    fn settle(self) -> BoxFuture<'static, Result<(), Error>>;
+}
+
+impl Settle for Transaction<'static, Any> {
+    fn settle(self) -> BoxFuture<'static, Result<(), Error>> {
+        Box::pin(self.rollback())
+    }
+}
+
+impl Settle for PoolConnection<Any> {
+    fn settle(mut self) -> BoxFuture<'static, Result<(), Error>> {
+        // Answered after everything it was told before.
+        Box::pin(async move { self.ping().await })
+    }
+}
+
+impl<C: Settle> Writing<C> {
+    fn new(conn: C, turn: Turn) -> Self {
+        Self {
+            conn: Some(conn),
+            turn,
+        }
+    }
+}
+
+impl<C: Settle> Drop for Writing<C> {
+    fn drop(&mut self) {
+        // PostgreSQL and reading: nothing to wait for.
+        let (Some(conn), Some(turn)) = (self.conn.take(), self.turn.take()) else {
+            return;
+        };
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                if let Err(e) = conn.settle().await {
+                    tracing::debug!(error = %e, "ending an unfinished write failed");
+                }
+                drop(turn);
+            });
+        }
+    }
+}
+
 impl WriteTx {
-    pub async fn commit(self) -> Result<(), Error> {
-        self.conn.commit().await
+    /// Commit. Once begun it runs to its end and keeps the turn that long, also when the
+    /// caller is gone.
+    pub async fn commit(mut self) -> Result<(), Error> {
+        let tx = self.conn.take().expect(HELD);
+        let Some(turn) = self.turn.take() else {
+            return tx.commit().await;
+        };
+        let work = tokio::spawn(async move {
+            let done = tx.commit().await;
+            drop(turn);
+            done
+        });
+        work.await.unwrap_or(Err(Error::WorkerCrashed))
     }
 
     #[cfg(test)]
-    pub async fn rollback(self) -> Result<(), Error> {
-        self.conn.rollback().await
+    pub async fn rollback(mut self) -> Result<(), Error> {
+        self.conn.take().expect(HELD).rollback().await
     }
 }
 
-impl<C: Deref<Target = AnyConnection>> Deref for Writing<C> {
+const HELD: &str = "held until the commit or the drop";
+
+impl<C: Settle + Deref<Target = AnyConnection>> Deref for Writing<C> {
     type Target = AnyConnection;
     fn deref(&self) -> &AnyConnection {
-        &self.conn
+        self.conn.as_ref().expect(HELD)
     }
 }
 
-impl<C: DerefMut<Target = AnyConnection>> DerefMut for Writing<C> {
+impl<C: Settle + DerefMut<Target = AnyConnection>> DerefMut for Writing<C> {
     fn deref_mut(&mut self) -> &mut AnyConnection {
-        &mut self.conn
+        self.conn.as_mut().expect(HELD)
     }
 }
 
@@ -151,12 +215,9 @@ impl Db {
     /// A transaction that writes.
     pub async fn begin(&self) -> Result<WriteTx, Error> {
         let turn = self.turn(self.wait()).await?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = Writing::new(self.pool.begin().await?, turn);
         self.guard(&mut tx, true).await?;
-        Ok(Writing {
-            conn: tx,
-            _turn: turn,
-        })
+        Ok(tx)
     }
 
     /// A transaction that only reads: one state of the database for several queries.
@@ -174,20 +235,14 @@ impl Db {
     /// A connection that writes.
     pub async fn writer(&self) -> Result<Writer, Error> {
         let turn = self.turn(self.wait()).await?;
-        Ok(Writing {
-            conn: self.conn(true).await?,
-            _turn: turn,
-        })
+        Ok(Writing::new(self.conn(true).await?, turn))
     }
 
     /// [`Self::writer`] for work in the background, which nobody waits for: it waits
     /// for its turn as long as it takes.
     pub async fn patient_writer(&self) -> Result<Writer, Error> {
         let turn = self.turn(Duration::from_secs(86_400)).await?;
-        Ok(Writing {
-            conn: self.conn(true).await?,
-            _turn: turn,
-        })
+        Ok(Writing::new(self.conn(true).await?, turn))
     }
 
     /// Run a write that may be left out: `None` when another write holds the turn for
@@ -196,11 +251,11 @@ impl Db {
         &self,
         query: impl Execute<'q, Any> + 'q,
     ) -> Result<Option<AnyQueryResult>, Error> {
-        let _turn = match self.turn(SHORT_WAIT).await {
+        let turn = match self.turn(SHORT_WAIT).await {
             Err(e) if is_busy(&e) => return Ok(None),
             turn => turn?,
         };
-        let mut conn = self.conn(true).await?;
+        let mut conn = Writing::new(self.conn(true).await?, turn);
         conn.execute(query).await.map(Some)
     }
 
@@ -211,10 +266,7 @@ impl Db {
     /// A connection for one statement, with the turn when it writes.
     async fn one(&self, sql: &str) -> Result<Writer, Error> {
         if is_read(sql) {
-            Ok(Writing {
-                conn: self.conn(false).await?,
-                _turn: None,
-            })
+            Ok(Writing::new(self.conn(false).await?, None))
         } else {
             self.writer().await
         }
