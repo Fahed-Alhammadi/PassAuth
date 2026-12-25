@@ -1041,10 +1041,7 @@ function UsersCard({
             <thead>
               <tr>
                 <th scope="col">User</th>
-                <th scope="col" className="col-two-step">
-                  Two-step login
-                </th>
-                <th scope="col" className="col-wide">
+                <th scope="col" className="col-wide col-items">
                   Items
                 </th>
                 <th scope="col" className="col-wide">
@@ -1074,16 +1071,15 @@ function UsersCard({
                             <div className="row-title">{u.name || u.email}</div>
                             {u.name && <div className="row-sub">{u.email}</div>}
                             {!u.email_verified && <div className="row-sub">Email not confirmed</div>}
-                            <div className="row-sub two-step-line">Two-step login {u.two_factor ? "on" : "off"}</div>
+                            <div className="row-sub">Two-step login {u.two_factor ? "on" : "off"}</div>
                           </div>
                         </div>
                       </td>
-                      <td className="col-two-step">{u.two_factor ? <span className="badge badge-ok">On</span> : <span className="badge">Off</span>}</td>
-                      <td className="col-wide num">{u.item_count.toLocaleString()}</td>
+                      <td className="col-wide col-items num">{u.item_count.toLocaleString()}</td>
                       <td className="col-wide num" title="Encrypted size of the items in the vaults this user owns, trash included">
                         {formatBytes(u.storage_bytes)}
                       </td>
-                      <td className="col-wide" title={u.last_seen ? formatDateTime(u.last_seen) : undefined}>
+                      <td className="col-wide col-seen" title={u.last_seen ? formatDateTime(u.last_seen) : undefined}>
                         {u.last_seen ? relative(u.last_seen) : <span className="muted">Never</span>}
                       </td>
                       <td>{u.disabled ? <span className="badge badge-warn">Disabled</span> : <span className="badge badge-ok">Active</span>}</td>
@@ -1095,7 +1091,7 @@ function UsersCard({
                     </tr>
                     {open && (
                       <tr className="row-detail">
-                        <td colSpan={7}>
+                        <td colSpan={6}>
                           <div className="card-actions">
                             {u.disabled ? (
                               <button type="button" className="btn btn-sm" disabled={busy === u.id} onClick={() => act(u, "/enable", `${u.email} can sign in again`)}>

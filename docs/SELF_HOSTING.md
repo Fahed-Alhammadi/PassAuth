@@ -102,7 +102,7 @@ If someone loses every two-step method (phone, email access and recovery codes),
 
 ### 6. Email (optional, recommended)
 
-With email set up, PassAuth sends sign-up verification, new-device alerts, two-step codes by email and invitations. On the admin page, open **Email delivery** and enter your mail provider's SMTP server, encryption, port, user name, password and the address to send from. Save, then check it with **Send test email**. The button in that email must open your server: if it doesn't, set `DOMAIN` in `.env` to the address people open and run `docker compose up -d`.
+With email set up, PassAuth sends sign-up verification, new-device alerts, two-step codes by email, invitations, codes for a changed email address, and a notice when an emergency contact asks for access. On the admin page, open **Email delivery** and enter your mail provider's SMTP server, encryption, port, user name, password and the address to send from. Save, then check it with **Send test email**. The button in that email must open your server: if it doesn't, set `DOMAIN` in `.env` to the address people open and run `docker compose up -d`.
 
 ## HTTPS
 
@@ -119,6 +119,7 @@ Tell PassAuth which header carries each visitor's real address, so rate limits w
 - Caddy: `IP_HEADER=X-Forwarded-For`
 - nginx: add `proxy_set_header X-Real-IP $remote_addr;` and set `IP_HEADER=X-Real-IP`
 - nginx and file attachments: nginx accepts only 1 MB request bodies by default. Set `client_max_body_size` to at least the admin page's largest file (100m by default) and preferably `proxy_request_buffering off;`, or uploads of larger files fail. Replacing a vault's key (also when someone is removed) sends a small vault in one request; the web vault and desktop app send a larger one, or one the proxy refuses, in parts below 1 MB. The phone apps always send one request of up to 64 MB, so `100m` covers them too.
+- Slow connections: a file attachment has to arrive within 60 seconds plus one second for every 32 KB of its size (about 260 kbit/s). A slower upload is refused ("the upload was too slow"), so that it can't hold its place for ever. This isn't a setting.
 
 PassAuth believes that header only from proxies on the same machine or a private network (loopback, `10.x`, `172.16–31.x`, `192.168.x`, IPv6 ULA). If your proxy connects from another address, list it in `TRUSTED_PROXIES`.
 
@@ -137,7 +138,7 @@ docker compose pull
 docker compose up -d
 ```
 
-The image line ends in `:latest`, so this always brings you to the newest release. To stay on one version, write it instead, e.g. `ghcr.io/fahed-alhammadi/passauth:0.7.0`. Database changes are applied automatically when the new version starts. Read the **Before you update** notes in the [changelog](../CHANGELOG.md) first: they say when a setting has to change before the update.
+The image line ends in `:latest`, so this always brings you to the newest release. To stay on one version, write it instead, e.g. `ghcr.io/fahed-alhammadi/passauth:0.23.0`. Database changes are applied automatically when the new version starts, so [back up](#back-up) first. Read the **Before you update** notes in the [changelog](../CHANGELOG.md) first: they say when a setting has to change before the update.
 
 Going back to an older version doesn't work once a newer one has upgraded the database: the older server refuses to start and says why. Start the newer version again, or restore the backup you made before upgrading.
 

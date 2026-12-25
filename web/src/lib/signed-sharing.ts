@@ -17,7 +17,7 @@
  * passes in (never held across an await). Nothing here trusts the server. Pure helpers live in `signing.ts`.
  */
 import * as core from "../wasm/passauth_core";
-import { api, hasErrorCode } from "./api";
+import { ApiError, api, hasErrorCode } from "./api";
 import { server } from "./server";
 import {
   ACCOUNT_MISMATCH,
@@ -52,13 +52,13 @@ import {
   readLocalPins,
   readMemory,
   readSeen,
+  readMembersAnswer,
   readRosterText,
   readRostersPage,
   readShare,
   refusedText,
   rosterMember,
   rosterNumbers,
-  rosterUserIds,
   trustScope,
   updateMemory,
   writeLocalPins,
@@ -277,6 +277,10 @@ interface Session {
   flushing: Promise<void> | null;
   /** Per vault that passed this sync's checks: the roster it trusts (null: none) and the verified key epoch. */
   verified: Map<string, { roster: string | null; epoch: number }>;
+  /** Emergency access: whether the key of a vault is this account's alone, by the hash of the roster it was judged with. */
+  soleKeys: Map<string, { hash: string; mine: boolean }>;
+  /** Ids of the keys sealed to someone else in this session (`VaultMemory.given`, also when that can't be stored). */
+  given: Set<string>;
 }
 
 let session: Session | null = null;
@@ -433,6 +437,8 @@ export async function prepareSigning(
       cache: new Map(),
       flushing: null,
       verified: new Map(),
+      soleKeys: new Map(),
+      given: new Set(),
     };
   }
   // The vaults recorded before this unlock, read before this unlock records any.
@@ -489,6 +495,7 @@ function adopt(s: Session, identity: core.SigningIdentity) {
   s.me = identityOf(identity.publicIdentity() as PublicIdentity);
   // Shares to this account are checked against the new identity from now on.
   s.cache.clear();
+  s.soleKeys.clear();
 }
 
 /** The own identity hash this device and the pins remember (they must agree: else paused). */
@@ -1079,7 +1086,7 @@ function pinUpgraded(s: Session, identity: PublicIdentity, fallbackEmail: string
 // -------------------------------------------------------------- rosters
 
 class CheckLaterError extends Error {
-  constructor() {
+  constructor(readonly why?: unknown) {
     super(CHECK_LATER);
   }
 }
@@ -1100,8 +1107,8 @@ async function fetchRosters(vaultId: string, after: number): Promise<string[]> {
     let answer: unknown;
     try {
       answer = await api(`/vaults/${encodeURIComponent(vaultId)}/rosters?after=${after}`);
-    } catch {
-      throw new CheckLaterError();
+    } catch (e) {
+      throw new CheckLaterError(e);
     }
     const r = readRostersPage(answer);
     if (!r) throw new Error(VAULT_REFUSED);
@@ -1772,6 +1779,17 @@ export function rememberSigned(vaultId: string, roster: string) {
   if (s) remember(s, vaultId, { roster, signed: true });
 }
 
+/**
+ * Before `key` leaves this device sealed to someone else: remember its id. The answer can't be waited for: a server
+ * that took the share could say that it failed.
+ */
+export function rememberGiven(vaultId: string, key: core.VaultKey) {
+  const s = live();
+  const id = key.keyId(vaultId);
+  s.given.add(id);
+  remember(s, vaultId, { given: [id] });
+}
+
 function live(): Session {
   const s = session;
   if (!s) throw new Error("The vault is locked. Unlock it and try again.");
@@ -1780,19 +1798,93 @@ function live(): Session {
   return s;
 }
 
+// ------------------------------------------------------ emergency access
+
+/** What the server says about a vault an emergency contact may get, fetched before anything is decided. */
+export interface KeyEvidence {
+  /** What this sync had verified when it was fetched. */
+  roster: string | null;
+  epoch: number;
+  members: MembersAnswer | null;
+  /** Every member list from version 1; null when there is none, it can't be used, or the vault was judged already. */
+  chain: string[] | null;
+}
+
 /**
- * For emergency access: whether this device has any sign the vault is shared with others: a roster it trusts (from this
- * sync, or remembered) lists anyone but this account, it was seen signed, or the account's pin marks it signed.
+ * Whether a vault's key may go to an emergency contact: "mine", only this account holds or ever held it. "given":
+ * someone else may know this key, so the vault needs a new one. "others": the server lists more people. "moved": the
+ * vault changed since the evidence was fetched. "unknown": it couldn't be checked. Only "mine" is a yes.
  */
-export function sharedEvidence(vaultId: string): boolean {
+export type KeyVerdict = "mine" | "given" | "others" | "moved" | "unknown";
+
+/** Fetch what `judgeKey` needs. Null: the vault didn't pass this sync's checks, or is gone. Throws when the server can't be asked. */
+export async function fetchKeyEvidence(vaultId: string): Promise<KeyEvidence | null> {
   const s = session;
-  if (!s) return false;
+  const v = s?.verified.get(vaultId);
+  if (!s || !v) return null;
+  let chain: string[] | null = null;
+  try {
+    if (v.roster !== null) {
+      const hash = core.rosterHash(v.roster);
+      if (s.soleKeys.get(vaultId)?.hash !== hash) {
+        try {
+          chain = await fetchRosters(vaultId, 0);
+        } catch (e) {
+          if (e instanceof CheckLaterError) throw e.why ?? e;
+          // Too long to check stays so; an answer that makes no sense is asked for again next time.
+          if (e instanceof TooManyError) s.soleKeys.set(vaultId, { hash, mine: false });
+        }
+      }
+    }
+    const members = readMembersAnswer(await api(`/vaults/${encodeURIComponent(vaultId)}/members`));
+    return { roster: v.roster, epoch: v.epoch, members, chain };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+/**
+ * The rule for emergency access (docs/ARCHITECTURE.md "Signed sharing", step 7), on the very key handle that is wrapped
+ * next (`key`, at `epoch`), with nothing awaited in between. Anything unknown means no.
+ *
+ * Never shared: this sync verified the vault without a member list, and nothing here or in the key pins ever saw one.
+ * Mine alone now: the member list this sync verified, and the vault's whole signed history, say that this account made
+ * this key for itself (`soleOwnerKey`). Either way the server lists exactly this account, at the same key and list, and
+ * this device never sealed the key to anyone.
+ */
+export function judgeKey(vaultId: string, key: core.VaultKey, epoch: number | undefined, evidence: KeyEvidence | null): KeyVerdict {
+  const s = session;
+  if (!s || !s.loaded || s.held || s.frozen || s.paused || s.broken || memoryUnreadable(store, s.scope)) return "unknown";
+  const v = s.verified.get(vaultId);
+  if (!v || !evidence?.members) return "unknown";
+  const { members } = evidence;
+  const version = v.roster === null ? 0 : rosterNumbers(v.roster)?.version;
+  if (v.roster !== evidence.roster || v.epoch !== evidence.epoch || v.epoch !== epoch || v.epoch !== members.keyEpoch || version !== members.rosterSeq)
+    return "moved";
+  if (members.members.length !== 1 || members.members[0].user_id !== s.accountId) return "others";
   const memory = readMemory(store, s.scope).vaults[vaultId];
-  const rosters = [s.verified.get(vaultId)?.roster ?? null, memory?.roster ?? null].filter((r): r is string => !!r);
-  if (rosters.some((r) => rosterUserIds(r).some((u) => u !== s.accountId))) return true;
-  if (memory?.signed) return true;
-  const pin = s.pins?.epochs?.[vaultId];
-  return !!pin && pin.signed_since !== null && pin.signed_since !== undefined;
+  try {
+    const id = key.keyId(vaultId);
+    if (s.given.has(id) || memory?.given?.includes(id)) return "given";
+    if (v.roster === null) {
+      const pin = s.pins?.epochs?.[vaultId];
+      const seen = memory?.roster || memory?.signed || (pin?.signed_since ?? null) !== null || (pin?.roster_version_max ?? null) !== null;
+      return seen ? "unknown" : "mine";
+    }
+    // Always on this handle, also with an answer from before: that one is about the key its list names.
+    if (!s.identity || !key.matchesRoster(vaultId, v.roster)) return "unknown";
+    const hash = core.rosterHash(v.roster);
+    let sole = s.soleKeys.get(vaultId);
+    if (sole?.hash !== hash) {
+      if (!evidence.chain) return "unknown";
+      sole = { hash, mine: key.soleOwnerKey(vaultId, evidence.chain, v.roster, s.me) };
+      s.soleKeys.set(vaultId, sole);
+    }
+    return sole.mine ? "mine" : "given";
+  } catch {
+    return "unknown";
+  }
 }
 
 // --------------------------------------------------------- signed writes
@@ -1855,6 +1947,13 @@ export class ReviewNeededError extends Error {
 export class RaceError extends Error {
   constructor() {
     super("This vault changed just now. Try again.");
+  }
+}
+
+/** A list naming only this account would vouch for a key that people who were in the vault may know. */
+export class NewKeyNeededError extends Error {
+  constructor() {
+    super("Someone who was in this vault may still know its key, so signing it isn't enough. Replace the vault key instead.");
   }
 }
 
@@ -2000,6 +2099,7 @@ export function signRosterFor(key: core.VaultKey, vaultId: string, plan: ChangeP
     return identity.signRoster(key, vaultId, plan.trusted, keyEpoch, rows, plan.review.digest);
   } catch (e) {
     if (errCode(e) === "review_mismatch") throw new RaceError();
+    if (errCode(e) === "new_key_needed") throw new NewKeyNeededError();
     throw e;
   }
 }
@@ -2022,6 +2122,8 @@ export function signedRotationKeys(
   newEpoch: number,
 ): { keys: { user_id: string; wrapped_key: string; key_kind: "account" | "sealed"; signature?: string }[]; roster: string } {
   const { s, identity } = signer();
+  // Before it is sent, like a share: a server that stored it could say it failed, then hide the others and the list.
+  if (plan.rows.some((m) => m.user_id !== s.accountId)) rememberGiven(vaultId, fresh);
   const keys = plan.rows.map((m) => {
     if (m.user_id === s.accountId) return { user_id: m.user_id, wrapped_key: ownWrap, key_kind: "account" as const };
     const share = identity.sealAndSignShare(fresh, vaultId, identityOf(m), m.role, newEpoch);

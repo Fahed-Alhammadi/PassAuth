@@ -34,6 +34,8 @@ const h = vi.hoisted(() => {
     lose: null as null | string,
     /** `GET /vaults/{id}/members` answers per vault (200 unless set: the account is still in the vault). */
     members: new Map<string, number>(),
+    /** What it answers (else nobody). */
+    answers: new Map<string, unknown>(),
   };
   async function api(path: string, opts: { method?: string; body?: unknown } = {}): Promise<unknown> {
     const method = opts.method ?? (opts.body === undefined ? "GET" : "POST");
@@ -65,6 +67,8 @@ const h = vi.hoisted(() => {
     if (mem && method === "GET") {
       const status = server.members.get(decodeURIComponent(mem[1])) ?? 200;
       if (status !== 200) throw new ApiError(status, status === 403 ? "forbidden" : "not_found", "gone");
+      const answer = server.answers.get(decodeURIComponent(mem[1]));
+      if (answer) return answer;
       return { members: [], key_epoch: 0, member_roster: null, member_roster_seq: 0 };
     }
     const m = /^\/vaults\/([^/]+)\/rosters\?after=(\d+)$/.exec(path);
@@ -109,7 +113,9 @@ import {
   pinsNotice,
   planChange,
   prepareSigning,
-  sharedEvidence,
+  fetchKeyEvidence,
+  judgeKey,
+  rememberGiven,
   signingProblem,
   signingReady,
   trustPerson,
@@ -171,6 +177,7 @@ beforeEach(() => {
   h.server.fail = null;
   h.server.lose = null;
   h.server.members = new Map();
+  h.server.answers = new Map();
 });
 
 const acct = (name: string) => accounts.get(name)!;
@@ -775,14 +782,186 @@ describe("member review before signing", () => {
   });
 });
 
-describe("emergency access personal vaults", () => {
-  it("counts a vault as shared when a trusted roster lists anyone else or it was seen signed", async () => {
-    const r1 = signRoster("alice", null, 0, [["alice", "owner"], ["bob", "write"]]);
-    h.server.rosters.set(VID(), [r1]);
+describe("emergency access: is a key this account's alone", () => {
+  const ALONE: Members = [["alice", "owner"]];
+  const BOTH: Members = [["alice", "owner"], ["bob", "write"]];
+  const fresh = () => {
+    const made = acct("alice").account.newVaultKey(VID());
+    try {
+      return { key: made.takeKey(), wrapped: made.wrapped };
+    } finally {
+      made.free();
+    }
+  };
+  const row = (roster: string | null, epoch: number, wrapped = v.vault.wrappedKey): SignedVaultRow => ({
+    id: VID(), role: "owner", wrapped_key: wrapped, key_kind: "account", key_epoch: epoch, member_roster: roster, member_roster_seq: roster ? (JSON.parse(roster) as { version: number }).version : 0, share: null,
+  });
+  /** What the members request answers (default: only alice, at the row's key and list). */
+  const listed = (r: SignedVaultRow, who: Members = ALONE, extra: Record<string, unknown> = {}) => {
+    h.server.answers.set(VID(), { members: who.map(([n, role]) => ({ ...pub(n), role, email: EMAIL[n], name: n })), key_epoch: r.key_epoch, member_roster: r.member_roster, member_roster_seq: r.member_roster_seq, ...extra });
+  };
+  /** Shared with Bob, who was removed with a new key: `rosters`, the row now, and its key. */
+  const removed = () => {
+    const r1 = signRoster("alice", null, 0, BOTH);
+    const next = fresh();
+    const r2 = signRoster("alice", r1, 1, ALONE, next.key);
+    h.server.rosters.set(VID(), [r1, r2]);
+    const now = row(r2, 1, next.wrapped);
+    listed(now);
+    return { r1, r2, now, key: next.key };
+  };
+  const judge = async (key: core.VaultKey, epoch: number) => judgeKey(VID(), key, epoch, await fetchKeyEvidence(VID()));
+
+  it("yes for a vault never shared, and no without a session, a sync or readable, current pins", async () => {
+    const r = row(null, 0);
+    listed(r);
+    const key = vaultKey();
+    expect(judgeKey(VID(), key, 0, null)).toBe("unknown");
     await as("alice");
-    expect(sharedEvidence(VID())).toBe(false);
-    await verifySnapshot([{ id: VID(), role: "owner", wrapped_key: v.vault.wrappedKey, key_kind: "account", key_epoch: 0, member_roster: r1, member_roster_seq: 1, share: null }], []);
-    expect(sharedEvidence(VID())).toBe(true);
+    expect(await judge(key, 0)).toBe("unknown");
+    await verdict(r);
+    expect(await judge(key, 0)).toBe("mine");
+    // Another key epoch, or a list the sync didn't see: the vault moved.
+    expect(await judge(key, 1)).toBe("moved");
+    listed(r, ALONE, { member_roster_seq: 1 });
+    expect(await judge(key, 0)).toBe("moved");
+    // The server lists someone else, or nobody.
+    listed(r, BOTH);
+    expect(await judge(key, 0)).toBe("others");
+    listed(r, []);
+    expect(await judge(key, 0)).toBe("others");
+    listed(r, [["bob", "owner"]]);
+    expect(await judge(key, 0)).toBe("others");
+    // This device's memory can't be read any more.
+    listed(r);
+    local.set(memoryKey(scope("alice")), "{broken");
+    expect(await judge(key, 0)).toBe("unknown");
+  });
+
+  it("no while the server sends older known keys, or another identity", async () => {
+    const r = row(null, 0);
+    listed(r);
+    await as("alice");
+    await verdict(r);
+    trustPerson(pub("bob"), EMAIL.bob, { mode: "trust", shownHash: core.verifyIdentity(pub("bob")).hash });
+    await flushPins();
+    h.server.pins.clear();
+    await as("alice", { key_pins_seq: 0 });
+    expect(pinsNotice()).toBe(PINS_ROLLED_BACK);
+    await verdict(r);
+    expect(await judge(vaultKey(), 0)).toBe("unknown");
+    local.clear();
+    await as("alice", { identity: acct("bob").record });
+    await verdict(r);
+    expect(await judge(vaultKey(), 0)).toBe("unknown");
+  });
+
+  it("yes again after everyone was removed with a new key, also on a new device; asked once per member list", async () => {
+    const { r1, r2, now, key } = removed();
+    await as("alice");
+    expect(await verdict(now)).toMatchObject({ status: "ok" });
+    expect(await judge(key, 1)).toBe("mine");
+    const asked = () => h.server.calls.filter((c) => c.endsWith("/rosters?after=0")).length;
+    const before = asked();
+    expect(await judge(key, 1)).toBe("mine");
+    expect(asked()).toBe(before);
+    // The answer from before never stands for another key.
+    expect(await judge(vaultKey(), 1)).toBe("unknown");
+    // The device that knew the vault as shared, too: no while it was, yes with the new key.
+    local.clear();
+    await as("alice");
+    h.server.rosters.set(VID(), [r1]);
+    listed(row(r1, 0));
+    await verdict(row(r1, 0));
+    expect(await judge(vaultKey(), 0)).toBe("given");
+    h.server.rosters.set(VID(), [r1, r2]);
+    listed(now);
+    await verdict(now);
+    expect(await judge(key, 1)).toBe("mine");
+  });
+
+  it("no while the newest list still names someone the server doesn't list (left, or a hidden invitation)", async () => {
+    const r1 = signRoster("alice", null, 0, BOTH);
+    h.server.rosters.set(VID(), [r1]);
+    const r = row(r1, 0);
+    listed(r);
+    await as("alice");
+    await verdict(r);
+    expect(await judge(vaultKey(), 0)).toBe("given");
+  });
+
+  it("no when shared again after being alone, until the next new key", async () => {
+    const { r1, r2, now, key } = removed();
+    const r3 = signRoster("alice", r2, 1, [["alice", "owner"], ["carol", "read"]], key);
+    h.server.rosters.set(VID(), [r1, r2, r3]);
+    const shared = { ...now, member_roster: r3, member_roster_seq: 3 };
+    listed(shared);
+    await as("alice");
+    await verdict(shared);
+    expect(await judge(key, 1)).toBe("given");
+    // The state from before, to a device that knows the newer list: the sync refuses it, so nothing is judged.
+    listed(now);
+    h.server.rosters.set(VID(), [r1, r2]);
+    expect(await verdict(now)).toMatchObject({ status: "refused" });
+    expect(await judge(key, 1)).toBe("unknown");
+    const next = fresh();
+    const r4 = signRoster("alice", r3, 2, ALONE, next.key);
+    h.server.rosters.set(VID(), [r1, r2, r3, r4]);
+    const last = row(r4, 2, next.wrapped);
+    listed(last);
+    await verdict(last);
+    expect(await judge(next.key, 2)).toBe("mine");
+  });
+
+  it("no when the history is cut, forked or too long; a lost connection is an error and isn't remembered", async () => {
+    const { r1, r2, now, key } = removed();
+    await as("alice");
+    await verdict(now);
+    h.server.fail = { path: `/vaults/${VID()}/rosters`, error: new Error("no connection") };
+    await expect(fetchKeyEvidence(VID())).rejects.toThrow("no connection");
+    const forked = signRoster("alice", r1, 1, ALONE, fresh().key);
+    for (const chain of [[], [r1], [r2], [r1, forked]]) {
+      h.server.rosters.set(VID(), chain);
+      expect(await judge(key, 1)).toBe("unknown");
+    }
+    // Asked again next time.
+    h.server.rosters.set(VID(), [r1, r2]);
+    expect(await judge(key, 1)).toBe("mine");
+    await as("alice");
+    await verdict(now);
+    h.server.rosters.set(VID(), Array.from({ length: 1001 }, () => r1));
+    expect(await judge(key, 1)).toBe("given");
+    // The vault is gone.
+    h.server.members.set(VID(), 404);
+    expect(await fetchKeyEvidence(VID())).toBeNull();
+  });
+
+  it("no when the vault changes while the evidence is fetched", async () => {
+    const { r2, now, key } = removed();
+    await as("alice");
+    await verdict(now);
+    const evidence = await fetchKeyEvidence(VID());
+    const r3 = signRoster("alice", r2, 1, [["alice", "owner"], ["carol", "read"]], key);
+    h.server.rosters.get(VID())!.push(r3);
+    await verdict({ ...now, member_roster: r3, member_roster_seq: 3 });
+    expect(judgeKey(VID(), key, 1, evidence)).toBe("moved");
+  });
+
+  it("no for a key this device tried to share, also after a new unlock; the next key is fine", async () => {
+    const r = row(null, 0);
+    listed(r);
+    await as("alice");
+    await verdict(r);
+    rememberGiven(VID(), vaultKey());
+    expect(await judge(vaultKey(), 0)).toBe("given");
+    await as("alice");
+    await verdict(r);
+    expect(await judge(vaultKey(), 0)).toBe("given");
+    const next = fresh();
+    const now = row(null, 1, next.wrapped);
+    listed(now);
+    await verdict(now);
+    expect(await judge(next.key, 1)).toBe("mine");
   });
 });
 

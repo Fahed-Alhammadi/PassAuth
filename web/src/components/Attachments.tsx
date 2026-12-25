@@ -207,6 +207,9 @@ function UploadRow({ task }: { task: UploadTask }) {
   );
 }
 
+/** Whether an item has an Attachments section: files to show, or someone who may add one (never a heading with nothing under it). */
+export const showsAttachments = (o: { feature: boolean; editable: boolean; files: number }) => o.files > 0 || (o.feature && o.editable);
+
 /**
  * The files of an item (servers with `attachments`, or an item that lists files): download for everyone who can read
  * it; attach and remove for those who can edit it (not while it is in the trash).
@@ -225,7 +228,7 @@ export function ItemAttachments({ entry, canWrite }: { entry: VaultEntry; canWri
   const [cleaning, setCleaning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
-  const show = feature || files.length > 0 || uploads.length > 0;
+  const show = showsAttachments({ feature, editable, files: files.length + uploads.length });
   const fileKey = files.map((f) => f.id).join(",");
 
   // The server's list says which listed files are gone and which uploads no item lists (left over).
@@ -242,7 +245,7 @@ export function ItemAttachments({ entry, canWrite }: { entry: VaultEntry; canWri
     // `fileKey` and the revision: the server's list changes when files come and go.
   }, [entry.id, entry.revision, fileKey, show, editable]);
 
-  if (!show) return null;
+  if (!show && !error) return null;
   const missing = stored ? missingOnServer(files, stored) : new Set<string>();
   const extra = stored && editable ? leftovers(entry.item, stored, nowSeconds()) : [];
 

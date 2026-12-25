@@ -25,7 +25,7 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - System AutoFill on Mac, iPhone and iPad, and autofill on Android
 - Passkeys: create them and sign in with them, also from the menu under a website's user name field (Chrome, Edge and Firefox)
 - Setup keys for verification codes read from the website's QR code: with the phone's camera, from the page (browser extension,
-  not in Safari) or from a picture (web vault)
+  not in Safari) or from a picture (web vault and desktop app)
 - Verification codes copied after filling
 - Offers to save new logins, update changed passwords, or add a site to a login you already have. The browser extension also offers a
   login you typed while it was locked, once you unlock it
@@ -112,11 +112,15 @@ The full design, with the limits it accepts on purpose, is in [Architecture](ARC
   address keeps signing you in, and your server keeps it for your account until its admin releases it or the account is deleted. Letters
   outside the basic Latin alphabet aren't possible in the new address.
 - **English only.** The apps and the web vault aren't translated yet.
+- **After an email change on a phone:** signing in there once more with the old address asks for the Secret Key, if you use one.
 - **Desktop app:** it needs your server to open the vault; the extension and the phone apps also work without it. "On system lock" is
   offered on Linux only where the desktop tells PassAuth about its screen lock.
 - **Not in the phone apps:** creating and sharing vaults, and importing. The phone apps open the web vault for that.
+- **Slow connections:** a file has to reach the server within one minute plus one second for every 32 KB. Below about 260 kbit/s, larger
+  files are refused (at 100 kbit/s from about 1.2 MB). This keeps slow uploads from blocking everyone else's.
 - **Very large vaults:** the web vault and the desktop app can give a vault of any size they can load a new key (tested with 100 MB of
-  items). The phone apps send people to them for a vault above about 60 MB.
+  items). The phone apps send people to them for a vault above about 60 MB. AutoFill on iPhone and iPad gets little memory from iOS:
+  when a vault is too large for it, it says so.
 - **Web vault only:** the admin page, and adding a security key for two-step login (every app can use one).
 - **One server instance per database.** Sign-ins in progress, rate limits and live sync live in the server process, so PassAuth can't run
   behind a load balancer.

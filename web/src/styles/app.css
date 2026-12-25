@@ -581,6 +581,8 @@ label.setting { cursor: pointer; }
 
 .toast-region { position: fixed; bottom: var(--space-5); left: 50%; transform: translateX(-50%); z-index: 50; max-width: calc(100% - 32px); }
 .toast { background: var(--ink); color: var(--paper); padding: var(--space-3) var(--space-4); border-radius: var(--radius-s); box-shadow: var(--shadow); animation: toast-in var(--dur) var(--ease-out); }
+/* It may lie over a button (Save changes in the smallest windows): clicks go through, unless it has a button itself. */
+.toast:not(.toast-with-action) { pointer-events: none; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
 dialog.modal {

@@ -72,7 +72,7 @@ The macOS app is signed and notarized, so it opens without warnings. The Windows
 the first run. If you downloaded it from the link above, choose **More info**, then **Run anyway**.
 
 The desktop app is the web vault in its own window, the same app on all three systems. It remembers your server's address, your email
-and your Secret Key on the computer, never your master password.
+and your Secret Key on the computer, never your master password. **Change server** removes them from the computer again.
 
 - **Locking.** The vault locks after the time you choose under **Lock after**. "On system lock" locks it when the screen locks,
   the computer sleeps or you switch user: on macOS, Windows and Linux desktops with a screen lock PassAuth can see (such as GNOME
@@ -83,6 +83,7 @@ and your Secret Key on the computer, never your master password.
   is optional. It syncs every 2 hours by default; change that in **Settings → Preferences → This app**.
 - **Keyboard.** Find (Ctrl+F), New Item (Ctrl+N), Lock Vault (Ctrl+L) and Settings (Ctrl+,). Make the text larger or smaller with
   Ctrl and + or -, back with Ctrl+0. On a Mac use ⌘ instead of Ctrl. All of it is in the menus too.
+- **Saving a file** while the vault locks: a save dialog that was still open then saves nothing, and the app says so.
 - **Copied passwords** are cleared from the clipboard after 30 seconds, or when you quit. On Linux, only clipboard history tools
   that honour the password mark leave them out.
 - **Without your server** it can't open the vault: it loads the vault from the server each time.

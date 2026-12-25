@@ -24,7 +24,6 @@ import {
   readShare,
   rosterMember,
   rosterNumbers,
-  rosterUserIds,
   signedByText,
   trustScope,
   updateMemory,
@@ -136,12 +135,10 @@ describe("rosters", () => {
     expect(readRostersPage({})).toBeNull();
   });
 
-  it("reads version, key epoch and members from roster text", () => {
+  it("reads version and key epoch from roster text", () => {
     expect(rosterNumbers(JSON.stringify({ version: 2, key_epoch: 0 }))).toEqual({ version: 2, keyEpoch: 0 });
     expect(rosterNumbers(JSON.stringify({ version: "2", key_epoch: 0 }))).toBeNull();
     expect(rosterNumbers("not json")).toBeNull();
-    expect(rosterUserIds(roster(1, ["a", "b"]))).toEqual(["a", "b"]);
-    expect(rosterUserIds("x")).toEqual([]);
   });
 });
 
@@ -164,6 +161,15 @@ describe("device memory", () => {
     const m = readMemory(s, scope);
     expect(m).toEqual({ on: true, own: "h1", vaults: { v1: { roster: roster(2), signed: true }, v2: { signed: true } }, generated: [] });
     updateMemory(s, scope, { vaults: { v1: { roster: roster(3) } } });
+    // The keys sealed to someone add up, the oldest drop, and another write keeps them.
+    updateMemory(s, scope, { vaults: { v9: { given: ["k0"] } } });
+    updateMemory(s, scope, { vaults: { v9: { given: Array.from({ length: 64 }, (_, i) => `k${i + 1}`) } } });
+    updateMemory(s, scope, { vaults: { v9: { signed: true } } });
+    expect(readMemory(s, scope).vaults.v9).toEqual({ signed: true, given: Array.from({ length: 64 }, (_, i) => `k${i + 1}`) });
+    // One given again is the newest: it doesn't drop next.
+    updateMemory(s, scope, { vaults: { v9: { given: ["k1"] } } });
+    updateMemory(s, scope, { vaults: { v9: { given: ["k65"] } } });
+    expect(readMemory(s, scope).vaults.v9.given).toEqual([...Array.from({ length: 62 }, (_, i) => `k${i + 3}`), "k1", "k65"]);
     expect(readMemory(s, scope).vaults.v1.roster).toBe(roster(3));
     expect(readMemory(s, trustScope("https://vault.example", "u2"))).toEqual({ on: false, own: null, vaults: {}, generated: [] });
   });

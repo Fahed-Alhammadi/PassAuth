@@ -6,7 +6,6 @@ import {
   isTrashed,
   readFoundUser,
   readLoginFinish,
-  readMembers,
   readPrelogin,
   readRecoveryCodes,
   readStrings,
@@ -73,16 +72,6 @@ describe("checking the server's answers", () => {
       "ok",
     ])
       expect(readLoginFinish(broken)).toBeNull();
-  });
-
-  it("reads a vault's members only when every row is whole", () => {
-    const m = { user_id: "u2", email: "sam@example.com", name: "Sam", role: "write", public_key: "pk", status: "invited", invited_by: "u1", invited_at: 5 };
-    expect(readMembers({ members: [m] })).toEqual([m]);
-    expect(readMembers({ members: [{ ...m, status: "odd", invited_at: null }] })).toEqual([{ user_id: "u2", email: "sam@example.com", name: "Sam", role: "write", public_key: "pk", invited_by: "u1" }]);
-    expect(readMembers({ members: [m, { ...m, public_key: HUGE }] })).toBeNull();
-    expect(readMembers({ members: [{ ...m, email: null }] })).toBeNull();
-    expect(readMembers({ members: "none" })).toBeNull();
-    expect(readMembers({ members: [] })).toEqual([]);
   });
 
   it("reads recovery codes only as text", () => {

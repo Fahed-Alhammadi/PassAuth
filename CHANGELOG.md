@@ -10,6 +10,97 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
+**Change your email address, see emergency requests in the web vault, and remove people from very large vaults.**
+
+**Before you update:**
+
+- Make a backup first. This version changes the database (migrations 19 to 22), and an older server can't open it afterwards. Going back needs that backup.
+- If `IP_HEADER` is set, check `TRUSTED_PROXIES`. Set it to exactly the addresses of your proxies when two proxies on private addresses stand in a row, when your proxy adds to the header instead of replacing it, when you use `PASSAUTH_ADMIN_ALLOWED_NETWORKS`, or when you don't trust everyone on your home network. Without it, visitors from your home network can count as the inner proxy: they share one rate limit, and the allowed networks can shut you out of the admin page or let everyone at home in. See [HTTPS](docs/SELF_HOSTING.md#https).
+- While email is off on the server, accounts that never confirmed their address can sign in, also when you require a confirmed address.
+- Giving a vault above 8 MB a new key, also when someone is removed from it, needs free disk space of about two and a half times the vault's size, on top of the free-disk reserve.
+- The Docker image is now based on Debian 13. There is nothing to do, unless you build your own image on top of it: then rebuild it.
+
+**New in the web vault**
+
+- Change your email address under Settings → Account. If the server can send email, PassAuth sends a code to the new address and tells the old one. The old address keeps signing you in if it was confirmed, and nobody else on the server can take it. People you share vaults with see "now uses" and the new address; older apps say "listed by your server as". Your keys and fingerprint stay the same.
+- When an emergency contact asks for access, a notice stays above your items until you answer. The Emergency access page shows the key fingerprint to compare, and it stays in Settings when the server has the feature turned off, so you can still reject a request or remove a contact.
+- Removing someone from a large vault, or replacing its key, works in parts, also behind a proxy that accepts only small requests. It shows its progress and can be stopped. The person keeps access until it is done. If it can't be done now, you can take the person's access away first.
+- PassAuth asks before unsaved changes to an item are lost, and before Lock or Sign out stops a running import.
+- Select several items to move, trash, restore or delete them. Empty the trash at once, and undo a move to the trash. The trash says when items are deleted for good.
+- Rename or remove a folder; its items stay.
+- Share is on your items and vaults, and a member's access can be changed in the member list, which updates by itself.
+- Choose when the web vault locks: after 1, 5 or 15 minutes, within the server's limit.
+- Search also looks in notes, folders, custom field names, card names and identities, never in passwords or other hidden values.
+- A new item goes into the vault, folder or type you have open, and the form says where it is saved.
+- Read from a picture takes the setup key for verification codes from a screenshot of the QR code. The picture stays on your device.
+- The generator opens from the item form with a preview, remembers its options, takes a typed length and can save a password as a new login.
+- The sign-in page says which entries can be wrong, sends a new confirmation link and has a "Can't sign in?" help. Two-step login by email has a clear button to send the code.
+- On phones, a More page holds Lock, Password health, Send, Import, Export, Trash and Sign out.
+- Settings have clearer names: Lock after, Website matching, Setup key.
+- Keyboard: opened items and forms get the focus, and there is a "Skip to content" link.
+
+**Import and export**
+
+- KDBX databases that use a key file can be opened, with or without a password. The zip export with attachments is read, without its files.
+- Setup keys for verification codes, websites, tags, earlier passwords and unknown CSV columns are kept. The preview lists what could not be kept.
+- Deleted KDBX entries no longer come back as logins. Secure notes and nested folders from CSV files arrive as notes and folders. Cards and identities no longer hold values twice, and the numbers and PINs of bank accounts, cards, licences and passports are hidden.
+- You can use other pages while an import runs. An import that stops can continue without duplicates, as long as you stay on the import page.
+- A wrong password is no longer reported as a broken file, and damaged or far too large files get a clear message. Limits: 500,000 items in one file, and folder names of 500 characters.
+- The export page says which items a file leaves out. Website addresses with a comma stay whole in a CSV file.
+
+**New for admins**
+
+- The Overview lists what is left to set up on a new server, and warns when `DOMAIN` doesn't lead to the address people open. The test email has a button that opens the server.
+- Every invitation has a link to copy and can be sent again. The page says when the email wasn't sent, and why. An address that already has an account is refused.
+- Search and filter users, send a new confirmation link, mark an address as confirmed, and release a user's former address.
+- One save button for everything on the Features page.
+- The page says when the admin token is stored as plain text, or when the server can't store attachments.
+
+**Fixed**
+
+- A new Secret Key can no longer get lost when the connection drops. PassAuth keeps showing it until you confirm that you saved it.
+- A lost connection while an app renews its sign-in no longer signs you out, as long as the app tries again within a minute.
+- A long save or a database error during sign-in no longer uses up a recovery code or another code: the same one works on the next try.
+- SQLite: while a very large vault gets a new key on a slow disk, reading, syncing and the health check go on. A sign-in that has to wait longer than 10 seconds is told that the server is busy, and nobody is signed out.
+- Empty trash and Delete forever never delete an item that was restored on another device.
+- Saving again after a lost connection no longer says that another device changed the item, and no password is lost from its history.
+- If the answer to a new master password gets lost, PassAuth says that the change may have been made.
+- Unlocking says when the server can't be reached or is busy, instead of calling your password wrong.
+- "Mark as verified" no longer hangs, and "Verify…" no longer warns about changed keys for someone you see for the first time.
+- When removing someone from a vault fails, PassAuth always says so.
+- A slow save no longer closes the item you opened meanwhile.
+- Emergency access works again for a vault you shared before. Once everyone is removed and the vault has a new key, you can confirm a contact, and contacts you confirmed earlier get the vault back. If someone who was in it may still know its key, PassAuth names the vault and asks you to replace its key first.
+- After you remove an emergency contact, PassAuth names every vault that didn't get a new key.
+- The fingerprint to compare with an emergency contact is the right one now. The text pointed to a different one before.
+- Send links have a Try again button after a connection problem.
+- The web vault catches up as soon as the connection is back.
+- When the server is busy saving a large change, the web vault says so and you stay signed in. The page of a Send says it too.
+- A short message such as "Item saved" no longer blocks the button under it.
+- Admin page: the list of users fits its page, also in a narrow window. The two-step state stands under each name.
+- Small texts: the trash asks you to select an item when it has some, an invitation names its signer once, and the note about security keys in the apps says what your server needs.
+- A shared vault that waits for your OK can still be accepted after a sync that couldn't check it.
+- A new account opens its vault right away when the server doesn't require a confirmed address.
+- Near the storage limit, history no longer stops you from saving a password: the item's own oldest versions make room for it.
+- An invitation to an account that was just being deleted no longer blocks key replacement. Vaults already affected are repaired and ask for a new key.
+- Docker: `DATABASE_URL_FILE`, `BIND_FILE` and `WEB_VAULT_DIR_FILE` work, and a database restored as root is given to `PUID:PGID` at start.
+- Names in Arabic and other scripts can be up to 100 letters long. Website icons come back a few minutes after a network problem. An empty `LOG_LEVEL=` line means info again.
+
+**Security**
+
+- Lock and Sign out take effect at once, also while a sign-in is still running or the server doesn't answer. The automatic lock counts the time your computer was asleep.
+- Emergency access is not granted while the owner's account is disabled. The waiting period starts again when the account is enabled.
+- A new master password also ends sign-ins that are still under way, and removing a two-step method ends the ones waiting for it.
+- Stricter limits for two-step codes and for the emails that carry them. After 10 wrong 6-digit codes in an hour, the admin page pauses these codes for an hour; a recovery code still works.
+- New limits for vault invitations, vault names and new vaults.
+- The new-device email is also sent when all your old devices were forgotten.
+- The item list no longer shows the text of secure notes.
+
+**Changed**
+
+- The web vault no longer promises to clear the clipboard after 30 seconds, because browsers often don't allow it.
+- API: while the database is busy with a long write, the answer is 503 with the code `busy` and a `Retry-After` header.
+- API: the answer to removing a member no longer has `rotation_required`, and the admin user list no longer has `items`; `item_count` stays.
+
 ## 0.22.1 (2026-12-22)
 
 **An account can be deleted before setting up two-step login.**

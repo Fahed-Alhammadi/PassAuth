@@ -981,6 +981,7 @@ function dropKeys() {
   unchecked = new Set();
   acceptableVaults = new Set();
   noRecordVaults = new Set();
+  keyDoubts = new Map();
   unreadableWhole = false;
   manifestMemory = null;
   trashSeen = null;
@@ -2379,6 +2380,7 @@ function materialize(snap: Snapshot): void {
         ...readPendingRotations(snap.user.id).filter((id) => byId.has(id)),
         // Marked by the server when someone left or was removed without a key change; only admins can replace it.
         ...snap.vaults.filter((v) => v.rotation_pending && (v.role === "owner" || v.role === "admin")).map((v) => v.id),
+        ...vaults.filter((v) => keyDoubts.has(v.id) && keyDoubts.get(v.id) === v.epoch).map((v) => v.id),
       ]),
     ],
   });
@@ -4213,6 +4215,7 @@ async function signedShare(vaultId: string, recipient: PublicIdentity & { email:
       const now = vaultFor(vaultId);
       if (again.keyEpoch !== v.epoch || now.epoch !== v.epoch || again.rosterSeq !== answer.rosterSeq) throw new RaceError();
       const roster = signed.signRosterFor(now.key, vaultId, plan, v.epoch, rowsOf(again.members, change));
+      signed.rememberGiven(vaultId, now.key);
       let r: { status?: unknown; rotation_pending?: unknown } | null;
       try {
         r = await api<{ status?: unknown; rotation_pending?: unknown } | null>(`/vaults/${vaultId}/members`, {
@@ -4330,6 +4333,18 @@ function setPendingRotation(vaultId: string, pending: boolean) {
   set({ pendingRotations: list });
 }
 
+/**
+ * Own vaults whose key someone else may know although the server doesn't ask for a new one, each with the epoch of that
+ * key (emergency access found out): "Replace vault key" is offered until the vault has another.
+ */
+let keyDoubts = new Map<string, number>();
+export function askForNewKey(vaultId: string) {
+  const v = state.vaults.find((x) => x.id === vaultId);
+  if (v?.epoch === undefined) return;
+  keyDoubts.set(vaultId, v.epoch);
+  if (!state.pendingRotations.includes(vaultId)) set({ pendingRotations: [...state.pendingRotations, vaultId] });
+}
+
 /** Options of a key replacement (signed sharing). */
 export interface RotationOptions extends ChangeOptions {
   /** An automatic flow (emergency access): never creates a vault's first signed member list. */
@@ -4412,17 +4427,20 @@ export async function rotateVaultKey(vaultId: string, opts: RotationOptions = {}
  * removed): automatic, so a vault whose member list isn't signed yet and has other members is left for the user.
  * `members`: the member set (user ids) the caller checked per vault; the replacement uses exactly that set. Vaults this
  * account no longer has or can't manage are skipped. The first failure stops it and is thrown; the server keeps asking
- * for the rest (`rotation_pending`).
+ * for the rest (`rotation_pending`). Returns the vaults that got a new key.
  */
 export async function rotateVaultKeys(vaultIds: readonly string[], members?: ReadonlyMap<string, readonly string[]>) {
   await sync();
+  const done: string[] = [];
   try {
     for (const id of vaultIds) {
       const v = state.vaults.find((x) => x.id === id);
       if (!v || (v.role !== "owner" && v.role !== "admin")) continue;
       await sendRotation(id, undefined, { automatic: true, ...(members?.has(id) ? { expectMembers: members.get(id) } : {}) });
       setPendingRotation(id, false);
+      done.push(id);
     }
+    return done;
   } finally {
     await sync().catch(() => {});
     vaultKeysChanged();
@@ -4795,6 +4813,7 @@ export async function resignVault(vaultId: string, opts: ChangeOptions = {}) {
       });
       signed.pinReviewed(plan);
       const body = signed.resignBody(v.key, vaultId, answer.members, plan, v.epoch);
+      if (answer.members.length > 1) signed.rememberGiven(vaultId, v.key);
       try {
         await api(`/vaults/${vaultId}/resign`, { body });
       } catch (e) {
@@ -4808,6 +4827,8 @@ export async function resignVault(vaultId: string, opts: ChangeOptions = {}) {
       await sync();
       return;
     } catch (e) {
+      // Settings then offers "Replace vault key".
+      if (e instanceof signed.NewKeyNeededError) askForNewKey(vaultId);
       if (!signedRaced(e) || attempt > 1) throw e instanceof RaceError ? new Error(KEY_CHANGED_AGAIN) : e;
       await catchUp();
     }

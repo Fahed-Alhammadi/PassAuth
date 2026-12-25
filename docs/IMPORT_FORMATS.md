@@ -168,10 +168,10 @@ Folders: none. Use the vault name, falling back to `tags[0]`. Passkeys are **not
 | totp | login.totp | login_totp | section value.totp | OTPAuth | otp, TimeOtp-* or TOTP Seed | TOTP |
 | notes | notes | notes | details.notesPlain | Notes | Notes | Notes |
 | fields | fields[] | fields | other loginFields + sections | other columns | other strings | other columns |
-| tags | — | — | overview.tags | Tags | Tags | — |
-| password history | passwordHistory[] | — | details.passwordHistory | — | History | — |
+| tags | - | - | overview.tags | Tags | Tags | - |
+| password history | passwordHistory[] | - | details.passwordHistory | - | History | - |
 | folder | folders[].name | folder | vault name / tags[0] | Tags | group path | Group |
-| passkeys | login.fido2Credentials | — | — | — | — | — |
+| passkeys | login.fido2Credentials | - | - | - | - | - |
 
 ## PassAuth export (`crates/core/src/export.rs`)
 

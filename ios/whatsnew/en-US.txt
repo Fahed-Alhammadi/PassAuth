@@ -1,14 +1,6 @@
-New in 0.18.1
-• The app switcher no longer shows an open editor, Secret Key or recovery codes: the PassAuth cover is now above them.
-• A new Secret Key can't get lost any more: if the connection drops or the app locks before you saved it, PassAuth shows it again. Recovery codes come back after unlocking too.
-• Setting up two-step login goes on where it was after you switch to your authenticator or mail app.
-• Every button stays visible when your server doesn't support a feature or can't be reached, with the reason next to it.
-• Messages such as "No QR code found" now show above open pages and the keyboard.
-• If Face ID is turned off for PassAuth in the Settings app, PassAuth says so and takes you there.
-• Locking shows at once, also while a sync is running. Logins saved by AutoFill while offline show in the app right away.
-
-Please test:
-1. Open a login → Edit, show the password, then open the app switcher: only the PassAuth logo shows.
-2. Settings → Account security → Two-step login → Set up authenticator app, with vault timeout "Immediately": switch to your authenticator app and back, unlock, open the setup again. It has the same key.
-3. AutoFill still works in Safari: a password, a passkey and a verification code.
-4. Scan a two-step QR code with the phone held sideways.
+• When an emergency contact asks for access to your vault, you now see it above your items and can answer at once.
+• On iPad, your list and the open item are side by side, with keyboard shortcuts.
+• An edit you didn't finish comes back after PassAuth locks, for 10 minutes.
+• Open attached files inside the app, and see your Secret Key or save your Emergency Kit again under Account security.
+• Filter logins with verification codes, sort your list, and empty the trash at once.
+Bug fixes and performance improvements.

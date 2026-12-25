@@ -12,22 +12,24 @@
  * this device opened, nor on one that doesn't open. Each device keeps its last trusted roster (sealed) to compare with.
  * Accesses that hold keys but aren't in the roster get "Confirm again" (`confirmAgain`).
  *
- * Removing a contact who held the key replaces the keys of the personal vaults they could open (only those). Viewing a
+ * Removing a contact who held the key replaces the keys of the vaults they could open that this account has alone. Viewing a
  * grantor's vaults opens the sealed key, then each wrapped vault key. Everything decrypted stays in memory (the page's
  * state) and every key handle is freed as soon as it has been used.
  */
 import { checkView } from "./manifest";
 import * as core from "../wasm/passauth_core";
-import { ApiError, UnreachableError, api, friendlyError, hasErrorCode, hasFeature, knownPublicConfig, loadPublicConfig, serverTooOld } from "./api";
+import { ApiError, UnreachableError, api, hasErrorCode, hasFeature, knownPublicConfig, loadPublicConfig, serverTooOld } from "./api";
 import {
   EMPTY_ROSTER,
   KEY_VERSION,
   fillableAccesses,
   freshRoster,
   hasKeys,
-  isPersonal,
+  isOwn,
   isRemoved,
+  leftOutText,
   needsConfirmAgain,
+  needsNewKeyText,
   nextRoster,
   personName,
   pruneRoster,
@@ -42,17 +44,16 @@ import {
   rosterIsOlder,
   rosterJson,
   sha256b64,
-  vaultsToReKey,
-  vaultsToWrap,
+  vaultsToRotate,
   type Grant,
   type GrantLists,
   type ReviewedEntry,
   type Roster,
   type RosterEntry,
 } from "./emergency";
-import { readMembers, type Item, type MemberRow } from "./types";
-import { sharedEvidence } from "./signed-sharing";
-import { getAccount, getState, onVaultKeysChange, reauth, rotateVaultKeys, setEmergencyNotice, sync } from "./vault";
+import type { Item } from "./types";
+import { fetchKeyEvidence, judgeKey, type KeyEvidence, type KeyVerdict } from "./signed-sharing";
+import { askForNewKey, getAccount, getState, onVaultKeysChange, reauth, rotateVaultKeys, setEmergencyNotice, sync } from "./vault";
 
 const LOCKED = "The vault is locked. Unlock it and try again.";
 const UNEXPECTED = "The server sent an unexpected response. Try again.";
@@ -330,43 +331,58 @@ export async function startNewRoster(password: string): Promise<void> {
 
 // ---------------------------------------------------------------- the keys
 
+const NOT_CHECKED =
+  "PassAuth couldn't check that every vault your server lists as personal is yours alone (one may be shared, or couldn't be opened here), so nothing was confirmed. Reload the page and try again.";
+
+type Evidence = Map<string, KeyEvidence | null>;
+const ownVault = (id: string) => getState().vaults.find((v) => v.id === id);
+
 /**
- * Of the vaults the server names, the ones this app's own data says are personal: the latest sync shows the account as
- * their owner with its own key, and their members list holds this account alone (one request per vault).
+ * Everything the server has to say about the vaults it names, before any key is touched (at most two kinds of requests per
+ * vault). `skipFailed`: a vault it couldn't be asked about is left out instead of stopping the rest.
  */
-async function personalOf(wanted: readonly string[]): Promise<{ wrap: string[]; refused: string[]; members: Map<string, string[]> }> {
-  const me = getState().userId;
-  const own = (id: string) => getState().vaults.find((v) => v.id === id);
-  const members = new Map<string, MemberRow[] | null>();
+async function gather(wanted: readonly string[], skipFailed = false): Promise<Evidence> {
+  const out: Evidence = new Map();
   for (const id of new Set(wanted)) {
-    const v = own(id);
-    if (!v || v.role !== "owner" || v.kind !== "account") continue;
     try {
-      members.set(id, readMembers(await api(`/vaults/${encodeURIComponent(id)}/members`)));
+      out.set(id, isOwn(ownVault(id)) ? await fetchKeyEvidence(id) : null);
     } catch (e) {
-      if (!(e instanceof ApiError && e.status === 404)) throw e;
+      if (!skipFailed) throw e;
     }
   }
-  const { wrap, refused } = vaultsToWrap(wanted, (id) => isPersonal(own(id), members.get(id), me, sharedEvidence(id)));
-  // The member sets checked here: a key replacement deciding on "personal" uses exactly these (no second request decides).
-  const checked = new Map(wrap.map((id) => [id, (members.get(id) ?? []).map((m) => m.user_id)]));
-  return { wrap, refused, members: checked };
+  return out;
 }
 
 /**
- * Each vault's key wrapped with `key` (for its access), with the epoch of the key wrapped. Synchronous: the vault key
- * handles are looked up now and never held across an await.
+ * The keys of those `vaultIds` that are this account's alone, wrapped with `key` (for its access), and what became of the
+ * others (never wrapped). Synchronous on purpose: each vault key handle is looked up, judged and wrapped with nothing
+ * awaited in between, so a key that changed or was shared since the evidence was fetched is never wrapped.
  */
-function wrapVaults(key: core.EmergencyKey, vaultIds: readonly string[]) {
-  return vaultIds.map((id) => {
-    const v = getState().vaults.find((x) => x.id === id);
-    if (!v || v.epoch === undefined) throw new Error(VAULTS_CHANGED);
-    return { vault_id: id, wrapped_key: key.wrapVaultKey(v.key, id), key_epoch: v.epoch };
-  });
+function wrapVaults(key: core.EmergencyKey, vaultIds: readonly string[], evidence: Evidence) {
+  const wraps: { vault_id: string; wrapped_key: string; key_epoch: number }[] = [];
+  const refused: { id: string; name: string; why: Exclude<KeyVerdict, "mine"> }[] = [];
+  for (const id of new Set(vaultIds)) {
+    const v = ownVault(id);
+    const verdict = v && isOwn(v) ? judgeKey(id, v.key, v.epoch, evidence.get(id) ?? null) : "others";
+    if (verdict === "mine" && v?.epoch !== undefined) wraps.push({ vault_id: id, wrapped_key: key.wrapVaultKey(v.key, id), key_epoch: v.epoch });
+    else {
+      refused.push({ id, name: v?.name ?? "", why: verdict === "mine" ? "unknown" : verdict });
+      // Settings then offers "Replace vault key", also where the server doesn't ask for it.
+      if (verdict === "given") askForNewKey(id);
+    }
+  }
+  return { wraps, refused };
 }
 
 /** The server's answer when the wraps sent no longer fit (a vault shared, created or re-keyed meanwhile): try once more. */
-const vaultsMoved = (e: unknown) => hasErrorCode(e, "emergency_vaults_changed") || hasErrorCode(e, "vault_key_changed");
+const vaultsMoved = (e: unknown) => e instanceof VaultsMovedError || hasErrorCode(e, "emergency_vaults_changed") || hasErrorCode(e, "vault_key_changed");
+
+/** The same, found here before anything was sent. */
+class VaultsMovedError extends Error {
+  constructor() {
+    super(VAULTS_CHANGED);
+  }
+}
 
 /** Access `id` as the server lists it now (the grantor's side). */
 async function currentAccess(id: string): Promise<Grant> {
@@ -411,13 +427,16 @@ export async function confirmContact(g: Grant): Promise<Grant> {
       await changeRoster({ add: rosterEntry(g, g.grantee.publicKey, await sha256b64(made.wrapped)) });
       let current = fresh;
       for (let attempt = 0; ; attempt++) {
-        const { wrap, refused } = await personalOf(current.missingVaults);
-        if (refused.length)
-          throw new Error(
-            "PassAuth couldn't check that every vault your server lists as personal is yours alone (one may be shared, or couldn't be opened here), so nothing was confirmed. Reload the page and try again.",
-          );
-        const body = { sealed_key: sealed, grantor_key: made.wrapped, vault_keys: wrapVaults(key, wrap) };
+        const { wraps, refused } = wrapVaults(key, current.missingVaults, await gather(current.missingVaults));
+        const moved = refused.some((r) => r.why === "moved");
+        if (refused.length && !(moved && attempt === 0)) {
+          if (moved) throw new Error(VAULTS_CHANGED);
+          const given = refused.filter((r) => r.why === "given");
+          throw new Error(given.length === refused.length ? needsNewKeyText(given.map((r) => r.name)) : NOT_CHECKED);
+        }
+        const body = { sealed_key: sealed, grantor_key: made.wrapped, vault_keys: wraps };
         try {
+          if (moved) throw new VaultsMovedError();
           return grantOf(await api(path(g.id, "/confirm"), { body }));
         } catch (e) {
           if (attempt === 0 && vaultsMoved(e)) {
@@ -478,7 +497,8 @@ export async function confirmAgain(checked: Grant): Promise<void> {
  * have none (a new vault, one no longer shared, a replaced key). Runs after unlocking, a change to the vaults and
  * replacing vault keys (`onVaultKeysChange`); one run at a time, and one more when asked again meanwhile. A roster this
  * device can't trust stops it, with a vault notice; a trusted one first loses the accesses the server no longer lists.
- * Vaults this app doesn't see as personal are left out; wraps the server refuses wait for the next run.
+ * A vault that isn't this account's alone for sure is left out, and the notice names it; the others go on. Wraps the
+ * server refuses wait for the next run.
  */
 export function fillEmergencyKeys(): Promise<void> {
   if (filling) {
@@ -511,7 +531,19 @@ async function fillOnce() {
     setEmergencyNotice(opened.problem === "older" ? ROSTER_ROLLED_BACK : ROSTER_UNREADABLE);
     return;
   }
-  setEmergencyNotice(null);
+  const acct = getAccount();
+  const leftOut = new Map<string, { name: string; why: KeyVerdict }>();
+  try {
+    await fillRoster(lists, opened, leftOut);
+  } finally {
+    const named = (why: KeyVerdict) => [...leftOut.values()].filter((v) => v.why === why && v.name).map((v) => v.name);
+    // Not after a lock: the notice has vault names.
+    if (acct && getAccount() === acct) setEmergencyNotice(leftOutText(named("given"), named("unknown")));
+  }
+}
+
+/** The fill for a roster this device trusts; `leftOut` takes the vaults that weren't wrapped. */
+async function fillRoster(lists: GrantLists, opened: OpenedRoster, leftOut: Map<string, { name: string; why: KeyVerdict }>) {
   // Accesses that ended (by either side, or with an account) leave the roster for good: a server that lists one again
   // later, with its old key, gets nothing for it.
   let roster = opened.roster;
@@ -524,10 +556,12 @@ async function fillOnce() {
   for (const g of lists.asGrantor) if (g.grantorKey) hashes.set(g.grantorKey, await sha256b64(g.grantorKey));
   const todo = fillableAccesses(lists.asGrantor, roster, hashes);
   if (!todo.length) return;
-  const { wrap } = await personalOf(todo.flatMap((g) => g.missingVaults));
-  const personal = new Set(wrap);
+  const evidence = await gather(
+    todo.flatMap((g) => g.missingVaults),
+    true,
+  );
   for (const g of todo) {
-    const vaults = g.missingVaults.filter((id) => personal.has(id));
+    const vaults = g.missingVaults.filter((id) => evidence.has(id));
     const acct = getAccount();
     if (!vaults.length || !g.grantorKey || !acct) continue;
     let key: core.EmergencyKey;
@@ -539,12 +573,14 @@ async function fillOnce() {
     }
     let vaultKeys: ReturnType<typeof wrapVaults>;
     try {
-      vaultKeys = wrapVaults(key, vaults);
+      vaultKeys = wrapVaults(key, vaults, evidence);
     } finally {
       key.free();
     }
+    for (const r of vaultKeys.refused) leftOut.set(r.id, r);
+    if (!vaultKeys.wraps.length) continue;
     try {
-      await api(path(g.id, "/vault-keys"), { method: "PUT", body: { vault_keys: vaultKeys } });
+      await api(path(g.id, "/vault-keys"), { method: "PUT", body: { vault_keys: vaultKeys.wraps } });
     } catch (e) {
       if (!vaultsMoved(e)) throw e;
     }
@@ -578,17 +614,20 @@ export const approveGrant = async (id: string, password: string) =>
   answered(grantOf(await api(path(id, "/approve"), { method: "POST", headers: await reauthHeader(password) })));
 export const rejectGrant = async (id: string) => answered(grantOf(await api(path(id, "/reject"), { method: "POST" })));
 
-/** What removing a contact did about vault keys: how many were replaced, and why the rest wasn't (null: all done). */
+/** What removing a contact did about vault keys: how many were replaced, and the names of the vaults that still have the old one. */
 export interface Removal {
   rotated: number;
-  failed: string | null;
+  /** "" for a vault without a name here. */
+  left: string[];
 }
 
 /**
  * The grantor removes contact `g`: out of the roster first (no app of the account adds wraps for it again, whatever the
  * server sends), then the access. When the contact held the key, the server asks for new keys of the vaults they could
- * open: those this app sees as personal are replaced now (the server keeps asking for any that fail, and the vault
- * notices say so). Already gone counts as done.
+ * open: each one this account owns and has alone is replaced now. Whether it could be given to a contact doesn't matter
+ * here: a new key for this account alone is always safe. A vault with anyone else in it is left to the user, as is one
+ * whose signed list still names people (they need the user's OK). Every vault that didn't get a new key is reported;
+ * the server keeps asking for it. Already gone counts as done.
  */
 export async function removeContact(g: Grant): Promise<Removal> {
   // Out of the roster for good, by id and by the key it holds (if any): no app of the account gives it keys again.
@@ -598,18 +637,18 @@ export async function removeContact(g: Grant): Promise<Removal> {
     answer = await api(path(g.id), { method: "DELETE" });
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 404)) throw e;
-    return { rotated: 0, failed: null };
+    return { rotated: 0, left: [] };
   }
-  const named = vaultsToReKey(answer, () => true);
-  if (!named.length) return { rotated: 0, failed: null };
-  try {
-    const { wrap, members } = await personalOf(named);
-    const vaults = vaultsToReKey(answer, (id) => wrap.includes(id));
-    if (vaults.length) await rotateVaultKeys(vaults, members);
-    return { rotated: vaults.length, failed: null };
-  } catch (e) {
-    return { rotated: 0, failed: friendlyError(e) };
+  const out: Removal = { rotated: 0, left: [] };
+  const me = getState().userId;
+  for (const id of new Set(vaultsToRotate(answer))) {
+    const name = ownVault(id)?.name ?? "";
+    // One vault that can't be replaced doesn't keep the others from it.
+    const done = isOwn(ownVault(id)) ? await rotateVaultKeys([id], new Map([[id, [me]]])).catch(() => []) : [];
+    if (done.length) out.rotated++;
+    else out.left.push(name);
   }
+  return out;
 }
 
 /** The contact steps down or declines (never replaces anyone's keys). Already gone counts as done. */

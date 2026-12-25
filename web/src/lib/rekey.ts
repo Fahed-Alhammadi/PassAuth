@@ -154,7 +154,11 @@ const moved = (e: unknown): boolean =>
 /** The stage is gone from the server: once more from the start, with a new key. */
 class StageGone extends Error {}
 
-/** Someone a refused commit had sealed the key to is out of the vault now: once more from the start, with a new key. */
+/**
+ * Someone a refused commit had sealed the key to is out of the vault now: once more from the start, with a new key.
+ * Emergency access relies on this: a member list that names only the owner at a new key epoch is its proof that nobody
+ * else ever got that key (`soleOwnerKey` in the core).
+ */
 class KeySpent extends StageGone {}
 
 /** What a refused request says here; the rest stays as it came. */

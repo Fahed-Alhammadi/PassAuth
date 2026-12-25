@@ -17,6 +17,7 @@ import {
   granteeActions,
   granteeStatus,
   hasKeys,
+  notRekeyedText,
   offText,
   personName,
   reconfirmText,
@@ -488,8 +489,8 @@ function ContactRow({
             setAsking(null);
             // The row goes with the reload, so the outcome is a toast; the vault notices keep asking for any key left.
             toast(
-              done.failed
-                ? `${who} was removed, but the keys of your personal vaults weren't changed yet. Finish it in Settings, under Vaults.`
+              done.left.length
+                ? notRekeyedText(who, done.left)
                 : done.rotated
                   ? "Emergency contact removed and vault keys changed"
                   : "Emergency contact removed",
