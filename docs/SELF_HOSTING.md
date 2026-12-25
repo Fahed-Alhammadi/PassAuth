@@ -137,7 +137,7 @@ docker compose pull
 docker compose up -d
 ```
 
-The image line ends in `:latest`, so this always brings you to the newest release. To stay on one version, write it instead, e.g. `ghcr.io/fahed-alhammadi/passauth:0.7.0`. Database changes are applied automatically when the new version starts.
+The image line ends in `:latest`, so this always brings you to the newest release. To stay on one version, write it instead, e.g. `ghcr.io/fahed-alhammadi/passauth:0.7.0`. Database changes are applied automatically when the new version starts. Read the **Before you update** notes in the [changelog](../CHANGELOG.md) first: they say when a setting has to change before the update.
 
 Going back to an older version doesn't work once a newer one has upgraded the database: the older server refuses to start and says why. Start the newer version again, or restore the backup you made before upgrading.
 
