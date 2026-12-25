@@ -361,6 +361,88 @@ final class OfflineQueueRepoTests: XCTestCase {
         XCTAssertTrue(trashed)
     }
 
+    /// An editor opened on an item that waited, while its change went out: Save goes on from the row
+    /// that landed. No second item for a new one, no question about the user's own change.
+    func testAnEditorOpenedOnAWaitingChangeSavesAfterItWasSent() async throws {
+        let f = try fixture()
+        ScriptedServer.keepSaves(try syncBody(f))
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let id = try await repo.createItem(Item(name: "Note"), vaultId: nil)
+        let old = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var first = old.item
+        first.notes = "first"
+        try await repo.updateItem(old, first)
+        // Both editors open now; the draft kept over a lock knows no mark (`EditDraft.entry`).
+        let made = try XCTUnwrap(repo.vault?.get(id)), edited = try XCTUnwrap(repo.vault?.get(f.itemId))
+        let fromDraft = Entry(id: id, item: made.item, vaultId: made.vaultId, revision: made.revision, enc: made.enc, deletedAt: nil)
+        XCTAssertNotNil(made.pending)
+        XCTAssertNotNil(edited.pending)
+
+        repo.networkAvailable = true
+        try await repo.sync()
+        try await until("sent") { repo.offlineChanges.isEmpty && !repo.sendingOffline }
+        XCTAssertEqual(writes("POST").count, 1)
+        XCTAssertEqual(writes("PUT").count, 1)
+
+        var second = edited.item
+        second.notes = "second"
+        try await repo.updateItem(edited, second)
+        XCTAssertFalse(repo.lastWriteQueued, "sent, nothing waits")
+        XCTAssertEqual(try decrypt(f, try XCTUnwrap(writes("PUT").last)).notes, "second")
+
+        var named = made.item
+        named.name = "Note 2"
+        try await repo.updateItem(made, named)
+        XCTAssertEqual(writes("PUT").last?.path, "/api/items/\(id)")
+        // The same from a restored draft, whose version is now older than the item: it asks.
+        do {
+            try await repo.updateItem(fromDraft, named)
+            XCTFail("the item changed since")
+        } catch is ConflictError {}
+        try await until("idle") { !repo.sendingOffline }
+        XCTAssertTrue(repo.offlineChanges.isEmpty)
+        XCTAssertEqual(writes("POST").count, 1, "the new item isn't added twice")
+        XCTAssertEqual(writes("PUT").count, 3)
+    }
+
+    /// The same, but another device changed the item after the waiting change went out: it asks.
+    func testAnEditorOpenedOnAWaitingChangeStillAsksAboutAnotherDevice() async throws {
+        let f = try fixture()
+        ScriptedServer.keepSaves(try syncBody(f))
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let old = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var first = old.item
+        first.notes = "first"
+        try await repo.updateItem(old, first)
+        let edited = try XCTUnwrap(repo.vault?.get(f.itemId))
+        repo.networkAvailable = true
+        try await repo.sync()
+        try await until("sent") { repo.offlineChanges.isEmpty && !repo.sendingOffline }
+        // The other device's save, on top of the row that landed.
+        var theirs = f.item
+        theirs.notes = "theirs"
+        let landed = try XCTUnwrap(repo.vault?.get(f.itemId)?.enc)
+        let enc = try f.key.updateItem(encrypted: landed, itemJson: ItemCodec.encode(theirs))
+        var body = try XCTUnwrap(try JSONSerialization.jsonObject(with: syncBody(f, revision: 50)) as? [String: Any])
+        var rows = try XCTUnwrap(body["items"] as? [[String: Any]])
+        rows[0]["item_key"] = enc.key
+        rows[0]["data"] = enc.data
+        body["items"] = rows
+        ScriptedServer.keepSaves(try JSONSerialization.data(withJSONObject: body))
+        try await repo.sync()
+        XCTAssertEqual(repo.vault?.get(f.itemId)?.item.notes, "theirs")
+        var second = edited.item
+        second.notes = "second"
+        do {
+            try await repo.updateItem(edited, second)
+            XCTFail("asks first")
+        } catch is ConflictError {}
+        XCTAssertTrue(repo.offlineChanges.isEmpty)
+        XCTAssertEqual(writes("PUT").count, 1)
+    }
+
     func testPasswordHistoryRules() {
         func login(_ p: String, _ history: [String]) -> Item {
             var i = Item(name: "x", login: Login(password: p))

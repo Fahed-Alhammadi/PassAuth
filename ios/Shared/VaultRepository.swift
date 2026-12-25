@@ -2988,10 +2988,11 @@ public final class VaultRepository {
     /// item of the vault), the vault is synced and the change saved again with the new key and
     /// the item's new revision, once, but only when the item's content is still the one the
     /// change was made to (else it is the usual conflict).
-    public func updateItem(_ entry: Entry, _ item: Item, targetVaultId: String? = nil) async throws {
+    public func updateItem(_ given: Entry, _ item: Item, targetVaultId: String? = nil) async throws {
         let queued: Bool = try await lock.run {
             lastWriteQueued = false
             lastAttempt = nil
+            let entry = try currentEntry(given)
             let moving = targetVaultId != nil && targetVaultId != entry.vaultId
             if queuesOffline, !moving, entry.pending != nil || knownOffline {
                 try await queueEdit(entry, item)
@@ -3009,6 +3010,22 @@ public final class VaultRepository {
         }
         lastWriteQueued = queued
         if queued { syncForOfflineChanges() }
+    }
+
+    /// What an edit of `given` is saved on: the item as it is now, while its content is still the
+    /// one editing started from (its vault got a new key, or a change that waited here went out while
+    /// the editor was open: neither is a conflict, and a new item is never added a second time).
+    private func currentEntry(_ given: Entry) throws -> Entry {
+        // No ciphertext: a new item that waited when its editor was kept over a lock (`EditDraft`).
+        let waited = given.pending != nil || given.enc.data.isEmpty
+        guard let now = vault?.get(given.id) else {
+            if waited && given.pending == nil { throw UserError("This item was deleted on another device.") }
+            return given
+        }
+        if now.vaultId == given.vaultId, (now.deletedAt == nil) == (given.deletedAt == nil), OfflineQueue.sameContent(now.item, given.item) { return now }
+        // The change that waited is on the server, and the item was changed again since.
+        if waited && now.pending == nil { throw ConflictError(itemId: given.id) }
+        return given
     }
 
     func updateLocked(_ base: Entry, _ item: Item, targetVaultId: String?) async throws {

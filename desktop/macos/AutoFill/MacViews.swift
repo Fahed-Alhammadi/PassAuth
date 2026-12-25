@@ -372,7 +372,8 @@ struct MacUnlock: View {
         let canBio = state.biometricEnabled && bio.available
         let host = model.requestHost
         MacPrompt(site: host ?? "", symbol: host == nil ? "lock.fill" : nil, title: model.unlockTitle, subtitle: host ?? state.email, error: model.error) {
-            MacField(label: "Master password", text: $password, secure: true, content: .password, submit: { if !needKey { submit() } }, autofocus: true)
+            // After one wrong password the Secret Key field shows too, but the kept key is still tried.
+            MacField(label: "Master password", text: $password, secure: true, content: .password, submit: { if !needKey || state.secretKeyKept { submit() } }, autofocus: true)
             if needKey { MacField(label: "Secret Key", text: $secretKey, mono: true, submit: submit) }
             Text("Your vault is locked. Enter the master password for \(state.email).")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

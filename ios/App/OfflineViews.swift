@@ -86,13 +86,15 @@ struct OfflineStatusSection: View {
         } else if let text = OfflineText.status(changes) {
             let conflicts = model.repo.offlineConflicts
             Section {
-                Button {
-                    if let first = conflicts.first { deciding = first }
-                } label: {
-                    Notice(text: text + (conflicts.isEmpty ? "." : ". Tap to decide."), kind: conflicts.isEmpty ? .info : .error)
+                // Only a decision can be tapped: a button that is off would fade the notice.
+                Group {
+                    if let first = conflicts.first {
+                        Button { deciding = first } label: { Notice(text: text + ". Tap to decide.", kind: .error) }
+                            .buttonStyle(.plain)
+                    } else {
+                        Notice(text: text + ".")
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(conflicts.isEmpty)
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .accessibilityIdentifier("offline.status")
             }
@@ -156,8 +158,8 @@ struct OfflineItemSection: View {
     }
 }
 
-/// The decision sheet "Changed on another device": both versions with the fields that differ
-/// marked (passwords hidden until shown), then the choices the conflict allows.
+/// The decision sheet "Changed on another device": where the two versions differ (passwords hidden
+/// until shown), then the choices the conflict allows.
 struct OfflineConflictSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -185,7 +187,10 @@ struct OfflineConflictSheet: View {
         // A trash carries no item: the sheet shows the other device's version alone; an edit of
         // a deleted or trashed item shows this device's alone.
         let mine = c.kind == .trash ? other?.item : c.decodedItem
-        let fields = OfflineQueue.compare(mine: mine, theirs: kind == .trash || kind == .trashed ? mine : other?.item)
+        let all = OfflineQueue.compare(mine: mine, theirs: kind == .trash || kind == .trashed ? mine : other?.item)
+        // Two versions: only where they differ, so the answers below stay in sight.
+        let differing = kind == .changed ? all.filter(\.differs) : []
+        let fields = differing.isEmpty ? all : differing
         let choices = OfflineQueue.choices(kind)
         // The item may have gone to the trash since an answer was picked.
         let picked = choice.flatMap { choices.contains($0) ? $0 : nil }
@@ -222,9 +227,7 @@ struct OfflineConflictSheet: View {
                 } header: {
                     Text(kind == .deleted || kind == .trashed ? "Your version" : kind == .trash ? "The other device's version" : "This device · Other device")
                 } footer: {
-                    if fields.contains(where: \.differs) && kind == .changed {
-                        Text("Fields marked with a dot differ.")
-                    }
+                    if !differing.isEmpty && differing.count < all.count { Text("Only the fields that differ are shown.") }
                 }
                 .paRow()
             }
@@ -255,12 +258,7 @@ struct OfflineConflictSheet: View {
         let say = { (s: String) in s.isEmpty ? "none" : !f.secret ? s : reveal ? spelled(s) : "hidden" }
         HStack(alignment: .top, spacing: PA.Space.m) {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    if f.differs && kind == .changed {
-                        Circle().fill(Color.paAccent).frame(width: 7, height: 7).accessibilityHidden(true)
-                    }
-                    Text(f.label).font(.caption).foregroundStyle(f.differs && kind == .changed ? Color.paAccentInk : Color.paMuted)
-                }
+                Text(f.label).font(.caption).foregroundStyle(f.differs && kind == .changed ? Color.paAccentInk : Color.paMuted)
                 if kind != .changed {
                     Text(hide(f.mine)).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true).accessibilityLabel(say(f.mine))
                 } else {

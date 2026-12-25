@@ -55,6 +55,10 @@ final class ConflictUITests: UITestBase {
         replace(app.textFields["edit.username"], "changed-here")
         app.buttons["edit.save"].tap()
         notice(contains: "Saved on this device")
+        back()
+        wait(app.staticTexts["1 change waiting to sync."], 10)
+        shot("conflict-00-waiting")
+        item.tap()
         try await srv.editItem(other, named: "Copperleaf") { $0["notes"] = "changed there" }
         try await proxy("__up")
         XCUIDevice.shared.press(.home)
@@ -64,6 +68,8 @@ final class ConflictUITests: UITestBase {
         // The sheet opens from the item's own page, not only from the list's notice.
         wait(app.buttons["offline.decide"], 40).tap()
         wait(app.staticTexts["Changed on another device"], 10)
+        // Only what differs is listed, so the first answer is in sight without scrolling.
+        XCTAssertTrue(wait(app.buttons["offline.choice.keepMine"]).isHittable)
         shot("conflict-01-sheet")
         let both = app.buttons["offline.choice.keepBoth"]
         for _ in 0..<5 where !both.exists || !both.isHittable { app.swipeUp(velocity: .slow) }

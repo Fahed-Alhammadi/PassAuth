@@ -101,7 +101,8 @@ private struct UnlockScreen: View {
             }
             if fits {
                 Section {
-                    SecretInput(label: "Master password", text: $password, mono: false, submit: { if !needKey { submit() } }, focus: $passwordFocused)
+                    // After one wrong password the Secret Key field shows too, but the kept key is still tried.
+                    SecretInput(label: "Master password", text: $password, mono: false, submit: { if !needKey || state.secretKeyKept { submit() } }, focus: $passwordFocused)
                     if needKey { SecretInput(label: "Secret Key", text: $secretKey, content: nil, submit: submit) }
                 } footer: {
                     Text("Your vault is locked. Enter the master password for \(state.email).")

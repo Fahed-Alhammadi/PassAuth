@@ -46,6 +46,31 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// From now on `/api/sync` starts from `body` and has every item saved since, each save with
+    /// the next revision.
+    static func keepSaves(_ body: Data) {
+        var state = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        var items = state["items"] as? [[String: Any]] ?? []
+        var revision = (state["revision"] as? NSNumber)?.int64Value ?? 0
+        let live: (Request) -> (status: Int, body: Data)? = { r in
+            if r.method == "GET", r.path == "/api/sync" {
+                state["items"] = items
+                state["revision"] = revision
+                return (try? JSONSerialization.data(withJSONObject: state)).map { (200, $0) }
+            }
+            guard r.method == "POST" || r.method == "PUT", r.path.hasPrefix("/api/items"), let id = r.body["id"] as? String else { return nil }
+            revision += 1
+            let old = items.first { $0["id"] as? String == id }
+            items.removeAll { $0["id"] as? String == id }
+            items.append(["id": id, "vault_id": r.body["vault_id"] ?? old?["vault_id"] ?? "", "item_key": r.body["key"] ?? "",
+                          "data": r.body["data"] ?? "", "revision": revision, "deleted_at": NSNull()])
+            return (200, Data(#"{"revision":\#(revision)}"#.utf8))
+        }
+        lock.lock()
+        handler = live
+        lock.unlock()
+    }
+
     static func recorded() -> [Request] {
         lock.lock()
         defer { lock.unlock() }

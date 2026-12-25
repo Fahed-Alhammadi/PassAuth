@@ -123,6 +123,29 @@ final class OpenAccountTests: XCTestCase {
         }
     }
 
+    /// The item was new and waited when its editor was kept over a lock, and went out before the
+    /// editor is back: Save changes that item, it neither fails nor adds a second one.
+    func testADraftOfAWaitingNewItemSavesAfterItWasSent() async throws {
+        let m = try await made()
+        ScriptedServer.keepSaves(try m.sync("Shop", 3))
+        m.repo.networkAvailable = false
+        let id = try await m.repo.createItem(Item(name: "Note"), vaultId: nil)
+        let entry = try XCTUnwrap(m.repo.vault?.get(id))
+        var typed = entry.item
+        typed.notes = "typed"
+        let d = EditDraft(entry: entry, original: entry.item, item: typed, vaultId: entry.vaultId, newItemId: "new", fromLink: false)
+        m.repo.networkAvailable = true
+        try await m.repo.sync()
+        for _ in 0..<250 where !m.repo.offlineChanges.isEmpty || m.repo.sendingOffline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(m.repo.offlineChanges.isEmpty)
+
+        try await m.repo.updateItem(try XCTUnwrap(d.entry(in: m.repo.vault)), typed)
+        XCTAssertFalse(m.repo.lastWriteQueued)
+        let writes = ScriptedServer.recorded().filter { $0.path.hasPrefix("/api/items") }
+        XCTAssertEqual(writes.map { "\($0.method) \($0.path)" }, ["POST /api/items", "PUT /api/items/\(id)"])
+        XCTAssertEqual(m.repo.vault?.get(id)?.item.notes, "typed")
+    }
+
     func testADraftIsSealedForItsAccountOnly() async throws {
         let m = try await made()
         let drafts = DraftKeeper()
