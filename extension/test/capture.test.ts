@@ -7,7 +7,7 @@
 // follows the user's own input in that form within about a second.
 
 import { beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { installCapture } from "../src/content/capture";
+import { installCapture, ONE_ATTEMPT_MS, watchForm } from "../src/content/capture";
 import { installedChrome } from "./chrome";
 import { fakeLayout } from "./dom";
 
@@ -140,6 +140,92 @@ test("L-2: a trusted submit counts only right after the user's own input inside 
     vi.setSystemTime(10_006_800);
     f.dispatchEvent(trusted(new Event("submit", { bubbles: true })));
     expect(submitted()).toMatchObject([{ username: "kim", password: "pw-7" }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// ------------------------------------------------------------------ masked codes, links, second tries
+
+test("a card's security code or a PIN is never offered as the password", () => {
+  form(`<form><input id="u" type="email" name="email"><input id="p" type="password" name="cvv"><button id="b">Pay</button></form>`, "alex@example.com", "123");
+  click(document.getElementById("b")!);
+  expect(submitted()).toStrictEqual([]);
+  form(`<form><input id="u" name="user"><input id="p" type="password" name="password"><input id="pin" type="password" name="pin"><button id="b">Sign in</button></form>`, "alex", "pw-pin");
+  type(document.getElementById("pin") as HTMLInputElement, "4711");
+  click(document.getElementById("b")!);
+  expect(submitted()).toMatchObject([{ username: "alex", password: "pw-pin" }]);
+});
+
+test("change password: the new one is offered, as before", () => {
+  form(
+    `<form><input id="u" name="user"><input id="p" type="password" autocomplete="current-password"><input id="n" type="password"><input id="c" type="password"><button id="b">Save</button></form>`,
+    "alex",
+    "old-pw",
+  );
+  for (const id of ["n", "c"]) type(document.getElementById(id) as HTMLInputElement, "new-pw");
+  click(document.getElementById("b")!);
+  expect(submitted()).toMatchObject([{ username: "alex", password: "new-pw" }]);
+});
+
+test("a sign-in link used as a button counts beside a typed password; other links don't", () => {
+  const login = (link: string) => `<form><input id="u" name="user"><input id="p" type="password">${link}</form>`;
+  const stay = (id: string) => {
+    const a = document.getElementById(id)!;
+    a.addEventListener("click", (e) => e.preventDefault());
+    click(a);
+  };
+  form(login(`<a id="b" href="javascript:__doPostBack('go','')">Anmelden</a>`), "alex", "pw-link-1");
+  stay("b");
+  form(login(`<a id="b">Sign in</a>`), "alex", "pw-link-2");
+  stay("b");
+  expect(submitted().map((m) => (m as { password: string }).password)).toStrictEqual(["pw-link-1", "pw-link-2"]);
+  fake.runtimeMessages.length = 0;
+  // A link to another page, "Forgot password?", and a link with no typed password near it.
+  form(login(`<a id="b" href="/help">Sign in help</a><a id="c" href="#">Forgot password?</a>`), "alex", "pw-link-3");
+  stay("b");
+  stay("c");
+  document.body.innerHTML = `<form><input id="u" name="user" value="alex"><a id="b" href="#">Next</a></form>`;
+  stay("b");
+  expect(fake.runtimeMessages).toStrictEqual([]);
+});
+
+test("nothing was kept (locked): the same login is sent again on the next try, once per try", async () => {
+  vi.useFakeTimers();
+  const send = vi.spyOn(fake.chrome.runtime, "sendMessage").mockImplementation(async (m) => {
+    fake.runtimeMessages.push(m);
+    return { ok: true, data: false } as never;
+  });
+  try {
+    form(`<form><input id="u" name="user"><input id="p" type="password"><button id="b">Go</button></form>`, "alex", "pw-again");
+    const b = document.getElementById("b")!;
+    click(b);
+    await vi.advanceTimersByTimeAsync(100);
+    click(b);
+    expect(submitted()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(ONE_ATTEMPT_MS);
+    click(b);
+    expect(submitted()).toHaveLength(2);
+  } finally {
+    send.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+test("a form swapped for a spinner and back isn't done; one that stays away is", async () => {
+  vi.useFakeTimers();
+  const done = () => fake.runtimeMessages.filter((m) => (m as { type: string }).type === "page:formDone");
+  try {
+    form(`<form><input id="u" name="user"><input id="p" type="password"></form>`, "alex", "pw-spin");
+    watchForm(document.getElementById("p") as HTMLInputElement);
+    document.body.innerHTML = "<p>Signing in…</p>";
+    await vi.advanceTimersByTimeAsync(900);
+    document.body.innerHTML = `<form><input name="user"><input type="password"></form><p>Wrong password</p>`;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(done()).toStrictEqual([]);
+    document.body.innerHTML = "<h1>Welcome</h1>";
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(done()).toHaveLength(1);
   } finally {
     vi.useRealTimers();
   }

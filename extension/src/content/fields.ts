@@ -5,6 +5,7 @@
  * chrome.dom.openOrClosedShadowRoot), and each field's visibility and hint text (name, id, placeholder,
  * aria-label, aria-labelledby, <label>s, title) are worked out at most once. Unit-tested in test/fields.test.ts.
  */
+import { outOfSight } from "./clipped";
 import { autofillToken, type CardPart, cardPart, type Field, hasCardNumber, type IdentityPart, identityPart, identityPartCount } from "./forms";
 
 export type { Field };
@@ -38,6 +39,12 @@ const USER_HINT = /user|e-?mail|login|account|identifier|username|mail/;
 const OTP_HINT = /otp|totp|2fa|mfa|one.?time|verification|auth.?code|security.?code|passcode|sms.?code/;
 const SEARCH_HINT = /search|query/;
 const PASSWORD_HINT = /pass|pwd|kennwort|contrase|mot.?de.?passe|senha/;
+/** A password field that asks for a card's security code: these words name nothing else. */
+const CARD_CODE_HINT = /(^|[^a-z])(cvc|cvv|cvn|csc|cid)\d?([^a-z]|$)|card.?(cvc|cvv|cvn|csc|code|verification)|pr[uü]fnummer|cryptogram/;
+/** The same or a one-time code — or, on some sites, the real password: the form decides (`Scan.loginPassword`). */
+const CODE_HINT = /security.?code|sicherheitscode|verification.?(code|number|value)/;
+/** A masked one-time code or PIN: not the password while the form has another password field. */
+const SECOND_CODE_HINT = /otp|2fa|mfa|one.?time|auth.?code|sms.?code|(^|[^a-z])pin([^a-z]|$)/;
 const NEW_PASSWORD_HINT = /\bnew|confirm|repeat|retype|re-?enter|again|create|choose/;
 const CURRENT_PASSWORD_HINT = /current|\bold|existing/;
 const TEXT_TYPES = new Set(["text", "email", "tel", ""]);
@@ -81,6 +88,32 @@ export function eventTarget(e: Event): Element | null {
   let a: Element = t;
   for (let s = shadowOf(a); s?.activeElement; s = shadowOf(a)) a = s.activeElement;
   return a;
+}
+
+/**
+ * `fn` runs after a click, tap or Tab has moved the focus. A focus event between two elements of one shadow tree
+ * stops at its shadow root, so the window hears nothing when a login form made as a web component goes from the user
+ * name to the password. The right button is left out (it opens a menu; what it was pressed on counts there).
+ */
+export function onFocusMayHaveMoved(fn: () => void) {
+  // The focus has settled once the event's own handling is over (a click on a label moves it last).
+  const later = () => setTimeout(fn, 0);
+  for (const type of ["pointerup", "click"] as const) {
+    window.addEventListener(
+      type,
+      (e) => {
+        if (e.isTrusted && e.button === 0 && !e.ctrlKey) later();
+      },
+      true,
+    );
+  }
+  window.addEventListener(
+    "keyup",
+    (e) => {
+      if (e.isTrusted && e.key === "Tab") later();
+    },
+    true,
+  );
 }
 
 const isField = (el: Element): el is Field => el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement;
@@ -149,6 +182,8 @@ export class Scan {
   readonly #scopes = new Map<Element | null, Field[]>();
   readonly #cardForms = new Map<Element | null, boolean>();
   readonly #identityForms = new Map<Element | null, boolean>();
+  readonly #loginPasswords = new Map<HTMLInputElement, boolean>();
+  readonly #reachable = new Map<Field, boolean>();
 
   /** Every form field of the document (and its shadow roots), in document order. */
   get fields(): readonly Field[] {
@@ -180,6 +215,16 @@ export class Scan {
     return ok;
   }
 
+  /** Usable, and not pushed out of sight by the page (content/clipped.ts): what a card or identity fill may write into. */
+  fillable(el: Field): boolean {
+    let ok = this.#reachable.get(el);
+    if (ok === undefined) {
+      ok = this.usable(el) && !outOfSight(el);
+      this.#reachable.set(el, ok);
+    }
+    return ok;
+  }
+
   hint(el: Field): string {
     let h = this.#hints.get(el);
     if (h === undefined) {
@@ -189,9 +234,41 @@ export class Scan {
     return h;
   }
 
-  /** Usable password fields inside `scope` (null: the whole document). */
+  /** Usable password fields inside `scope` (null: the whole document), masked codes included (see `loginPasswords`). */
   passwords(scope: Element | null = null): HTMLInputElement[] {
     return this.inputs(scope).filter((i) => isPasswordField(i, this) && this.usable(i));
+  }
+
+  /** The password fields inside `scope` that take a login's password: never a card's security code, a one-time code or a PIN beside the password. */
+  loginPasswords(scope: Element | null = null): HTMLInputElement[] {
+    return this.passwords(scope).filter((p) => this.loginPassword(p));
+  }
+
+  /** Whether the password field `el` takes a login's password, and not a masked code (a card's security code, a one-time code, a PIN). */
+  loginPassword(el: HTMLInputElement): boolean {
+    let yes = this.#loginPasswords.get(el);
+    if (yes === undefined) {
+      yes = this.#isLoginPassword(el);
+      this.#loginPasswords.set(el, yes);
+    }
+    return yes;
+  }
+
+  #isLoginPassword(el: HTMLInputElement): boolean {
+    const token = autofillToken(el);
+    if (token === "one-time-code" || this.cardPart(el)) return false;
+    const hint = this.hint(el);
+    const saysPassword = PASSWORD_HINT.test(hint);
+    // The code of a card saved with the shop: no card number field beside it, so `cardPart` can't tell.
+    if (!saysPassword && CARD_CODE_HINT.test(hint)) return false;
+    if (/^(current|new)-password$/.test(token)) return true;
+    const code = !saysPassword && CODE_HINT.test(hint);
+    if (!code && !SECOND_CODE_HINT.test(hint)) return true;
+    const scope = scopeOf(el);
+    // Beside another password field it is the code; when every one is worded like this (changing a PIN), they are the passwords.
+    if (this.passwords(scope).some((p) => p !== el && !codeWorded(this.hint(p)))) return false;
+    // Alone: a "Security code" with a user name field is how some sites name the password; without one it is a code.
+    return !code || !!usernameFieldFor(null, this, scope);
   }
 
   /** The card part `el` asks for (hint-text matches count only in a form with a card number field). */
@@ -232,6 +309,8 @@ export class Scan {
   }
 }
 
+const codeWorded = (hint: string) => SECOND_CODE_HINT.test(hint) || (!PASSWORD_HINT.test(hint) && (CODE_HINT.test(hint) || CARD_CODE_HINT.test(hint)));
+
 /** "new": a sign-up or new-password field (never filled from a saved login); "current": a sign-in password. */
 export function passwordRole(pw: HTMLInputElement, scan: Scan): "new" | "current" {
   const token = autofillToken(pw);
@@ -241,7 +320,7 @@ export function passwordRole(pw: HTMLInputElement, scan: Scan): "new" | "current
   if (CURRENT_PASSWORD_HINT.test(hint)) return "current";
   if (NEW_PASSWORD_HINT.test(hint)) return "new";
   // Without hints: two password fields are a password and its confirmation; with three, the first is the current one.
-  const all = scan.passwords(scopeOf(pw));
+  const all = scan.loginPasswords(scopeOf(pw));
   if (all.length === 2) return "new";
   if (all.length >= 3) return all.indexOf(pw) === 0 ? "current" : "new";
   return "current";
@@ -249,7 +328,7 @@ export function passwordRole(pw: HTMLInputElement, scan: Scan): "new" | "current
 
 /** The password field a saved login goes into: a current-password field, never a new-password one. */
 export function loginPasswordField(scan: Scan, scope: Element | null = null): HTMLInputElement | null {
-  const all = scan.passwords(scope);
+  const all = scan.loginPasswords(scope);
   return all.find((p) => autofillToken(p) === "current-password") ?? all.find((p) => passwordRole(p, scan) === "current") ?? null;
 }
 
@@ -304,7 +383,11 @@ export function fieldKind(el: Element | null, scan: Scan): FieldKind | null {
   if (token === "one-time-code") return "otp";
   // A card field, a security code typed into a password field included.
   if (scan.cardPart(el)) return "card";
-  if (isPasswordField(el, scan)) return passwordRole(el, scan) === "new" ? "new-password" : "login";
+  if (isPasswordField(el, scan)) {
+    // A masked code that isn't the password (a saved card's security code, a PIN): nothing to offer there.
+    if (!scan.loginPassword(el)) return null;
+    return passwordRole(el, scan) === "new" ? "new-password" : "login";
+  }
   if (token === "username") return "login";
   const hint = scan.hint(el);
   if (!OTP_TYPES.has(el.type) && !TEXT_TYPES.has(el.type)) return null;
@@ -313,7 +396,7 @@ export function fieldKind(el: Element | null, scan: Scan): FieldKind | null {
   if (!TEXT_TYPES.has(el.type)) return null;
   const scope = scopeOf(el);
   const identity = scan.identityPart(el);
-  const pw = scan.passwords(scope)[0];
+  const pw = scan.loginPasswords(scope)[0];
   if (pw) {
     // A sign-in or sign-up form: its user name field is a login field; its name or address fields are identity fields.
     if (usernameFieldFor(pw, scan) === el) return "login";
@@ -329,7 +412,7 @@ export function fieldKind(el: Element | null, scan: Scan): FieldKind | null {
 export function hasFields(scan: Scan, what: "login" | "card" | "identity"): boolean {
   // A user-name-first sign-in (Apple ID, Google, Microsoft) shows no password field until "Continue": its user name
   // field alone counts, the one fillLogin would fill there.
-  if (what === "login") return scan.passwords().length > 0 || !!otpField(scan) || !!usernameFieldFor(null, scan);
+  if (what === "login") return scan.loginPasswords().length > 0 || !!otpField(scan) || !!usernameFieldFor(null, scan);
   if (what === "card") return scan.fields.some((f) => scan.usable(f) && !!scan.cardPart(f));
   return scan.fields.some((f) => scan.usable(f) && !!scan.identityPart(f));
 }

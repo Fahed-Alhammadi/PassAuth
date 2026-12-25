@@ -120,6 +120,53 @@ const OTHER_TOKENS =
 
 /** Hint text that names something else (a user name, a card): never an identity field by wording alone. */
 const NOT_IDENTITY = /user|login|account|card|search|coupon|promo|captcha|password/;
+/** The same without the words that only say whose field it is when they come as a prefix ("user[first_name]"). */
+const NOT_IDENTITY_AS_PREFIX = /login|card|search|coupon|promo|captcha|password/;
+
+/** What a prefix beside a bare "name" doesn't change: "shipping_address[name]" is still a name. */
+const NOT_A_NAME: ReadonlySet<IdentityPart> = new Set(["address1", "address2", "email", "tel"]);
+
+const plain = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 120).toLowerCase();
+
+/**
+ * The hint text with name and id cut to their own part: "user[first_name]" → "first_name". Only brackets and dots make
+ * a prefix: "user_name" stays whole (it is a user name, not a name). Rails and ASP.NET build the id from the same name
+ * ("user_first_name", "Input_FirstName"): it is cut the same way.
+ */
+function ownHint(el: Field, hint: string): string {
+  const own = (s: string) => {
+    const last =
+      s
+        .split(/[[\].]+/)
+        .filter(Boolean)
+        .at(-1) ?? "";
+    // "address[1]", "phone[]": the prefix is the name.
+    return /[a-z]/.test(last) ? last : s;
+  };
+  const name = plain(el.name);
+  const id = plain(el.id);
+  const joined = (s: string) => s.replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  const ownId = own(id) !== id ? own(id) : own(name) !== name && joined(id) === joined(name) ? own(name) : id;
+  // The hint text starts with the name and the id (fields.ts `hintText`).
+  let rest = hint;
+  const out: string[] = [];
+  for (const [whole, part] of [
+    [name, own(name)],
+    [id, ownId],
+  ] as const) {
+    if (!whole || !rest.startsWith(whole)) continue;
+    out.push(part);
+    rest = rest.slice(whole.length).trimStart();
+  }
+  return [...out, rest].filter(Boolean).join(" ");
+}
+
+/** The identity part the wording of `hint` names, or null. */
+function identityHint(hint: string): IdentityPart | null {
+  // "address_city" is two words; a lone "name" must stand by itself ("nick_name" isn't the user's name).
+  const words = hint.replace(/[_\-[\].]+/g, " ");
+  return IDENTITY_HINTS.find(([part, re]) => re.test(hint) || (part !== "name" && re.test(words)))?.[0] ?? null;
+}
 
 const IDENTITY_INPUT_TYPES = new Set(["text", "email", "tel", "", "number"]);
 
@@ -132,9 +179,13 @@ function identityPartOf(el: Field, hint: string): { part: IdentityPart; byToken:
   // A token that names something else (a card field, a password, a one-time code) isn't overridden by wording;
   // "off" and made-up values ("nope", "chrome-off") say nothing, so the wording decides.
   if (OTHER_TOKENS.test(token)) return null;
-  if (NOT_IDENTITY.test(hint)) return null;
-  const found = IDENTITY_HINTS.find(([, re]) => re.test(hint));
-  return found ? { part: found[0], byToken: false } : null;
+  const own = ownHint(el, hint);
+  if (NOT_IDENTITY.test(own) || NOT_IDENTITY_AS_PREFIX.test(hint)) return null;
+  // The field's own words first; else the prefix may say it ("phone[number]"), or say whose name it is ("company[name]", "first.name").
+  const alone = identityHint(own);
+  const whole = alone === "name" || (alone === null && !NOT_IDENTITY.test(hint)) ? identityHint(hint) : null;
+  const found = alone === "name" && whole && NOT_A_NAME.has(whole) ? alone : (whole ?? alone);
+  return found ? { part: found, byToken: false } : null;
 }
 
 /** How many different identity parts `fields` (one form) ask for: two or more make it an identity form. */
@@ -217,6 +268,8 @@ export function cardValue(part: CardPart, card: CardFill, el: Field, hint = ""):
   const select = el instanceof HTMLSelectElement ? el : null;
   const maxLength = select ? -1 : (el as HTMLInputElement | HTMLTextAreaElement).maxLength;
   const holder = card.name.trim();
+  // A month picker takes only YYYY-MM; anything else empties it.
+  if (el instanceof HTMLInputElement && el.type === "month") return part === "exp" && month && year ? `${year}-${two(month)}` : null;
   switch (part) {
     case "name":
       return holder || null;

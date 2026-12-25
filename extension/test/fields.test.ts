@@ -138,6 +138,45 @@ describe("cards", () => {
     expect(hasFields(new Scan(), "card")).toBe(true);
   });
 
+  test("masked codes aren't the login's password: a saved card's security code, a one-time code, a PIN beside the password", () => {
+    const f = page(
+      `<form><input id="mail" type="email" name="email"><input id="cvv" type="password" name="card_cvv" autocomplete="new-password"></form>
+       <form><label>Security code <input id="sc" type="password"></label></form>
+       <form><input id="otp" type="password" autocomplete="one-time-code"></form>
+       <form><input id="u" name="username"><input id="pw" type="password" name="password"><input id="pin" type="password" name="pin"></form>`,
+      "mail",
+      "cvv",
+      "sc",
+      "otp",
+      "u",
+      "pw",
+      "pin",
+    );
+    const scan = new Scan();
+    expect(scan.loginPasswords().map((p) => p.id)).toStrictEqual(["pw"]);
+    expect(kinds(f)).toStrictEqual({ mail: "login", cvv: null, sc: null, otp: "otp", u: "login", pw: "login", pin: null });
+    expect(loginPasswordField(scan)).toBe(f.pw);
+    // Only a card's code on the page: nothing a login fills.
+    page(`<form><input id="cvv" type="password" name="cvv"></form>`);
+    expect(hasFields(new Scan(), "login")).toBe(false);
+  });
+
+  test("real passwords that are worded like codes stay passwords", () => {
+    const real = (html: string, ...ids: string[]) => {
+      page(html);
+      expect(new Scan().loginPasswords().map((p) => p.id)).toStrictEqual(ids);
+    };
+    real(`<form><input name="user"><label>Passcode <input id="a" type="password"></label></form>`, "a");
+    real(`<form><input name="user"><label>Security code <input id="a" type="password"></label></form>`, "a");
+    real(`<form><input name="user"><input id="a" type="password" name="pin"></form>`, "a");
+    // Changing a PIN: every field is one.
+    real(`<form><input id="a" type="password" name="pin"><input id="b" type="password" name="new_pin"><input id="c" type="password" name="confirm_pin"></form>`, "a", "b", "c");
+    real(`<form><input id="a" type="password" name="passcode"><input id="b" type="password" name="passcode_confirm"></form>`, "a", "b");
+    real(`<form><input id="a" type="password" name="old"><input id="b" type="password" autocomplete="new-password"><input id="c" type="password" autocomplete="new-password"></form>`, "a", "b", "c");
+    // Joining and paying in one form.
+    real(`<form><input name="email"><input id="a" type="password" name="password"><input name="cardnumber"><input type="password" name="cvc"></form>`, "a");
+  });
+
   test("a security code in a password field is a card field, not a login", () => {
     const f = page(`<form><input id="n" autocomplete="cc-number"><input id="cvv" type="password" name="cvv"></form>`, "cvv");
     expect(kinds(f)).toStrictEqual({ cvv: "card" });
@@ -170,6 +209,31 @@ describe("identities", () => {
       "mail",
     );
     expect(kinds(f)).toStrictEqual({ fn: "identity", ln: "identity", st: "identity", city: "identity", zip: "identity", mail: "identity" });
+  });
+
+  test("names inside user[…] and address_… wording; user names stay user names", () => {
+    const f = page(
+      `<form><input id="user_first_name" name="user[first_name]"><input id="user_last_name" name="user[last_name]"><input id="user_phone" name="user[phone]">
+       <input id="ac" name="address_city"><input id="as" name="address_state"><input id="Input_PostalCode" name="Input.PostalCode"><input id="sn" name="shipping[street_name]"></form>`,
+      "user_first_name",
+      "user_last_name",
+      "user_phone",
+      "ac",
+      "as",
+      "Input_PostalCode",
+      "sn",
+    );
+    const scan = new Scan();
+    expect(Object.values(f).map((el) => scan.identityPart(el))).toStrictEqual(["given", "family", "tel", "city", "state", "postal", "address1"]);
+    expect(new Set(Object.values(kinds(f)))).toStrictEqual(new Set(["identity"]));
+    const g = page(
+      `<form><input name="first_name"><input name="city"><input id="a" name="user[name]"><input id="b" name="user_name"><input id="c" name="username"><input id="d" name="account_name">
+       <input id="e" name="user[login]"><input id="f" name="user[card_name]"><input id="g" name="coupon[name]"><input id="h" name="nick_name"><input id="i" name="phone[number]"><input id="j" name="user[email]">
+       <input id="k" name="company[name]"><input id="l" name="first.name"><input id="m" name="shipping_address[name]"></form>`,
+      ..."abcdefghijklm",
+    );
+    const s = new Scan();
+    expect(Object.values(g).map((el) => s.identityPart(el))).toStrictEqual(["name", null, null, null, null, null, null, null, "tel", "email", "company", "given", "name"]);
   });
 
   test("a lone e-mail field is the first step of a sign-in; a lone 'name' field is nothing", () => {

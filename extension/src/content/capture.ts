@@ -12,8 +12,8 @@
  *   second — a page's own `form.requestSubmit()` right after an unrelated click doesn't count, although the browser
  *   marks that submit event trusted and the click leaves the page's user activation on for seconds;
  * - the password offered must be what trusted `input` events left in its field: typed, pasted or dropped by the
- *   user. A value the page set itself (or changed after the user typed) is never offered, so a page can't put its
- *   own password into an "Update login?" prompt.
+ *   user (or what "Use a strong password" put there). A value the page set itself (or changed after the user typed)
+ *   is never offered, so a page can't put its own password into an "Update login?" prompt.
  * So a page can't make PassAuth offer to save — and show its prompt — by itself.
  */
 import { credentialsFit, MAX_USERNAME } from "../shared/limits";
@@ -37,6 +37,9 @@ const typed = new WeakMap<Element, string>();
 /** Whether `field`'s current value is what the user's own typing (or pasting) left there. */
 const typedNow = (field: HTMLInputElement) => typed.get(field) === field.value;
 
+/** PassAuth filled `value` into `field` at the user's request (a generated password): it counts as typed while it stays that. */
+export const markOwn = (field: HTMLInputElement, value: string) => void typed.set(field, value);
+
 /** The form a control belongs to (its `form` attribute counts), else null. */
 function formOf(el: Element): HTMLFormElement | null {
   const control = el.closest("button, input, select, textarea");
@@ -54,6 +57,8 @@ function inputJustNow(region: Element | null): boolean {
 }
 
 const BUTTONS = 'button, input[type="submit"], input[type="button"], input[type="image"], [role="button"]';
+/** Links that go nowhere by themselves: older sites sign in with one (`javascript:__doPostBack(…)`). They count only beside a typed password. */
+const LINKS = 'a[href^="javascript:" i], a[href="#"], a[href=""], a:not([href])';
 /** Buttons worded like a submit, for buttons with no typed password near them (identifier-first steps). */
 const SUBMIT_WORDS = /log ?in|sign ?in|continue|next|submit|save|update|register|sign ?up|create|join/i;
 /** Buttons next to a password field that aren't a submit: show/hide toggles, "Forgot password?", "Cancel". */
@@ -85,13 +90,13 @@ function toggleLike(btn: Element, scan: Scan): boolean {
 function submitScope(btn: Element, scan: Scan): Element | null | undefined {
   const form = btn instanceof HTMLButtonElement || btn instanceof HTMLInputElement ? btn.form : btn.closest("form");
   if (form) {
-    const passwords = scan.passwords(form);
+    const passwords = scan.loginPasswords(form);
     if (passwords.some((p) => p.value)) return form;
     if (!passwords.length && usernameFieldFor(null, scan, form)?.value) return form;
   }
   let n = composedParent(btn);
   for (let depth = 0; n instanceof Element && n !== document.body && n !== document.documentElement && depth < 6; depth++, n = composedParent(n)) {
-    if (scan.passwords(n).some((p) => p.value)) return n;
+    if (scan.loginPasswords(n).some((p) => p.value)) return n;
   }
   return undefined;
 }
@@ -102,7 +107,7 @@ function submitScope(btn: Element, scan: Scan): Element | null | undefined {
  */
 function capture(scope: Element | null, event: Event, keyboard: boolean, scan = new Scan(), region: Element | null = scope) {
   if (!event.isTrusted || !navigator.userActivation?.isActive || !pageUrl() || !inputJustNow(region)) return;
-  const fields = scan.passwords(scope);
+  const fields = scan.loginPasswords(scope);
   const password = submittedPassword(fields.map((f) => ({ value: f.value, autocomplete: f.getAttribute("autocomplete") ?? "" })));
   if (!password) {
     // First step of an identifier-first login: remember the user name for the password step.
@@ -120,21 +125,52 @@ function capture(scope: Element | null, event: Event, keyboard: boolean, scan = 
   if (key === lastSent) return;
   lastSent = key;
   callContent("page:submitted", { username: user?.value ?? "", password, keyboard })
-    .then((offered) => offered && watchForm(pw))
-    .catch(ignore);
+    .then((offered) => (offered ? watchForm(pw) : sendAgainLater(key)))
+    .catch(() => sendAgainLater(key));
 }
+
+/** The Enter, click and submit events of one attempt come within this time of each other. */
+export const ONE_ATTEMPT_MS = 2000;
+
+/** Nothing was kept (PassAuth was locked, say): the same values are sent again on the user's next try, not for this one's other events. */
+function sendAgainLater(key: string) {
+  setTimeout(() => {
+    if (lastSent === key) lastSent = "";
+  }, ONE_ATTEMPT_MS);
+}
+
+/** How long a sign-in form must be gone to count as done. */
+const FORM_AWAY_MS = 800;
 
 /**
  * Ask to save only once the login seems to have worked: in single-page apps the URL changes or the password field
  * goes away (page:formDone; after a page load the background shows the prompt itself). `ms`: how long to watch; a
- * generated password's form is watched for minutes (a sign-up takes longer than a sign-in).
+ * generated password's form is watched for minutes (a sign-up takes longer than a sign-in). A sign-in form that is only
+ * swapped for a spinner comes back when the password was wrong: it has to stay away for a moment.
  */
 export function watchForm(pw: HTMLInputElement, ms = 8_000) {
   const start = location.href;
-  const every = ms > 60_000 ? 1_000 : 400;
+  const signIn = ms <= 60_000;
+  const every = signIn ? 400 : 1_000;
   const until = Date.now() + ms;
+  let goneAt = 0;
   const timer = setInterval(() => {
-    if (location.href !== start || !pw.isConnected || !visible(pw)) {
+    const moved = location.href !== start;
+    if (moved || !pw.isConnected || !visible(pw)) {
+      if (signIn && !moved) {
+        const back = new Scan().loginPasswords()[0];
+        if (back) {
+          // The form is back (perhaps drawn anew): watch that one.
+          pw = back;
+          goneAt = 0;
+          if (Date.now() <= until) return;
+          clearInterval(timer);
+          lastSent = "";
+          return;
+        }
+        goneAt ||= Date.now();
+        if (Date.now() - goneAt < FORM_AWAY_MS) return;
+      }
       clearInterval(timer);
       callContent("page:formDone").catch(ignore);
     } else if (Date.now() > until) {
@@ -193,7 +229,8 @@ export function installCapture() {
     (e) => {
       if (!e.isTrusted) return;
       const t = e.composedPath()[0];
-      const btn = t instanceof Element ? t.closest(BUTTONS) : null;
+      const button = t instanceof Element ? t.closest(BUTTONS) : null;
+      const btn = button ?? (t instanceof Element ? t.closest(LINKS) : null);
       if (!btn) return;
       const scan = new Scan();
       if (toggleLike(btn, scan)) return;
@@ -202,6 +239,8 @@ export function installCapture() {
       // The click itself is the user's input on this button.
       lastTouch = { at: Date.now(), target: btn };
       const scope = submitScope(btn, scan);
+      // A link is a submit only beside a typed password, never for its words or a user name alone ("Sign up", "Next").
+      if (!button && (scope === undefined || !scan.loginPasswords(scope).some((p) => p.value))) return;
       if (scope !== undefined) capture(scope, e, keyboard, scan, btn);
       else if (SUBMIT_WORDS.test(buttonText(btn))) capture(btn instanceof HTMLButtonElement || btn instanceof HTMLInputElement ? btn.form : btn.closest("form"), e, keyboard, scan, btn);
     },

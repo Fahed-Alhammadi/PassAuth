@@ -43,6 +43,15 @@ describe("card values", () => {
     expect(cardValue("exp", CARD, el(`<input>`))).toBe("09/28");
   });
 
+  test("a month picker takes YYYY-MM, and nothing for a month or year alone", () => {
+    const f = page(`<form><input autocomplete="cc-number"><input id="exp" type="month" autocomplete="cc-exp"></form>`, "exp");
+    expect(cardValue("exp", CARD, f.exp)).toBe("2028-09");
+    expect(cardValue("exp-month", CARD, f.exp)).toBe(null);
+    expect(cardValue("exp-year", CARD, f.exp)).toBe(null);
+    expect(fillCard({ card: CARD, origin: "https://shop.example", focused: false }).filled).toBe(true);
+    expect(f.exp.value).toBe("2028-09");
+  });
+
   test("month and year selects take the matching option, whatever its wording", () => {
     const months = Array.from({ length: 12 }, (_, i) => `<option value="m${i + 1}">${String(i + 1).padStart(2, "0")} - ${new Date(2000, i, 1).toLocaleString("en", { month: "long" })}</option>`).join(
       "",
@@ -144,7 +153,7 @@ describe("fill commands in the page", () => {
       answer = true;
       expect(fillCard(cmd)).toStrictEqual({ filled: true });
       expect(f.num.value).toBe("4242424242424242");
-      expect(questions).toStrictEqual(["PassAuth: fill your card?", "PassAuth: fill your card?", "PassAuth: fill your card?"]);
+      expect(questions).toStrictEqual(Array(3).fill("PassAuth: fill your card?\n\nFills: card number."));
       // No card fields: no question at all.
       page(`<input id="q" name="search">`, "q");
       expect(fillCard(cmd)).toStrictEqual({ filled: false });
@@ -194,6 +203,22 @@ describe("fill commands in the page", () => {
     const g = page(`<form><input id="user" name="username"><input id="new" type="password" autocomplete="new-password"></form>`, "user", "new");
     expect(fillLogin(login())).toBe(true);
     expect([g.user.value, g.new.value]).toStrictEqual(["alex", ""]);
+  });
+
+  test("a login never goes into a masked code: a checkout's CVV, a one-time code, a PIN beside the password", () => {
+    const f = page(`<form><input id="mail" type="email" name="email"><input id="cvv" type="password" name="cvv"></form>`, "mail", "cvv");
+    f.cvv.focus();
+    fillLogin(login({ focused: true }));
+    fillLogin(login());
+    expect(f.cvv.value).toBe("");
+    const g = page(`<form><input id="u" name="user"><input id="pw" type="password" name="password"><input id="pin" type="password" name="pin"></form>`, "u", "pw", "pin");
+    g.pin.focus();
+    expect(fillLogin(login({ focused: true }))).toBe(true);
+    expect([g.u.value, g.pw.value, g.pin.value]).toStrictEqual(["alex", "secret-pw", ""]);
+    const h = page(`<form><input id="otp" type="password" autocomplete="one-time-code"></form>`, "otp");
+    expect(fillLogin(login())).toBe(false);
+    expect(fillLogin(login({ totp: "123456" }))).toBe(true);
+    expect(h.otp.value).toBe("123456");
   });
 
   test("a login checked for another origin isn't filled (the page compares its own origin, no site rules)", () => {

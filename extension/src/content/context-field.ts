@@ -6,7 +6,7 @@
  * changes are sent (per frame while it has the focus). No values, names or anything typed ever leave the page here.
  */
 import { callContent } from "../shared/protocol";
-import { deepActiveElement, eventTarget, isPasswordField, Scan } from "./fields";
+import { deepActiveElement, eventTarget, isPasswordField, onFocusMayHaveMoved, Scan } from "./fields";
 
 /** The field the last right-click in this frame was on, and when. */
 let lastContext: { el: HTMLInputElement; at: number } | null = null;
@@ -26,6 +26,11 @@ function report(el: Element | null) {
 
 export function installContextField() {
   window.addEventListener("focusin", (e) => report(eventTarget(e)), true);
+  // A focus move inside one shadow root never reaches the window: look again after a click or Tab.
+  onFocusMayHaveMoved(() => {
+    const active = deepActiveElement();
+    if (reported || active instanceof HTMLInputElement) report(active);
+  });
   window.addEventListener(
     "pointerdown",
     (e) => {
