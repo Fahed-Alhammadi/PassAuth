@@ -1,6 +1,6 @@
 import Foundation
 import PassAuthCore
-import PassAuthKit
+@testable import PassAuthKit
 import XCTest
 
 /// Sign in with another device against the scripted server (`ScriptedServer` in
@@ -113,7 +113,7 @@ final class DeviceLoginContractTests: XCTestCase {
         let step = try await repo.awaitDeviceLogin()
         XCTAssertEqual(step, .enterCode)
         // Nothing is kept before the code: no tokens, no Secret Key, still signed out.
-        XCTAssertTrue(repo.deviceCodePending)
+        XCTAssertNotNil(repo.approvedDevice)
         XCTAssertEqual(repo.state.status, .loggedOut)
         XCTAssertNil(repo.store.get().tokens("acc"))
         XCTAssertNil(repo.store.get().secrets.secretKeys["a@example.com"])
@@ -131,7 +131,7 @@ final class DeviceLoginContractTests: XCTestCase {
         }
         XCTAssertEqual(repo.state.status, .loggedOut)
         try await repo.confirmDeviceLogin(code: "\(approval.code.prefix(3))-\(approval.code.suffix(3))")
-        XCTAssertFalse(repo.deviceCodePending)
+        XCTAssertNil(repo.approvedDevice)
 
         let polls = ScriptedServer.recorded().filter { $0.path == "/api/auth/requests/\(requestId)" }
         XCTAssertEqual(polls.count, 2)
@@ -312,7 +312,7 @@ final class DeviceLoginContractTests: XCTestCase {
         } catch let e as DeviceLoginStopped {
             XCTAssertEqual(e.message, DeviceLogin.tooManyCodes)
         }
-        XCTAssertFalse(repo.deviceCodePending)
+        XCTAssertNil(repo.approvedDevice)
         let signedOut = await logoutSent(token: "A2")
         XCTAssertTrue(signedOut, "the new session is signed out")
         do {
@@ -374,7 +374,7 @@ final class DeviceLoginContractTests: XCTestCase {
         ScriptedServer.answer("GET /api/auth/requests/\(requestId)", 200, try session(created, sealed: approval.sealed))
         _ = try await repo.awaitDeviceLogin()
         repo.cancelDeviceLogin()
-        XCTAssertFalse(repo.deviceCodePending)
+        XCTAssertNil(repo.approvedDevice)
         let signedOut = await logoutSent(token: "A2")
         XCTAssertTrue(signedOut)
         do {
@@ -387,11 +387,15 @@ final class DeviceLoginContractTests: XCTestCase {
     func testFeatureOfferedByTheServer() async throws {
         let repo = repo()
         ScriptedServer.answer("GET /api/config", 200, #"{"name":"PassAuth","api":2,"features":["login_with_device"]}"#)
-        let offered = await repo.deviceLoginAvailable()
-        XCTAssertTrue(offered)
+        let offered = await repo.deviceLoginOffered()
+        XCTAssertEqual(offered, true)
         ScriptedServer.answer("GET /api/config", 200, #"{"name":"PassAuth","api":2,"features":["delta_sync"]}"#)
-        let older = await repo.deviceLoginAvailable()
-        XCTAssertFalse(older)
+        let older = await repo.deviceLoginOffered()
+        XCTAssertEqual(older, false)
+        // No readable answer: unknown, never "this server doesn't offer it".
+        ScriptedServer.answer("GET /api/config", 502, "<html>Bad gateway</html>")
+        let unknown = await repo.deviceLoginOffered()
+        XCTAssertNil(unknown)
     }
 
     /// The approving app: signed in, listed with the session, answered with the account's keys.

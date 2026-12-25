@@ -158,9 +158,6 @@ public enum Emergency {
     /// "1 day", "7 days".
     public static func daysText(_ days: Int) -> String { "\(days) \(days == 1 ? "day" : "days")" }
 
-    /// A waiting period the server accepts: a whole number of days from 1 to 90.
-    public static func validWait(_ days: Double) -> Bool { days == days.rounded() && days >= Double(minWaitDays) && days <= Double(maxWaitDays) }
-
     /// What a contact confirmed before emergency keys may still hold.
     public static func v1Warning(_ who: String) -> String {
         "\(who) was confirmed with an earlier version of PassAuth, which gave them your account key. Removing them can't take that back. If you no longer trust them, change the passwords that matter or move to a new account."

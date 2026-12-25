@@ -180,18 +180,7 @@ public final class SecureStore {
         cacheDir.appendingPathComponent("\(id.filter { $0.isLetter || $0.isNumber || $0 == "-" }).bin")
     }
 
-    public func writeCache(_ id: String, _ json: Data) {
-        guard let blob = seal(json, aad: "vault:\(id)") else { return }
-        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true, attributes: SharedConfig.directoryAttributes)
-        write(blob, to: cacheURL(id))
-    }
-
-    public func readCache(_ id: String) -> Data? {
-        guard let blob = try? Data(contentsOf: cacheURL(id)) else { return nil }
-        return open(blob, aad: "vault:\(id)")
-    }
-
-    /// [writeCache] off the main thread (sealing and writing a large `/sync` copy takes a while).
+    /// Store the copy, off the main thread (sealing and writing a large `/sync` copy takes a while).
     public func writeCacheInBackground(_ id: String, _ json: Data) async {
         guard let k = storeKey() else { return }
         let keyData = k.withUnsafeBytes { Data($0) }
@@ -207,7 +196,7 @@ public final class SecureStore {
         }.value
     }
 
-    /// [readCache] off the main thread.
+    /// The copy, read off the main thread.
     public func readCacheInBackground(_ id: String) async -> Data? {
         guard let k = storeKey() else { return nil }
         let keyData = k.withUnsafeBytes { Data($0) }
@@ -322,9 +311,6 @@ public final class SecureStore {
         case .plain(let d): ItemRevMemory.read(d)
         }
     }
-
-    /// The highest edit counter per item id (`readItemRevMemory`).
-    public func readItemRevs(_ id: String) -> [String: UInt64]? { readItemRevMemory(id)?.revs }
 
     /// Store `memory` merged into what is on the device (`ItemRevMemory.merged`: no counter is
     /// lowered, nothing the other process learnt is lost), without the ids in `dropped` (items

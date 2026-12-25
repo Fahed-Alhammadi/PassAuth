@@ -44,13 +44,6 @@ public enum SaveLogic {
         case unchanged
         /// Nothing to save: no password.
         case noPassword
-
-        public var isChange: Bool {
-            switch self {
-            case .create, .update: true
-            case .unchanged, .noPassword: false
-            }
-        }
     }
 
     /// "Save in" choice meaning a new login (never an item id: those are UUIDs).

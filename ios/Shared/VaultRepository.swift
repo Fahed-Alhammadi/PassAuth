@@ -1613,6 +1613,7 @@ public final class VaultRepository {
                 == mine.vaults.map { [$0.id, "\($0.seq ?? -1)", "\($0.manifestVersion)", $0.manifest ?? ""] }
     }
 
+    #if DEBUG
     /// `adoptRefreshed` for the active account, at any time after the copy was opened (tests: the
     /// other process wrote in between).
     func adoptRefreshedNow() async {
@@ -1621,6 +1622,7 @@ public final class VaultRepository {
             await adoptRefreshed(activeId, session)
         }
     }
+    #endif
 
     /// A copy opened and checked, not shown or stored yet (`commit` does that).
     private struct Checked {

@@ -1270,11 +1270,13 @@ final class ManifestContractTests: XCTestCase {
         ]
         for (what, body) in tampered {
             // The refresh keeps the answer aside; the copy on the device is untouched.
-            let checkedCopy = try XCTUnwrap(shared.readCache("acc"))
+            let onDisk1 = await shared.readCacheInBackground("acc")
+            let checkedCopy = try XCTUnwrap(onDisk1)
             ScriptedServer.syncBodies = [body]
             try await locked.refreshCacheLocked(accountId: "acc")
             XCTAssertTrue(shared.hasRefreshed("acc"), what)
-            XCTAssertEqual(shared.readCache("acc"), checkedCopy, "\(what): the checked copy is still on the device")
+            let onDisk2 = await shared.readCacheInBackground("acc")
+            XCTAssertEqual(onDisk2, checkedCopy, "\(what): the checked copy is still on the device")
             // The next AutoFill open (cache first, no sync): the checked rows, the answer dropped.
             let requests = ScriptedServer.recorded().count
             let autofill = try await repo(w, in: shared) { $0.preferCache = true }
@@ -1284,7 +1286,8 @@ final class ManifestContractTests: XCTestCase {
             XCTAssertEqual(autofill.vault?.vaults.first?.manifest, .ok, what)
             XCTAssertEqual(autofill.vault?.refreshedRejected, true, what)
             XCTAssertFalse(shared.hasRefreshed("acc"), "\(what): dropped")
-            XCTAssertEqual(shared.readCache("acc"), checkedCopy, what)
+            let onDisk3 = await shared.readCacheInBackground("acc")
+            XCTAssertEqual(onDisk3, checkedCopy, what)
             XCTAssertEqual(remembered(v, in: shared), seen, what)
 
             // Again, and this time the app unlocks next.
@@ -1299,7 +1302,8 @@ final class ManifestContractTests: XCTestCase {
             assertChecked(app, "\(what), the app after its sync")
             XCTAssertEqual(app.vault?.vaults.first?.manifest, .ok, what)
             XCTAssertFalse(shared.hasRefreshed("acc"), what)
-            XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.items.first { $0.id == shopId }?.data, edited.data,
+            let onDisk4 = await shared.readCacheInBackground("acc")
+            XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk4))?.items.first { $0.id == shopId }?.data, edited.data,
                            "\(what): the newer copy of the item is still on the device")
             XCTAssertEqual(remembered(v, in: shared), seen, what)
         }
@@ -1327,7 +1331,8 @@ final class ManifestContractTests: XCTestCase {
         ScriptedServer.syncBodies = [try w.body([v])]
         try await locked.refreshCacheLocked(accountId: "acc")
         XCTAssertTrue(shared.hasRefreshed("acc"))
-        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.items.count, 1, "not the copy yet: nobody checked it")
+        let onDisk5 = await shared.readCacheInBackground("acc")
+        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk5))?.items.count, 1, "not the copy yet: nobody checked it")
         let requests = ScriptedServer.recorded().filter { $0.path != "/api/config" }.count
         let autofill = try await repo(w, in: shared) { $0.preferCache = true }
         XCTAssertEqual(ScriptedServer.recorded().filter { $0.path != "/api/config" }.count, requests, "checked without the server")
@@ -1336,7 +1341,8 @@ final class ManifestContractTests: XCTestCase {
         XCTAssertEqual(autofill.vault?.refreshedRejected, false)
         XCTAssertEqual(autofill.vault?.manifestWarnings.count, 0)
         XCTAssertFalse(shared.hasRefreshed("acc"), "it is the copy now")
-        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.items.count, 2)
+        let onDisk6 = await shared.readCacheInBackground("acc")
+        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk6))?.items.count, 2)
         XCTAssertEqual(remembered(v, in: shared), try mark(v), "remembered with the copy that carries it")
         // The same copy opens checked from then on.
         let again = try await repo(w, in: shared) { $0.preferCache = true }
@@ -1555,7 +1561,7 @@ final class ManifestContractTests: XCTestCase {
         seed(shared, w)
         // The old copy: the summary row without `data_sha256`.
         let bare = try w.body([v], rows: [v.rows[0], Vault.summary(v.rows[1], hash: false)])
-        shared.writeCache("acc", try XCTUnwrap(SyncSnapshot.decode(bare)).encoded())
+        await shared.writeCacheInBackground("acc", try XCTUnwrap(SyncSnapshot.decode(bare)).encoded())
         // From the device: not checkable yet, no warning, nothing written into it.
         let cached = try await repo(w, in: shared) {
             $0.trashSummary = true
@@ -2899,7 +2905,8 @@ final class ManifestContractTests: XCTestCase {
         XCTAssertEqual(repo.vault?.vaults.first?.manifest, .ok)
         XCTAssertNil(repo.vault?.rollback)
         XCTAssertEqual(repo.copyOf("acc")?.items.first { $0.id == shop }?.itemKey, good, "the copy keeps the key that opens it")
-        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(repo.store.readCache("acc")))?.items.first { $0.id == shop }?.itemKey, good)
+        let onDisk7 = await repo.store.readCacheInBackground("acc")
+        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk7))?.items.first { $0.id == shop }?.itemKey, good)
         // Again and again (every answer carries the bad key), and from a new process.
         try await repo.sync()
         XCTAssertEqual(repo.vault?.get(shop)?.item.name, "Shop")
@@ -2980,7 +2987,8 @@ final class ManifestContractTests: XCTestCase {
             try await app.sync()
             XCTAssertEqual(app.vault?.manifestWarnings.map(\.id), [v.id], what)
             let warned = try XCTUnwrap(app.vault?.vaults.first?.manifest)
-            XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.warned, LocalWarnings(vaults: [v.id], items: []),
+            let onDisk8 = await shared.readCacheInBackground("acc")
+            XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk8))?.warned, LocalWarnings(vaults: [v.id], items: []),
                            "\(what): kept with the stored copy")
             XCTAssertEqual(remembered(v, in: shared)?.version, 4, what)
 
@@ -3043,7 +3051,8 @@ final class ManifestContractTests: XCTestCase {
             try await relaunched.sync()
             XCTAssertEqual(relaunched.vault?.manifestWarnings.count, 0, what)
             XCTAssertEqual(relaunched.vault?.vaults.map(\.manifest), [.ok, .ok], what)
-            XCTAssertNil(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.warned, "\(what): cleared with the copy")
+            let onDisk9 = await shared.readCacheInBackground("acc")
+            XCTAssertNil(SyncSnapshot.decode(try XCTUnwrap(onDisk9))?.warned, "\(what): cleared with the copy")
             let after = try await repo(w, in: store(.appExtension)) { $0.preferCache = true }
             XCTAssertEqual(after.vault?.manifestWarnings.count, 0, what)
             XCTAssertEqual(after.vault?.fillNeedsReview(try XCTUnwrap(after.vault?.get(shop))), false, what)
@@ -3077,7 +3086,8 @@ final class ManifestContractTests: XCTestCase {
         await settled(fresh)
         XCTAssertEqual(fresh.vault?.get(shop)?.rolledBack, true)
         XCTAssertEqual(fresh.vault?.rollback, ItemRollback(items: [shop], kept: []))
-        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.warned, LocalWarnings(vaults: [], items: [shop]))
+        let onDisk10 = await shared.readCacheInBackground("acc")
+        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk10))?.warned, LocalWarnings(vaults: [], items: [shop]))
         // A new process opens that copy, with no server.
         w.liveSync = false
         let ext = try await repo(w, in: store(.appExtension)) { $0.preferCache = true }
@@ -3093,7 +3103,8 @@ final class ManifestContractTests: XCTestCase {
         try await ext.sync()
         XCTAssertEqual(ext.vault?.get(shop)?.rolledBack, false)
         XCTAssertNil(ext.vault?.rollback)
-        XCTAssertNil(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.warned)
+        let onDisk11 = await shared.readCacheInBackground("acc")
+        XCTAssertNil(SyncSnapshot.decode(try XCTUnwrap(onDisk11))?.warned)
     }
 
     // MARK: Round 3: a restored server (T2), accepting (T3, T4), adoption (N10)
@@ -3243,10 +3254,12 @@ final class ManifestContractTests: XCTestCase {
         XCTAssertEqual(syncs().count, before, "applied to the copy")
         XCTAssertEqual(remembered(v, in: shared)?.version, 5)
         XCTAssertTrue(shared.hasRefreshed("acc"), "still there")
-        let newer = try XCTUnwrap(shared.readCache("acc"))
+        let onDisk12 = await shared.readCacheInBackground("acc")
+        let newer = try XCTUnwrap(onDisk12)
         // The extension adopts now, with the memory it read before the app's write.
         await ext.adoptRefreshedNow()
-        XCTAssertEqual(shared.readCache("acc"), newer, "the app's newer copy stays")
+        let onDisk13 = await shared.readCacheInBackground("acc")
+        XCTAssertEqual(onDisk13, newer, "the app's newer copy stays")
         XCTAssertEqual(SyncSnapshot.decode(newer)?.vaults.first?.manifestVersion, 5)
         XCTAssertFalse(shared.hasRefreshed("acc"), "dropped")
         XCTAssertEqual(ext.vault?.manifestWarnings.count, 0)

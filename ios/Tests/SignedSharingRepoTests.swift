@@ -165,7 +165,7 @@ final class SignedSharingRepoTests: XCTestCase {
             s.file.activeId = "acc"
             s.secrets.tokens["acc"] = Tokens(access: "A", refresh: "R")
         }
-        if let earlier { store.writeCache("acc", try XCTUnwrap(SyncSnapshot.decode(earlier)).encoded()) }
+        if let earlier { await store.writeCacheInBackground("acc", try XCTUnwrap(SyncSnapshot.decode(earlier)).encoded()) }
         ScriptedServer.syncBodies = bodies
         for _ in 0..<40 {
             if config {

@@ -45,7 +45,6 @@ final class SessionsTests: XCTestCase {
         XCTAssertEqual(list.sessions.map(\.id), ["s1", "s 2", "s3"])
         XCTAssertEqual(list.sessions.map(\.current), [true, false, false])
         XCTAssertEqual(list.others.map(\.id), ["s 2", "s3"])
-        XCTAssertTrue(list.canRevokeOthers)
         XCTAssertEqual(list.sessions.map(SessionText.app), ["iPhone app 0.6.0", "Chrome extension 0.6.0", "Web vault"])
         XCTAssertNil(list.sessions[2].client)
 
@@ -66,7 +65,6 @@ final class SessionsTests: XCTestCase {
         ScriptedServer.answer("GET /api/config", 502, "<html>Bad gateway</html>", headers: ["Content-Type": "text/html"])
         let list = try await repo.accountSessions()
         XCTAssertEqual(list.sessions.count, 3)
-        XCTAssertTrue(list.canRevokeOthers)
         XCTAssertTrue(list.canForget(list.sessions[1]))
     }
 
@@ -124,14 +122,13 @@ final class SessionsTests: XCTestCase {
         ScriptedServer.answer("GET /api/config", 200, #"{"name":"PassAuth","features":["revoke_others","forget_device"]}"#)
         let list = try await repo.accountSessions()
         XCTAssertEqual(list.sessions.map(\.deviceId), ["d1", "d2", "d3"])
-        XCTAssertTrue(list.canForget)
         XCTAssertTrue(list.canForget(list.sessions[1]))
         XCTAssertTrue(list.isThisDevice("d1"))
         XCTAssertFalse(list.isThisDevice("d2"))
         XCTAssertEqual(list.sessionCount(device: "d2"), 1)
 
         // A session without its device can't be forgotten.
-        let noDevice = SessionList(json: try JSON.parse(#"{"current":"s1","sessions":[{"id":"s1"},{"id":"s2","device_id":"d2"}]}"#), canRevokeOthers: true, canForget: true)
+        let noDevice = SessionList(json: try JSON.parse(#"{"current":"s1","sessions":[{"id":"s1"},{"id":"s2","device_id":"d2"}]}"#))
         XCTAssertFalse(noDevice.canForget(noDevice.sessions[0]))
         XCTAssertTrue(noDevice.canForget(noDevice.sessions[1]))
     }
@@ -165,8 +162,8 @@ final class SessionsTests: XCTestCase {
     }
 
     func testForgetWording() {
-        XCTAssertEqual(SessionText.intro(canForget: false), "Signing a device out ends its session there. It needs your master password to sign in again.")
-        XCTAssertTrue(SessionText.intro(canForget: true).hasSuffix(" Forgetting a device also ends its other sessions and makes its next sign-in count as a new device, so a remembered device has to use two-step login again."))
+        XCTAssertTrue(SessionText.intro.hasPrefix("Signing a device out ends its session there. It needs your master password to sign in again."))
+        XCTAssertTrue(SessionText.intro.hasSuffix(" Forgetting a device also ends its other sessions and makes its next sign-in count as a new device, so a remembered device has to use two-step login again."))
         XCTAssertEqual(SessionText.forgetBody(sessions: 1, here: false),
                        "Its session is signed out at once. The next time it signs in, it counts as a new device: a remembered device has to use two-step login again, and you get an email about it.")
         XCTAssertEqual(SessionText.forgetBody(sessions: 3, here: true),

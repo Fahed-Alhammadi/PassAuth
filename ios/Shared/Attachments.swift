@@ -55,9 +55,6 @@ public enum AttachmentList {
         return id.lowercased()
     }
 
-    /// Whether two attachment ids name the same attachment (UUIDs, in any letter case).
-    public static func sameId(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
-
     /// Largest size taken from an item (1 PiB): more is shown as this.
     public static let maxSize: Int64 = 1 << 50
 

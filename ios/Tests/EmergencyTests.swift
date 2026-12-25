@@ -69,12 +69,7 @@ final class EmergencyTests: XCTestCase {
 
     // MARK: waiting period
 
-    func testAcceptsWholeDaysFrom1To90() {
-        XCTAssertTrue(Emergency.validWait(1))
-        XCTAssertTrue(Emergency.validWait(90))
-        XCTAssertFalse(Emergency.validWait(0))
-        XCTAssertFalse(Emergency.validWait(91))
-        XCTAssertFalse(Emergency.validWait(2.5))
+    func testDaysText() {
         XCTAssertEqual(Emergency.daysText(1), "1 day")
         XCTAssertEqual(Emergency.daysText(30), "30 days")
     }

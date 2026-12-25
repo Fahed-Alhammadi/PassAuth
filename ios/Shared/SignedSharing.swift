@@ -698,47 +698,6 @@ public final class KeychainSharingMemory: SharingMemory, @unchecked Sendable {
     }
 }
 
-/// In memory only (tests); merges like the Keychain one. `failReads`/`failWrites` act like a
-/// Keychain that refuses reads or writes.
-public final class InMemorySharingMemory: SharingMemory, @unchecked Sendable {
-    private var records: [String: SharingMemoryRecord] = [:]
-    private let lock = NSLock()
-    public var failReads = false
-    public var failWrites = false
-
-    public init() {}
-
-    public func load(_ account: String) -> SharingMemoryRecord {
-        lock.lock()
-        defer { lock.unlock() }
-        if failReads { return .unreadableRecord }
-        return records[account] ?? SharingMemoryRecord()
-    }
-
-    @discardableResult
-    public func save(_ account: String, _ record: SharingMemoryRecord, resolve: SharingMemoryResolver?) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if failReads || failWrites { return false }
-        let have = records[account] ?? SharingMemoryRecord()
-        records[account] = have.merging(resolve?(have, record) ?? record)
-        return true
-    }
-
-    /// Replaces the record as it is (tests set up a device's memory with it).
-    public func put(_ account: String, _ record: SharingMemoryRecord) {
-        lock.lock()
-        records[account] = record
-        lock.unlock()
-    }
-
-    public func clear(_ account: String) {
-        lock.lock()
-        records[account] = nil
-        lock.unlock()
-    }
-}
-
 // MARK: Key pins
 
 /// A pinned identity as the app lists it (Settings → People you share with).
@@ -1052,15 +1011,6 @@ enum SignedSharing {
         guard let text = try? pinsObserve(pinsJson: pins, observationJson: o), let j = try? JSON.parse(text) else { return nil }
         let changed = j["changed"]?.bool ?? false
         return (j["admission"], changed ? j["pins"].map(\.text) : pins)
-    }
-
-    /// `pins_admit` for a row.
-    static func admit(_ pins: String?, vaultId: String, kind: String, epochPin: String?, rosterVersion: UInt64?, rosterHash: String? = nil,
-                      chainHashes: [String: String]? = nil, signedShare: Bool, paused: Bool) -> JSON? {
-        let o = observation(vaultId: vaultId, kind: kind, epochPin: epochPin, rosterVersion: rosterVersion, rosterHash: rosterHash,
-                            chainHashes: chainHashes, signedShare: signedShare, paused: paused)
-        guard let text = try? pinsAdmit(pinsJson: pins, observationJson: o) else { return nil }
-        return try? JSON.parse(text)
     }
 
     /// The signer of a share against the key pins (read only: pinning happens once every check

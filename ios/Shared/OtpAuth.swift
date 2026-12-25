@@ -64,12 +64,6 @@ public enum OtpAuth {
         return .valid(OtpKey(value: secret))
     }
 
-    /// True when the stored value produces codes (empty counts as valid: no key).
-    public static func isUsable(_ value: String?) -> Bool {
-        guard let v = value, !v.trimmingCharacters(in: .whitespaces).isEmpty else { return true }
-        return parse(v).key != nil
-    }
-
     /// A valid plain key is stored cleaned up (upper case, no spaces); URIs and anything else stay as typed.
     public static func normalize(_ value: String) -> String {
         parse(value).key?.value ?? value

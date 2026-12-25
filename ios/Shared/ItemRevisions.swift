@@ -3,7 +3,7 @@ import PassAuthCore
 
 // Item rollback detection (docs/ARCHITECTURE.md "Item edit counter"). Every item carries an
 // encrypted, authenticated edit counter `rev` that the core raises on each encryption. This
-// device remembers, per account and next to the offline copy (`SecureStore.readItemRevs`), the
+// device remembers, per account and next to the offline copy (`SecureStore.readItemRevMemory`), the
 // highest `rev` it saw per item id. A server that serves an older ciphertext of an item (a
 // lower `rev`) is noticed: the newer copy this device still has is kept and shown, the item is
 // marked, and the app says so. Equal `rev` with other content is an edit by an app from before

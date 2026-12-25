@@ -202,6 +202,8 @@ targets:
       # Signed sharing: the checks this device runs and the golden vectors' signedSharing section.
       - path: ../../ios/Tests/SignedSharingTests.swift
         group: Tests/Shared
+      - path: ../../ios/Tests/InMemorySharingMemory.swift
+        group: Tests/Shared
       - path: ../../ios/Tests/SignedSharingVectorTests.swift
         group: Tests/Shared
       # Security round 7/8/9: epoch-bound own wraps, Send v2, item rollback detection.

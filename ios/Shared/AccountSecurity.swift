@@ -307,7 +307,8 @@ extension VaultRepository {
     }
 
     /// The part after re-authentication (`reauthToken` from the server); see `changeMasterPassword`.
-    public func changeKeys(reauthToken: String, newPassword: String, secretKeyChange: SecretKeyChange, typedSecretKey: String? = nil) async throws -> String? {
+    /// The tests' way in: a scripted server can't answer the re-authentication.
+    func changeKeys(reauthToken: String, newPassword: String, secretKeyChange: SecretKeyChange, typedSecretKey: String? = nil) async throws -> String? {
         try await lock.run {
             try requireOnline()
             return try await changeKeysLocked(activeId, reauthToken: reauthToken, newPassword: newPassword, typedSecretKey: typedSecretKey, change: secretKeyChange)

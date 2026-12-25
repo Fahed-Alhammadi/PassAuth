@@ -592,7 +592,8 @@ final class ContractTests: XCTestCase {
         // The copy on the device carries the cursor and numbers with its items.
         let disk = SecureStore(directory: dir, role: .app)
         disk.load()
-        let copy = try XCTUnwrap(disk.readCache("acc").flatMap(SyncSnapshot.decode))
+        let onDisk1 = await disk.readCacheInBackground("acc")
+        let copy = try XCTUnwrap(onDisk1.flatMap(SyncSnapshot.decode))
         XCTAssertEqual(copy.cursor, "c3")
         XCTAssertEqual(copy.items.map(\.id), [noteId])
         XCTAssertEqual(copy.vaults.first?.seq, 5)
@@ -784,7 +785,8 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(repo.vault?.invitations, [], "not the app: nothing opened")
         let disk = SecureStore(directory: dir, role: .app)
         disk.load()
-        XCTAssertEqual(disk.readCache("acc").flatMap(SyncSnapshot.decode)?.invitations.map(\.vaultId), ["V9"], "kept with the copy")
+        let onDisk2 = await disk.readCacheInBackground("acc")
+        XCTAssertEqual(onDisk2.flatMap(SyncSnapshot.decode)?.invitations.map(\.vaultId), ["V9"], "kept with the copy")
 
         repo.isApp = true
         try await repo.sync()
@@ -1024,7 +1026,8 @@ extension ContractTests {
         let store = SecureStore(directory: dir, role: .app)
         store.load()
         XCTAssertEqual(store.readItemRevs("acc"), [f.itemId: 2])
-        let cached = try XCTUnwrap(store.readCache("acc").flatMap(SyncSnapshot.decode))
+        let onDisk3 = await store.readCacheInBackground("acc")
+        let cached = try XCTUnwrap(onDisk3.flatMap(SyncSnapshot.decode))
         XCTAssertEqual(cached.items.first?.data, newer.data)
         // An edit of the kept copy counts on from it (rev 3) at the server's revision.
         var edit = shown.item

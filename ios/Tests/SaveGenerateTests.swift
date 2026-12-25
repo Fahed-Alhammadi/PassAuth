@@ -121,7 +121,6 @@ final class SaveGenerateTests: XCTestCase {
         let p = plan(v, user: "alice", password: "old")
         guard case .update(let same, _) = p else { return XCTFail("update even with the saved password") }
         XCTAssertEqual(same.id, "bare")
-        XCTAssertTrue(p.isChange)
         XCTAssertEqual(SaveLogic.updatedItem(same, username: "alice", password: "old").login?.username, "alice")
     }
 
@@ -337,7 +336,6 @@ final class SaveGenerateTests: XCTestCase {
     func testPlanWithoutPassword() {
         let v = vault([entry("a", user: "alice", password: "old", url: "https://example.com")])
         guard case .noPassword = plan(v, user: "alice", password: "") else { return XCTFail("no password: nothing") }
-        XCTAssertFalse(plan(v, user: "alice", password: "").isChange)
         guard case .noPassword = plan(v, user: "", password: "") else { return XCTFail("no password: nothing") }
         guard case .noPassword? = SaveLogic.plan(target: "a", page: "https://example.com/", username: "alice", password: "", vault: v, defaultMatch: .domain) else {
             return XCTFail("a chosen login is never blanked")
