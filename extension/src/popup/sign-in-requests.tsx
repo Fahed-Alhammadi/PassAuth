@@ -36,7 +36,7 @@ import { REQUEST_CHANGED as CHANGED_CODE, codeOf } from "../shared/errors";
 import { callPopup } from "../shared/protocol";
 import { SIGN_IN_PUT_OFF_KEY, SIGN_IN_REQUESTS_PREFIX } from "../shared/storage-keys";
 import type { SignInAnswer, SignInRequestView } from "../shared/types";
-import { type Ctx, msg } from "./ctx";
+import { type Ctx, msg, type Notify } from "./ctx";
 import { keepFrozenChallenge } from "./sign-in-queue";
 
 /** The words take a press only this long after they appear, and after the popup comes back into view. */
@@ -121,7 +121,7 @@ export interface SignIns {
  * The active account's waiting sign-ins: asked when the popup opens and again whenever the worker's list changes.
  * One is shown at a time, frozen (`settleQueue`); `notify` says why a shown one went by itself.
  */
-export function useSignIns(activeId: string, notify: (text: string) => void): SignIns {
+export function useSignIns(activeId: string, notify: Notify): SignIns {
   /** Null until the put-off list has been read (it may say "not now" for the very request that would come up). */
   const [queue, setQueue] = useState<ApprovalQueue | null>(null);
   const current = useRef<ApprovalQueue | null>(null);

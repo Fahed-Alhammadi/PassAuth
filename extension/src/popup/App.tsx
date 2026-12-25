@@ -2,33 +2,39 @@ import { LogoMark } from "@web/components/Logo";
 import { ConfirmDialog, ErrorText, Icon, PasswordInput, SheetActions } from "@web/components/ui";
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appHandoff, sameServer } from "../shared/app-handoff";
-import { codeOf, LOCKED, SECRET_KEY_REQUIRED, SIGNED_OUT, TWO_STEP_REQUIRED } from "../shared/errors";
+import { codeOf, EXPIRED, LOCKED, SECRET_KEY_REQUIRED, SIGNED_OUT, STORED_SECRET_KEY_REJECTED, TWO_STEP_REQUIRED } from "../shared/errors";
 import { lostText } from "../shared/offline-text";
 import { callPopup, setFailureHandler } from "../shared/protocol";
+import { PIN_HINT_KEY } from "../shared/storage-keys";
 import type { PopupState, TwoFactorChallenge } from "../shared/types";
 import { openCentered, POPUP_WINDOW } from "../shared/windows";
 import { AddSitePage } from "./add-site";
-import { type CopyRequest, type Ctx, hostOf, KEY_PAGE_TEXT, KEY_PAGE_WARNING, msg, PROVIDER_ICONS, PROVIDER_TITLES, type Route, seconds } from "./ctx";
+import { activeTab, type CopyRequest, type Ctx, hostOf, isPopOut, KEY_PAGE_WARNING, msg, type Notify, type Route, seconds } from "./ctx";
 import { DeviceSignIn, deviceSignInEmail, deviceSignInUrl } from "./device-sign-in";
 import { EditPage } from "./editor";
 import { GeneratorPage } from "./generator";
 import { HistoryPage, ItemPage } from "./item";
 import { ChangesPage, ConflictPage } from "./offline";
 import { SettingsPage } from "./settings";
-import { Choices, Tile } from "./sheet";
-import { OtherAccounts } from "./shell";
+import { OtherAccounts, openPopOut, PopOut } from "./shell";
 import { ClosedNote, CodeNote, SignInSheet, useSignIns } from "./sign-in-requests";
+import { StayOpen, type StepStart, TwoStepForm } from "./two-step";
 import { VaultList } from "./vault";
 import { dropPendingView, flushView, LIST, type ListFilter, NO_FILTER, type Start, saveView, takeStart, vaultChanged } from "./view-state";
 
 /** Copies through the background, which also clears the clipboard after the user's delay (even once the popup closes). */
 const copiedNote = (label: string, clearAfter: number) => `${label} copied.${clearAfter ? ` Clipboard clears in ${seconds(clearAfter)}.` : ""}`;
 
+/** A note the vault screen starts with. */
+type StartNote = { text: string; kind?: "error" };
+
 export function App() {
   const [state, setState] = useState<PopupState | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** A note for the vault screen (a fill that waited for the unlock and didn't work). */
-  const [startNote, setStartNote] = useState<string | undefined>();
+  const [startNote, setStartNote] = useState<StartNote | undefined>();
+  /** Unlocked with the master password just now: the vault may hint at the PIN. */
+  const [typedPassword, setTypedPassword] = useState(false);
   const reload = useCallback(() => callPopup("state").then(setState, (e) => setError(msg(e))), []);
   useEffect(() => void reload(), [reload]);
   // Locked by the timeout, signed out by the server, or the server requires two-step login first, while this window
@@ -55,6 +61,7 @@ export function App() {
       <Login
         state={state}
         onDone={(note) => {
+          setTypedPassword(false);
           setStartNote(note);
           void reload();
         }}
@@ -64,14 +71,15 @@ export function App() {
     return screen(
       <Unlock
         state={state}
-        onDone={(note) => {
+        onDone={(note, withPassword) => {
+          setTypedPassword(!!withPassword);
           setStartNote(note);
           void reload();
         }}
       />,
     );
   if (state.twoStepRequired) return screen(<TwoStepRequired state={state} onDone={reload} />);
-  return <Main key={state.activeId} state={state} onChange={reload} startNote={startNote} />;
+  return <Main key={state.activeId} state={state} onChange={reload} startNote={startNote} typedPassword={typedPassword} />;
 }
 
 /**
@@ -145,9 +153,22 @@ export function SignOutDialog({ state, onClose, onDone }: { state: PopupState; o
 }
 
 /** Lock screen, sign-in and setup share one centred header: the mark, what to do, and for which account or server. */
-function AuthHead({ title, sub }: { title: string; sub?: string }) {
+function AuthHead({
+  title,
+  sub,
+  onWindow,
+}: {
+  title: string;
+  sub?: string /** "Open in a window", in the toolbar popup's corner (it closes when the user looks something up elsewhere). */;
+  onWindow?: () => void;
+}) {
   return (
     <div className="auth-head">
+      {onWindow && (
+        <div className="auth-window">
+          <PopOut onOpen={onWindow} />
+        </div>
+      )}
       <LogoMark size={48} />
       <h1>{title}</h1>
       {sub && <p className="auth-sub">{sub}</p>}
@@ -157,7 +178,8 @@ function AuthHead({ title, sub }: { title: string; sub?: string }) {
 
 // ------------------------------------------------------------------ setup
 
-function Setup({ onDone, initial = "", lost }: { onDone: () => void; initial?: string; lost?: number | undefined }) {
+/** `initial`, `lost`, `onBack`: "Change server" on the sign-in form (the server now, its unsent offline changes, the way back). */
+function Setup({ onDone, initial = "", lost, onBack }: { onDone: () => void; initial?: string; lost?: number | undefined; onBack?: () => void }) {
   const [url, setUrl] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -179,7 +201,7 @@ function Setup({ onDone, initial = "", lost }: { onDone: () => void; initial?: s
   }
   return (
     <form className="pop-auth" onSubmit={submit}>
-      <AuthHead title="Connect to your server" sub="PassAuth keeps your vault on a server you run." />
+      <AuthHead title="Connect to your server" sub="PassAuth keeps your vault on a server you run." onWindow={() => void openPopOut()} />
       <label className="field">
         <span>Server address</span>
         <input
@@ -193,14 +215,23 @@ function Setup({ onDone, initial = "", lost }: { onDone: () => void; initial?: s
           autoFocus
           required
         />
+        <span className="field-hint">The address you open in the browser to see your vault.</span>
       </label>
-      {!!lost && (
+      {!!lost && !sameServer(url.includes("://") ? url.trim() : `https://${url.trim()}`, initial) && (
         <p className="alert alert-warn" role="alert">
           {lostText(lost)}
         </p>
       )}
       <ErrorText error={error} />
-      <SheetActions>
+      <SheetActions
+        quiet={
+          onBack && (
+            <button type="button" className="btn btn-text" disabled={busy} onClick={onBack}>
+              Back to sign-in
+            </button>
+          )
+        }
+      >
         <button type="submit" className="btn btn-primary btn-block" disabled={busy || !url}>
           {busy ? "Connecting…" : "Connect"}
         </button>
@@ -211,21 +242,39 @@ function Setup({ onDone, initial = "", lost }: { onDone: () => void; initial?: s
 
 // ------------------------------------------------------------------ login
 
-function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) => void }) {
+/**
+ * What a sign-in form opened with "Open in a window" had (the email, whether the Secret Key was asked for), and whether
+ * the window goes on with a two-step sign-in (`step`). Read once: the address keeps nothing of it, so signing out in
+ * this window later starts with an empty form.
+ */
+function signInStart(): { email: string; key: boolean; step: boolean } {
+  const q = new URLSearchParams(location.search);
+  const start = { email: "", key: false, step: false };
+  if (!isPopOut() || q.get("device") === "1") return start;
+  Object.assign(start, { email: q.get("email") ?? "", key: q.get("key") === "1", step: q.get("step") === "1" });
+  if (q.has("email") || q.has("key") || q.has("step")) history.replaceState(null, "", `${location.pathname}?popout=1`);
+  return start;
+}
+
+const NOT_NEW_HERE = "Your server isn't taking new accounts. Ask its admin for one.";
+const DEVICE_OFF = "Your server's admin has turned off signing in with another device.";
+
+function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote) => void }) {
+  const [start] = useState(signInStart);
   const [changingServer, setChangingServer] = useState(false);
   // PassAuth's own window opened for "Sign in with another device" starts there, for the email it was opened with.
   const [device, setDevice] = useState<string | null>(() => deviceSignInEmail() || null);
-  const [email, setEmail] = useState(device ?? state.email);
+  const [email, setEmail] = useState(device ?? (start.email || state.email));
   const [password, setPassword] = useState("");
   const [secretKey, setSecretKey] = useState("");
-  const [needKey, setNeedKey] = useState(false);
+  const [needKey, setNeedKey] = useState(start.key);
+  /** The Secret Key kept in this browser may be an old one: a field for the current one, which can stay empty. */
+  const [otherKey, setOtherKey] = useState(false);
   const [challenge, setChallenge] = useState<TwoFactorChallenge | null>(null);
-  const [provider, setProvider] = useState("totp");
-  const [code, setCode] = useState("");
-  const [remember, setRemember] = useState(true);
+  /** Where the two-step form starts when it comes back (a sign-in the popup left, a security key that didn't finish). */
+  const [stepStart, setStepStart] = useState<StepStart>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
   /** The server's key page is open in PassAuth's security-key window (background/two-step-key.ts). */
   const [waitingKey, setWaitingKey] = useState(false);
 
@@ -239,25 +288,25 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
       else onDone();
     } catch (err) {
       if (codeOf(err) === SECRET_KEY_REQUIRED) setNeedKey(true);
+      if (codeOf(err) === STORED_SECRET_KEY_REJECTED) setOtherKey(true);
       setError(msg(err));
     } finally {
       setBusy(false);
     }
   }
 
-  /**
-   * The server's two-step methods. A security key works through the server's key page where the server offers it
-   * (`keyPage`); otherwise only the other methods, with a note when a security key is all the account has.
-   */
-  function showChallenge(c: TwoFactorChallenge, preferred?: string) {
-    const providers = c.providers.filter((p) => p === "totp" || p === "email" || p === "recovery" || (p === "passkey" && c.keyPage === true));
-    setChallenge({ ...c, providers });
-    setProvider(preferred && providers.includes(preferred) ? preferred : (providers[0] ?? "recovery"));
-    setNote(
-      c.providers.includes("passkey") && providers.every((p) => p === "recovery")
-        ? "This account uses a security key for two-step login, which this app doesn't support yet. Use a recovery code, or sign in with the web vault."
-        : null,
-    );
+  function showChallenge(c: TwoFactorChallenge, from: StepStart = {}) {
+    setStepStart((before) => ({ remember: before.remember, ...from }));
+    setChallenge(c);
+  }
+
+  /** Back to the form: the worker forgets the sign-in (and closes an open security key window). The email stays. */
+  function leaveChallenge(why: string | null = null) {
+    void callPopup("signIn:cancel").catch(() => {});
+    setChallenge(null);
+    setWaitingKey(false);
+    setPassword("");
+    setError(why);
   }
 
   // Safari: email and Secret Key from the PassAuth app on this device, for the same server (shared/app-handoff.ts).
@@ -279,14 +328,23 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
   useEffect(() => {
     void callPopup("twoStepKey:status").then(
       (s) => {
-        if (!s) return;
+        if (!s) return resume();
         if (s.email) setEmail(s.email);
-        if (s.challenge) showChallenge(s.challenge, "passkey");
+        if (s.challenge) showChallenge(s.challenge, { provider: "passkey" });
         setWaitingKey(s.status === "waiting");
         if (s.error) setError(s.error);
       },
       () => {},
     );
+    /** A two-step sign-in this popup was closed in the middle of, or one that moved into this window: the code step again. */
+    async function resume() {
+      if (device) return;
+      const p = await callPopup("signIn:pending").catch(() => null);
+      if (p) {
+        setEmail(p.email);
+        showChallenge(p.challenge, p.emailed ? { provider: "email", emailed: true } : {});
+      } else if (start.step) setError("Sign-in expired. Start again.");
+    }
   }, []);
 
   // While the key window is open: the background finishes the sign-in; this follows how it went.
@@ -300,8 +358,8 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
           setWaitingKey(false);
           // Signed in (or nothing left to wait for): the popup shows what is there now.
           if (!s) return onDone();
-          if (s.challenge) showChallenge(s.challenge, "passkey");
-          if (s.error) setError(s.error);
+          if (s.challenge) showChallenge(s.challenge, { provider: "passkey" });
+          setError(s.error ?? null);
         },
         () => {},
       );
@@ -309,23 +367,29 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
     return () => clearInterval(timer);
   }, [waitingKey]);
 
-  async function verify(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
+  async function verify(provider: string, code: string, remember: boolean) {
     try {
       if (provider === "passkey") {
         await callPopup("twoStepKey:start", { email, challenge: challenge!, remember });
-        setWaitingKey(true);
-        setBusy(false);
-        return;
+        setStepStart({ provider, remember });
+        setError(null);
+        return setWaitingKey(true);
       }
       await callPopup("verify2fa", { token: challenge!.token, provider, code, remember });
       onDone();
     } catch (err) {
-      setError(msg(err));
-      setBusy(false);
+      // Too old for the server, or the worker lost its keys meanwhile: there is nothing left to enter a code for.
+      if (codeOf(err) === EXPIRED) return leaveChallenge(msg(err));
+      throw err;
     }
+  }
+
+  /** Go on with the two-step sign-in in PassAuth's own window: this popup closes when the user opens their mail or another app. */
+  async function moveToWindow() {
+    if (isPopOut() || !chrome.windows) return;
+    const browser = await chrome.windows.getCurrent().catch(() => null);
+    await callPopup("signIn:window", browser?.id === undefined ? {} : { windowId: browser.id });
+    window.close();
   }
 
   /**
@@ -336,7 +400,7 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
     setError(null);
     const address = email.trim();
     if (!address) return setError("Enter your email address first.");
-    if (new URLSearchParams(location.search).has("popout")) return setDevice(address);
+    if (isPopOut()) return setDevice(address);
     const browser = await chrome.windows?.getCurrent().catch(() => null);
     await openCentered(deviceSignInUrl(address), POPUP_WINDOW, { windowId: browser?.id });
     window.close();
@@ -346,7 +410,7 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
     return (
       <DeviceSignIn
         email={device}
-        onDone={(who) => onDone(`Signed in as ${who}.`)}
+        onDone={(who) => onDone({ text: `Signed in as ${who}.` })}
         onBack={() => {
           setDevice(null);
           setError(null);
@@ -362,7 +426,7 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
       onDone();
     };
     // Offline changes of this account that weren't sent are deleted with the change: said before Connect.
-    return <Setup initial={state.server} onDone={changed} lost={state.offlineChanges} />;
+    return <Setup initial={state.server} onDone={changed} lost={state.offlineChanges} onBack={() => setChangingServer(false)} />;
   }
   if (challenge && waitingKey) {
     return (
@@ -390,80 +454,28 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
     );
   }
   if (challenge) {
-    const usingKey = provider === "passkey";
     return (
-      <form className="pop-auth" onSubmit={verify}>
-        <AuthHead title="Two-step login" sub={email} />
-        {challenge.providers.length > 1 && (
-          <Choices
-            compact
-            label="Verify with"
-            value={provider}
-            onChange={setProvider}
-            options={challenge.providers.map((p) => ({
-              id: p,
-              title: PROVIDER_TITLES[p] ?? p,
-              icon: (
-                <Tile>
-                  <Icon name={PROVIDER_ICONS[p] ?? "key"} />
-                </Tile>
-              ),
-            }))}
-          />
-        )}
-        {usingKey ? (
-          <p className="card-text">{KEY_PAGE_TEXT}</p>
-        ) : (
-          <label className="field">
-            <span>{provider === "recovery" ? "Recovery code" : "6-digit code"}</span>
-            <input className="input mono" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" autoFocus required />
-          </label>
-        )}
-        {note && (
-          <div className="alert alert-info" role="status">
-            {note}
-          </div>
-        )}
-        <label className="check small">
-          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-          <span>Remember this browser for 30 days</span>
-        </label>
-        <ErrorText error={error} />
-        <SheetActions
-          quiet={
-            provider === "email" && (
-              <button
-                type="button"
-                className="btn btn-text"
-                onClick={() =>
-                  callPopup("email2fa", { token: challenge.token }).then(
-                    () => setNote(`Code sent to ${email}.`),
-                    (e) => setError(msg(e)),
-                  )
-                }
-              >
-                Email me a code
-              </button>
-            )
-          }
-        >
-          {usingKey ? (
-            <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-              {busy ? "Opening…" : "Use security key"}
-            </button>
-          ) : (
-            <button type="submit" className="btn btn-primary btn-block" disabled={busy || !code}>
-              {busy ? "Verifying…" : "Verify and sign in"}
-            </button>
-          )}
-        </SheetActions>
-      </form>
+      <TwoStepForm
+        key={challenge.token}
+        email={email}
+        head={<AuthHead title="Two-step login" sub={email} />}
+        challenge={challenge}
+        initial={stepStart}
+        problem={error}
+        backLabel="Back to sign-in"
+        onBack={() => leaveChallenge()}
+        onVerify={verify}
+        onEmailed={moveToWindow}
+        onMove={moveToWindow}
+      />
     );
   }
 
+  /** The form in PassAuth's own window, with what was typed except the password and the Secret Key. */
+  const toWindow = () => void openPopOut({ ...(email.trim() ? { email: email.trim() } : {}), ...(needKey ? { key: "1" } : {}) });
   return (
     <form className="pop-auth" onSubmit={submit}>
-      <AuthHead title="Sign in to PassAuth" sub={new URL(state.server).host} />
+      <AuthHead title="Sign in to PassAuth" sub={new URL(state.server).host} onWindow={toWindow} />
       <label className="field">
         <span>Email</span>
         <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus={!email} />
@@ -472,21 +484,39 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
         <span>Master password</span>
         <PasswordInput value={password} onChange={setPassword} autoFocus={!!email} />
       </label>
-      {needKey && (
-        <label className="field">
-          <span>Secret Key</span>
-          <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} placeholder="PA1-XXXXXX-…" spellCheck={false} required />
-        </label>
+      {needKey ? (
+        <>
+          <label className="field">
+            <span>Secret Key</span>
+            <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} placeholder="PA1-XXXXXX-…" spellCheck={false} required />
+          </label>
+          <StayOpen onOpen={toWindow} />
+        </>
+      ) : (
+        otherKey && <OtherSecretKey value={secretKey} onChange={setSecretKey} />
       )}
       <ErrorText error={error} />
       <SheetActions
         quiet={
           <>
-            {state.deviceSignIn && (
-              <button type="button" className="btn btn-text" onClick={() => void withDevice()}>
-                Sign in with another device
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn-text"
+              disabled={state.deviceSignIn === false}
+              aria-describedby={state.deviceSignIn === false ? "device-off" : undefined}
+              onClick={() => void withDevice()}
+            >
+              Sign in with another device
+            </button>
+            <button
+              type="button"
+              className="btn btn-text"
+              disabled={state.signUps === false}
+              aria-describedby={state.signUps === false ? "sign-ups-off" : undefined}
+              onClick={() => void chrome.tabs.create({ url: `${state.server}/register` })}
+            >
+              Create an account
+            </button>
             <button type="button" className="btn btn-text" onClick={() => setChangingServer(true)}>
               Change server
             </button>
@@ -497,12 +527,33 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: string) =
           {busy ? "Signing in…" : "Sign in"}
         </button>
       </SheetActions>
+      {state.deviceSignIn === false && (
+        <p className="small muted auth-off" id="device-off">
+          {DEVICE_OFF}
+        </p>
+      )}
+      {state.signUps === false && (
+        <p className="small muted auth-off" id="sign-ups-off">
+          {NOT_NEW_HERE}
+        </p>
+      )}
     </form>
   );
 }
 
+/** Signing in or unlocking failed with the Secret Key this browser keeps: a field for the current one, empty when it didn't change. */
+function OtherSecretKey({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="field">
+      <span>Secret Key (only if it changed)</span>
+      <input className="input mono" value={value} onChange={(e) => onChange(e.target.value)} placeholder="PA1-XXXXXX-…" spellCheck={false} />
+      <span className="field-hint">If you changed your Secret Key, enter the new one. Otherwise leave this empty.</span>
+    </label>
+  );
+}
+
 /** Unlock with the PIN (first, when one is set for this browser session) or the master password. */
-function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: string) => void }) {
+function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: StartNote, withPassword?: boolean) => void }) {
   // The PIN copy can go while this screen is open (the last wrong try): then only the master password is offered.
   const [pinAvailable, setPinAvailable] = useState(!!state.pinUnlock);
   const [withPin, setWithPin] = useState(pinAvailable);
@@ -513,15 +564,16 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: string) 
   const [error, setError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const needKey = state.secretKeyRequired && !state.secretKeyStored;
+  const [otherKey, setOtherKey] = useState(false);
 
   /** Unlocked: finish a fill that waited for it (right-click menu, shortcut); then the popup closes, its job done. */
-  async function finish() {
+  async function finish(withPassword: boolean) {
     try {
       const r = await callPopup("afterUnlock");
       if (r.filled) return window.close();
-      onDone();
+      onDone(undefined, withPassword);
     } catch (e) {
-      onDone(msg(e));
+      onDone({ text: msg(e), kind: "error" }, withPassword);
     }
   }
 
@@ -531,8 +583,9 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: string) 
     setError(null);
     try {
       await callPopup("unlock", { password, secretKey: secretKey || undefined });
-      await finish();
+      await finish(true);
     } catch (err) {
+      if (codeOf(err) === STORED_SECRET_KEY_REJECTED) setOtherKey(true);
       setError(msg(err));
       setBusy(false);
     }
@@ -544,7 +597,7 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: string) 
     setError(null);
     try {
       const r = await callPopup("pin:unlock", { pin });
-      if (r.unlocked) return void (await finish());
+      if (r.unlocked) return void (await finish(false));
       setPin("");
       if (r.triesLeft > 0) setError(`Wrong PIN. ${r.triesLeft} ${r.triesLeft === 1 ? "try" : "tries"} left.`);
       else {
@@ -586,7 +639,7 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: string) 
     <>
       {withPin ? (
         <form className="pop-auth" onSubmit={submitPin}>
-          <AuthHead title="Unlock PassAuth" sub={state.email} />
+          <AuthHead title="Unlock PassAuth" sub={state.email} onWindow={() => void openPopOut()} />
           <label className="field">
             <span>PIN</span>
             <input
@@ -613,16 +666,21 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: string) 
         </form>
       ) : (
         <form className="pop-auth" onSubmit={submit}>
-          <AuthHead title="Unlock PassAuth" sub={state.email} />
+          <AuthHead title="Unlock PassAuth" sub={state.email} onWindow={() => void openPopOut()} />
           <label className="field">
             <span>Master password</span>
             <PasswordInput value={password} onChange={setPassword} autoFocus />
           </label>
-          {needKey && (
-            <label className="field">
-              <span>Secret Key</span>
-              <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} spellCheck={false} required />
-            </label>
+          {needKey ? (
+            <>
+              <label className="field">
+                <span>Secret Key</span>
+                <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} spellCheck={false} required />
+              </label>
+              <StayOpen onOpen={() => void openPopOut()} />
+            </>
+          ) : (
+            otherKey && <OtherSecretKey value={secretKey} onChange={setSecretKey} />
           )}
           <ErrorText error={error} />
           <SheetActions quiet={quiet}>
@@ -640,53 +698,93 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: string) 
 // ------------------------------------------------------------------- main
 
 /** The unlocked popup: first where it should start (a page the background asked for, or where it was), then the screens. */
-function Main({ state, onChange, startNote }: { state: PopupState; onChange: () => void; startNote?: string | undefined }) {
+function Main({ state, onChange, startNote, typedPassword }: { state: PopupState; onChange: () => void; startNote?: StartNote | undefined; typedPassword: boolean }) {
   const [start, setStart] = useState<Start | null>(null);
   useEffect(() => {
     takeStart(state.activeId).then(setStart, () => setStart({ route: LIST, filter: NO_FILTER, scroll: 0 }));
   }, [state.activeId]);
   if (!start) return <div className="pop" />;
-  return <Screens state={state} onChange={onChange} start={start} startNote={startNote} />;
+  return <Screens state={state} onChange={onChange} start={start} startNote={startNote} typedPassword={typedPassword} />;
 }
 
-function Screens({ state, onChange, start, startNote }: { state: PopupState; onChange: () => void; start: Start; startNote?: string | undefined }) {
+/** The hint that a PIN unlocks faster, after a master-password unlock, until it was dismissed or followed once in this browser. */
+function usePinHint(wanted: boolean, go: (r: Route) => void): Ctx["pinHint"] {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!wanted) return setShown(false);
+    chrome.storage.local.get(PIN_HINT_KEY).then(
+      (r) => setShown(r[PIN_HINT_KEY] !== true),
+      () => {},
+    );
+  }, [wanted]);
+  return useMemo(() => {
+    if (!shown) return undefined;
+    const dismiss = () => {
+      setShown(false);
+      void chrome.storage.local.set({ [PIN_HINT_KEY]: true }).catch(() => {});
+    };
+    return {
+      dismiss,
+      open: () => {
+        dismiss();
+        go({ tab: "settings", section: "security" });
+      },
+    };
+  }, [shown, go]);
+}
+
+function Screens({ state, onChange, start, startNote, typedPassword }: { state: PopupState; onChange: () => void; start: Start; startNote?: StartNote | undefined; typedPassword: boolean }) {
   const [route, setRoute] = useState<Route>(start.route);
   // Bumped on every navigation so pages remount and load fresh data (the list stays mounted and reloads its data).
   const [visit, setVisit] = useState(0);
   const [listVersion, setListVersion] = useState(0);
   const [filter, setFilter] = useState<ListFilter>(start.filter);
   const scroll = useRef(start.scroll);
-  const [note, setNote] = useState(startNote ?? "");
+  const [note, setNote] = useState(startNote && !startNote.kind ? startNote.text : "");
+  /** Why the last action failed: stays until it is closed, or the next note, action or page. */
+  const [failure, setFailure] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  /** One live region for every note (it stays in the page, so each new text is announced). */
-  const notify = useCallback((text: string) => {
+  /** One live region for the notes and one for failures (both stay in the page, so each new text is announced). */
+  const notify = useCallback<Notify>((text, kind) => {
     // The same text again still changes the region (a zero-width space), so it is read again.
-    setNote((old) => (old === text ? `${text}\u200b` : text));
+    const again = (old: string) => (text && old === text ? `${text}\u200b` : text);
     clearTimeout(timer.current);
+    if (kind === "error") {
+      setNote("");
+      return setFailure(again);
+    }
+    setFailure("");
+    setNote(again);
     timer.current = setTimeout(() => setNote(""), 4000);
   }, []);
   useEffect(() => {
     if (!startNote) return;
+    // Set after the first drawing: a region that is filled when it appears isn't announced.
+    if (startNote.kind) return notify(startNote.text, startNote.kind);
     timer.current = setTimeout(() => setNote(""), 6000);
-  }, [startNote]);
+  }, [startNote, notify]);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const copy = useCallback(
     async (req: CopyRequest, label: string) => {
       try {
-        await ("text" in req ? callPopup("copy", { text: req.text }) : callPopup("copyField", req));
+        if ("generated" in req) {
+          const url = (await activeTab().catch(() => undefined))?.url;
+          await callPopup("copyGenerated", { text: req.generated, ...(url ? { url } : {}) });
+        } else await ("text" in req ? callPopup("copy", { text: req.text }) : callPopup("copyField", req));
         notify(copiedNote(label, state.settings.clearClipboard));
         return true;
       } catch (e) {
-        notify(msg(e));
+        notify(msg(e), "error");
         return false;
       }
     },
     [notify, state.settings.clearClipboard],
   );
   const go = useCallback((r: Route) => {
+    setFailure("");
     setRoute(r);
     setVisit((v) => v + 1);
     if (r.tab === "vault" && r.page === "list") setListVersion((v) => v + 1);
@@ -695,7 +793,11 @@ function Screens({ state, onChange, start, startNote }: { state: PopupState; onC
   // Sign-ins on other devices waiting for this account's approval: the newest one's sheet opens over any page.
   const signIns = useSignIns(state.activeId, notify);
   const putOffSignIns = useMemo(() => ({ putOff: signIns.putOff, review: signIns.review }), [signIns.putOff, signIns.review]);
-  const ctx = useMemo<Ctx>(() => ({ state, copy, notify, go, reload: onChange, signOut, signIns: putOffSignIns }), [state, copy, notify, go, onChange, signOut, putOffSignIns]);
+  const pinHint = usePinHint(typedPassword && !state.pinUnlock && state.settings.vaultTimeout !== "never", go);
+  const ctx = useMemo<Ctx>(
+    () => ({ state, copy, notify, go, reload: onChange, signOut, signIns: putOffSignIns, ...(pinHint ? { pinHint } : {}) }),
+    [state, copy, notify, go, onChange, signOut, putOffSignIns, pinHint],
+  );
 
   // The vault changed while the popup is open (live sync, another device, a save from the page): the list loads its
   // rows again, keeping those on screen until they arrive. Open items and editors stay as they are.
@@ -755,6 +857,17 @@ function Screens({ state, onChange, start, startNote }: { state: PopupState; onC
       {route.tab === "settings" && <SettingsPage key={visit} ctx={ctx} section={route.section} />}
       <div className="pop-note" role="status" aria-live="polite" aria-atomic="true">
         {note}
+      </div>
+      {/* In the page's own column, not over it: it can stay without covering a control. */}
+      <div className={failure ? "pop-failure on" : "pop-failure"}>
+        <div className="grow" role="alert">
+          {failure}
+        </div>
+        {failure && (
+          <button type="button" className="btn btn-icon" aria-label="Dismiss" title="Dismiss" onClick={() => setFailure("")}>
+            <Icon name="close" size={16} />
+          </button>
+        )}
       </div>
       {!inItem && (
         <nav className="tabbar" aria-label="Sections">

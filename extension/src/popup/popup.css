@@ -87,6 +87,12 @@ dialog.modal .input, dialog.modal .select { min-height: var(--control-h); }
 .search input::-webkit-search-cancel-button { display: none; }
 .search .btn-icon { width: 32px; height: 32px; }
 .search-bar > .btn-icon.on { color: var(--accent-ink); background: var(--accent-soft); }
+/* A dot while a filter is set, also with the panel closed. */
+.filter-btn { position: relative; }
+.filter-btn.set::after { content: ""; position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+/* What the user turned off on this site, with the way back. */
+.site-off { display: grid; gap: var(--space-1); }
+.site-off p { margin: 0 var(--space-1); }
 .filters { display: grid; gap: var(--space-2); margin-top: calc(-1 * var(--space-1)); }
 /* Quiet notices above the list (notices.tsx): a fill problem, policy notices, waiting invitations. */
 .notices { display: grid; gap: var(--space-2); }
@@ -202,6 +208,11 @@ dialog.modal .input, dialog.modal .select { min-height: var(--control-h); }
 /* The one live region for notes: always in the page (so every new text is announced), invisible while empty. */
 .pop-note { position: absolute; left: var(--space-4); right: var(--space-4); bottom: 80px; z-index: 30; padding: var(--space-3) var(--space-4); border-radius: var(--radius-m); background: var(--ink); color: var(--paper); box-shadow: var(--shadow); font-size: var(--text-caption); font-weight: 500; animation: note-in var(--dur) var(--ease-out); }
 .pop-note:empty { opacity: 0; pointer-events: none; animation: none; }
+/* Why the last action failed: a row of the page's own column above the tab bar, so it can stay without covering anything. */
+.pop-failure { flex: none; display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-caption); font-weight: 500; }
+.pop-failure.on { padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border-top: 1px solid var(--line); background: var(--danger-soft); color: var(--danger); }
+.pop-failure .grow { min-width: 0; max-height: 96px; overflow-y: auto; overflow-wrap: anywhere; }
+.pop-failure .btn-icon { flex: none; width: 32px; height: 32px; color: inherit; }
 @keyframes note-in { from { opacity: 0; transform: translateY(4px); } }
 
 /* ------------------------------------------------------------- tab bar */
@@ -283,11 +294,13 @@ html.welcome-page #root { min-height: 100vh; }
 
 /* --------------------------------------------- lock screen, sign-in and setup */
 /* The one place the brand is centred (shared .auth-head): logo, title, then a leading-aligned form. */
-.pop-auth { padding: var(--space-6) var(--space-5) var(--space-5); display: flex; flex-direction: column; gap: var(--space-4); }
+.pop-auth { position: relative; padding: var(--space-6) var(--space-5) var(--space-5); display: flex; flex-direction: column; gap: var(--space-4); }
 .pop-auth .auth-head { margin-bottom: var(--space-2); }
 .pop-auth .auth-head h1 { text-wrap: balance; }
 .pop-auth .auth-sub { color: var(--ink-3); overflow-wrap: anywhere; }
 .pop-auth .sheet-actions { margin-top: var(--space-2); }
+.auth-window { position: absolute; top: var(--space-2); right: var(--space-2); }
+.pop-auth .auth-off { margin: 0; text-align: center; }
 .other-accounts { display: grid; gap: var(--space-2); padding: 0 var(--space-5) var(--space-5); }
 .other-accounts > span { font-size: var(--text-caption); font-weight: 600; color: var(--ink-2); margin: 0 var(--space-1); }
 

@@ -1,5 +1,6 @@
 /**
  * Quiet notices at the top of the vault list:
+ * - after a master-password unlock, once: the hint that a PIN unlocks faster (App.tsx `usePinHint`);
  * - why the last fill on this tab's page didn't work ("Why PassAuth couldn't fill this page: …"), from the inline menu,
  *   the right-click menu or the fill shortcut (background/fill-problems.ts; gone when the tab navigates);
  * - what the server's policies still ask of the account (`policy_violations`), each linking to the place in the web
@@ -29,7 +30,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { callPopup } from "../shared/protocol";
 import { DISMISSED_KEY, FILL_PROBLEM_PREFIX } from "../shared/storage-keys";
 import type { ItemList, PolicyNotices, SharingNotice } from "../shared/types";
-import type { Ctx } from "./ctx";
+import { type Ctx, msg, type Notify } from "./ctx";
 
 type Dismissed = { policy?: string; invitations?: string; sharing?: string; rollback?: string; offline?: string };
 
@@ -55,7 +56,7 @@ const openTab = (url: string) => void chrome.tabs.create({ url });
  * confirmation). Only a signed vault the core marks declinable can be declined (in the web vault); an unsigned one that can't be accepted stays
  * locked with "Ask the vault's owner to sign this vault." (no Decline: a server could make a real vault look like it).
  */
-function WaitingVault({ w, vaultsUrl, refresh, notify }: { w: SharingNotice["waiting"][number]; vaultsUrl?: string; refresh: () => void; notify: (t: string) => void }) {
+function WaitingVault({ w, vaultsUrl, refresh, notify }: { w: SharingNotice["waiting"][number]; vaultsUrl?: string; refresh: () => void; notify: Notify }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const s = w.signer;
@@ -66,7 +67,7 @@ function WaitingVault({ w, vaultsUrl, refresh, notify }: { w: SharingNotice["wai
       notify(`${w.name || "The vault"} is accepted.`);
       refresh();
     } catch (e) {
-      notify(e instanceof Error ? e.message : String(e));
+      notify(msg(e), "error");
     } finally {
       setBusy(false);
       setConfirming(false);
@@ -122,7 +123,7 @@ function WaitingVault({ w, vaultsUrl, refresh, notify }: { w: SharingNotice["wai
 }
 
 /** "PassAuth couldn't verify this shared vault…", or for several the count, then each changed key, waiting vault and warning. */
-function SharingLines({ sharing, refresh, notify }: { sharing: SharingNotice; refresh: () => void; notify: (t: string) => void }) {
+function SharingLines({ sharing, refresh, notify }: { sharing: SharingNotice; refresh: () => void; notify: Notify }) {
   const [busy, setBusy] = useState("");
   const changed = sharing.refused.filter((r) => r.changed);
   const others = sharing.refused.filter((r) => !r.changed);
@@ -136,7 +137,7 @@ function SharingLines({ sharing, refresh, notify }: { sharing: SharingNotice; re
       notify("The new key is trusted. PassAuth checked the vaults it signed again.");
       refresh();
     } catch (e) {
-      notify(e instanceof Error ? e.message : String(e));
+      notify(msg(e), "error");
     } finally {
       setBusy("");
     }
@@ -187,7 +188,7 @@ type ManifestVault = NonNullable<ItemList["manifest"]>["vaults"][number];
  * (the contract's confirmation) and then has the background accept the vault as the server has it now; a failure is
  * shown in the dialog, and the warning stays.
  */
-function ManifestLines({ manifest, server, refresh, notify }: { manifest: NonNullable<ItemList["manifest"]>; server: string; refresh: () => void; notify: (t: string) => void }) {
+function ManifestLines({ manifest, server, refresh, notify }: { manifest: NonNullable<ItemList["manifest"]>; server: string; refresh: () => void; notify: Notify }) {
   const [asking, setAsking] = useState<ManifestVault | null>(null);
   return (
     <>
@@ -235,7 +236,7 @@ function ManifestLines({ manifest, server, refresh, notify }: { manifest: NonNul
 }
 
 /** "PassAuth can't read this device's record of your vaults." with its way out, "Reset on this device" (after a confirmation). */
-function MemoryLine({ memory, refresh, notify }: { memory: NonNullable<ItemList["memory"]>; refresh: () => void; notify: (t: string) => void }) {
+function MemoryLine({ memory, refresh, notify }: { memory: NonNullable<ItemList["memory"]>; refresh: () => void; notify: Notify }) {
   const [asking, setAsking] = useState(false);
   return (
     <>
@@ -301,9 +302,20 @@ export function Notices({ ctx, data, tabId }: { ctx: Ctx; data: ItemList | null;
   const offline = data?.offline;
   const offlineNotice = data?.offlineNotice && data.offlineNotice.key !== dismissed.offline ? data.offlineNotice : null;
   const refresh = () => ctx.go({ tab: "vault", page: "list" });
-  if (!problem && !policyShown && !invitesShown && !signIns && !sharingShown && !rollbackShown && !manifest && !memory && !notChecked && !serverProblem && !offline && !offlineNotice) return null;
+  if (!problem && !ctx.pinHint && !policyShown && !invitesShown && !signIns && !sharingShown && !rollbackShown && !manifest && !memory && !notChecked && !serverProblem && !offline && !offlineNotice)
+    return null;
   return (
     <div className="notices">
+      {ctx.pinHint && (
+        <Notice tone="info" onDismiss={ctx.pinHint.dismiss}>
+          <span>
+            Unlock faster next time with a PIN.{" "}
+            <button type="button" className="link" onClick={ctx.pinHint.open}>
+              Set a PIN
+            </button>
+          </span>
+        </Notice>
+      )}
       {offlineNotice &&
         (offlineNotice.key === null ? (
           // Not dismissible: the list is kept as it is and no change can wait on this device until it can be read.

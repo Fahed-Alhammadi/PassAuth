@@ -13,7 +13,7 @@
  */
 
 import { LogoMark } from "@web/components/Logo";
-import { ErrorText, Icon, SheetActions } from "@web/components/ui";
+import { ErrorText, SheetActions } from "@web/components/ui";
 import {
   type Approval,
   CODE_FORMAT,
@@ -35,9 +35,9 @@ import { callPopup } from "../shared/protocol";
 import type { DeviceSignIn as DeviceSignInResult } from "../shared/types";
 import type { ApprovedLogin, LoginRequestKey } from "../wasm/passauth_core";
 import { popupCore } from "./core";
-import { KEY_PAGE_TEXT, KEY_PAGE_WARNING, msg, PROVIDER_ICONS, PROVIDER_TITLES } from "./ctx";
-import { Choices, Tile } from "./sheet";
+import { KEY_PAGE_WARNING, msg } from "./ctx";
 import { Phrase } from "./sign-in-requests";
+import { type StepStart, TwoStepForm } from "./two-step";
 
 /** Shown when an approval doesn't open with this request's key, or doesn't fit the account. */
 const KEY_UNUSABLE = "This sign-in couldn't be finished: the approval doesn't match the request this browser made. Start again, and check that both devices show the same words.";
@@ -356,29 +356,19 @@ function TwoStep({
   onDone: (email: string) => void;
   onBack: () => void;
 }) {
-  // A security key works through the server's key page where the server offers it; otherwise the other methods only.
-  const [keyPage, setKeyPage] = useState(false);
-  const providers = challenge.providers.filter((p) => (p === "passkey" ? keyPage : p === "totp" || p === "email" || p === "recovery"));
-  const [provider, setProvider] = useState(providers[0] ?? "recovery");
+  /** Whether the server offers its key page (a security key can be the second step here); null until it is known. */
+  const [keyPage, setKeyPage] = useState<boolean | null>(challenge.providers.includes("passkey") ? null : false);
   /** The key window is open; this answer waits for it. */
   const [waitingKey, setWaitingKey] = useState(false);
-  const [code, setCode] = useState("");
-  const [remember, setRemember] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [stepStart, setStepStart] = useState<StepStart>({});
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [stopped, setStopped] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, for the account this run signs in to
   useEffect(() => {
+    if (keyPage !== null) return;
     const account = held.current?.account;
-    const offered = account && challenge.providers.includes("passkey") ? callPopup("deviceSignIn:keyPage", { account }).catch(() => false) : Promise.resolve(false);
-    void offered.then((yes) => {
-      setKeyPage(yes);
-      if (yes && !challenge.providers.some((p) => p === "totp" || p === "email")) setProvider("passkey");
-      else if (!yes && challenge.providers.includes("passkey") && !challenge.providers.some((p) => p === "totp" || p === "email"))
-        setNote("This account uses a security key for two-step login, which this app doesn't support yet. Use a recovery code, or sign in with the web vault.");
-    });
+    void (account ? callPopup("deviceSignIn:keyPage", { account }).catch(() => false) : Promise.resolve(false)).then(setKeyPage);
   }, []);
 
   /** The second step passed: open the approval with the kept request key. */
@@ -389,9 +379,8 @@ function TwoStep({
     setOpened(openApproval(h.key, h.requestId, h.account, email, session));
   }
 
-  async function withKey() {
-    const h = held.current;
-    if (!h) return setError("This sign-in expired. Start again.");
+  async function withKey(h: Held, remember: boolean) {
+    setStepStart({ provider: "passkey", remember });
     setError(null);
     setWaitingKey(true);
     try {
@@ -405,19 +394,11 @@ function TwoStep({
     }
   }
 
-  async function verify(e: FormEvent) {
-    e.preventDefault();
-    if (provider === "passkey") return void withKey();
+  async function verify(provider: string, code: string, remember: boolean) {
     const h = held.current;
-    if (!h) return setError("This sign-in expired. Start again.");
-    setBusy(true);
-    setError(null);
-    try {
-      approved(h, await callPopup("deviceSignIn:verify2fa", { account: h.account, token: challenge.token, provider, code, remember }));
-    } catch (err) {
-      setError(msg(err));
-      setBusy(false);
-    }
+    if (!h) throw new Error("This sign-in expired. Start again.");
+    if (provider === "passkey") return void (await withKey(h, remember));
+    approved(h, await callPopup("deviceSignIn:verify2fa", { account: h.account, token: challenge.token, provider, code, remember }));
   }
 
   // The second step passed: now the code from the approving device.
@@ -473,83 +454,30 @@ function TwoStep({
     );
   }
 
-  const usingKey = provider === "passkey";
-  return (
-    <form className="pop-auth" onSubmit={verify}>
-      <div className="auth-head">
-        <h1>Two-step login</h1>
-        <p className="auth-sub">{email}</p>
+  const head = (
+    <div className="auth-head">
+      <h1>Two-step login</h1>
+      <p className="auth-sub">{email}</p>
+    </div>
+  );
+  if (keyPage === null)
+    return (
+      <div className="pop-auth" aria-busy="true">
+        {head}
       </div>
-      <p className="card-text">Your other device approved the sign-in. Your account also asks for a second step.</p>
-      {providers.length > 1 && (
-        <Choices
-          compact
-          label="Verify with"
-          value={provider}
-          onChange={setProvider}
-          options={providers.map((p) => ({
-            id: p,
-            title: PROVIDER_TITLES[p] ?? p,
-            icon: (
-              <Tile>
-                <Icon name={PROVIDER_ICONS[p] ?? "key"} />
-              </Tile>
-            ),
-          }))}
-        />
-      )}
-      {usingKey ? (
-        <p className="card-text">{KEY_PAGE_TEXT}</p>
-      ) : (
-        <label className="field">
-          <span>{provider === "recovery" ? "Recovery code" : "6-digit code"}</span>
-          <input className="input mono" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" autoFocus required />
-        </label>
-      )}
-      {note && (
-        <div className="alert alert-info" role="status">
-          {note}
-        </div>
-      )}
-      <label className="check small">
-        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-        <span>Remember this browser for 30 days</span>
-      </label>
-      <ErrorText error={error} />
-      <SheetActions
-        quiet={
-          <>
-            {provider === "email" && (
-              <button
-                type="button"
-                className="btn btn-text"
-                onClick={() =>
-                  callPopup("email2fa", { token: challenge.token }).then(
-                    () => setNote(`Code sent to ${email}.`),
-                    (e) => setError(msg(e)),
-                  )
-                }
-              >
-                Email me a code
-              </button>
-            )}
-            <button type="button" className="btn btn-text" onClick={onBack}>
-              Cancel
-            </button>
-          </>
-        }
-      >
-        {usingKey ? (
-          <button type="submit" className="btn btn-primary btn-block">
-            Use security key
-          </button>
-        ) : (
-          <button type="submit" className="btn btn-primary btn-block" disabled={busy || !code}>
-            {busy ? "Verifying…" : "Verify and sign in"}
-          </button>
-        )}
-      </SheetActions>
-    </form>
+    );
+  return (
+    <TwoStepForm
+      email={email}
+      head={head}
+      intro="Your other device approved the sign-in. Your account also asks for a second step."
+      challenge={{ ...challenge, keyPage }}
+      initial={stepStart}
+      problem={error}
+      backLabel="Cancel"
+      onBack={onBack}
+      onVerify={verify}
+    />
   );
 }
 

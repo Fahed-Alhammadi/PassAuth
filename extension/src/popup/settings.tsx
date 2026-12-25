@@ -3,13 +3,13 @@
 import { About, AboutTextView } from "@web/components/About";
 import { ActionRow, ErrorText, Icon, type IconName, Modal, SheetActions } from "@web/components/ui";
 import { minutesLabel, timeoutOptions } from "@web/lib/policies";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { browserFeatures, browserName, isFirefox, isSafari } from "../shared/browser";
 import { callPopup } from "../shared/protocol";
 import type { PopupState, SecurityKey, SecurityKeys, Settings, SharingIdentity, VaultTimeout } from "../shared/types";
 import { avatarJpeg, bytesToBase64 } from "./avatar-image";
-import { type Ctx, msg, seconds } from "./ctx";
-import { Account, AccountPicture, isPopOut, openPopOut, Page, PopOut } from "./shell";
+import { type Ctx, isPopOut, msg, type Notify, seconds } from "./ctx";
+import { Account, AccountPicture, openPopOut, Page, PopOut } from "./shell";
 import { applyTheme } from "./theme";
 
 /** The store page where people rate PassAuth, where a listing is live: none for Safari (it ships inside the desktop app). */
@@ -79,7 +79,7 @@ export function Shortcuts() {
 }
 
 /** "Unlock with a PIN": set (PIN twice + the master password) or turn off. Not offered with the timeout "Never". */
-function PinSettings({ state, never, notify, reload }: { state: PopupState; never: boolean; notify: (t: string) => void; reload: () => void }) {
+function PinSettings({ state, never, notify, reload }: { state: PopupState; never: boolean; notify: Notify; reload: () => void }) {
   const [setting, setSetting] = useState(false);
   if (never) return null;
   async function toggle(on: boolean) {
@@ -89,7 +89,7 @@ function PinSettings({ state, never, notify, reload }: { state: PopupState; neve
       notify("PIN unlock is off.");
       reload();
     } catch (e) {
-      notify(msg(e));
+      notify(msg(e), "error");
     }
   }
   return (
@@ -194,7 +194,7 @@ function PinDialog({ onClose, onDone }: { onClose: () => void; onDone: () => voi
 }
 
 /** Sites where PassAuth hides its inline menu and fill entries (hidden from the inline menu), with "Show again". */
-function HiddenSites({ initial, notify }: { initial: string[]; notify: (t: string) => void }) {
+function HiddenSites({ initial, notify }: { initial: string[]; notify: Notify }) {
   const [sites, setSites] = useState(initial);
   if (!sites.length) return null;
   return (
@@ -218,11 +218,48 @@ function HiddenSites({ initial, notify }: { initial: string[]; notify: (t: strin
                     setSites((all) => all.filter((x) => x !== d));
                     notify(`PassAuth shows again on ${d}.`);
                   },
-                  (e) => notify(msg(e)),
+                  (e) => notify(msg(e), "error"),
                 )
               }
             >
               Show again
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Sites where PassAuth never asks to save a login ("Never for this site" in the save prompt), with the way back. */
+function NeverSaveSites({ initial, notify }: { initial: string[]; notify: Notify }) {
+  const [sites, setSites] = useState(initial);
+  if (!sites.length) return null;
+  return (
+    <section className="stack-s" aria-labelledby="never-title">
+      <h3 className="section-title" id="never-title">
+        Never ask on these sites
+      </h3>
+      <ul className="plain-list">
+        {sites.map((d) => (
+          <li key={d}>
+            <span className="grow clip">{d}</span>
+            <button
+              type="button"
+              className="btn btn-icon"
+              aria-label={`Ask again on ${d}`}
+              title="Ask again on this site"
+              onClick={() =>
+                callPopup("neverSave:remove", { domain: d }).then(
+                  () => {
+                    setSites((all) => all.filter((x) => x !== d));
+                    notify(`PassAuth asks again on ${d}.`);
+                  },
+                  (e) => notify(msg(e), "error"),
+                )
+              }
+            >
+              <Icon name="close" />
             </button>
           </li>
         ))}
@@ -238,7 +275,7 @@ type Control = chrome.types.LevelOfControl | "no-permission" | "unknown";
  * address/card autofill (chrome.privacy, an optional permission; Firefox: passwords only) so its
  * prompts don't compete with PassAuth's. Turning it off hands control back.
  */
-export function DefaultManager({ notify }: { notify: (t: string) => void }) {
+export function DefaultManager({ notify }: { notify: Notify }) {
   const [control, setControl] = useState<Control>("unknown");
   const read = async () => {
     if (!(await chrome.permissions.contains({ permissions: ["privacy"] }))) return setControl("no-permission");
@@ -254,7 +291,7 @@ export function DefaultManager({ notify }: { notify: (t: string) => void }) {
   async function toggle(on: boolean) {
     try {
       if (on) {
-        if (!(await chrome.permissions.request({ permissions: ["privacy"] }))) return notify(`PassAuth needs the privacy permission to turn off ${name}'s password manager.`);
+        if (!(await chrome.permissions.request({ permissions: ["privacy"] }))) return notify(`PassAuth needs the privacy permission to turn off ${name}'s password manager.`, "error");
         for (const s of services()) await s.set({ value: false });
         notify("PassAuth is now your default password manager.");
       } else {
@@ -262,7 +299,7 @@ export function DefaultManager({ notify }: { notify: (t: string) => void }) {
         notify(isFirefox() ? "Firefox's password manager is back on." : `${name}'s password manager and autofill are back on.`);
       }
     } catch (e) {
-      notify(msg(e));
+      notify(msg(e), "error");
     }
     await read();
   }
@@ -332,15 +369,16 @@ const MATCH_HELP: Record<Settings["defaultMatch"], string> = {
   never: "Never suggest or fill logins automatically. Items can still set their own matching.",
 };
 
-function Toggle({ label, help, checked, onChange }: { label: string; help?: string; checked: boolean; onChange: (v: boolean) => void }) {
+/** `off`: why the setting can't be used here (the switch stays visible, off, with the reason). */
+function Toggle({ label, help, off, checked, onChange }: { label: string; help?: string; off?: string | undefined; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <label className="setting">
       <span className="setting-text">
         <span className="setting-title">{label}</span>
-        {help && <span className="setting-desc">{help}</span>}
+        {(off ?? help) && <span className="setting-desc">{off ?? help}</span>}
       </span>
       {/* biome-ignore lint/a11y/useAriaPropsForRole: a native checkbox reports its checked state to the switch role itself */}
-      <input type="checkbox" role="switch" className="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <input type="checkbox" role="switch" className="switch" checked={checked && !off} disabled={!!off} onChange={(e) => onChange(e.target.checked)} />
     </label>
   );
 }
@@ -351,13 +389,34 @@ function Toggle({ label, help, checked, onChange }: { label: string; help?: stri
  */
 /**
  * Signed sharing: this account's identity fingerprint, computed here from the unlocked key (never the server's), for
- * the people the user shares with to compare. Nothing is shown on servers without signed sharing.
+ * the people the user shares with to compare. Nothing is shown when the account has none yet.
  */
 function SharingIdentitySettings() {
   const [data, setData] = useState<SharingIdentity | null>(null);
-  useEffect(() => {
-    callPopup("sharingIdentity").then(setData, () => {});
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    callPopup("sharingIdentity").then(
+      (d) => {
+        setData(d);
+        setError(null);
+      },
+      (e) => setError(msg(e)),
+    );
   }, []);
+  useEffect(load, [load]);
+  if (error)
+    return (
+      <>
+        <hr />
+        <div className="field">
+          <span>Your sharing fingerprint</span>
+          <ErrorText error={`PassAuth couldn't load it. ${error}`} />
+          <button type="button" className="btn" style={{ alignSelf: "flex-start" }} onClick={load}>
+            Try again
+          </button>
+        </div>
+      </>
+    );
   if (!data || (!data.fingerprint && !data.paused)) return null;
   return (
     <>
@@ -375,7 +434,7 @@ function SharingIdentitySettings() {
   );
 }
 
-function SecurityKeysSettings({ notify }: { notify: (t: string) => void }) {
+function SecurityKeysSettings({ notify }: { notify: Notify }) {
   const [data, setData] = useState<SecurityKeys | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<SecurityKey | null>(null);
@@ -510,13 +569,20 @@ function SecurityKeysSettings({ notify }: { notify: (t: string) => void }) {
 }
 
 /**
- * The account's profile picture (servers with the `avatar` feature, while unlocked): Change picture picks an image
+ * The account's profile picture (while unlocked; its buttons are off, with the reason, when the server doesn't offer
+ * pictures or can't be reached): Change picture picks an image
  * file, which is cropped, resized and re-encoded here (never uploaded as it was) and sealed by the background; Remove
  * only when there is one. Without a picture the initials show.
  */
-function ProfilePicture({ state, notify, reload }: { state: PopupState; notify: (t: string) => void; reload: () => void }) {
+function ProfilePicture({ state, notify, reload }: { state: PopupState; notify: Notify; reload: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const off =
+    state.avatarEditable === false
+      ? "Your server doesn't offer profile pictures. Ask its admin to update PassAuth."
+      : state.avatarEditable === undefined
+        ? "PassAuth can't reach your server right now, so the picture can't be changed."
+        : null;
   async function run(work: () => Promise<void>, done: string) {
     setBusy(true);
     try {
@@ -524,7 +590,7 @@ function ProfilePicture({ state, notify, reload }: { state: PopupState; notify: 
       notify(done);
       reload();
     } catch (e) {
-      notify(msg(e));
+      notify(msg(e), "error");
     } finally {
       setBusy(false);
     }
@@ -538,38 +604,35 @@ function ProfilePicture({ state, notify, reload }: { state: PopupState; notify: 
     }, "Profile picture changed.");
   }
   return (
-    <>
-      <section className="stack-s" aria-labelledby="profile-title">
-        <h3 className="section-title" id="profile-title">
-          Profile picture
-        </h3>
-        <div className="profile">
-          <span className="profile-pic" aria-hidden="true">
-            <AccountPicture name={state.name} email={state.email} avatar={state.avatar} />
-          </span>
-          <span className="profile-text">
-            <span className="title">{state.name || state.email}</span>
-            {state.name && <span className="sub">{state.email}</span>}
-          </span>
-        </div>
-        <div className="profile-actions">
-          <button type="button" className="btn" disabled={busy} onClick={() => (isPopOut() ? input.current?.click() : void openPopOut())}>
-            {state.avatar ? "Change picture" : "Choose picture"}
+    <section className="stack-s" aria-labelledby="profile-title">
+      <h3 className="section-title" id="profile-title">
+        Profile picture
+      </h3>
+      <div className="profile">
+        <span className="profile-pic" aria-hidden="true">
+          <AccountPicture name={state.name} email={state.email} avatar={state.avatar} />
+        </span>
+        <span className="profile-text">
+          <span className="title">{state.name || state.email}</span>
+          {state.name && <span className="sub">{state.email}</span>}
+        </span>
+      </div>
+      <div className="profile-actions">
+        <button type="button" className="btn" disabled={busy || !!off} onClick={() => (isPopOut() ? input.current?.click() : void openPopOut())}>
+          {state.avatar ? "Change picture" : "Choose picture"}
+        </button>
+        {state.avatar && (
+          <button type="button" className="btn" disabled={busy || !!off} onClick={() => run(() => callPopup("avatar:remove"), "Profile picture removed.")}>
+            Remove
           </button>
-          {state.avatar && (
-            <button type="button" className="btn" disabled={busy} onClick={() => run(() => callPopup("avatar:remove"), "Profile picture removed.")}>
-              Remove
-            </button>
-          )}
-        </div>
-        <input ref={input} type="file" accept="image/*" hidden onChange={(e) => void picked(e.target.files?.[0])} />
-        <p className="small muted">
-          {isPopOut() ? "" : "PassAuth opens in its own window first, so the file chooser can stay open. "}Your picture is encrypted before it leaves this browser. Your other devices show it after
-          their next sync.
-        </p>
-      </section>
-      <hr />
-    </>
+        )}
+      </div>
+      <input ref={input} type="file" accept="image/*" hidden onChange={(e) => void picked(e.target.files?.[0])} />
+      <p className="small muted">
+        {off ??
+          `${isPopOut() ? "" : "PassAuth opens in its own window first, so the file chooser can stay open. "}Your picture is encrypted before it leaves this browser. Your other devices show it after their next sync.`}
+      </p>
+    </section>
   );
 }
 
@@ -577,7 +640,7 @@ function ProfilePicture({ state, notify, reload }: { state: PopupState; notify: 
  * "Forget this browser": the account's Secret Key and two-step "remember this
  * device" token stored here go, so the next unlock or sign-in asks for them again.
  */
-function ForgetBrowser({ state, notify, reload }: { state: PopupState; notify: (t: string) => void; reload: () => void }) {
+function ForgetBrowser({ state, notify, reload }: { state: PopupState; notify: Notify; reload: () => void }) {
   const [busy, setBusy] = useState(false);
   const nothing = !state.secretKeyStored && !state.rememberedDevice;
   async function forget() {
@@ -587,7 +650,7 @@ function ForgetBrowser({ state, notify, reload }: { state: PopupState; notify: (
       notify("This browser no longer remembers your Secret Key or skips two-step login.");
       reload();
     } catch (e) {
-      notify(msg(e));
+      notify(msg(e), "error");
     } finally {
       setBusy(false);
     }
@@ -623,17 +686,26 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
   const [synced, setSynced] = useState(false);
   const [lastSync, setLastSync] = useState(state.lastSync);
   const [offlineText, setOfflineText] = useState(state.offlineText);
-  const [neverSave, setNeverSave] = useState(state.neverSave);
 
   const update = (patch: Partial<Settings>) => {
-    setSettings({ ...settings, ...patch });
+    setSettings((now) => ({ ...now, ...patch }));
     callPopup("settings", { patch }).then(
       (saved) => {
         setSettings(saved);
-        // The rest of the popup follows these (the PIN option, the list's density).
-        if ("vaultTimeout" in patch || "density" in patch) ctx.reload();
+        // The rest of the popup follows these (the PIN option, the list's density and icons).
+        if ("vaultTimeout" in patch || "density" in patch || "showIcons" in patch) ctx.reload();
       },
-      (e) => notify(msg(e)),
+      (e) => {
+        notify(`Your change wasn't saved. ${msg(e)}`, "error");
+        // Show what is in force: asked again, because another change may have been saved meanwhile.
+        callPopup("state").then(
+          (s) => {
+            setSettings(s.settings);
+            applyTheme(s.settings.theme);
+          },
+          () => {},
+        );
+      },
     );
   };
   async function sync() {
@@ -647,7 +719,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
       setSynced(true);
       notify(s.offlineText ? `Sync complete. ${s.offlineText}.` : "Sync complete. Your vault is up to date.");
     } catch (e) {
-      notify(`Sync failed: ${msg(e)}`);
+      notify(`Sync failed: ${msg(e)}`, "error");
     } finally {
       setSyncing(false);
     }
@@ -677,16 +749,6 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
       icon: "lock",
       body: (
         <>
-          <div>
-            <Field label="Signed in as">{state.email}</Field>
-            <Field label="Server">{state.server}</Field>
-          </div>
-          <p className="small muted">To use another PassAuth server, sign out and choose "Change server" on the sign-in screen.</p>
-          <button type="button" className="btn btn-danger" onClick={ctx.signOut}>
-            <Icon name="logout" /> Sign out…
-          </button>
-          <hr />
-          {state.avatarEditable && <ProfilePicture state={state} notify={notify} reload={ctx.reload} />}
           <label className="field">
             <span>Vault timeout</span>
             <select
@@ -704,6 +766,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
               ))}
             </select>
           </label>
+          {typeof settings.vaultTimeout === "number" && <p className="small muted">Counts from the last time you used PassAuth, not from browsing.</p>}
           {limit > 0 && (
             <p className="small muted">
               Your server allows a vault timeout of at most {minutesLabel(limit)}.{loweredFrom ? ` Your choice (${loweredFrom}) was lowered to ${minutesLabel(limit)}.` : ""}
@@ -732,11 +795,34 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
           <button type="button" className="btn" onClick={() => callPopup("lock").then(ctx.reload)}>
             <Icon name="lock" /> {state.accounts.length > 1 ? "Lock all accounts now" : "Lock now"}
           </button>
+          <label className="field">
+            <span>Clear clipboard</span>
+            <select className="select" value={settings.clearClipboard} onChange={(e) => update({ clearClipboard: +e.target.value })}>
+              <option value={0}>Never</option>
+              {[10, 20, 30, 60, 120, 300].map((s) => (
+                <option key={s} value={s}>
+                  After {seconds(s)}
+                </option>
+              ))}
+            </select>
+            <span className="small muted">Applies to everything PassAuth copies: passwords, usernames and verification codes.</span>
+          </label>
+          <hr />
+          <div>
+            <Field label="Signed in as">{state.email}</Field>
+            <Field label="Server">{state.server}</Field>
+          </div>
+          <p className="small muted">To use another PassAuth server, sign out and choose "Change server" on the sign-in screen.</p>
+          <ProfilePicture state={state} notify={notify} reload={ctx.reload} />
           <hr />
           <ForgetBrowser state={state} notify={notify} reload={ctx.reload} />
           <hr />
           <SecurityKeysSettings notify={notify} />
           <SharingIdentitySettings />
+          <hr />
+          <button type="button" className="btn btn-danger" onClick={ctx.signOut}>
+            <Icon name="logout" /> Sign out…
+          </button>
         </>
       ),
     },
@@ -792,53 +878,15 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
               <Shortcuts />
             </>
           )}
-          <label className="field">
-            <span>Clear clipboard</span>
-            <select className="select" value={settings.clearClipboard} onChange={(e) => update({ clearClipboard: +e.target.value })}>
-              <option value={0}>Never</option>
-              {[10, 20, 30, 60, 120, 300].map((s) => (
-                <option key={s} value={s}>
-                  After {seconds(s)}
-                </option>
-              ))}
-            </select>
-            <span className="small muted">Applies to everything PassAuth copies: passwords, usernames and verification codes.</span>
-          </label>
+          <hr />
+          <Toggle
+            label="Ask to save and update logins"
+            help="After you sign in on a site, PassAuth asks whether to save the login."
+            checked={settings.askToSave}
+            onChange={(v) => update({ askToSave: v })}
+          />
+          <NeverSaveSites initial={state.neverSave} notify={notify} />
           <HiddenSites initial={state.hiddenSites} notify={notify} />
-        </>
-      ),
-    },
-    {
-      key: "notifications",
-      title: "Notifications",
-      icon: "bell",
-      body: (
-        <>
-          <Toggle label="Ask to save and update logins" checked={settings.askToSave} onChange={(v) => update({ askToSave: v })} />
-          {neverSave.length > 0 && (
-            <section className="stack-s" aria-labelledby="never-title">
-              <hr />
-              <h3 className="section-title" id="never-title">
-                Never ask on these sites
-              </h3>
-              <ul className="plain-list">
-                {neverSave.map((d) => (
-                  <li key={d}>
-                    <span className="grow clip">{d}</span>
-                    <button
-                      type="button"
-                      className="btn btn-icon"
-                      aria-label={`Ask again on ${d}`}
-                      title="Ask again on this site"
-                      onClick={() => callPopup("neverSave:remove", { domain: d }).then(() => setNeverSave(neverSave.filter((x) => x !== d)))}
-                    >
-                      <Icon name="close" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
         </>
       ),
     },
@@ -905,6 +953,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
           <Toggle
             label="Show website icons"
             help="Icons are fetched by your PassAuth server, which learns the website addresses but never your vault contents."
+            off={state.iconsOffered === false ? "Your server doesn't offer website icons." : undefined}
             checked={settings.showIcons}
             onChange={(v) => update({ showIcons: v })}
           />
