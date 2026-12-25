@@ -28,8 +28,9 @@ mod sec789;
 mod sign_in;
 mod signing;
 
-/// Undoes migrations 20 (refresh retries), 19 (first sign-in), 18 (push tokens), 17 (vault manifests), 16 (Send v2), 15 (profile
-/// pictures) and 14 (signed sharing), for tests that go back to an older schema.
+/// Undoes migrations 20 (refresh retries), 19 (first sign-in), 18 (push tokens), 17 (vault
+/// manifests), 16 (Send v2), 15 (profile pictures) and 14 (signed sharing), for tests that
+/// go back to an older schema.
 const UNDO_MIGRATION_14: &[&str] = &[
     "DROP TABLE spent_refresh_tokens",
     "ALTER TABLE sessions DROP COLUMN refreshed_at",
@@ -1874,6 +1875,17 @@ fn client_ip_trusts_only_proxies() {
         "192.168.5.20"
     );
     assert_eq!(ip("172.18.0.2", "192.168.5.20"), "192.168.5.20");
+    // Bytes that aren't text, written by the visitor, don't hide the address the proxy added.
+    let mut h = HeaderMap::new();
+    h.insert(
+        crate::auth::PEER_IP_HEADER,
+        HeaderValue::from_static("172.18.0.2"),
+    );
+    h.insert(
+        "x-forwarded-for",
+        HeaderValue::from_bytes(b"\xff, 203.0.113.9").unwrap(),
+    );
+    assert_eq!(crate::auth::client_ip(&state, &h), "203.0.113.9");
     // Behind a local proxy: the right-most untrusted hop, not the client-written first entry.
     assert_eq!(ip("172.18.0.2", "6.6.6.6, 203.0.113.9"), "203.0.113.9");
     assert_eq!(ip("127.0.0.1", "203.0.113.9, 10.0.0.5"), "203.0.113.9");

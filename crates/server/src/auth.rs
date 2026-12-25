@@ -266,9 +266,9 @@ pub fn client_addr(state: &AppState, headers: &HeaderMap) -> Option<IpAddr> {
             let hops: Vec<IpAddr> = headers
                 .get_all(name)
                 .iter()
-                .filter_map(|line| line.to_str().ok())
-                .flat_map(|line| line.split(','))
-                .filter_map(|h| parse_hop(h.trim()))
+                // By bytes: a visitor's entry that isn't text must not hide the others.
+                .flat_map(|line| line.as_bytes().split(|b| *b == b','))
+                .filter_map(|h| parse_hop(std::str::from_utf8(h).ok()?.trim()))
                 .collect();
             hops.iter()
                 .rev()
@@ -1079,8 +1079,8 @@ async fn reserve_two_factor(state: &AppState, user_id: &str) -> ApiResult<()> {
 }
 
 /// The try counted by [`reserve_two_factor`] was a wrong code or a failed security-key
-/// assertion: pause two-step login when it was the last one allowed, else keep the sign-in alive for a few more tries, and
-/// give the error to answer with.
+/// assertion: pause two-step login when it was the last one allowed, keep the sign-in
+/// alive for a few more tries, and give the error to answer with.
 async fn two_factor_failed(
     state: &AppState,
     headers: &HeaderMap,

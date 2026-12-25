@@ -123,7 +123,8 @@ PassAuth believes that header only from proxies on the same machine or a private
 The proxy should replace whatever the visitor sent in that header, as the setups above do. With a proxy that adds to it, PassAuth uses the last address in the header that isn't a trusted proxy's, and when all of them are private, the last one. So set `TRUSTED_PROXIES` to the exact addresses of your proxies when:
 
 - two proxies on private addresses stand in front of PassAuth. Without it, everyone on your local network appears as the inner proxy: they share one rate limit, and an allowed network for the admin page that contains that proxy lets them all in;
-- you limit the admin page with `PASSAUTH_ADMIN_ALLOWED_NETWORKS`.
+- you limit the admin page with `PASSAUTH_ADMIN_ALLOWED_NETWORKS`;
+- you don't trust everyone on your local network. Without it, a visitor on a private address counts as a proxy too, so they can write an address of their own into the header and avoid the limits per address.
 
 When the proxy runs on the same host, publish PassAuth on loopback only so nobody can reach it around the proxy (Docker's published ports bypass host firewalls): in `docker-compose.yml`, change the port line to `"127.0.0.1:8080:8080"`.
 
