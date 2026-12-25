@@ -64,8 +64,9 @@ export function setAutoUpdate(on: boolean) {
   } else localStorage.setItem(AUTO_KEY, "off");
 }
 
-/** The daily check, if it is time for it. */
+/** Every hour: offer a downloaded version again a day after "Later", and the daily check if it is time for it. */
 function lookIfDue() {
+  if (autoUpdateEnabled()) offerStaged();
   const checkedAt = Number(localStorage.getItem(LAST_CHECK_KEY)) || 0;
   if (checkDue(Date.now(), { auto: autoUpdateEnabled(), checkedAt, failedAt, postponedBefore })) runCheck("silent").catch(() => {});
 }

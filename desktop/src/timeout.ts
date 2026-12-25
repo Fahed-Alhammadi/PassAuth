@@ -94,8 +94,9 @@ function setSystemLockWatched(watched: boolean) {
 
 /** Ask the shell before anything uses the setting. */
 export async function loadSystemLock() {
-  setSystemLockWatched(await invoke<boolean>("system_lock_watched").catch(() => false));
+  // Listening first: an observer that starts late must not be missed in between.
   await listen<boolean>("system-lock-watched", ({ payload }) => setSystemLockWatched(payload));
+  setSystemLockWatched(await invoke<boolean>("system_lock_watched").catch(() => false));
 }
 
 function load(): TimeoutSettings {

@@ -623,6 +623,8 @@ async fn copy_secret(value: String) -> Result<(), String> {
         }
         std::thread::spawn(move || {
             std::thread::sleep(CLIPBOARD_CLEAR);
+            // Not while a newer copy is being written: the same secret copied again keeps its own 30 s.
+            let _one = CLIPBOARD_WRITE.lock().unwrap();
             if let Some(value) = take_copied(&COPIED, Some(copy)) {
                 clear_clipboard(&value);
             }

@@ -10,12 +10,27 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { ConfirmDialog, Modal, SheetActions } from "@web/components/ui";
 import { onUnsavedChange } from "@web/lib/drafts";
 import { onUploads, uploading } from "@web/lib/files";
-import { asksBeforeClosing, leaveQuestion } from "@web/lib/leave-guard";
+import { asksBeforeClosing, leaveQuestion, type LeaveQuestion } from "@web/lib/leave-guard";
 
 type Reason = "quit" | "update";
-type Shown = { kind: "ask"; reason: Reason; answer: (go: boolean) => void } | { kind: "notice" } | null;
+/** What is asked: kept as it was asked, because the work it is about may end while the question is open. */
+type Question = Pick<LeaveQuestion, "title" | "body" | "cancel"> & { icon: "edit" | "info" };
+type Shown = { kind: "ask"; reason: Reason; question: Question; answer: (go: boolean) => void } | { kind: "notice" } | null;
 
 const unsavedWork = () => asksBeforeClosing() || uploading();
+
+function question(): Question {
+  const page = leaveQuestion();
+  if (page) return { ...page, icon: "edit" };
+  return {
+    title: "PassAuth is still working",
+    body: uploading()
+      ? "A file is still being uploaded. It won't be attached if you stop now."
+      : "Your changes aren't finished. What isn't done yet is left out if you stop now.",
+    cancel: "Go back",
+    icon: "info",
+  };
+}
 
 let shown: Shown = null;
 const subs = new Set<() => void>();
@@ -32,6 +47,7 @@ export function confirmClosing(reason: Reason): Promise<boolean> {
     show({
       kind: "ask",
       reason,
+      question: question(),
       answer(go) {
         show(null);
         resolve(go);
@@ -98,19 +114,16 @@ export function ClosingDialog() {
       </Modal>
     );
   }
-  const page = leaveQuestion();
   return (
     <ConfirmDialog
-      title={page?.title ?? "PassAuth is still working"}
-      icon={page ? "edit" : "info"}
+      title={s.question.title}
+      icon={s.question.icon}
       action={s.reason === "quit" ? "Discard and quit" : "Discard and update"}
-      cancel={page?.cancel ?? "Go back"}
+      cancel={s.question.cancel}
       onClose={() => s.answer(false)}
       onConfirm={() => s.answer(true)}
     >
-      <p className="card-text">
-        {page?.body ?? (uploading() ? "A file is still being uploaded. It won't be attached if you stop now." : "Your changes aren't finished. What isn't done yet is left out if you stop now.")}
-      </p>
+      <p className="card-text">{s.question.body}</p>
     </ConfirmDialog>
   );
 }
