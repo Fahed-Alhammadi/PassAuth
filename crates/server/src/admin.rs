@@ -409,6 +409,10 @@ async fn set_disabled(
     disabled: bool,
 ) -> ApiResult<Json<Value>> {
     let mut tx = state.db.begin().await?;
+    if !disabled {
+        // While the account is still marked disabled (enabling it twice changes nothing).
+        crate::emergency::restart_waiting(&mut tx, id).await?;
+    }
     let done = sqlx::query("UPDATE users SET disabled = $1, updated_at = $2 WHERE id = $3")
         .bind(disabled as i64)
         .bind(now())

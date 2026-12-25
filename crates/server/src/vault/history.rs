@@ -12,7 +12,9 @@
 //! re-encrypts only the current items, so it deletes the vault's versions; a
 //! move to another vault deletes the item's versions (the new vault's members may
 //! not have the old key); deleting an item for good, or its vault, deletes them
-//! too. Versions count toward the vault owner's storage.
+//! too. Versions count toward the vault owner's storage; at the storage limit an
+//! edit or trashing still passes, and the item's oldest versions go to make room
+//! ([`shorten`], `VaultWrite::check_quota`).
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -53,6 +55,50 @@ pub(super) async fn save(conn: &mut AnyConnection, item_id: &str, kept: i64) -> 
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+/// Bytes of an item's stored versions.
+pub(super) async fn bytes(conn: &mut AnyConnection, item_id: &str) -> ApiResult<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(octet_length(item_key) + octet_length(data)), 0) AS BIGINT)
+         FROM item_versions WHERE item_id = $1",
+    )
+    .bind(item_id)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
+/// Delete an item's oldest versions, as many as it takes to free `excess` bytes
+/// (all of them when they hold less). Returns the bytes freed.
+pub(super) async fn shorten(
+    conn: &mut AnyConnection,
+    item_id: &str,
+    excess: i64,
+) -> ApiResult<i64> {
+    let versions: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT seq, CAST(octet_length(item_key) + octet_length(data) AS BIGINT)
+         FROM item_versions WHERE item_id = $1 ORDER BY seq",
+    )
+    .bind(item_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut freed = 0;
+    let mut last = None;
+    for (seq, size) in versions {
+        if freed >= excess {
+            break;
+        }
+        freed += size;
+        last = Some(seq);
+    }
+    if let Some(seq) = last {
+        sqlx::query("DELETE FROM item_versions WHERE item_id = $1 AND seq <= $2")
+            .bind(item_id)
+            .bind(seq)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(freed)
 }
 
 /// Delete every version of an item (deleted for good, or moved to another vault).

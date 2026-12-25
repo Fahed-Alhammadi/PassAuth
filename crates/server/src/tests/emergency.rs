@@ -2072,3 +2072,186 @@ async fn the_database_cleanup_never_stops_the_server_and_waits_until_it_can_run(
     state.db.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `emergency_waiting` and `revision` of the account's `/sync`.
+async fn waiting(app: &Router, token: &str) -> (i64, i64) {
+    let sync = synced(app, token).await;
+    (
+        sync["emergency_waiting"].as_i64().unwrap(),
+        sync["revision"].as_i64().unwrap(),
+    )
+}
+
+/// Makes the request of access `id` `days` older.
+async fn age_request(state: &AppState, id: &str, days: i64) {
+    sqlx::query("UPDATE emergency_access SET requested_at = requested_at - $1 WHERE id = $2")
+        .bind(days * 86_400)
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+}
+
+async fn requested_at(state: &AppState, id: &str) -> i64 {
+    sqlx::query_scalar("SELECT requested_at FROM emergency_access WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_owners_apps_learn_of_waiting_requests_without_email() {
+    let (app, state) = app_with_state().await;
+    let alice = register(&app, "ew-a@example.com", "pw-alice-123").await;
+    register(&app, "ew-b@example.com", "pw-bobby-123").await;
+    let ta = token(&app, "ew-a@example.com", "pw-alice-123").await;
+    let tb = token(&app, "ew-b@example.com", "pw-bobby-123").await;
+    let id = confirmed(&app, &alice, &ta, "ew-b@example.com", &tb).await;
+    let request = format!("/{id}/request");
+    let reject = format!("/{id}/reject");
+    let addr = serve(state.clone()).await;
+    let mut open_app = socket(addr, &ta).await;
+    let (n, rev) = waiting(&app, &ta).await;
+    assert_eq!(n, 0);
+
+    // A request arrives: counted for the owner only, open apps are told, and the
+    // contact learns that no email went out. Asking again changes nothing.
+    let g = ea_ok(&app, &tb, Method::POST, &request, json!(null)).await;
+    assert_eq!(
+        (&g["status"], &g["owner_emailed"]),
+        (&json!("requested"), &json!(false))
+    );
+    let (n, asked) = waiting(&app, &ta).await;
+    assert_eq!(n, 1);
+    assert!(asked > rev);
+    let told = next_message(&mut open_app).await.unwrap();
+    assert_eq!(
+        (&told["type"], &told["revision"]),
+        (&json!("sync"), &json!(asked))
+    );
+    assert_eq!(waiting(&app, &tb).await.0, 0);
+    let g = ea_ok(&app, &tb, Method::POST, &request, json!(null)).await;
+    assert_eq!(g["owner_emailed"], false);
+    assert_eq!(waiting(&app, &ta).await, (1, asked));
+
+    // Rejected, approved by hand, approved by the sweeper: none waits any more.
+    ea_ok(&app, &ta, Method::POST, &reject, json!(null)).await;
+    let (n, rejected) = waiting(&app, &ta).await;
+    assert_eq!(n, 0);
+    assert!(rejected > asked);
+    ea_ok(&app, &tb, Method::POST, &request, json!(null)).await;
+    let (_, before) = waiting(&app, &ta).await;
+    approve(&app, ("ew-a@example.com", "pw-alice-123"), &ta, &id).await;
+    let (n, after) = waiting(&app, &ta).await;
+    assert_eq!(n, 0);
+    assert!(after > before);
+    ea_ok(&app, &ta, Method::POST, &reject, json!(null)).await;
+    ea_ok(&app, &tb, Method::POST, &request, json!(null)).await;
+    age_request(&state, &id, 7).await;
+    let (n, before) = waiting(&app, &ta).await;
+    assert_eq!(n, 1);
+    assert_eq!(crate::emergency::approve_waited(&state).await.unwrap(), 1);
+    let (n, after) = waiting(&app, &ta).await;
+    assert_eq!(n, 0);
+    assert!(after > before);
+
+    // The contact steps down, or deletes their account, while a request waits; also
+    // when the access holds no vault key any more (every vault is shared).
+    for delete_account in [false, true] {
+        if !delete_account {
+            ea_ok(&app, &ta, Method::POST, &reject, json!(null)).await;
+            state.limiter.clear();
+            ea_ok(&app, &tb, Method::POST, &request, json!(null)).await;
+        } else {
+            let id = confirmed(&app, &alice, &ta, "ew-b@example.com", &tb).await;
+            let path = format!("/{id}/request");
+            ea_ok(&app, &tb, Method::POST, &path, json!(null)).await;
+        }
+        sqlx::query("DELETE FROM emergency_vault_keys")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let (n, before) = waiting(&app, &ta).await;
+        assert_eq!(n, 1);
+        if delete_account {
+            let bob = user_id(&app, &tb).await;
+            let event = crate::events::Event::new("account.deleted");
+            crate::account::delete_user(&state, &bob, event)
+                .await
+                .unwrap();
+        } else {
+            ea_ok(&app, &tb, Method::DELETE, &format!("/{id}"), json!(null)).await;
+        }
+        let (n, after) = waiting(&app, &ta).await;
+        assert_eq!(n, 0);
+        assert!(after > before, "delete_account: {delete_account}");
+    }
+}
+
+#[tokio::test]
+async fn the_contact_learns_whether_the_owner_was_emailed() {
+    let (app, state) = app_with_state().await;
+    let alice = register(&app, "oe-a@example.com", "pw-alice-123").await;
+    register(&app, "oe-b@example.com", "pw-bobby-123").await;
+    let ta = token(&app, "oe-a@example.com", "pw-alice-123").await;
+    let tb = token(&app, "oe-b@example.com", "pw-bobby-123").await;
+    let id = confirmed(&app, &alice, &ta, "oe-b@example.com", &tb).await;
+    state
+        .mailer
+        .configure(Some(&crate::config::SmtpConfig {
+            host: "127.0.0.1".into(),
+            port: 1,
+            username: None,
+            password: None,
+            from: "pa@example.com".into(),
+            from_name: "PassAuth".into(),
+            security: crate::config::SmtpSecurity::Off,
+        }))
+        .unwrap();
+    let path = format!("/{id}/request");
+    let g = ea_ok(&app, &tb, Method::POST, &path, json!(null)).await;
+    assert_eq!(g["owner_emailed"], true);
+    let mails = state.mailer.outbox.lock().unwrap().clone();
+    assert!(mails.iter().any(|(to, subject, _)| {
+        to == "oe-a@example.com" && subject.contains("asked for emergency access")
+    }));
+}
+
+#[tokio::test]
+async fn nothing_is_approved_while_the_owner_is_disabled() {
+    let (app, state) = app_with_state().await;
+    let alice = register(&app, "od-a@example.com", "pw-alice-123").await;
+    register(&app, "od-b@example.com", "pw-bobby-123").await;
+    let ta = token(&app, "od-a@example.com", "pw-alice-123").await;
+    let tb = token(&app, "od-b@example.com", "pw-bobby-123").await;
+    let alice_id = user_id(&app, &ta).await;
+    let id = confirmed(&app, &alice, &ta, "od-b@example.com", &tb).await;
+    let path = format!("/{id}/request");
+    ea_ok(&app, &tb, Method::POST, &path, json!(null)).await;
+    let admin = |action: &'static str| {
+        let (app, alice_id) = (app.clone(), alice_id.clone());
+        async move {
+            let path = format!("/api/admin/users/{alice_id}/{action}");
+            let (s, v) = call(&app, Method::POST, &path, Some("test-admin"), json!(null)).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+        }
+    };
+    let approve_due = || crate::emergency::approve_waited(&state);
+
+    // The waiting period (7 days) ends while she can't sign in to say no.
+    admin("disable").await;
+    age_request(&state, &id, 8).await;
+    assert_eq!(approve_due().await.unwrap(), 0);
+    // Enabled again, she gets the whole period.
+    admin("enable").await;
+    assert!(requested_at(&state, &id).await >= crate::db::now() - 60);
+    assert_eq!(approve_due().await.unwrap(), 0);
+    // Enabling an account that isn't disabled doesn't start it again.
+    age_request(&state, &id, 6).await;
+    let before = requested_at(&state, &id).await;
+    admin("enable").await;
+    assert_eq!(requested_at(&state, &id).await, before);
+    age_request(&state, &id, 1).await;
+    assert_eq!(approve_due().await.unwrap(), 1);
+}

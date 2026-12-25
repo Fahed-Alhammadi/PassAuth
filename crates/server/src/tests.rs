@@ -27,6 +27,7 @@ mod push;
 mod sec789;
 mod sign_in;
 mod signing;
+mod vault_limits;
 
 /// Undoes migrations 20 (refresh retries), 19 (first sign-in), 18 (push tokens), 17 (vault
 /// manifests), 16 (Send v2), 15 (profile pictures) and 14 (signed sharing), for tests that
@@ -1244,6 +1245,33 @@ async fn icons_serve_cached_entries() {
     let resp = get_raw(&app, "/api/icons/example.org").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(resp.headers()["cache-control"], "public, max-age=86400");
+}
+
+/// A site that can't be reached (here: its name doesn't exist) is asked again a few
+/// minutes later, with and without a disk cache; only an answer counts for a day.
+#[tokio::test]
+async fn icons_of_unreachable_sites_are_forgotten_soon() {
+    for on_disk in [false, true] {
+        let mut config = test_config().await;
+        let dir =
+            std::env::temp_dir().join(format!("passauth-icons-{}", uuid::Uuid::new_v4().simple()));
+        config.icon_service = true;
+        config.icon_cache_dir = on_disk.then(|| dir.display().to_string());
+        let state = App::new(config).await.unwrap();
+        let app = crate::router(state.clone());
+        let host = "no-such-site.example";
+        for _ in 0..2 {
+            let resp = get_raw(&app, &format!("/api/icons/{host}")).await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            assert_eq!(resp.headers()["cache-control"], "public, max-age=300");
+        }
+        assert!(!dir.join(host).exists(), "no miss for a day on disk");
+        // Reached later: the answer replaces it.
+        state.icons.store(host, None).await;
+        let resp = get_raw(&app, &format!("/api/icons/{host}")).await;
+        assert_eq!(resp.headers()["cache-control"], "public, max-age=86400");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[tokio::test]
@@ -4701,6 +4729,7 @@ async fn a_full_sync_keeps_its_shape_for_older_apps() {
         [
             "bundle",
             "cursor",
+            "emergency_waiting",
             "invitations",
             "items",
             "revision",
@@ -7347,7 +7376,8 @@ async fn versions_count_toward_the_owners_storage() {
         .clone();
     assert_eq!(row["storage_bytes"], size(&b0) + size(&b1));
 
-    // At the limit, growing is refused (history included), editing still works.
+    // An edit that doesn't fit by itself is refused; one that only doesn't fit together
+    // with its history passes, and the oldest versions make room.
     assert_eq!(
         admin_set(&app, json!({ "max_storage_mb_per_user": 1 }))
             .await
@@ -7359,13 +7389,17 @@ async fn versions_count_toward_the_owners_storage() {
         Method::PUT,
         &format!("/api/items/{x}"),
         Some(&t),
-        item_body(&x, v, &"z".repeat(700_000)),
+        item_body(&x, v, &"z".repeat(900_000)),
     )
     .await;
     assert_eq!(
         (s, &r["error"]),
         (StatusCode::FORBIDDEN, &json!("quota_exceeded"))
     );
+    assert_eq!(versions(&app, &t, &x).await.len(), 1, "nothing was deleted");
+    let b2 = edit_item(&app, &t, &x, v, &"z".repeat(700_000)).await;
+    let usage = ok(&app, Method::GET, "/api/account", &t, json!(null)).await["usage"].clone();
+    assert_eq!(usage["storage_bytes"], size(&b2));
     edit_item(&app, &t, &x, v, &"z".repeat(500_000)).await;
 }
 

@@ -60,16 +60,24 @@ pub(crate) use manifest::{
     prune_log as prune_manifest_log,
 };
 #[cfg(test)]
-pub(crate) use sharing::KEY_REPLACEMENTS_PER_HOUR;
-pub use sharing::insert_vault;
-#[cfg(test)]
 pub(crate) use sharing::invitation_email;
+#[cfg(test)]
+pub(crate) use sharing::{
+    INVITATIONS_WAITING, INVITATIONS_WAITING_PER_SENDER, KEY_REPLACEMENTS_PER_HOUR, VAULTS_PER_HOUR,
+};
+pub use sharing::{drop_ghost_members, insert_vault};
 #[cfg(test)]
 pub(crate) use sync::Cursor;
 pub use sync::purge_tombstones;
 
-/// Vault names and wrapped or sealed vault keys.
-const MAX_BLOB: usize = 2 * 1024 * 1024;
+/// An encrypted vault name (the apps allow 100 characters). Everyone invited to the
+/// vault downloads it with every `/sync`, so it stays small.
+const MAX_META: usize = 16 * 1024;
+/// The old limit of an encrypted vault name: only a key replacement of a vault that
+/// already has a larger one than [`MAX_META`] may still send up to this.
+const MAX_OLD_META: usize = 2 * 1024 * 1024;
+/// A wrapped or sealed vault key (a few hundred characters), as for emergency access.
+const MAX_VAULT_KEY: usize = 4096;
 /// Largest encrypted item value the admin may allow (`max_item_kib`); key
 /// rotation re-encrypts stored items against this, never the current setting.
 const MAX_ITEM_BLOB: usize = Num::MaxItemKib.spec().max as usize * 1024;
@@ -176,8 +184,14 @@ fn check_id(id: &str) -> ApiResult<()> {
         .map_err(|_| ApiError::bad("ids must be UUIDs"))
 }
 
-fn check_blob(s: &str) -> ApiResult<()> {
-    check_size(s, MAX_BLOB)
+/// A new encrypted vault name.
+fn check_meta(s: &str) -> ApiResult<()> {
+    check_size(s, MAX_META)
+}
+
+/// A wrapped or sealed vault key.
+fn check_vault_key(s: &str) -> ApiResult<()> {
+    check_size(s, MAX_VAULT_KEY)
 }
 
 fn check_size(s: &str, max: usize) -> ApiResult<()> {
@@ -351,6 +365,12 @@ struct VaultWrite {
     keep_ip: bool,
     /// The admin's `item_versions_kept` when the write began.
     versions_kept: i64,
+    /// Whether the admin limits storage per user (then history is counted, see
+    /// [`VaultWrite::keep_version`]).
+    storage_limited: bool,
+    /// The item whose history grew in this write: what [`VaultWrite::check_quota`]
+    /// shortens when the owner has no room for it.
+    versioned: Option<String>,
 }
 
 impl VaultWrite {
@@ -405,6 +425,8 @@ impl VaultWrite {
             postgres: is_postgres(&state.config.database_url),
             keep_ip: state.numbers.event_ip(),
             versions_kept: state.num(Num::ItemVersionsKept),
+            storage_limited: quota(state).1 > 0,
+            versioned: None,
         })
     }
 
@@ -608,6 +630,24 @@ impl VaultWrite {
         c.files += bytes;
     }
 
+    /// Keep `item`'s current row as a version ([`history::save`]) before this write
+    /// changes it. With a storage limit, what its history grew by is noted for
+    /// [`Self::check_quota`]. One item per write.
+    async fn keep_version(&mut self, vault: &str, item: &str) -> ApiResult<()> {
+        let kept = self.versions_kept;
+        if !self.storage_limited {
+            return history::save(&mut self.tx, item, kept).await;
+        }
+        let before = history::bytes(&mut self.tx, item).await?;
+        history::save(&mut self.tx, item, kept).await?;
+        let grown = history::bytes(&mut self.tx, item).await? - before;
+        if grown > 0 {
+            self.charges.entry(vault.to_owned()).or_default().versions += grown;
+            self.versioned = Some(item.to_owned());
+        }
+        Ok(())
+    }
+
     /// `item` left `vault` in this write (deleted for good or moved out): apps
     /// that sync changes only learn it from this tombstone.
     async fn tombstone(&mut self, vault: &str, item: &str) -> ApiResult<()> {
@@ -644,7 +684,12 @@ impl VaultWrite {
     /// attachment limit: a vault's owners for what the write adds to the vault, an
     /// uploader for the uploads they started. Only growth counts: a write that keeps
     /// or lowers someone's usage always passes, also above a limit that was lowered
-    /// later. Run after [`Self::bump`], which locked every member's row.
+    /// later. The version an edit or the trash keeps never refuses it: when only that
+    /// version takes the owner past the storage limit, the item's oldest versions go
+    /// until it fits (or until the owner uses no more than before, when they were past
+    /// the limit already). So a password can still be changed when history fills the
+    /// storage, and history can't grow past the limit. Run after
+    /// [`Self::bump`], which locked every member's row.
     async fn check_quota(&mut self, state: &AppState) -> ApiResult<()> {
         let charges = std::mem::take(&mut self.charges);
         let mut owners = std::mem::take(&mut self.user_charges);
@@ -670,7 +715,7 @@ impl VaultWrite {
             .into_iter()
             .filter(|(_, c)| {
                 (c.items > 0 && max_items > 0)
-                    || (c.bytes > 0 && max_bytes > 0)
+                    || ((c.bytes > 0 || c.versions > 0) && max_bytes > 0)
                     || (c.files > 0 && max_files > 0)
             })
             .collect();
@@ -682,13 +727,30 @@ impl VaultWrite {
         // other instead of each seeing only its own new rows.
         let ids: Vec<String> = growing.iter().map(|(id, _)| id.clone()).collect();
         lock_users(&mut self.tx, self.postgres, &ids).await?;
+        // Bytes of versions deleted for an owner before (a vault can have two).
+        let mut freed = 0;
         for (owner, c) in growing {
             let more_items = c.items > 0 && max_items > 0;
             let more_bytes = c.bytes > 0 && max_bytes > 0;
-            if more_items || more_bytes {
+            let versions = if max_bytes > 0 {
+                (c.versions - freed).max(0)
+            } else {
+                0
+            };
+            if more_items || more_bytes || versions > 0 {
                 let (count, size) = usage(&mut self.tx, &owner).await?;
-                if (more_items && count > max_items) || (more_bytes && size > max_bytes) {
+                // What must fit is the item itself; its new version can make room.
+                if (more_items && count > max_items) || (more_bytes && size - versions > max_bytes)
+                {
                     return Err(ApiError::quota_exceeded());
+                }
+                let before = size - versions - c.bytes;
+                let excess = size - max_bytes.max(before);
+                if versions > 0
+                    && excess > 0
+                    && let Some(item) = &self.versioned
+                {
+                    freed += history::shorten(&mut self.tx, item, excess).await?;
                 }
             }
             if c.files > 0
@@ -765,6 +827,8 @@ struct Charge {
     bytes: i64,
     /// The attachments' part of `bytes`.
     files: i64,
+    /// What an item's history grew by (not in `bytes`: by itself it never refuses a write).
+    versions: i64,
 }
 
 impl Charge {
@@ -772,6 +836,7 @@ impl Charge {
         self.items += other.items;
         self.bytes += other.bytes;
         self.files += other.files;
+        self.versions += other.versions;
     }
 }
 
@@ -906,13 +971,15 @@ fn own_revision(notices: &[(String, SyncNotice)], me: Option<&str>) -> i64 {
         .map_or_else(now_ms, |(_, n)| n.revision)
 }
 
-/// New sync revisions for the active members of `vaults` and the invitees of
-/// `invitations_of`, inside the caller's transaction (account deletion).
+/// New sync revisions for the active members of `vaults`, the invitees of
+/// `invitations_of` and the users in `also`, inside the caller's transaction
+/// (account deletion, emergency access).
 pub(crate) async fn bump_members(
     conn: &mut AnyConnection,
     postgres: bool,
     vaults: &[String],
     invitations_of: &[String],
+    also: &[String],
 ) -> ApiResult<Vec<(String, i64)>> {
     let mut users: BTreeSet<String> = members_of(conn, postgres, vaults)
         .await?
@@ -925,6 +992,7 @@ pub(crate) async fn bump_members(
             .into_iter()
             .map(|(user, _)| user),
     );
+    users.extend(also.iter().cloned());
     bump_users(conn, postgres, &users.into_iter().collect::<Vec<_>>()).await
 }
 

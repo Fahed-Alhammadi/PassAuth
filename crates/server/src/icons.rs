@@ -9,7 +9,9 @@
 //! - only http/https on ports 80/443, small body caps, a 5 s budget;
 //! - only raster images (sniffed by magic bytes) are served, never SVG/HTML.
 //!
-//! Results (hits and misses) are cached on disk, or in a bounded map.
+//! Results (hits and misses) are cached on disk, or in a bounded map. A site that
+//! couldn't be reached is only remembered for a few minutes, always in the map, so a
+//! short network problem doesn't hide icons for a day.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
@@ -48,6 +50,9 @@ const MAX_REDIRECTS: usize = 3;
 const MAX_CANDIDATES: usize = 3;
 const HIT_TTL: i64 = 7 * 86400;
 const MISS_TTL: i64 = 86400;
+/// How long "couldn't be reached" is remembered: long enough that asking again and
+/// again for a dead host doesn't keep the fetch slots busy.
+const UNREACHABLE_TTL: i64 = 300;
 const MAX_CONCURRENT: usize = 8;
 /// Uncached fetches per client IP per minute.
 const RATE_LIMIT: u32 = 60;
@@ -56,6 +61,7 @@ const DISK_ENTRIES: usize = 20_000;
 
 const HIT_CACHE: &str = "public, max-age=604800";
 const MISS_CACHE: &str = "public, max-age=86400";
+const UNREACHABLE_CACHE: &str = "public, max-age=300";
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/icons/{host}", get(icon))
@@ -89,6 +95,7 @@ async fn icon(
     match lookup {
         Lookup::Hit(icon) => reply(StatusCode::OK, HIT_CACHE, Some(icon)),
         Lookup::Miss => reply(StatusCode::NOT_FOUND, MISS_CACHE, None),
+        Lookup::Unreachable => reply(StatusCode::NOT_FOUND, UNREACHABLE_CACHE, None),
         Lookup::Busy => reply(StatusCode::SERVICE_UNAVAILABLE, "no-store", None),
     }
 }
@@ -143,7 +150,10 @@ pub struct Icon {
 #[derive(Clone)]
 enum Lookup {
     Hit(Icon),
+    /// The site answered and has no icon.
     Miss,
+    /// The site couldn't be reached (DNS, connection, timeout).
+    Unreachable,
     /// Too many fetches in flight; not cached.
     Busy,
 }
@@ -151,7 +161,8 @@ enum Lookup {
 pub struct IconService {
     enabled: AtomicBool,
     disk: Option<PathBuf>,
-    mem: DashMap<String, (i64, Option<Icon>)>,
+    /// Every result without a disk cache; with one, only [`Lookup::Unreachable`].
+    mem: DashMap<String, (i64, Lookup)>,
     inflight: DashMap<String, Arc<OnceCell<Lookup>>>,
     permits: Semaphore,
     tls: tokio_rustls::TlsConnector,
@@ -191,11 +202,12 @@ impl IconService {
     }
 
     async fn cached(&self, host: &str) -> Option<Lookup> {
-        let Some(dir) = &self.disk else {
-            let entry = self.mem.get(host)?;
-            let (expires, icon) = &*entry;
-            return (*expires > now()).then(|| icon.clone().map_or(Lookup::Miss, Lookup::Hit));
-        };
+        if let Some(entry) = self.mem.get(host)
+            && entry.0 > now()
+        {
+            return Some(entry.1.clone());
+        }
+        let dir = self.disk.as_ref()?;
         let path = dir.join(host);
         let meta = tokio::fs::metadata(&path).await.ok()?;
         let age = meta
@@ -231,8 +243,21 @@ impl IconService {
                 let _ = tokio::fs::remove_file(&tmp).await;
                 tracing::warn!(error = %e, "writing icon cache failed");
             }
+            self.mem.remove(host);
             return;
         }
+        match icon {
+            Some(icon) => self.remember(host, HIT_TTL, Lookup::Hit(icon.clone())),
+            None => self.remember(host, MISS_TTL, Lookup::Miss),
+        }
+    }
+
+    /// Stores that `host` couldn't be reached, for [`UNREACHABLE_TTL`].
+    pub fn store_unreachable(&self, host: &str) {
+        self.remember(host, UNREACHABLE_TTL, Lookup::Unreachable);
+    }
+
+    fn remember(&self, host: &str, ttl: i64, lookup: Lookup) {
         if self.mem.len() >= MEM_ENTRIES {
             let t = now();
             self.mem.retain(|_, (expires, _)| *expires > t);
@@ -240,9 +265,7 @@ impl IconService {
                 self.mem.clear();
             }
         }
-        let ttl = if icon.is_some() { HIT_TTL } else { MISS_TTL };
-        self.mem
-            .insert(host.to_owned(), (now() + ttl, icon.cloned()));
+        self.mem.insert(host.to_owned(), (now() + ttl, lookup));
     }
 
     /// Concurrent requests for the same host share one fetch.
@@ -261,12 +284,16 @@ impl IconService {
         else {
             return Lookup::Busy;
         };
-        let icon = tokio::time::timeout(FETCH_TIMEOUT, self.fetch(host))
+        let lookup = tokio::time::timeout(FETCH_TIMEOUT, self.fetch(host))
             .await
-            .ok()
-            .flatten();
-        self.store(host, icon.as_ref()).await;
-        icon.map_or(Lookup::Miss, Lookup::Hit)
+            .unwrap_or(Lookup::Unreachable);
+        match &lookup {
+            Lookup::Hit(icon) => self.store(host, Some(icon)).await,
+            Lookup::Miss => self.store(host, None).await,
+            Lookup::Unreachable => self.store_unreachable(host),
+            Lookup::Busy => {}
+        }
+        lookup
     }
 
     /// Expires memory entries; prunes the disk cache at most hourly.
@@ -284,18 +311,22 @@ impl IconService {
         }
     }
 
-    async fn fetch(&self, host: &str) -> Option<Icon> {
-        let home = Url::parse(&format!("https://{host}/")).ok()?;
-        let page = match self.get(home.clone(), HTML_LIMIT, true).await {
-            Err(FetchError::Connect) => {
-                let http = Url::parse(&format!("http://{host}/")).ok()?;
-                self.get(http, HTML_LIMIT, true).await.ok()
-            }
-            other => other.ok(),
+    /// The site's icon; [`Lookup::Miss`] only when every request got an answer.
+    async fn fetch(&self, host: &str) -> Lookup {
+        let (Ok(home), Ok(http)) = (
+            Url::parse(&format!("https://{host}/")),
+            Url::parse(&format!("http://{host}/")),
+        ) else {
+            return Lookup::Miss;
         };
+        let page = match self.get(home.clone(), HTML_LIMIT, true).await {
+            Err(FetchError::Connect) => self.get(http, HTML_LIMIT, true).await,
+            other => other,
+        };
+        let mut unreachable = page.as_ref().is_err_and(FetchError::unreachable);
         let mut candidates = Vec::new();
         let mut base = home;
-        if let Some(page) = page {
+        if let Ok(page) = page {
             if page.status.is_success() && page.is_html() {
                 let html = String::from_utf8_lossy(&page.body);
                 candidates.extend(
@@ -314,17 +345,24 @@ impl IconService {
             candidates.push(fallback);
         }
         for url in candidates {
-            if let Ok(resp) = self.get(url, ICON_LIMIT, false).await
-                && resp.status.is_success()
-                && let Some(kind) = sniff(&resp.body)
-            {
-                return Some(Icon {
-                    bytes: resp.body,
-                    kind,
-                });
+            match self.get(url, ICON_LIMIT, false).await {
+                Ok(resp) if resp.status.is_success() => {
+                    if let Some(kind) = sniff(&resp.body) {
+                        return Lookup::Hit(Icon {
+                            bytes: resp.body,
+                            kind,
+                        });
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => unreachable |= e.unreachable(),
             }
         }
-        None
+        if unreachable {
+            Lookup::Unreachable
+        } else {
+            Lookup::Miss
+        }
     }
 
     /// GET with manual redirects. `html` selects the Accept header and
@@ -421,14 +459,23 @@ pub(crate) fn tls_connector() -> tokio_rustls::TlsConnector {
 enum FetchError {
     /// TCP/TLS connect failed (the homepage then falls back to http).
     Connect,
+    /// The name didn't resolve, or the connection broke off.
+    Network,
     /// Target not allowed (bad host, scheme, port or address).
     Refused,
     Http,
 }
 
+impl FetchError {
+    /// Whether another try soon may go better: nothing (whole) came back.
+    fn unreachable(&self) -> bool {
+        matches!(self, Self::Connect | Self::Network)
+    }
+}
+
 impl From<hyper::Error> for FetchError {
     fn from(_: hyper::Error) -> Self {
-        Self::Http
+        Self::Network
     }
 }
 
@@ -539,7 +586,7 @@ fn check_url(url: &Url) -> Option<(String, u16)> {
 async fn resolve_public(host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchError> {
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|_| FetchError::Refused)?
+        .map_err(|_| FetchError::Network)?
         .collect();
     if addrs.is_empty() || !addrs.iter().all(|a| is_public_ip(a.ip())) {
         return Err(FetchError::Refused);

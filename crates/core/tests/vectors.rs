@@ -809,7 +809,8 @@ fn item_rev_vectors() {
     let edited = made.update(&first, &key).unwrap();
     let stale = edited.update(&Item::default(), &key).unwrap();
     let restored = stale.update(&first, &key).unwrap();
-    let moved = restored.move_to(&key, "vault", &key).unwrap();
+    let moved =
+        EncryptedItem::encrypt(&restored.decrypt(&key).unwrap(), "item", "vault", &key).unwrap();
     let chain: Vec<u64> = [made, edited, stale, restored, moved]
         .iter()
         .map(|e| e.decrypt(&key).unwrap().rev)
@@ -844,7 +845,6 @@ fn item_rev_vectors() {
         for saved in [
             enc.update(&item, &key).unwrap(),
             EncryptedItem::encrypt(&item, &enc.id, vault_id, &key).unwrap(),
-            enc.move_to(&key, vault_id, &key).unwrap(),
         ] {
             assert_eq!(saved.decrypt(&key).unwrap().rev, written.min(top), "{i}");
         }

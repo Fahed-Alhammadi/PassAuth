@@ -80,7 +80,8 @@ in the middle or the vault locked first.
 ## Emergency access
 
 You can let someone you trust, with an account on the same server, ask for view-only access to your personal vaults. You choose how
-many days they wait (1 to 90), and you can say no in that time. The waiting period is kept by the server, not by encryption.
+many days they wait (1 to 90), and you can say no in that time. You get an email when someone asks, if your
+server is set up to send email. The waiting period is kept by the server, not by encryption.
 
 ## Lock and unlock
 

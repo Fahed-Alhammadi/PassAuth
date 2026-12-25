@@ -615,6 +615,11 @@ async fn bad_signatures_and_rosters_are_refused() {
         err(add(body("write", &share.signature, "{}".into())).await).0,
         StatusCode::BAD_REQUEST
     );
+    // Padding: every invitee would download it with every sync.
+    let padded = format!("{}{}", roster(1, &good, &alice), " ".repeat(100_000));
+    let (s, v) = add(body("write", &share.signature, padded)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(v["message"], "member roster too large");
     // Nothing of it was stored.
     let list = ok(&app, Method::GET, &path, &a.t, json!(null)).await;
     assert_eq!(
