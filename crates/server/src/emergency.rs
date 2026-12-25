@@ -527,10 +527,30 @@ pub(crate) async fn waiting_for(conn: &mut AnyConnection, user_id: &str) -> ApiR
     .await?)
 }
 
+/// PostgreSQL: lock every access `user_id` is on, in id order, before a statement that
+/// changes several of them. An UPDATE locks its rows in no fixed order, so two of them
+/// could wait for each other in a circle. SQLite needs nothing: its writers take turns.
+async fn lock_in_order(conn: &mut AnyConnection, postgres: bool, user_id: &str) -> ApiResult<()> {
+    if postgres {
+        sqlx::query(
+            "SELECT id FROM emergency_access WHERE grantor_id = $1 OR grantee_id = $1 ORDER BY id FOR UPDATE",
+        )
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
 /// The admin is about to enable `user_id`'s account, inside that transaction: requests
 /// waiting for them wait their whole period from now, since they couldn't answer while
 /// it was disabled. Nothing for an account that isn't disabled.
-pub(crate) async fn restart_waiting(conn: &mut AnyConnection, user_id: &str) -> ApiResult<()> {
+pub(crate) async fn restart_waiting(
+    conn: &mut AnyConnection,
+    postgres: bool,
+    user_id: &str,
+) -> ApiResult<()> {
+    lock_in_order(conn, postgres, user_id).await?;
     sqlx::query(
         "UPDATE emergency_access SET requested_at = $1, updated_at = $1
          WHERE grantor_id = $2 AND status = $3
@@ -548,8 +568,10 @@ pub(crate) async fn restart_waiting(conn: &mut AnyConnection, user_id: &str) -> 
 /// every access they are on. Returns the grantors their requests are waiting for.
 pub(crate) async fn lock_accesses_of(
     conn: &mut AnyConnection,
+    postgres: bool,
     user_id: &str,
 ) -> ApiResult<Vec<String>> {
+    lock_in_order(conn, postgres, user_id).await?;
     sqlx::query(
         "UPDATE emergency_access SET updated_at = updated_at WHERE grantor_id = $1 OR grantee_id = $1",
     )
@@ -1589,7 +1611,19 @@ pub async fn approve_waited(state: &AppState) -> ApiResult<u64> {
     if due == 0 {
         return Ok(0);
     }
+    let postgres = is_postgres(&state.config.database_url);
     let mut tx = state.db.begin().await?;
+    if postgres {
+        // In id order, like `lock_in_order`.
+        sqlx::query(
+            "SELECT id FROM emergency_access WHERE status = $1 AND requested_at + wait_days * 86400 <= $2
+             ORDER BY id FOR UPDATE",
+        )
+        .bind(REQUESTED)
+        .bind(t)
+        .execute(&mut *tx)
+        .await?;
+    }
     let approved: Vec<(String, String, String)> = sqlx::query_as(
         "UPDATE emergency_access SET status = $1, approved_at = $2, updated_at = $2
          WHERE status = $3 AND requested_at + wait_days * 86400 <= $2
@@ -1615,17 +1649,11 @@ pub async fn approve_waited(state: &AppState) -> ApiResult<u64> {
         granted.push(load(&mut tx, id).await?);
     }
     let grantors: Vec<String> = approved.iter().map(|(_, g, _)| g.clone()).collect();
-    let notices = crate::vault::bump_members(
-        &mut tx,
-        is_postgres(&state.config.database_url),
-        &[],
-        &[],
-        &grantors,
-    )
-    .await?
-    .into_iter()
-    .map(|(u, revision)| (u, SyncNotice::new(revision, None)))
-    .collect();
+    let notices = crate::vault::bump_members(&mut tx, postgres, &[], &[], &grantors)
+        .await?
+        .into_iter()
+        .map(|(u, revision)| (u, SyncNotice::new(revision, None)))
+        .collect();
     tx.commit().await?;
     state.notify_sync(notices);
     for g in &granted {

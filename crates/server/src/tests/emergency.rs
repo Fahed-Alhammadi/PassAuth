@@ -2244,3 +2244,49 @@ async fn nothing_is_approved_while_the_owner_is_disabled() {
     age_request(&state, &id, 1).await;
     assert_eq!(approve_due().await.unwrap(), 1);
 }
+
+/// PostgreSQL: a change of several accesses at once locks them in id order, so two such
+/// changes can't end in a deadlock. While the first one (by id) is taken, none of the
+/// others is held yet, although it was stored first.
+#[tokio::test]
+async fn accesses_are_locked_in_id_order() {
+    let (_app, state) = app_with_state().await;
+    if !crate::db::is_postgres(&state.config.database_url) {
+        return;
+    }
+    for (id, grantee) in [("ea-2", "u-2"), ("ea-1", "u-1")] {
+        sqlx::query(
+            "INSERT INTO emergency_access (id, grantor_id, grantee_id, status, wait_days, created_at, updated_at)
+             VALUES ($1, 'u-0', $2, 'confirmed', 7, 0, 0)",
+        )
+        .bind(id)
+        .bind(grantee)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    }
+    let mut first = state.db.begin().await.unwrap();
+    sqlx::query("UPDATE emergency_access SET updated_at = updated_at WHERE id = 'ea-1'")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let all = tokio::spawn({
+        let db = state.db.clone();
+        async move {
+            let mut tx = db.begin().await.unwrap();
+            crate::emergency::lock_accesses_of(&mut tx, true, "u-0")
+                .await
+                .unwrap();
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!all.is_finished(), "waits for the first one");
+    let mut other = state.db.begin().await.unwrap();
+    sqlx::query("SELECT id FROM emergency_access WHERE id = 'ea-2' FOR UPDATE NOWAIT")
+        .execute(&mut *other)
+        .await
+        .expect("not locked before the first one");
+    other.rollback().await.unwrap();
+    first.rollback().await.unwrap();
+    all.await.unwrap();
+}

@@ -913,7 +913,8 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
     }
     // Their emergency accesses are locked before anyone's user row, as in every change
     // of an access; the owners of requests they made see one less waiting.
-    let asked = crate::emergency::lock_accesses_of(&mut tx, user_id).await?;
+    let postgres = crate::db::is_postgres(&state.config.database_url);
+    let asked = crate::emergency::lock_accesses_of(&mut tx, postgres, user_id).await?;
     let owned: Vec<String> = sqlx::query_scalar(
         "SELECT m.vault_id FROM vault_members m WHERE m.user_id = $1 AND m.role = 'owner'
          AND NOT EXISTS (SELECT 1 FROM vault_members o WHERE o.vault_id = m.vault_id
@@ -924,7 +925,6 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
     .await?;
     // Everyone who shared a vault with them re-syncs, and the invitees of the
     // vaults that go with them lose their invitation.
-    let postgres = crate::db::is_postgres(&state.config.database_url);
     let notices: Vec<(String, SyncNotice)> =
         crate::vault::bump_members(&mut tx, postgres, &vaults, &owned, &asked)
             .await?

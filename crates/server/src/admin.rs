@@ -405,7 +405,8 @@ async fn set_disabled(
     let mut tx = state.db.begin().await?;
     if !disabled {
         // While the account is still marked disabled (enabling it twice changes nothing).
-        crate::emergency::restart_waiting(&mut tx, id).await?;
+        let postgres = crate::db::is_postgres(&state.config.database_url);
+        crate::emergency::restart_waiting(&mut tx, postgres, id).await?;
     }
     let done = sqlx::query("UPDATE users SET disabled = $1, updated_at = $2 WHERE id = $3")
         .bind(disabled as i64)
