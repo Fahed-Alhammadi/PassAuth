@@ -298,6 +298,8 @@ export interface VaultSigner {
   email: string;
   pinned: boolean;
   listedAs?: string;
+  /** The address they signed as their new one ("now uses …"; then `listedAs` is absent). */
+  nowUses?: string;
   /** The signer's account was deleted after signing. */
   deleted: boolean;
   /** Identity fingerprint, computed here from the signer's keys. */

@@ -216,6 +216,7 @@ import {
   type AccountData,
   accountKey,
   activeId,
+  adoptEmail,
   deviceMemory,
   earlierVaults,
   local,
@@ -874,7 +875,8 @@ export async function unlock(password: string, secretKey?: string) {
   unlocked(l.server);
   // Started now, so a request that arrives meanwhile waits for this load instead of starting its own.
   const opened = fresh ? acceptFull(fresh, id) : openVault(id, cached);
-  if (typed) await local.setSecretKey(l.server, l.email, typed);
+  // By record, not by address: the load above may move the account to its new email address.
+  if (typed) await local.setSecretKeyOf(id, typed);
   await persistUnlocked();
   await markVerified();
   await opened;
@@ -1695,7 +1697,9 @@ async function accept(snap: Snapshot, id: string, full: boolean, arrived: Readon
     }
   }
   await persist(id);
-  await local.set({ lastSync: Date.now(), name: typeof snap.user?.name === "string" ? snap.user.name : "" }, id);
+  // A live answer for the unlocked account, checked above: the server may know it by a new email address.
+  const email = typeof snap.user?.email === "string" ? snap.user.email : "";
+  await local.update((l) => ({ lastSync: Date.now(), name: typeof snap.user?.name === "string" ? snap.user.name : "", ...adoptEmail(l, id, email) }), id);
   syncAvatar(id, snap.user);
   if (sharingResync) {
     sharingResync = false;
@@ -2316,6 +2320,8 @@ async function checkSharing(snap: Snapshot, id: string, mode: "sync" | "open", s
     }
     if (Object.keys(gone).length) memory.gone = gone;
     else delete memory.gone;
+    // The address changes people signed (an invitation names who sent it), before anyone is checked against the pins.
+    if (mode === "sync" && pins && !pinsOffline) pins = noteInvited(acct, pins, invitations, memory.pinsSeq);
     const startDigest = await pinsDigest(pins);
     const rosters = { ...memory.rosters };
     const signed = new Set(memory.signed);
@@ -2411,6 +2417,26 @@ async function checkSharing(snap: Snapshot, id: string, mode: "sync" | "open", s
     // vault without one stays closed.
     log.warn("Checking shared vaults failed:", e);
     if (!stale()) sharingOn = true;
+  }
+}
+
+/**
+ * `pins` with the email address changes the senders of `invitations` signed (`pinsNoteEmail`: only from exactly the
+ * identity pinned). Pins without room for it stay as they are; the person then shows as "listed by your server as …".
+ */
+function noteInvited(acct: core.Account, pins: core.KeyPins, invitations: readonly SignedInvitation[], seq: number): core.KeyPins {
+  let next = pins;
+  for (const inv of invitations) {
+    const s = inv.invited_by?.signed;
+    const known = s && next.pins.find((p) => p.user_id === s.identity.user_id);
+    if (s && known && (known.moved?.seq ?? 0) < s.statement.seq) next = core.pinsNoteEmail(next, s.identity, s.statement);
+  }
+  if (next === pins) return pins;
+  try {
+    acct.sealKeyPins(next, seq);
+    return next;
+  } catch {
+    return pins;
   }
 }
 
@@ -2535,6 +2561,7 @@ const signerOut = (s: SignerView): VaultSigner => ({
   email: s.email,
   pinned: s.pinned,
   ...(s.listedAs ? { listedAs: s.listedAs } : {}),
+  ...(s.nowUses ? { nowUses: s.nowUses } : {}),
   deleted: s.deleted,
   fingerprint: s.fingerprint,
   verified: s.verified && s.pinned,

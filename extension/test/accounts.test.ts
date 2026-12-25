@@ -10,7 +10,7 @@ import { accountRecord, type FakeServer, fakeServer, sessionKeys } from "./fake-
 vi.mock("../src/wasm/passauth_core", async () => (await import("./fake-core")).module());
 
 const vault = await import("../src/background/vault");
-const { accountKey, local } = await import("../src/background/storage");
+const { accountKey, adoptEmail, local } = await import("../src/background/storage");
 const { migrate, migrateSecretKeys } = await import("../src/background/migrations");
 
 let fake: FakeChrome;
@@ -144,6 +144,91 @@ test("L3: a two-step finish is refused unless its token is the waiting sign-in's
   expect(finishes()).toBe(1);
   // Used up: the same token can't finish again.
   expect((await vault.verifyTwoFactorPasskey("tf", { id: "x" }, false).catch((err) => err))?.message).toBe("Sign-in expired. Start again.");
+});
+
+// ------------------------------------------- the account's email address changed
+
+const NEW = "alex@new.example";
+/** Sign-in as the server does it after a change: any of the account's addresses, answered as typed. */
+function renamed(s: FakeServer) {
+  let typed = "";
+  s.handlers["POST /auth/login/start"] = (req) => {
+    typed = req.body.email;
+    return { body: { login_id: "l1", message: "m" } };
+  };
+  s.handlers["POST /auth/login/finish"] = () => ({ body: { access_token: "a", refresh_token: "r", email: typed, bundle: s.bundle } });
+  s.user.email = NEW;
+  s.revision++;
+}
+
+test("an email change moves the Secret Key and remember token with the address, and unlocking still finds them", async () => {
+  const { a } = servers();
+  await fake.local.set({
+    accounts: { a1: { ...accountRecord(A, EMAIL), tokens: null }, a2: accountRecord(B, EMAIL) },
+    active: "a1",
+    rememberTokens: { [`${A}|${EMAIL}`]: "rt" },
+    secretKeys: { [`${B}|${EMAIL}`]: "SK-B", [`${A}|${NEW}`]: "SK-STALE" },
+  });
+  await vault.login(EMAIL, "pw", "SK-A");
+  expect(stored("secretKeys")[`${A}|${EMAIL}`]).toBe("SK-A");
+  renamed(a);
+  await vault.sync();
+  expect((await local.get()).email).toBe(NEW);
+  // The other server's account with the same address keeps its own.
+  expect(stored("secretKeys")).toStrictEqual({ [`${A}|${NEW}`]: "SK-A", [`${B}|${EMAIL}`]: "SK-B" });
+  expect(stored("rememberTokens")).toStrictEqual({ [`${A}|${NEW}`]: "rt" });
+  await vault.lock();
+  await vault.unlock("pw");
+  expect((await vault.state()).secretKeyStored).toBe(true);
+});
+
+test("signing in with the old address keeps the Secret Key through a lock; one typed at unlock follows the move", async () => {
+  const { a } = servers();
+  renamed(a);
+  await fake.local.set({ accounts: { a1: { ...accountRecord(A, EMAIL), tokens: null } }, active: "a1" });
+  await vault.login(EMAIL, "pw", "SK-A");
+  expect(stored("secretKeys")).toStrictEqual({ [`${A}|${NEW}`]: "SK-A" });
+  await vault.lock();
+  await vault.unlock("pw");
+
+  await fake.local.set({ accounts: { a1: { ...accountRecord(A, EMAIL), tokens: { access: "a", refresh: "r" } } }, secretKeys: {} });
+  await vault.lock();
+  await vault.unlock("pw", "SK-A");
+  await vault.sync();
+  expect(stored("secretKeys")).toStrictEqual({ [`${A}|${NEW}`]: "SK-A" });
+});
+
+test("nothing moves for a locked account or an answer about another one", async () => {
+  const { a } = servers();
+  await fake.local.set({ accounts: { a1: { ...accountRecord(A, EMAIL), tokens: null } }, active: "a1" });
+  await vault.login(EMAIL, "pw", "SK-A");
+  renamed(a);
+  a.user.id = "someone-else";
+  await vault.sync().catch(() => {});
+  expect((await local.get()).email).toBe(EMAIL);
+  a.user.id = "u-1";
+  await vault.lock();
+  await vault.sync().catch(() => {});
+  expect((await local.get()).email).toBe(EMAIL);
+  expect(stored("secretKeys")).toStrictEqual({ [`${A}|${EMAIL}`]: "SK-A" });
+});
+
+test("adoptEmail: other records on the server decide what moves and what stays", () => {
+  const maps = { secretKeys: { [`${A}|${EMAIL}`]: "SK" }, rememberTokens: {} };
+  const one = accountRecord(A, EMAIL);
+  const moved = { email: NEW, secretKeys: { [`${A}|${NEW}`]: "SK" }, rememberTokens: {} };
+  expect(adoptEmail({ accounts: { a1: one }, ...maps }, "a1", NEW)).toStrictEqual(moved);
+  // The same address on another server is another account.
+  expect(adoptEmail({ accounts: { a1: one, a2: accountRecord(B, NEW) }, ...maps }, "a1", NEW)).toStrictEqual(moved);
+  // Another record here uses the new address: nothing is touched.
+  expect(adoptEmail({ accounts: { a1: one, a2: accountRecord(A, NEW) }, ...maps }, "a1", NEW)).toBeNull();
+  // Another record still uses the old one: its entry stays.
+  expect(adoptEmail({ accounts: { a1: one, a2: accountRecord(A, EMAIL) }, ...maps }, "a1", NEW)).toStrictEqual({ ...moved, secretKeys: { [`${A}|${EMAIL}`]: "SK", [`${A}|${NEW}`]: "SK" } });
+  // Without an old entry the one under the new address stays.
+  const there = { secretKeys: { [`${A}|${NEW}`]: "SK-NEW" }, rememberTokens: {} };
+  expect(adoptEmail({ accounts: { a1: one }, ...there }, "a1", NEW)).toStrictEqual({ email: NEW, ...there });
+  for (const email of ["", EMAIL, " Alex@Example.com "]) expect(adoptEmail({ accounts: { a1: one }, ...maps }, "a1", email)).toBeNull();
+  expect(adoptEmail({ accounts: {}, ...maps }, "a1", NEW)).toBeNull();
 });
 
 test("S10: signing out forgets this account's Secret Key and remember token, and only this account's", async () => {

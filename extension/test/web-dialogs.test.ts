@@ -87,7 +87,7 @@ test("Verify… is offered only for an identity that is already pinned; changed 
   await show(createElement(PersonTrust, { identity, email: "bob@example.com" }));
   expect(button("Compare and trust…")).toBeDefined();
 
-  const signer = { identity, label: "bob@example.com", email: "bob@example.com", listedAs: null, fingerprint: "aa bb", hash: "h", verified: false, deleted: false };
+  const signer = { identity, label: "bob@example.com", email: "bob@example.com", listedAs: null, movedEmail: null, fingerprint: "aa bb", hash: "h", verified: false, deleted: false };
   await show(createElement(SignerTrust, { signer: { ...signer, pin: "new" } }));
   expect(buttons()).toEqual([]);
   expect(page.textContent).toContain("After you accept, you can mark them as verified");
