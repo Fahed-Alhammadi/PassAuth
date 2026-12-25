@@ -274,7 +274,10 @@ public final class CredentialIdentitySync {
                 onWritten?(key)
             } catch {
                 Self.log.error("identity store: write failed: \(error.localizedDescription, privacy: .public)")
+                // What the store holds is unknown: the next write, also of the same logins, is tried
+                // again, in the next process too.
                 if last == key { last = nil }
+                onWritten?(nil)
             }
         }
     }

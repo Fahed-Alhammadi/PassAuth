@@ -146,6 +146,32 @@ final class AutofillModelTests: XCTestCase {
         guard case .message = m.screen else { return XCTFail("\(m.screen)") }
     }
 
+    /// The session ended while a passkey was being used (busy: nothing is said then). When that
+    /// didn't answer the request, the sheet says it instead of going back to a list without logins.
+    func testEndedSessionIsSaidAfterAPasskeyThatCouldNotBeUsed() async throws {
+        let made = try passkeyCreate(rpId: "shop.example.com")
+        var p = PasskeyLogic.record(rpId: "shop.example.com", userName: "alice", userHandle: Data("u1".utf8), created: made, now: 1_700_000_000)
+        p.privateKey = "*"
+        let w = try World(password: password)
+        try w.add(login("Shop", url: "https://shop.example.com", passkey: p), id: try newId())
+        ScriptedServer.syncBodies = [try w.sync()]
+        let query = PasskeyQuery(rpId: "shop.example.com", allowed: [], clientDataHash: Data(repeating: 7, count: 32))
+        let (m, context) = try await model(w, .list(pages: [page], passkey: query))
+        refuseSession()
+        ScriptedServer.delay = (path: "/api/sync/revision", seconds: 0.5)
+        try await unlock(m)
+        let (e, found) = try XCTUnwrap(m.passkeyChoices.first)
+        m.busy = true
+        try await until("the check ended") { m.checkedServer }
+        XCTAssertEqual(m.screen, .list, "not in the middle of an action")
+        m.busy = false
+        m.pickPasskey(e, found)
+        try await until("the passkey was tried") { !m.busy }
+        guard case .message(let title, _) = m.screen else { return XCTFail("\(m.screen)") }
+        XCTAssertEqual(title, "Your session ended")
+        XCTAssertNil(context.assertion)
+    }
+
     /// The copy on the device is only called that once the server didn't answer.
     func testDeviceCopyIsSaidOnlyAfterTheCheckFailed() async throws {
         let w = try world()

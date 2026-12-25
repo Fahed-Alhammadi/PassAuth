@@ -512,11 +512,12 @@ final class AutofillTests: XCTestCase {
     func testUnlockAdviceNamesWhatIsMissing() {
         let big: Int64 = 128 * 1024
         let f = AutofillUnlock.settingsNote
-        XCTAssertNil(f(big, true, .faceID, nil))
-        XCTAssertNil(f(64 * 1024, false, .none, nil), "the master password fits")
-        XCTAssertEqual(f(big, false, .faceID, nil), "To unlock AutoFill, turn on Face ID in Account security.")
-        XCTAssertTrue(f(nil, false, .none, nil)?.contains("Set up Face ID or Touch ID in the Settings app first") == true)
-        XCTAssertTrue(f(big, true, .none, .faceID)?.hasPrefix("Face ID is turned off for PassAuth.") == true)
+        XCTAssertNil(f(big, .min15, true, .faceID, nil))
+        XCTAssertNil(f(64 * 1024, .min15, false, .none, nil), "the master password fits")
+        XCTAssertNil(f(big, .never, false, .none, nil), "opens with the kept keys, nothing to unlock")
+        XCTAssertEqual(f(big, .min15, false, .faceID, nil), "To unlock AutoFill, turn on Face ID in Account security.")
+        XCTAssertTrue(f(nil, .min15, false, .none, nil)?.contains("Set up Face ID or Touch ID in the Settings app first") == true)
+        XCTAssertTrue(f(big, .min15, true, .none, .faceID)?.hasPrefix("Face ID is turned off for PassAuth.") == true)
         let s = AutofillUnlock.sheetNote
         XCTAssertTrue(s(true, .touchID, nil).hasSuffix("Unlock with Touch ID, or open the PassAuth app."))
         XCTAssertTrue(s(false, .touchID, nil).contains("Turn on “Unlock with Touch ID” in the PassAuth app"))

@@ -583,6 +583,7 @@ final class AutofillModel {
             await assertPasskey(e, p, rpId: rpId, clientDataHash: clientDataHash)
             // Answered: the sheet shows progress until the system closes it (`complete`).
             if !finished { busy = false }
+            leaveIfSignedOut()
         }
     }
 
@@ -688,7 +689,7 @@ final class AutofillModel {
                 busy = false
                 guard let fresh = entry(e.id) else {
                     self.error = "This login isn't in your vault any more."
-                    return
+                    return leaveIfSignedOut()
                 }
                 fill(fresh)
             } catch {

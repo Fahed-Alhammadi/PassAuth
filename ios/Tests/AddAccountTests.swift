@@ -85,6 +85,22 @@ final class AddAccountTests: XCTestCase {
         XCTAssertEqual(next.state.activeId, adding)
     }
 
+    /// The app already emptied the suggestions, and the extension may have filled them again:
+    /// signing out empties them whatever the app believes, also with the timeout's sign-out.
+    func testSigningOutAlwaysEmptiesTheSuggestions() async throws {
+        for all in [false, true] {
+            let app = signedIn()
+            var emptied = 0
+            app.identities.sink = { if $0 == nil { emptied += 1 } }
+            app.refreshIdentities()
+            let before = emptied
+            app.refreshIdentities()
+            XCTAssertEqual(emptied, before, "nothing to do")
+            if all { await app.logoutAll() } else { await app.logout() }
+            XCTAssertGreaterThan(emptied, before)
+        }
+    }
+
     /// A first set-up that only has its server: nothing to go back to, so it stays.
     func testAFirstSetUpStays() async throws {
         let app = repo()

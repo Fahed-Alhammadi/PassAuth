@@ -591,7 +591,7 @@ private struct AutofillPage: View {
         }
         .paRow()
         .task(id: scenePhase) { await refreshState() }
-        if let note = AutofillUnlock.settingsNote(kdfMemoryKiB: model.repo.kdfMemoryKiB, on: model.state.biometricEnabled,
+        if let note = AutofillUnlock.settingsNote(kdfMemoryKiB: model.repo.kdfMemoryKiB, timeout: s.vaultTimeout, on: model.state.biometricEnabled,
                                                   current: BiometryKind.current, denied: BiometryKind.denied) {
             Section {
                 Notice(text: note).accessibilityIdentifier("autofill.unlockNote")

@@ -1187,6 +1187,8 @@ public final class VaultRepository {
         identities.clear(force: true)
         let work = ended.map { e in Task { await api.logoutRemote(server: e.server, tokens: e.tokens) } }
         for w in work { await w.value }
+        // Usually runs as the app leaves the screen: the names must be gone before iOS suspends it.
+        await identities.flush()
     }
 
     /// Log out of the active account and remove it from this device; the next one becomes active.

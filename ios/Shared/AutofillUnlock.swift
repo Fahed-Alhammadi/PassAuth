@@ -27,8 +27,9 @@ public enum AutofillUnlock {
     }
 
     /// Settings → AutoFill: what is missing before AutoFill can be unlocked; nil when nothing is.
-    public static func settingsNote(kdfMemoryKiB: Int64?, on: Bool, current: BiometryKind, denied: BiometryKind?) -> String? {
-        guard needsBiometrics(kdfMemoryKiB: kdfMemoryKiB) else { return nil }
+    /// With the vault timeout "never" AutoFill opens with the kept keys, so there is nothing to unlock.
+    public static func settingsNote(kdfMemoryKiB: Int64?, timeout: VaultTimeout, on: Bool, current: BiometryKind, denied: BiometryKind?) -> String? {
+        guard timeout != .never, needsBiometrics(kdfMemoryKiB: kdfMemoryKiB) else { return nil }
         if let denied { return BiometryKind.deniedNote(denied) + " AutoFill can't be unlocked without it." }
         if !current.available { return "AutoFill opens with Face ID or Touch ID. Set up Face ID or Touch ID in the Settings app first" + (on ? "." : ", then turn it on in Account security.") }
         return on ? nil : "To unlock AutoFill, turn on \(current.name) in Account security."

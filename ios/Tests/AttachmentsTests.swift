@@ -49,6 +49,8 @@ final class AttachmentsTests: XCTestCase {
     func testKeepsIdsAsWritten() {
         let upper = A.uppercased()
         XCTAssertEqual(AttachmentList.read(item([["id": .string(upper), "name": "a", "size": 1, "key": "k"]]))[0].id, upper)
+        XCTAssertTrue(AttachmentList.sameId(upper, A))
+        XCTAssertFalse(AttachmentList.sameId(A, B))
     }
 
     // MARK: changing the list
