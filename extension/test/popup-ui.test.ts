@@ -218,52 +218,29 @@ test("an old Secret Key kept here: a field for the new one appears and may stay 
   expect(sent("login").at(-1)).toMatchObject({ secretKey: "PA1-NEW" });
 });
 
-test("signed out by the server while the popup is open: the sign-in form says why it is there, until the next sign-in", async () => {
-  Object.assign(state, { status: "locked" });
+test("signed out by the server: the sign-in form says why it is there, whoever noticed it; not after the user's own sign-out", async () => {
+  Object.assign(state, { status: "unlocked" });
   answers.state = () => ({ ...state });
+  list([]);
   await open();
-  answers.unlock = () => {
-    Object.assign(state, { status: "logged-out" });
-    return refuse("signed_out", "You were signed out of PassAuth. Sign in again.");
-  };
-  await type(all('input[type="password"]')[0] as HTMLInputElement, "hunter2");
-  await click("Unlock");
+  // Noticed by the background (its sync was refused), not by a request of this window.
+  Object.assign(state, { status: "logged-out", sessionEnded: true });
+  await fake.session.set({ stateChanged: Date.now() });
+  await wait();
   expect(button("Sign in")).toBeTruthy();
   expect(text()).toContain("You were signed out of PassAuth. Sign in again.");
   // Signed in again, then out by the user: nothing to explain.
   answers.login = () => {
-    Object.assign(state, { status: "unlocked" });
+    Object.assign(state, { status: "unlocked", sessionEnded: undefined });
     return { done: true };
   };
-  list([]);
   await signIn();
   expect(text()).not.toContain("You were signed out");
   Object.assign(state, { status: "logged-out" });
-  await fake.session.set({ stateChanged: Date.now() });
+  await fake.session.set({ stateChanged: Date.now() + 1 });
   await wait();
   expect(button("Sign in")).toBeTruthy();
   expect(text()).not.toContain("You were signed out");
-});
-
-test("signed out by the server: said too when the sign-in form is there before the refusal arrives", async () => {
-  Object.assign(state, { status: "locked" });
-  answers.state = () => ({ ...state });
-  let before = false;
-  await open();
-  answers.unlock = async () => {
-    // The background signs out (every window hears it), then answers.
-    Object.assign(state, { status: "logged-out" });
-    await fake.session.set({ stateChanged: Date.now() });
-    // Long enough for the form to be there.
-    await new Promise((r) => setTimeout(r, 15));
-    before = !!button("Sign in");
-    return refuse("signed_out", "You were signed out of PassAuth. Sign in again.");
-  };
-  await type(all('input[type="password"]')[0] as HTMLInputElement, "hunter2");
-  await click("Unlock");
-  await wait(40);
-  expect(before).toBe(true);
-  expect(text()).toContain("You were signed out of PassAuth. Sign in again.");
 });
 
 test("the Secret Key is asked for: its field has the focus, and one that can't be read is explained in plain words", async () => {

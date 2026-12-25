@@ -182,6 +182,13 @@ async function refresh(accountId: string): Promise<RefreshResult> {
   return p;
 }
 
+/** The server ended `accountId`'s session. Not noted when the user has signed out here meanwhile: nothing to explain. */
+async function sessionLost(accountId: string) {
+  const open = !!(await local.account(accountId)).data?.tokens;
+  await local.set({ tokens: null, ...(open ? { sessionEnded: true } : {}) }, accountId);
+  onSessionLost(accountId);
+}
+
 /**
  * A new access token for `accountId` now (its last one was refused, e.g. a file download from the popup after 15
  * minutes). The same rules as a request that gets a 401: a refused refresh token signs the account out here.
@@ -190,8 +197,7 @@ export async function renewAccess(accountId: string): Promise<void> {
   const r = await refresh(accountId);
   if (r === "refreshed") return;
   if (r === "unavailable") throw unreachable();
-  await local.set({ tokens: null }, accountId);
-  onSessionLost(accountId);
+  await sessionLost(accountId);
   throw signedOutError();
 }
 
@@ -260,8 +266,7 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
     if (r === "refreshed") res = await reach();
     else if (r === "unavailable") throw unreachable();
     else {
-      await local.set({ tokens: null }, accountId);
-      onSessionLost(accountId);
+      await sessionLost(accountId);
       // Signed out elsewhere (or every other session was revoked): the popup goes back to the sign-in screen.
       throw signedOutError();
     }

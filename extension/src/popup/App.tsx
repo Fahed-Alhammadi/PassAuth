@@ -2,7 +2,7 @@ import { LogoMark } from "@web/components/Logo";
 import { ConfirmDialog, ErrorText, Icon, PasswordInput, SheetActions } from "@web/components/ui";
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appHandoff, sameServer } from "../shared/app-handoff";
-import { codeOf, EXPIRED, LOCKED, SECRET_KEY_REQUIRED, SIGNED_OUT, STORED_SECRET_KEY_REJECTED, TWO_STEP_REQUIRED } from "../shared/errors";
+import { codeOf, EXPIRED, LOCKED, SECRET_KEY_REQUIRED, SIGNED_OUT, STORED_SECRET_KEY_REJECTED, signedOutError, TWO_STEP_REQUIRED } from "../shared/errors";
 import { lostText } from "../shared/offline-text";
 import { callPopup, setFailureHandler } from "../shared/protocol";
 import { PIN_HINT_KEY, STATE_CHANGED_KEY } from "../shared/storage-keys";
@@ -36,8 +36,6 @@ export function App() {
   const [startNote, setStartNote] = useState<StartNote | undefined>();
   /** Unlocked with the master password just now: the vault may hint at the PIN. */
   const [typedPassword, setTypedPassword] = useState(false);
-  /** Signed out while this window was open (by the server, from another device): the sign-in form says so. */
-  const [signedOut, setSignedOut] = useState<string | null>(null);
   const load = useCallback((check?: "wait" | "none") => callPopup("state", check ? { check } : {}).then(setState, (e) => setError(msg(e))), []);
   const reload = useCallback(() => load(), [load]);
   /** After the server was asked ("Check again" waits for it). */
@@ -55,24 +53,14 @@ export function App() {
   // was open: show the screen for that (unlock, sign in, set up two-step login) instead of an error on the page that asked.
   useEffect(() => {
     setFailureHandler((e) => {
-      if (e.code === SIGNED_OUT) setSignedOut(msg(e));
       if (e.code === LOCKED || e.code === SIGNED_OUT || e.code === TWO_STEP_REQUIRED) void reload();
     });
     return () => setFailureHandler(() => {});
   }, [reload]);
 
-  useEffect(() => {
-    // Not on "locked": that can be an answer from just before the server's refusal.
-    if (state?.status === "unlocked") setSignedOut(null);
-  }, [state]);
-
   if (!state) return <div className="pop-auth">{error ? <ErrorText error={error} /> : <Loading />}</div>;
   // Keyed by account so switching accounts starts each screen fresh.
-  const changed = () => {
-    setSignedOut(null);
-    return reload();
-  };
-  const others = <OtherAccounts state={state} onChange={changed} />;
+  const others = <OtherAccounts state={state} onChange={reload} />;
   const screen = (body: ReactNode) => (
     <div key={state.activeId}>
       {body}
@@ -84,9 +72,7 @@ export function App() {
     return screen(
       <Login
         state={state}
-        problem={signedOut}
         onDone={(note) => {
-          setSignedOut(null);
           setTypedPassword(false);
           setStartNote(note);
           void reload();
@@ -297,8 +283,7 @@ function windowStart(): { email: string; key: boolean; step: boolean; server: st
 const NOT_NEW_HERE = "Your server isn't taking new accounts. Ask its admin for one.";
 const DEVICE_OFF = "Your server's admin has turned off signing in with another device.";
 
-/** `problem`: why the user is here again (signed out by the server). */
-function Login({ state, problem = null, onDone }: { state: PopupState; problem?: string | null; onDone: (note?: StartNote) => void }) {
+function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote) => void }) {
   const [start] = useState(windowStart);
   const [changingServer, setChangingServer] = useState(!!start.server);
   /** The address typed on "Change server" before it moved into this window (once). */
@@ -315,11 +300,8 @@ function Login({ state, problem = null, onDone }: { state: PopupState; problem?:
   /** Where the two-step form starts when it comes back (a sign-in the popup left, a security key that didn't finish). */
   const [stepStart, setStepStart] = useState<StepStart>({});
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(problem);
-  // The refusal can arrive just after the sign-out did: this form is there already.
-  useEffect(() => {
-    if (problem) setError(problem);
-  }, [problem]);
+  // Why the user is here again, until they do something.
+  const [error, setError] = useState<string | null>(state.sessionEnded ? signedOutError().message : null);
   /** The server's key page is open in PassAuth's security-key window (background/two-step-key.ts). */
   const [waitingKey, setWaitingKey] = useState(false);
 
