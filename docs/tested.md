@@ -27,7 +27,9 @@ made just before the release (2026-12-25 and 26):
 - **Server update** from 0.22.1, on SQLite and on PostgreSQL, with 3 accounts and 500 items: sign-in worked and every item was readable.
   The data had no shared vaults, files, Sends or two-step login
 - **Desktop app**, the real app with a test server: on Windows from the installer, on Linux from the `.deb` on a virtual screen, on a Mac
-  as an unsigned test build. Sign in, items, files, offline changes, locking, quitting, **Change server**
+  as an unsigned test build. Sign in, items, files, offline changes, locking, quitting, **Change server**. On Windows and Linux also
+  two-step login, a shared vault, emergency access, a changed email address, a new Secret Key, a KDBX import and a busy server; on Linux
+  also a vault with 5000 items
 - **Desktop update** from 0.20.1 on Windows and Linux, by installing the new version over it. Account, settings and unsent changes stayed
 - **Web vault and browser extension** in Chromium with test servers: among others sign-in, saving and filling, import and locking
 - **Android** as a release build on an Android 15 emulator, also with a vault of 70 MB

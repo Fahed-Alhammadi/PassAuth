@@ -74,6 +74,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 - The web vault catches up as soon as the connection is back.
 - When the server is busy saving a large change, the web vault says so and you stay signed in. The page of a Send says it too.
 - A short message such as "Item saved" no longer blocks the button under it.
+- Admin page: the list of users fits its page, also in a narrow window. The two-step state stands under each name.
+- Small texts: the trash asks you to select an item when it has some, an invitation names its signer once, and the note about security keys in the apps says what your server needs.
 - A shared vault that waits for your OK can still be accepted after a sync that couldn't check it.
 - A new account opens its vault right away when the server doesn't require a confirmed address.
 - Near the storage limit, history no longer stops you from saving a password: the item's own oldest versions make room for it.

@@ -414,7 +414,7 @@ export async function confirmContact(g: Grant): Promise<Grant> {
         const { wrap, refused } = await personalOf(current.missingVaults);
         if (refused.length)
           throw new Error(
-            "PassAuth couldn't check that every vault your server lists as personal is yours alone (one may be shared, or couldn't be opened here), so nothing was confirmed. Reload the page and try again.",
+            "PassAuth couldn't check that every vault your server lists as personal is yours alone (one may be shared, or couldn't be opened here), so nothing was confirmed. Reload the page and try again. If this stays, you may have shared one of these vaults before: it still counts as shared after everyone was removed.",
           );
         const body = { sealed_key: sealed, grantor_key: made.wrapped, vault_keys: wrapVaults(key, wrap) };
         try {
