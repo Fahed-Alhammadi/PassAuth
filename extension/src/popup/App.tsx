@@ -519,7 +519,8 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote
         <>
           <label className="field">
             <span>Secret Key</span>
-            <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} placeholder="PA1-XXXXXX-…" spellCheck={false} required />
+            {/* Asked for just now: the next thing to type. */}
+            <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} placeholder="PA1-XXXXXX-…" spellCheck={false} required autoFocus={!start.key} />
           </label>
           <StayOpen onOpen={toWindow} />
         </>

@@ -218,6 +218,21 @@ test("an old Secret Key kept here: a field for the new one appears and may stay 
   expect(sent("login").at(-1)).toMatchObject({ secretKey: "PA1-NEW" });
 });
 
+test("the Secret Key is asked for: its field has the focus, and one that can't be read is explained in plain words", async () => {
+  signedOut();
+  answers.login = () => refuse("secret_key_required", "This account uses a Secret Key. Enter it from your Emergency Kit.");
+  await open();
+  await signIn();
+  const field = document.querySelector('input[placeholder^="PA1-"]') as HTMLInputElement;
+  expect(document.activeElement).toBe(field);
+  // The core's own words, as the background passes them on.
+  answers.login = () => refuse("error", "invalid secret key");
+  await type(field, "PA1-TOO-SHORT");
+  await click("Sign in");
+  expect(text()).toContain("That Secret Key isn't valid. Secret Keys start with PA1");
+  expect(text()).not.toContain("invalid secret key");
+});
+
 test("what the server doesn't offer stays visible, off, with the reason; not known stays usable", async () => {
   signedOut();
   await open();
