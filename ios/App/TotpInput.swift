@@ -3,7 +3,7 @@ import PassAuthKit
 import PhotosUI
 import SwiftUI
 
-/// The item editor's authenticator key: type it, scan its QR code (camera or an image from
+/// The item editor's setup key for verification codes, hidden like a password when it is there already: type it, scan its QR code (camera or an image from
 /// Photos) or paste it. The label sits above the box: no placeholder inside it.
 struct TotpField: View {
     @Environment(AppModel.self) private var model
@@ -12,14 +12,21 @@ struct TotpField: View {
     @State private var scanning = false
     @State private var denied = false
     @State private var photo: PhotosPickerItem?
+    /// The box starts readable only when it starts empty: the key is being typed in.
+    @State private var typing: Bool
+
+    init(value: Binding<String>) {
+        _value = value
+        _typing = State(initialValue: value.wrappedValue.isEmpty)
+    }
 
     var body: some View {
-        LabeledInput(label: "Authenticator key (TOTP)", text: $value, mono: true, autocap: .never, identifier: "edit.totp")
+        SecretInput(label: "Setup key", text: $value, content: nil, identifier: "edit.totp", startRevealed: typing)
         if !value.trimmingCharacters(in: .whitespaces).isEmpty, let problem = OtpAuth.parse(value).problem {
             Text(problem).font(.footnote).foregroundStyle(Color.paDanger)
         }
         VStack(alignment: .leading, spacing: 10) {
-            Text("Scan the QR code from the website's two-step login setup, or paste its key or otpauth:// link.")
+            Text("For verification codes: scan the QR code from the website's two-step login setup, or paste its setup key or otpauth:// link.")
                 .font(.footnote).foregroundStyle(Color.paMuted)
             // Wraps onto more lines when the buttons don't fit; one per line at accessibility sizes.
             if typeSize.isAccessibilitySize {
@@ -106,7 +113,8 @@ struct TotpField: View {
 
     private func accept(_ key: OtpKey) {
         value = key.value
-        model.notify(key.label.isEmpty ? "Authenticator key added." : "Authenticator key added for \(key.label).")
+        typing = false
+        model.notify(key.label.isEmpty ? "Setup key added." : "Setup key added for \(key.label).")
     }
 }
 

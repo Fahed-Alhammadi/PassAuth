@@ -35,6 +35,9 @@ struct SetupView: View {
 
     var body: some View {
         AuthFrame(title: "Connect to your PassAuth server") {
+            PendingCodeNote()
+            Text("PassAuth keeps your vault on a server that you or someone you trust runs. If someone runs it for you, ask them for the address.")
+                .font(.subheadline).foregroundStyle(Color.paInk).frame(maxWidth: .infinity, alignment: .leading)
             AuthField(label: "Server address", text: $url, keyboard: .URL, content: .URL, prompt: "https://vault.example.com", submit: submit)
             Text("Use an https:// address. Plain http works only for test servers on this device or your local network.")
                 .font(.footnote).foregroundStyle(Color.paMuted).frame(maxWidth: .infinity, alignment: .leading)
@@ -45,6 +48,15 @@ struct SetupView: View {
             PrimaryButton(title: busy ? "Checking…" : "Connect", busy: busy, enabled: !url.trimmingCharacters(in: .whitespaces).isEmpty, action: submit)
             if let onCancel { QuietActions { QuietButton(title: "Cancel", action: onCancel) } }
             OtherAccounts()
+            VStack(spacing: 0) {
+                Link(destination: AboutLinks.ownServer) { Text("How to set up a server").frame(minHeight: 44) }
+                QuietActions {
+                    Link(destination: AboutLinks.help) { Text("Help").frame(minHeight: 44) }
+                    Link(destination: AboutLinks.privacy) { Text("Privacy policy").frame(minHeight: 44) }
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .accessibilityHint("Opens in the browser")
         }
         .onAppear { if url.isEmpty { url = initial } }
         .alert("Use plain http?", isPresented: Binding(get: { lanHost != nil }, set: { if !$0 { lanHost = nil } })) {
@@ -117,6 +129,7 @@ struct LoginView: View {
     @State private var deviceCode: String?
     @State private var busy = false
     @State private var error: String?
+    @FocusState private var focus: AuthFocus?
 
     var body: some View {
         let state = model.state
@@ -158,10 +171,12 @@ struct LoginView: View {
             }, onBack: { withDevice = false })
         } else {
             AuthFrame(title: "Sign in to PassAuth") {
-                AuthField(label: "Email", text: $email, keyboard: .emailAddress, content: .username)
-                AuthField(label: "Master password", text: $password, secure: true, content: .password, submit: { if !needKey { submit() } })
+                PendingCodeNote()
+                AuthField(label: "Email", text: $email, keyboard: .emailAddress, content: .username, focus: $focus, field: .email, next: .password)
+                AuthField(label: "Master password", text: $password, secure: true, content: .password, submit: submit,
+                          focus: $focus, field: .password, next: needKey ? .secretKey : nil)
                 if needKey {
-                    AuthField(label: "Secret Key", text: $secretKey, mono: true, prompt: "PA1-XXXXXX-…", submit: submit)
+                    AuthField(label: "Secret Key", text: $secretKey, mono: true, prompt: "PA1-XXXXXX-…", submit: submit, focus: $focus, field: .secretKey)
                 }
                 ErrorText(text: error)
                 if let unconfirmed { ResendLinkButton(email: unconfirmed) }
@@ -217,7 +232,10 @@ struct LoginView: View {
                     challenge = (token, providers, false)
                 }
             } catch {
-                if needsTypedSecretKey(error) { needKey = true }
+                if needsTypedSecretKey(error) {
+                    needKey = true
+                    focus = .secretKey
+                }
                 if isEmailUnconfirmed(error) { unconfirmed = e }
                 self.error = errorMessage(error)
             }
@@ -422,7 +440,6 @@ struct DeviceCodeView: View {
             } catch {
                 code = ""
                 self.error = errorMessage(error)
-                UIAccessibility.post(notification: .announcement, argument: self.error)
             }
             busy = false
         }
@@ -556,7 +573,6 @@ struct TwoStepView: View {
                 // Closed in the browser: back to the choice.
             } catch {
                 self.error = errorMessage(error)
-                UIAccessibility.post(notification: .announcement, argument: self.error)
             }
         }
     }
@@ -643,12 +659,13 @@ struct RegisterView: View {
     @State private var exporting = false
     /// The server's account policies (master password length, Secret Key), from `/api/config`.
     @State private var policies = Policies()
+    @FocusState private var focus: AuthFocus?
 
     var body: some View {
         if let d = done {
             AuthFrame(title: "Your vault is ready") {
                 if let sk = d.secretKey {
-                    Text("This is your Secret Key. You need it, together with your master password, to sign in on a new device. Save it now: it is shown only once and PassAuth cannot recover it.")
+                    Text("This is your Secret Key. You need it, together with your master password, to sign in on a new device. Save it now: PassAuth can't recover it, and shows it again only on a device where you are signed in.")
                         .font(.subheadline).foregroundStyle(Color.paInk)
                     Text(sk)
                         .font(.body.monospaced())
@@ -685,11 +702,12 @@ struct RegisterView: View {
                 if closed {
                     Notice(text: "Sign-ups are closed on this server. Ask the administrator for an invitation, then create your account with the invited email address.")
                 }
-                AuthField(label: "Email", text: $email, keyboard: .emailAddress, content: .username)
-                AuthField(label: "Your name", text: $name, content: .name)
-                AuthField(label: "Master password", text: Binding(get: { password }, set: { password = $0; hinted = false }), secure: true)
+                AuthField(label: "Email", text: $email, keyboard: .emailAddress, content: .username, focus: $focus, field: .email, next: .name)
+                AuthField(label: "Your name", text: $name, content: .name, focus: $focus, field: .name, next: .password)
+                AuthField(label: "Master password", text: Binding(get: { password }, set: { password = $0; hinted = false }), secure: true,
+                          focus: $focus, field: .password, next: .confirm)
                 StrengthMeter(password: password, reserveSpace: true, scale: .masterPassword)
-                AuthField(label: "Confirm master password", text: $confirm, secure: true)
+                AuthField(label: "Confirm master password", text: $confirm, secure: true, submit: submit, focus: $focus, field: .confirm)
                 Notice(text: "Your master password can't be reset. If you forget it, the data in your vault can't be recovered by anyone, including the server administrator.")
                 Toggle(isOn: Binding(get: { withSecretKey || policies.requireSecretKey }, set: { withSecretKey = $0 })) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -714,6 +732,7 @@ struct RegisterView: View {
     }
 
     private func submit() {
+        guard !busy, !email.trimmingCharacters(in: .whitespaces).isEmpty, !password.isEmpty else { return }
         error = nil
         let minLength = PolicyRules.minPasswordLength(policies)
         if password.count < minLength { error = "Use at least \(minLength) characters for your master password."; return }
@@ -744,6 +763,7 @@ struct UnlockView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var triedBiometric = false
+    @FocusState private var focus: AuthFocus?
 
     var body: some View {
         let state = model.state
@@ -751,15 +771,17 @@ struct UnlockView: View {
         let bio = BiometryKind.current
         let canBio = state.biometricEnabled && bio.available
         AuthFrame(title: "Unlock PassAuth", subtitle: state.email) {
-            AuthField(label: "Master password", text: $password, secure: true, content: .password, submit: { if !needKey { submit() } })
-            if needKey { AuthField(label: "Secret Key", text: $secretKey, mono: true, submit: submit) }
+            PendingCodeNote()
+            AuthField(label: "Master password", text: $password, secure: true, content: .password, submit: submit,
+                      focus: $focus, field: .password, next: needKey ? .secretKey : nil)
+            if needKey { AuthField(label: "Secret Key", text: $secretKey, mono: true, submit: submit, focus: $focus, field: .secretKey) }
             ErrorText(text: error)
             PrimaryButton(title: busy ? "Unlocking…" : "Unlock", busy: busy, enabled: !password.isEmpty, action: submit)
             QuietActions {
                 if canBio {
                     QuietButton(title: "Use \(bio.name)", symbol: bio.symbol, action: biometric).disabled(busy)
                 }
-                QuietButton(title: "Log out") { confirmLogout = true }
+                QuietButton(title: "Sign out") { confirmLogout = true }
             }
             // Biometric unlock is on, but iOS doesn't let PassAuth use it: say so, with the way back.
             if state.biometricEnabled, let off = BiometryKind.denied {
@@ -770,8 +792,8 @@ struct UnlockView: View {
             }
             OtherAccounts()
         }
-        .confirmationDialog("Log out?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("Log out", role: .destructive) { model.run { await model.logOut() } }
+        .confirmationDialog("Sign out?", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { model.run { await model.logOut() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(LogoutCopy.message(email: state.email, others: state.accounts.count > 1, pending: model.repo.offlineCount()))
@@ -780,7 +802,13 @@ struct UnlockView: View {
         // "Immediately" the vault locks as the app goes to the background, where the Keychain
         // refuses the biometric read).
         .task(id: scenePhase == .active) {
-            guard scenePhase == .active, canBio, !triedBiometric else { return }
+            guard scenePhase == .active, !triedBiometric else { return }
+            guard canBio else {
+                // The password is the only way in: ready to type. With biometrics it waits for
+                // their prompt, which the keyboard would otherwise sit under.
+                focus = .password
+                return
+            }
             triedBiometric = true
             try? await Task.sleep(for: .milliseconds(350))
             guard scenePhase == .active else { triedBiometric = false; return }
@@ -812,14 +840,17 @@ struct UnlockView: View {
             do {
                 let done = try await model.repo.unlockWithBiometric(reason: "Unlock PassAuth")
                 // Not shown (the app left the screen meanwhile): offer it again when it's back.
-                if !done && auto && scenePhase != .active { triedBiometric = false }
-            } catch { self.error = errorMessage(error) }
+                if !done && auto && scenePhase != .active { triedBiometric = false } else if !done { focus = .password }
+            } catch {
+                self.error = errorMessage(error)
+                focus = .password
+            }
             busy = false
         }
     }
 }
 
-/// The log-out confirmation, in the same words wherever it is asked.
+/// The sign-out confirmation, in the same words wherever it is asked.
 enum LogoutCopy {
     /// `pending`: offline changes not sent yet (they are lost with the account's copy).
     static func message(email: String, others: Bool, pending: Int = 0) -> String {
@@ -830,13 +861,38 @@ enum LogoutCopy {
     }
 }
 
+/// A verification code opened from a link or the Camera waits for the vault: said on every screen
+/// before it, with a way to drop it.
+struct PendingCodeNote: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let p = model.pendingOtp {
+            VStack(alignment: .leading, spacing: PA.Space.xs) {
+                Notice(text: Self.text(label: p.key.label, locked: model.state.status == .locked && !model.state.twoStepRequired))
+                    .accessibilityIdentifier("pendingCode")
+                Button("Discard the code") { model.pendingOtp = nil }
+                    .font(.subheadline.weight(.medium))
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("pendingCode.discard")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    static func text(label: String, locked: Bool) -> String {
+        "\(label.isEmpty ? "A verification code" : "The verification code for \(label)") is waiting. \(locked ? "Unlock" : "Sign in to") PassAuth to save it."
+    }
+}
+
 // MARK: Other accounts
 
 func statusLabel(_ s: Status) -> String {
     switch s {
     case .unlocked: "Unlocked"
     case .locked: "Locked"
-    case .loggedOut: "Logged out"
+    case .loggedOut: "Signed out"
     case .setup: ""
     }
 }

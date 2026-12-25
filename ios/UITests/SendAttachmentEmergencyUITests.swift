@@ -149,7 +149,7 @@ final class SendAttachmentEmergencyUITests: UITestBase {
         scrollTo(add)
         wait(add).tap()
         // The picker runs out of process: tap the first cell once it loaded (as Phase3UITests).
-        let download = app.buttons["attachments.download"].firstMatch
+        let download = app.buttons["attachments.share"].firstMatch
         for attempt in 0..<3 where !download.exists {
             sleep(attempt == 0 ? 8 : 5)
             if attempt == 0 { shot("se-05-photos-picker") }
@@ -159,6 +159,13 @@ final class SendAttachmentEmergencyUITests: UITestBase {
         scrollTo(download)
         XCTAssertTrue(download.exists, "file listed after the upload")
         shot("se-06-attached")
+        // A tap shows it inside the app, the button next to it shares it.
+        app.buttons["attachments.view"].firstMatch.tap()
+        let closePreview = app.buttons["preview.done"].firstMatch
+        XCTAssertTrue(closePreview.waitForExistence(timeout: 30), "the system preview")
+        shot("se-06b-preview")
+        closePreview.tap()
+        XCTAssertTrue(closePreview.waitForNonExistence(timeout: 10))
         download.tap()
         let share = app.otherElements["ActivityListView"].firstMatch
         let shareShown = share.waitForExistence(timeout: 30) || app.navigationBars["UIActivityContentView"].waitForExistence(timeout: 5)
@@ -174,7 +181,7 @@ final class SendAttachmentEmergencyUITests: UITestBase {
         wait(app.buttons["attachments.remove"].firstMatch).tap()
         confirm("Remove file")
         notice(contains: "File removed")
-        XCTAssertFalse(app.buttons["attachments.download"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["attachments.share"].firstMatch.waitForExistence(timeout: 3))
         let after = try await srv.call("GET", "/items/\(passportRow["id"] as! String)/attachments", session: adaHelper)
         XCTAssertEqual((after["attachments"] as? [[String: Any]])?.count, 0, "file deleted on the server")
         back()

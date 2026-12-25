@@ -142,6 +142,9 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
     /// Bumped when a sign-in request notification was tapped (or arrived while on screen):
     /// the app asks for the open requests again.
     private(set) var signInRequests = 0
+    /// Bumped by a tap only: when the active account has no open request, the other accounts are
+    /// asked too (`SignInElsewhere`).
+    private(set) var signInTaps = 0
 
     @ObservationIgnored private(set) var token: String?
     @ObservationIgnored private weak var repo: VaultRepository?
@@ -172,7 +175,7 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
 
     /// The account's server's features, asked now (the admin can turn push off at any time);
     /// what was last kept with the account when the server can't be reached.
-    private static func features(_ repo: VaultRepository, _ id: String) async -> [String]? {
+    static func features(_ repo: VaultRepository, _ id: String) async -> [String]? {
         guard let a = repo.store.get().file.accounts[id], !a.server.isEmpty else { return nil }
         if let url = URL(string: a.server + "/api/config"), let (data, res) = try? await repo.api.get(url),
            res.statusCode == 200, let j = try? JSON.parse(data), let config = PublicConfig(json: j) {
@@ -239,6 +242,11 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
         let signIn = response.actionIdentifier == UNNotificationDefaultActionIdentifier
             && PushRules.isSignInRequest(response.notification.request.content.userInfo)
         completionHandler()
-        if signIn { Task { @MainActor in self.signInRequests += 1 } }
+        if signIn {
+            Task { @MainActor in
+                self.signInTaps += 1
+                self.signInRequests += 1
+            }
+        }
     }
 }

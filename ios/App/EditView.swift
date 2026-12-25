@@ -2,11 +2,6 @@ import PassAuthCore
 import PassAuthKit
 import SwiftUI
 
-let matchOptions: [(UrlMatch, String)] = [
-    (.default, "Default (app setting)"), (.domain, "Base domain"), (.host, "Host"), (.startsWith, "Starts with"),
-    (.regex, "Regular expression"), (.exact, "Exact"), (.never, "Never"),
-]
-
 /// New item or edit an existing one (the web vault's item editor), shown as a sheet.
 struct EditView: View {
     @Environment(AppModel.self) private var model
@@ -28,12 +23,19 @@ struct EditView: View {
     @State private var confirmDiscard = false
     /// A new item's id, the same for every Save of this editor: if an earlier Save reached the
     /// server but its answer didn't come back, the next one doesn't add the item twice.
-    @State private var newItemId = UUID().uuidString.lowercased()
+    @State private var newItemId: String
+    /// This editor, for the draft kept over a lock (`DraftKeeper`).
+    @State private var editorId: UUID
+    private let fromLink: Bool
+    @FocusState private var nameFocused: Bool
 
-    /// `otp`: an authenticator key to add (an otpauth:// link opened in the app); a new login also
+    /// `otp`: a setup key to add (an otpauth:// link opened in the app); a new login also
     /// takes its issuer as the name and its account as the username.
     init(entry: Entry?, kind: ItemKind, otp: OtpKey? = nil, onSaved: @escaping (String?) -> Void) {
         _entry = State(initialValue: entry)
+        _newItemId = State(initialValue: UUID().uuidString.lowercased())
+        _editorId = State(initialValue: UUID())
+        fromLink = otp != nil
         self.onSaved = onSaved
         let start = entry?.item ?? Item.empty(kind)
         var edited = start
@@ -48,6 +50,28 @@ struct EditView: View {
         _original = State(initialValue: start)
         _item = State(initialValue: edited)
         _vaultId = State(initialValue: entry?.vaultId ?? "")
+    }
+
+    /// Go on with an edit that was open when the vault locked. `entry`: what it is saved on
+    /// (`EditDraft.entry`); `editor`: the editor that held it.
+    init(draft: EditDraft, editor: UUID, entry: Entry?, onSaved: @escaping (String?) -> Void = { _ in }) {
+        let original = (try? ItemCodec.decode(draft.original)) ?? Item.empty(.login)
+        _entry = State(initialValue: entry)
+        _original = State(initialValue: original)
+        _item = State(initialValue: (try? ItemCodec.decode(draft.item)) ?? original)
+        _vaultId = State(initialValue: draft.vaultId)
+        _newItemId = State(initialValue: draft.newItemId)
+        _editorId = State(initialValue: editor)
+        fromLink = draft.fromLink
+        self.onSaved = onSaved
+    }
+
+    /// Tell the draft keeper what would be lost if the vault locked now.
+    private func keepDraft() {
+        guard model.state.status == .unlocked else { return }
+        let draft = item == original ? nil
+            : EditDraft(entry: entry, original: original, item: item, vaultId: vaultId, newItemId: newItemId, fromLink: fromLink)
+        model.drafts.edited(editorId, account: model.state.activeId, draft)
     }
 
     private func b<T>(_ kp: WritableKeyPath<Item, T>) -> Binding<T> {
@@ -79,7 +103,7 @@ struct EditView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledInput(label: "Name", text: b(\.name), identifier: "edit.name")
+                    LabeledInput(label: "Name", text: b(\.name), identifier: "edit.name", focus: $nameFocused)
                 }
                 .paRow()
                 if item.login != nil { loginSections }
@@ -87,7 +111,7 @@ struct EditView: View {
                 if item.identity != nil { identitySection }
                 if item.sshKey != nil {
                     Section("SSH key") {
-                        LabeledInput(label: "Private key", text: b(\.sshKey!.privateKey), mono: true, autocap: .never, multiline: true)
+                        PrivateKeyInput(text: b(\.sshKey!.privateKey))
                         LabeledInput(label: "Public key", text: b(\.sshKey!.publicKey), mono: true, autocap: .never, multiline: true)
                         LabeledInput(label: "Fingerprint", text: b(\.sshKey!.fingerprint), mono: true, autocap: .never)
                     }
@@ -125,12 +149,12 @@ struct EditView: View {
                     Button("Cancel") { if item != original { confirmDiscard = true } else { dismiss() } }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if busy { ProgressView().tint(Color.paAccent) } else { Button("Save", action: save).fontWeight(.semibold).accessibilityIdentifier("edit.save") }
+                    if busy { ProgressView().tint(Color.paAccent) } else { Button("Save", action: save).fontWeight(.semibold).keyboardShortcut("s", modifiers: .command).accessibilityIdentifier("edit.save") }
                 }
             }
             .interactiveDismissDisabled(item != original || busy)
             .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-                Button("Discard changes", role: .destructive) { dismiss() }
+                Button("Discard changes", role: .destructive) { discard() }
                 Button("Keep editing", role: .cancel) {}
             }
             .alert("Couldn't save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
@@ -142,7 +166,7 @@ struct EditView: View {
                 Button("Keep my version") { save(overwrite: true) }
                 Button("Use the other version", role: .destructive) {
                     model.run { try await model.repo.sync() }
-                    dismiss()
+                    discard()
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
@@ -150,7 +174,7 @@ struct EditView: View {
             }
             .alert(OfflineText.trashedElsewhere, isPresented: $trashedElsewhere) {
                 Button(OfflineChoice.saveAsNew.title) { saveAsNew() }
-                Button(OfflineChoice.discardMine.title, role: .destructive) { dismiss() }
+                Button(OfflineChoice.discardMine.title, role: .destructive) { discard() }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Your changes can't be saved to an item in the trash."
@@ -159,10 +183,22 @@ struct EditView: View {
             .onAppear {
                 // New items go to the account's own vault unless the user picks another one.
                 if vaultId.isEmpty { vaultId = v?.defaultVault?.id ?? "" }
+                keepDraft()
             }
+            // A new item starts with its name.
+            .task {
+                guard entry == nil, item.name.isEmpty else { return }
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { nameFocused = true }
+            }
+            .onChange(of: vaultId) { keepDraft() }
+            .onDisappear { model.drafts.left(editorId) }
             // Typing happens in the keyboard's window, which the activity recognizer doesn't see:
             // count edits as activity for the vault timeout.
-            .onChange(of: item) { model.lockManager.touch() }
+            .onChange(of: item) {
+                model.lockManager.touch()
+                keepDraft()
+            }
         }
     }
 
@@ -173,13 +209,13 @@ struct EditView: View {
             // and iOS then offers to save the login in Apple's Passwords after every save here.
             LabeledInput(label: "Username", text: b(\.login!.username), keyboard: .emailAddress, content: nil, autocap: .never, identifier: "edit.username")
             SecretInput(label: "Password", text: b(\.login!.password), content: nil, onGenerate: {
-                if let p = try? generatePassword(optionsJson: nil) { item.login?.password = p }
+                if let p = GeneratorOptions.generate(model.state.settings.generator) { item.login?.password = p }
             }, identifier: "edit.password")
             StrengthMeter(password: item.login?.password ?? "")
             TotpField(value: totp)
         }
         .paRow()
-        Section("Autofill options") {
+        Section("Websites") {
             ForEach(Array((item.login?.urls ?? []).indices), id: \.self) { n in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .bottom) {
@@ -189,10 +225,14 @@ struct EditView: View {
                             .accessibilityLabel("Remove website")
                             .padding(.bottom, 6)
                     }
-                    Picker("Match detection", selection: match(n)) {
-                        ForEach(matchOptions, id: \.0) { Text($0.1).tag($0.0) }
+                    Picker(MatchNames.title, selection: match(n)) {
+                        ForEach([.default] + MatchNames.choices, id: \.self) { Text(MatchNames.label($0)).tag($0) }
                     }
                     .font(.subheadline)
+                    if match(n).wrappedValue != .default {
+                        Text(MatchNames.help(match(n).wrappedValue)).font(.footnote).foregroundStyle(Color.paMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     // A website that runs as a regular expression (this entry's match, or
                     // "Default" under the regular-expression setting): what the core says about
                     // the pattern. Saving stays possible.
@@ -207,10 +247,16 @@ struct EditView: View {
                 }
             }
             Button { item.login?.urls.append(LoginUrl()) } label: { Label("Add website", systemImage: "plus") }
+        }
+        .paRow()
+        if !(original.login?.passkeys.isEmpty ?? true) || !(item.login?.passkeys.isEmpty ?? true) { passkeysSection }
+    }
+
+    private var passkeysSection: some View {
+        Section("Passkeys") {
             ForEach(item.login?.passkeys ?? [], id: \.credentialId) { p in
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Passkey").font(.caption).foregroundStyle(Color.paMuted)
                         Text(p.userName.isEmpty ? p.rpId : p.userName).foregroundStyle(Color.paInk)
                         Text("\(p.rpId) · Created \(formatDate(p.createdAt))").font(.caption).foregroundStyle(Color.paMuted)
                     }
@@ -314,6 +360,39 @@ struct EditView: View {
         .paRow()
     }
 
+    /// The SSH private key: hidden until Show, when it is there already. A password box has one line
+    /// and would lose the line breaks, so the readable box takes the place of the hidden row.
+    private struct PrivateKeyInput: View {
+        @Binding var text: String
+        @State private var shown: Bool
+
+        init(text: Binding<String>) {
+            _text = text
+            _shown = State(initialValue: text.wrappedValue.isEmpty)
+        }
+
+        var body: some View {
+            if shown {
+                LabeledInput(label: "Private key", text: $text, mono: true, autocap: .never, multiline: true)
+                if !text.isEmpty { Button("Hide private key") { shown = false }.font(.subheadline) }
+            } else {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Private key").font(.caption).foregroundStyle(Color.paMuted)
+                        Text("••••••••").font(.body.monospaced()).foregroundStyle(Color.paInk).accessibilityLabel("hidden")
+                    }
+                    .accessibilityElement(children: .combine)
+                    Spacer(minLength: 0)
+                    Button("Show") { shown = true }
+                        .buttonStyle(.borderless)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel("Show private key")
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
     private func cleaned() -> Item {
         var c = item
         c.name = c.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -335,6 +414,11 @@ struct EditView: View {
         return c
     }
 
+    private func discard() {
+        model.drafts.closed(editorId)
+        dismiss()
+    }
+
     private func save() { save(overwrite: false) }
 
     /// The item is in the trash on the server: this version becomes an item of its own.
@@ -348,6 +432,7 @@ struct EditView: View {
                 let id = try await model.repo.saveAsNewItem(clean, vaultId: entry.vaultId, id: newItemId)
                 model.notify(model.repo.lastWriteQueued ? OfflineText.savedWaiting : "Your version was saved as a new item.")
                 onSaved(id)
+                model.drafts.saved(editorId)
                 dismiss()
             } catch {
                 self.error = errorMessage(error)
@@ -384,6 +469,7 @@ struct EditView: View {
                     model.notify(model.repo.lastWriteQueued ? OfflineText.savedWaiting : "Item saved.")
                     onSaved(id)
                 }
+                model.drafts.saved(editorId)
                 dismiss()
             } catch let e as ConflictError {
                 if await model.repo.trashedElsewhere(e.itemId) { trashedElsewhere = true } else { conflict = true }

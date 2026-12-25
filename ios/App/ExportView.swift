@@ -22,7 +22,7 @@ struct ExportPage: View {
         if PolicyRules.exportAllowed(model.state.policies) {
             form
         } else {
-            // The server's admin turned exporting off (policy); the entry points are hidden.
+            // The server's admin turned exporting off (policy); Vault options keeps the row, off, with the reason.
             Section {
                 Notice(text: PolicyRules.exportDisabledMessage, kind: .error)
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))

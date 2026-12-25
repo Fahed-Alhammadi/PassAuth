@@ -114,3 +114,11 @@ Install PassAuth from [Google Play](https://play.google.com/store/apps/details?i
 
 The app isn't in the App Store yet. To use it now, [join the beta on TestFlight](https://testflight.apple.com/join/MGBhGbhp); updates
 arrive by themselves. Sign in, then turn on PassAuth in the iPhone's **Settings → General → AutoFill & Passwords**.
+
+- **When it locks:** **Settings → Account security → Lock after**, and what happens **When time is up**. An item you were editing comes
+  back after you unlock, for 10 minutes.
+- **On which pages a login is suggested:** **Settings → AutoFill → Website matching**. A single website can have its own choice in the
+  item.
+- **Verification codes at a glance:** choose **With verification code** in the vault's filter menu.
+- **Your Secret Key again:** **Settings → Account security → Emergency Kit**, on a device that has the key.
+- **iPad with a keyboard:** hold Command to see the shortcuts, such as Command-F to search and Shift-Command-P to copy the password.

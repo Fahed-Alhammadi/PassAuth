@@ -43,7 +43,7 @@ public enum OtpAuth {
 
     public static func parse(_ input: String) -> OtpParse {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { return .invalid("Enter or scan an authenticator key.") }
+        if text.isEmpty { return .invalid("Enter or scan a setup key.") }
         let lower = text.lowercased()
         if lower.hasPrefix("otpauth-migration:") {
             return .invalid("This is an authenticator app's export of several accounts. Scan the QR code a website shows when you set up two-step login.")
@@ -55,11 +55,11 @@ public enum OtpAuth {
             return parseUri(prefix + text.dropFirst(prefix.count))
         }
         if lower.contains("://") {
-            return .invalid("This isn't an authenticator key. Look for a QR code or key on the website's two-step login setup page.")
+            return .invalid("This isn't a setup key. Look for a QR code or key on the website's two-step login setup page.")
         }
         let secret = cleanBase32(text)
         if decodeBase32(secret) == nil {
-            return .invalid("That isn't a valid authenticator key. Keys use the letters A–Z and digits 2–7.")
+            return .invalid("That isn't a valid setup key. Keys use the letters A–Z and digits 2–7.")
         }
         return .valid(OtpKey(value: secret))
     }

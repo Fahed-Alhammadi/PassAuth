@@ -250,6 +250,7 @@ struct OfflineConflictSheet: View {
     private func fieldRow(_ f: OfflineField, kind: OfflineConflictKind) -> some View {
         let reveal = !f.secret || shown.contains(f.label)
         let hide = { (s: String) in s.isEmpty ? "—" : (reveal ? s : String(repeating: "•", count: 8)) }
+        let say = { (s: String) in s.isEmpty ? "none" : !f.secret ? s : reveal ? spelled(s) : "hidden" }
         HStack(alignment: .top, spacing: PA.Space.m) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -259,16 +260,16 @@ struct OfflineConflictSheet: View {
                     Text(f.label).font(.caption).foregroundStyle(f.differs && kind == .changed ? Color.paAccentInk : Color.paMuted)
                 }
                 if kind != .changed {
-                    Text(hide(f.mine)).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
+                    Text(hide(f.mine)).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true).accessibilityLabel(say(f.mine))
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: PA.Space.m) {
-                            version("This device", hide(f.mine))
-                            version("Other device", hide(f.theirs))
+                            version("This device", hide(f.mine), say(f.mine))
+                            version("Other device", hide(f.theirs), say(f.theirs))
                         }
                         VStack(alignment: .leading, spacing: PA.Space.xs) {
-                            version("This device", hide(f.mine))
-                            version("Other device", hide(f.theirs))
+                            version("This device", hide(f.mine), say(f.mine))
+                            version("Other device", hide(f.theirs), say(f.theirs))
                         }
                     }
                 }
@@ -288,10 +289,10 @@ struct OfflineConflictSheet: View {
         .accessibilityValue(f.differs && kind == .changed ? "Differs" : "")
     }
 
-    private func version(_ label: String, _ value: String) -> some View {
+    private func version(_ label: String, _ value: String, _ spoken: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label).font(.caption2).foregroundStyle(Color.paMuted)
-            Text(value).font(.subheadline).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
+            Text(value).font(.subheadline).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true).accessibilityLabel(spoken)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

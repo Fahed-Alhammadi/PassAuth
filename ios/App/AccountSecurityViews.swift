@@ -29,6 +29,8 @@ struct ChangePasswordPage: View {
     @State private var confirming = false
     @State private var newKey: String?
     @State private var showKey = false
+    /// What `run` did, for the words after the new key was saved (the fields are empty by then).
+    @State private var done = KeyChangeWords(change: .keep, newPassword: true)
 
     var body: some View {
         let s = model.state
@@ -82,14 +84,14 @@ struct ChangePasswordPage: View {
                 ErrorText(text: error)
                 Button(action: submit) {
                     HStack {
-                        Text(busy ? "Changing password…" : "Change master password").fontWeight(.semibold)
+                        Text(busy ? words(change).busy : words(change).action).fontWeight(.semibold)
                         if busy { Spacer(); ProgressView() }
                     }
                 }
                 .disabled(busy)
                 .accessibilityIdentifier("pw.submit")
             } footer: {
-                Text("Changing your master password signs out all your other devices.")
+                Text("This signs out all your other devices.")
             }
             .paRow()
         }
@@ -99,9 +101,9 @@ struct ChangePasswordPage: View {
         .paNavBar()
         .navigationBarBackButtonHidden(busy)
         .onChange(of: busy) { _, b in onBusy(b) }
-        .alert(change == .turnOff && newPassword.isEmpty ? "Turn off your Secret Key?" : "Change your master password?", isPresented: $confirming) {
+        .alert(words(change).question, isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
-            Button(change == .turnOff && newPassword.isEmpty ? "Turn off Secret Key" : "Change master password") { run(change) }
+            Button(words(change).action) { run(change) }
         } message: {
             Text(confirmText(change))
         }
@@ -119,11 +121,13 @@ struct ChangePasswordPage: View {
     /// The server asks for new encryption settings (`kdf` policy violation): the same password is fine.
     private var kdfFix: Bool { model.state.policyViolations.contains(.kdf) }
 
+    private func words(_ change: SecretKeyChange) -> KeyChangeWords { KeyChangeWords(change: change, newPassword: !newPassword.isEmpty) }
+
     private func secretKeyFooter(_ change: SecretKeyChange, wasOn: Bool) -> String {
         switch change {
         case .keep where wasOn: "Your Secret Key stays the same. You need it, together with your master password, to sign in on a new device."
         case .keep: "A Secret Key is a long random code that's combined with your master password when you sign in on a new device. Even if someone learns your master password, they can't open your vault without it."
-        case .turnOn: "PassAuth will create a Secret Key and show it once. You'll need it, together with your master password, to sign in on other devices."
+        case .turnOn: "PassAuth will create a Secret Key and show it to you to save. You'll need it, together with your master password, to sign in on other devices."
         case .turnOff: "After this, your master password alone unlocks your vault on a new device. Your current Secret Key and Emergency Kit stop working."
         }
     }
@@ -131,7 +135,7 @@ struct ChangePasswordPage: View {
     private func confirmText(_ change: SecretKeyChange) -> String {
         var t = "All your other devices will be signed out and need the new details to sign in again. On this device, PassAuth and AutoFill unlock with "
         t += newPassword.isEmpty ? "your current master password." : "the new master password from now on."
-        if change == .turnOn { t += " PassAuth then shows your new Secret Key once." }
+        if change == .turnOn { t += " PassAuth then shows your new Secret Key to save." }
         if change == .turnOff { t += " Your current Secret Key and Emergency Kit stop working." }
         return t
     }
@@ -147,7 +151,6 @@ struct ChangePasswordPage: View {
                                                         allowSame: kdfFix) {
             if p == .weak { weakAccepted = true }
             error = p.message(minLength: minLength)
-            UIAccessibility.post(notification: .announcement, argument: error)
             return
         }
         confirming = true
@@ -158,6 +161,7 @@ struct ChangePasswordPage: View {
         error = nil
         let c = current, n = newPassword.isEmpty ? nil : newPassword, k = typedKey.isEmpty ? nil : typedKey
         let samePassword = n == nil || n == c
+        done = words(change)
         let account = model.state.activeId, email = model.state.email, server = model.state.server
         Task {
             do {
@@ -170,9 +174,7 @@ struct ChangePasswordPage: View {
                     newKey = sk
                     showKey = true
                 } else {
-                    model.notify(change == .turnOff && n == nil ? "Secret Key turned off. Other devices were signed out."
-                        : samePassword && change == .keep ? "Encryption settings updated. Other devices were signed out."
-                        : "Master password changed. Other devices were signed out.")
+                    model.notify(samePassword && change == .keep ? "Encryption settings updated. Other devices were signed out." : done.done)
                     // The violation is gone once the server has the new keys.
                     Task { await model.repo.refreshPolicies() }
                     dismiss()
@@ -186,7 +188,7 @@ struct ChangePasswordPage: View {
 
     private func finishNewKey() {
         newKey = nil
-        model.notify("Master password changed. Other devices were signed out.")
+        model.notify(done.done)
         dismiss()
     }
 
@@ -199,7 +201,46 @@ struct ChangePasswordPage: View {
     }
 }
 
-/// The new Secret Key, shown once: copy, Emergency Kit (PDF via the share sheet), and
+/// What the change of the master password page is called, before, while and after it runs: with
+/// both new-password fields empty only the Secret Key changes.
+struct KeyChangeWords: Equatable {
+    let change: SecretKeyChange
+    let newPassword: Bool
+
+    var question: String {
+        switch change {
+        case .turnOn where !newPassword: "Turn on your Secret Key?"
+        case .turnOff where !newPassword: "Turn off your Secret Key?"
+        default: "Change your master password?"
+        }
+    }
+
+    var action: String {
+        switch change {
+        case .turnOn where !newPassword: "Turn on Secret Key"
+        case .turnOff where !newPassword: "Turn off Secret Key"
+        default: "Change master password"
+        }
+    }
+
+    var busy: String {
+        switch change {
+        case .turnOn where !newPassword: "Turning on Secret Key…"
+        case .turnOff where !newPassword: "Turning off Secret Key…"
+        default: "Changing password…"
+        }
+    }
+
+    var done: String {
+        switch change {
+        case .turnOn where !newPassword: "Secret Key turned on. Other devices were signed out."
+        case .turnOff where !newPassword: "Secret Key turned off. Other devices were signed out."
+        default: "Master password changed. Other devices were signed out."
+        }
+    }
+}
+
+/// The new Secret Key, to be saved: copy, Emergency Kit (PDF via the share sheet), and
 /// "I saved it" before Done. Can't be swiped away before that.
 struct NewSecretKeySheet: View {
     @Environment(AppModel.self) private var model
@@ -214,27 +255,11 @@ struct NewSecretKeySheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("This is the only time PassAuth shows your Secret Key. Any older Secret Key no longer works. Save it now: without it, you can't sign in on a new device.")
+                    Text("Save it now: without it, you can't sign in on a new device. Any older Secret Key no longer works. On this device you can see it again under Account security, Emergency Kit.")
                         .foregroundStyle(Color.paInk)
                 }
                 .paRow()
-                Section("Secret Key") {
-                    Text(secretKey)
-                        .font(.body.monospaced())
-                        .foregroundStyle(Color.paInk)
-                        .privacySensitive()
-                        .padding(.vertical, 4)
-                        .accessibilityLabel("Secret Key: \(secretKey.map(String.init).joined(separator: " "))")
-                        .accessibilityIdentifier("newSecretKey")
-                    Button { model.copy(secretKey, "Secret Key") } label: { Label("Copy Secret Key", systemImage: "doc.on.doc") }
-                    if let kit {
-                        ShareLink(item: kit, preview: SharePreview("PassAuth Emergency Kit")) {
-                            Label("Save or share Emergency Kit", systemImage: "square.and.arrow.up")
-                        }
-                        .accessibilityIdentifier("shareKit")
-                    }
-                }
-                .paRow()
+                SecretKeySection(secretKey: secretKey, kit: kit)
                 Section {
                     Toggle("I saved my Secret Key", isOn: $saved).accessibilityIdentifier("savedToggle")
                 } footer: {
@@ -288,6 +313,7 @@ struct TwoStepPage: View {
     /// once one is on, "Continue" opens the vault (`TwoStepRequiredView`).
     var gate = false
     @State private var continuing = false
+    @State private var confirmLogout = false
     @State private var continueError: String?
     @State private var status: TwoFactorStatus?
     @State private var loadError: String?
@@ -328,6 +354,7 @@ struct TwoStepPage: View {
                 }
                 .paRow()
             }
+            if gate { PendingCodeNote().listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
             if let status {
                 if gate && status.anyOn {
                     gateDoneSection
@@ -362,13 +389,17 @@ struct TwoStepPage: View {
             }
             if gate {
                 Section {
-                    Button(role: .destructive) {
-                        model.run { await model.logOut() }
-                    } label: {
+                    Button(role: .destructive) { confirmLogout = true } label: {
                         Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                     }
                     .disabled(continuing)
                     .accessibilityIdentifier("twoStepGate.signOut")
+                    .confirmationDialog("Sign out?", isPresented: $confirmLogout, titleVisibility: .visible) {
+                        Button("Sign out", role: .destructive) { model.run { await model.logOut() } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(LogoutCopy.message(email: model.state.email, others: model.state.accounts.count > 1, pending: model.repo.offlineCount()))
+                    }
                     NavigationLink { DeleteAccountPage() } label: {
                         Label("Delete account", systemImage: "trash").foregroundStyle(Color.paDanger)
                     }
@@ -558,17 +589,16 @@ struct TwoStepPage: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            if gate {
-                Button { model.openWebVault("/settings/two-step") } label: {
-                    Label("Add a security key in the web vault", systemImage: "arrow.up.forward.square")
-                }
-                .accessibilityHint("Opens in the browser")
+            Button { model.openWebVault("/settings/two-step") } label: {
+                Label("Add a security key in the web vault", systemImage: "arrow.up.forward.square")
             }
+            .accessibilityHint("Opens in the browser")
+            .accessibilityIdentifier("key.add")
         } footer: {
             Text(gate
                  ? TwoStepGate.securityKeys + " To sign in with one here, the app opens your server's page in the browser."
                  : s.securityKeys.isEmpty
-                 ? "Use a hardware security key or a passkey to confirm your sign-in. Add one in the web vault under Settings → Two-step login."
+                 ? "Use a hardware security key or a passkey to confirm your sign-in. You add one in the web vault."
                  : "Add keys in the web vault. To sign in with one here, the app opens your server's page in the browser.")
         }
         .paRow()
@@ -861,7 +891,6 @@ private struct TotpSetupSheet: View {
                 if let recovery { codes = ShownOnce(recovery) } else { dismiss() }
             } catch {
                 self.error = securityErrorMessage(error)
-                UIAccessibility.post(notification: .announcement, argument: self.error)
             }
             busy = false
         }
