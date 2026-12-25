@@ -38,6 +38,9 @@ struct ExportPage: View {
             Text("Exports the \(count) item\(count == 1 ? "" : "s") in all vaults of \(model.state.email). You choose where the file is saved.")
                 .foregroundStyle(Color.paInk)
             if AttachmentList.any(model.repo.vault?.entries.map(\.item) ?? []) {
+            if let leftOut = model.repo.exportLeftOut {
+                Notice(text: leftOut, kind: .error).promptPlainRow().accessibilityIdentifier("export.leftOut")
+            }
                 Text("Attached files aren't included. Download the ones you need from their items.")
                     .font(.footnote).foregroundStyle(Color.paMuted)
             }
@@ -92,7 +95,8 @@ struct ExportPage: View {
                 exportPassword = ""
                 confirm = ""
                 master = ""
-                model.notify("Vault exported.")
+                secretKey = ""
+                model.notify(["Vault exported.", model.repo.exportLeftOut].compactMap { $0 }.joined(separator: " "))
             case .failure(let e):
                 if (e as NSError).code == NSUserCancelledError { model.notify("Export cancelled.") } else { error = errorMessage(e) }
             }
@@ -122,7 +126,7 @@ struct ExportPage: View {
         guard PolicyRules.exportAllowed(model.state.policies) else { error = PolicyRules.exportDisabledMessage; return }
         let items: (json: String, count: Int)
         do { items = try model.repo.itemsJsonForExport() } catch { self.error = errorMessage(error); return }
-        if items.count == 0 { error = "Your vault has no items to export."; return }
+        if items.count == 0 { error = ["There are no items to export.", model.repo.exportLeftOut].compactMap { $0 }.joined(separator: " "); return }
         if format.isEncrypted, let p = VaultExport.passwordProblem(exportPassword, confirm) { error = p; return }
         if master.isEmpty { error = "Enter your master password to export."; return }
         busy = true

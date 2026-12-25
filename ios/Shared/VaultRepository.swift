@@ -3712,7 +3712,7 @@ public final class VaultRepository {
     }
 
     /// The unlocked vault's items (not the trash) as a JSON array in the item format: the input
-    /// of the core's export functions.
+    /// of the core's export functions. What this app can't read isn't in it (`exportLeftOut`).
     public func itemsJsonForExport() throws -> (json: String, count: Int) {
         guard let v = vault else { throw UserError("Your vault is locked.") }
         // Files aren't exported: their keys stay out of the file (`AttachmentList.strip`).
@@ -3868,6 +3868,21 @@ public final class VaultRepository {
     nonisolated static func authenticatedId(_ account: Account) -> String {
         (try? account.legacyIdentityJson()).flatMap { try? JSON.parse($0) }?.str("user_id") ?? ""
     }
+    /// What an export leaves out, in words (nil: nothing): items this app can't open or that are
+    /// from a newer version of PassAuth, and shared vaults it refused.
+    public var exportLeftOut: String? {
+        guard let v = vault else { return nil }
+        let items = v.unopenable.filter { $0.deletedAt == nil }.count + v.newer.filter { $0.deletedAt == nil }.count
+        return VaultExport.leftOut(items: items, vaults: v.refused.count)
+    }
+
+    /// Ask the server for a new confirmation link for `email` (no session needed). It answers the
+    /// same whether or not the address needs one.
+    public func resendConfirmation(email: String) async throws {
+        _ = try await api.call(activeId, "/auth/verify-email/resend",
+                               body: ["email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines))], auth: false)
+    }
+
 
     public static let restoreRefused = "PassAuth couldn't confirm the keys kept on this device. Unlock with your master password."
 
