@@ -27,6 +27,8 @@ const h = vi.hoisted(() => {
     lock: () => {},
     /** Offline changes waiting (desktop). */
     pending: 0,
+    /** Import: sees what the core is asked to read, and may throw its error. */
+    readFile: null as ((data: Uint8Array, password?: string, keyFile?: Uint8Array | null) => void) | null,
   };
 });
 
@@ -76,7 +78,10 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
       set({ items: [...items(), { id, item, vaultId, revision: 1, deletedAt: null, enc: { id, vault_id: vaultId, key: "", data: "" } }] });
       return id;
     },
-    importFile: () => ({ format: "generic_csv", items: ["One", "Two", "Three"].map((name) => ({ ...items()[0]?.item, name })), warnings: [] }),
+    importFile: (data: Uint8Array, password?: string, keyFile?: Uint8Array | null) => {
+      h.readFile?.(data, password, keyFile);
+      return { format: "generic_csv", items: ["One", "Two", "Three"].map((name) => ({ ...items()[0]?.item, name })), warnings: [] };
+    },
     oversizedForImport: () => [],
     /** One item a request; an item in `fail` ends the import there. */
     importItems: async (vaultId: string, list: VaultEntry["item"][], progress: (n: number) => void, _limits: unknown, ids: string[]) => {
@@ -129,6 +134,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   h.calls = [];
+  h.readFile = null;
   h.gate = Promise.resolve();
   h.fail.clear();
   h.pending = 0;
@@ -499,6 +505,46 @@ async function chooseFile() {
     await new Promise((r) => setTimeout(r, 60));
   });
 }
+
+test("a KeePass database asks for its password and key file, and opens with the key file alone", async () => {
+  await open("/import");
+  const choose = async (input: HTMLInputElement, name: string, content: number[]) => {
+    const file = { name, arrayBuffer: async () => new Uint8Array(content).buffer };
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 60));
+    });
+  };
+  const input = () => document.querySelector("input[type=file]") as HTMLInputElement;
+  const unlock = () =>
+    act(async () => {
+      control("Unlock file").click();
+      await new Promise((r) => setTimeout(r, 60));
+    });
+  const seen: unknown[][] = [];
+  const answers = ["password_required", "decrypt_failed"];
+  h.readFile = (_data, password, keyFile) => {
+    seen.push([password, keyFile && [...keyFile]]);
+    const problem = answers.shift();
+    if (problem) throw new Error(problem);
+  };
+  await choose(input(), "vault.kdbx", [0x03, 0xd9, 0xa2, 0x9a]);
+  await unlock();
+  expect(text(".page")).toContain("Enter the database password, or choose its key file.");
+  expect(seen).toHaveLength(1);
+  await choose(input(), "vault.keyx", [1, 2, 3]);
+  expect(text(".page")).toContain("Key file: vault.keyx");
+  await unlock();
+  expect(text(".page")).toContain("That password and key file did not open the database.");
+  await unlock();
+  expect(seen).toEqual([
+    [undefined, null],
+    ["", [1, 2, 3]],
+    ["", [1, 2, 3]],
+  ]);
+  expect(text(".page")).toContain("Review and choose a vault");
+});
 
 test("an import that stopped goes on with the rest under the same ids, and asks before the rest is lost", async () => {
   await chooseFile();

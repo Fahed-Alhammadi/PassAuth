@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use super::{Format, ImportResult, err, login_item};
+use super::{Format, ImportResult, drop_login, err, field, login_item, words};
 use crate::Result;
 use crate::item::{Field, FieldType};
 
@@ -17,6 +17,63 @@ impl Columns {
     fn has(&self, name: &str) -> bool {
         self.0.contains_key(name)
     }
+}
+
+/// Columns that describe the entry inside the exporting app: nothing a user would miss.
+const TECHNICAL: &[&str] = &[
+    // Browsers
+    "httprealm",
+    "formactionorigin",
+    "guid",
+    "timecreated",
+    "timelastused",
+    "timepasswordchanged",
+    // Password managers
+    "uuid",
+    "reprompt",
+    "icon",
+    "created",
+    "last modified",
+];
+
+/// How many column names the note about them lists.
+const NAMES_SHOWN: usize = 20;
+
+/// A column as a custom field.
+struct Extra {
+    /// Read as part of the item, or not worth keeping.
+    skip: bool,
+    name: String,
+    hidden: bool,
+    /// Some row had a value in it.
+    seen: bool,
+}
+
+/// Whether a column PassAuth has no place for is kept as a hidden field.
+fn holds_secrets(header: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "pin",
+        "key",
+        "keys",
+        "token",
+        "code",
+        "codes",
+        "cvv",
+        "cvc",
+        "seed",
+        "iban",
+        "ssn",
+        "passwd",
+        "passphrase",
+        "recovery",
+        "backup",
+    ];
+    let words = words(header);
+    let joined = words.concat();
+    words.iter().any(|w| WORDS.contains(&w.as_str()))
+        || ["password", "secret", "otp"]
+            .iter()
+            .any(|part| joined.contains(part))
 }
 
 pub fn parse(text: &str) -> Result<ImportResult> {
@@ -37,22 +94,57 @@ pub fn parse(text: &str) -> Result<ImportResult> {
     let format = detect(&cols);
 
     let name = cols.find(&["name", "title"]);
-    let user = cols.find(&["login_username", "username", "user name", "login"]);
+    // Many files have an address besides the user name: it is the user name only without one.
+    let user = cols
+        .find(&["login_username", "username", "user name", "login"])
+        .or_else(|| cols.find(&["email"]));
     let pass = cols.find(&["login_password", "password"]);
     let url = cols.find(&["login_uri", "url", "uri", "website", "web site"]);
-    let totp = cols.find(&["login_totp", "totp", "otpauth", "otp"]);
+    let totp = cols.find(&["login_totp", "totp", "otpauth", "otp", "otpsecret"]);
     let notes = cols.find(&["notes", "extra", "note", "comments"]);
-    let folder = cols.find(&["folder", "group", "grouping", "collections"]);
+    let folder = cols.find(&["folder", "group", "grouping", "collections", "category"]);
     let tags = cols.find(&["tags"]);
     let fav = cols.find(&["favorite", "fav"]);
     let kind = cols.find(&["type"]);
-    let fields = cols.find(&["fields"]);
+    let fields = (format == Format::BitwardenCsv)
+        .then(|| cols.find(&["fields"]))
+        .flatten();
     let archived = cols.find(&["archived"]);
+    let archived_date = cols.find(&["archiveddate"]);
     if name.is_none() && user.is_none() && pass.is_none() && url.is_none() {
         return Err(err(
             "unrecognized CSV: expected columns like name, username, password, url",
         ));
     }
+
+    // Columns read above or not worth keeping; every other one becomes a custom field.
+    let read = [
+        name,
+        user,
+        pass,
+        url,
+        totp,
+        notes,
+        folder,
+        tags,
+        fav,
+        kind,
+        fields,
+        archived,
+        archived_date,
+    ];
+    let mut extra: Vec<Extra> = headers
+        .iter()
+        .map(str::trim)
+        .enumerate()
+        .map(|(i, header)| Extra {
+            skip: read.contains(&Some(i))
+                || TECHNICAL.contains(&header.to_ascii_lowercase().as_str()),
+            name: column_name(header, i),
+            hidden: holds_secrets(header),
+            seen: false,
+        })
+        .collect();
 
     let mut items = Vec::new();
     let mut warnings = Vec::new();
@@ -82,8 +174,34 @@ pub fn parse(text: &str) -> Result<ImportResult> {
             &get(notes),
         );
 
-        if kind_v == "note" || kind_v == "secure note" || kind_v == "securenote" {
-            item.login = None;
+        if format == Format::BitwardenCsv {
+            item.fields = parse_bitwarden_fields(&get(fields));
+        }
+        for (i, cell) in rec.iter().enumerate() {
+            if i == extra.len() {
+                // A row longer than the header.
+                extra.push(Extra {
+                    skip: false,
+                    name: column_name("", i),
+                    hidden: false,
+                    seen: false,
+                });
+            }
+            let column = &mut extra[i];
+            if !column.skip && !cell.trim().is_empty() {
+                column.seen = true;
+                item.fields.push(field(&column.name, cell, column.hidden));
+            }
+        }
+
+        if format == Format::LastpassCsv && get(url).trim() == "http://sn" {
+            // This format has no type column: the address "http://sn" marks a secure note.
+            if let Some(login) = &mut item.login {
+                login.urls.clear();
+            }
+            drop_login(&mut item);
+        } else if kind_v == "note" || kind_v == "secure note" || kind_v == "securenote" {
+            drop_login(&mut item);
         } else if !kind_v.is_empty() && !matches!(kind_v.as_str(), "login" | "password") {
             warnings.push(format!("row {}: imported {kind_v:?} as a login", row + 2));
         }
@@ -102,19 +220,37 @@ pub fn parse(text: &str) -> Result<ImportResult> {
             }
         }
         item.favorite = matches!(get(fav).to_ascii_lowercase().as_str(), "1" | "true" | "yes");
-        if format == Format::BitwardenCsv {
-            item.fields = parse_bitwarden_fields(&get(fields));
-        }
-        if get(archived).eq_ignore_ascii_case("true") {
+        if get(archived).eq_ignore_ascii_case("true") || !get(archived_date).trim().is_empty() {
             item.tags.push("archived".into());
         }
         items.push(item);
+    }
+    let kept: Vec<String> = extra
+        .iter()
+        .filter(|c| c.seen)
+        .map(|c| format!("\"{}\"", c.name))
+        .collect();
+    if !kept.is_empty() {
+        let mut names = kept[..kept.len().min(NAMES_SHOWN)].join(", ");
+        if kept.len() > NAMES_SHOWN {
+            names.push_str(&format!(" and {} more", kept.len() - NAMES_SHOWN));
+        }
+        warnings.push(format!("these columns were kept as custom fields: {names}"));
     }
     Ok(ImportResult {
         format,
         items,
         warnings,
     })
+}
+
+/// The name of the field a column becomes ("Column 5" for one without a header).
+fn column_name(header: &str, index: usize) -> String {
+    if header.is_empty() {
+        format!("Column {}", index + 1)
+    } else {
+        header.to_owned()
+    }
 }
 
 fn detect(c: &Columns) -> Format {
@@ -140,14 +276,15 @@ fn detect(c: &Columns) -> Format {
     }
 }
 
-/// Passbolt writes a literal `/` inside a folder name as ` / `. PassAuth
-/// folders are `/`-separated paths, so such a name becomes a nested folder.
+/// PassAuth folders are `/`-separated paths. Passbolt writes a literal `/` inside a folder name
+/// as ` / `, so such a name becomes a nested folder. LastPass separates nested folders with `\`;
+/// Passbolt's variant of that format has the same header and its own separators.
 fn normalize_folder(v: &str, format: Format) -> String {
     let v = v.trim();
-    if format == Format::PassboltCsv {
-        v.replace(" / ", "/")
-    } else {
-        v.to_owned()
+    match format {
+        Format::PassboltCsv => v.replace(" / ", "/"),
+        Format::LastpassCsv => v.replace('\\', "/").replace(" / ", "/"),
+        _ => v.to_owned(),
     }
 }
 
@@ -238,5 +375,125 @@ mod tests {
         let r = parse("name,url,username,password\nsite,https://s.example,a,b\n").unwrap();
         assert_eq!(r.format, Format::ChromeCsv);
         assert_eq!(r.items[0].login.as_ref().unwrap().password, "b");
+    }
+
+    fn fields(i: &crate::item::Item) -> Vec<(&str, &str, FieldType)> {
+        i.fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.value.as_str(), f.field_type))
+            .collect()
+    }
+
+    /// core-5: no column disappears.
+    #[test]
+    fn unknown_columns_are_kept() {
+        let csv = "username,username2,title,password,note,url,category,otpSecret,Recovery Codes,guid,empty,\n\
+                   me,me2,Shop,pw,n,https://shop.example,Work,JBSWY3DPEHPK3PXP,a b,{1},,x\n\
+                   you,,Blog,pw,,https://blog.example,,,,{2},,\n";
+        let r = parse(csv).unwrap();
+        let i = &r.items[0];
+        let l = i.login.as_ref().unwrap();
+        assert_eq!(l.username, "me");
+        assert_eq!(l.totp.as_deref(), Some("JBSWY3DPEHPK3PXP"));
+        assert_eq!(i.folder.as_deref(), Some("Work"));
+        assert_eq!(
+            fields(i),
+            [
+                ("username2", "me2", FieldType::Text),
+                ("Recovery Codes", "a b", FieldType::Hidden),
+                ("Column 12", "x", FieldType::Text),
+            ]
+        );
+        assert!(r.items[1].fields.is_empty());
+        assert_eq!(
+            r.warnings,
+            [
+                "these columns were kept as custom fields: \"username2\", \"Recovery Codes\", \"Column 12\""
+            ]
+        );
+    }
+
+    #[test]
+    fn email_is_the_user_name_only_without_one() {
+        let r = parse("name,email,password\nA,a@example.com,pw\n").unwrap();
+        assert_eq!(r.items[0].login.as_ref().unwrap().username, "a@example.com");
+        assert!(r.warnings.is_empty());
+        let r = parse("name,username,email,password\nA,me,a@example.com,pw\n").unwrap();
+        assert_eq!(r.items[0].login.as_ref().unwrap().username, "me");
+        assert_eq!(
+            fields(&r.items[0]),
+            [("email", "a@example.com", FieldType::Text)]
+        );
+    }
+
+    #[test]
+    fn browser_columns_make_no_fields() {
+        let csv = "\"url\",\"username\",\"password\",\"httpRealm\",\"formActionOrigin\",\"guid\",\"timeCreated\",\"timeLastUsed\",\"timePasswordChanged\"\n\
+                   \"https://a.example\",\"me\",\"pw\",,\"https://a.example\",\"{g}\",\"1\",\"2\",\"3\"\n";
+        let r = parse(csv).unwrap();
+        assert!(r.items[0].fields.is_empty());
+        assert!(r.warnings.is_empty());
+    }
+
+    /// core-6: secure notes and nested folders of the LastPass format.
+    #[test]
+    fn lastpass_notes_and_folders() {
+        let csv = "url,username,password,totp,extra,name,grouping,fav\n\
+                   http://sn,,,,the code,Wifi,Work\\Servers,0\n\
+                   http://sn,,,,only text,,,0\n\
+                   https://sn.example,me,pw,,,Site,A / B,1\n";
+        let r = super::super::import(csv.as_bytes(), None, None).unwrap();
+        assert_eq!(r.format, Format::LastpassCsv);
+        let wifi = &r.items[0];
+        assert!(wifi.login.is_none());
+        assert!(wifi.fields.is_empty());
+        assert_eq!(wifi.notes, "the code");
+        assert_eq!(wifi.folder.as_deref(), Some("Work/Servers"));
+        assert_eq!(r.items[1].name, "Untitled");
+        assert!(r.items[2].login.is_some());
+        assert_eq!(r.items[2].folder.as_deref(), Some("A/B"));
+    }
+
+    #[test]
+    fn a_note_keeps_what_only_a_login_holds() {
+        let r = parse("name,type,username,password,url\nN,note,me,pw,https://a.example\n").unwrap();
+        assert!(r.items[0].login.is_none());
+        assert_eq!(
+            fields(&r.items[0]),
+            [
+                ("Username", "me", FieldType::Text),
+                ("Password", "pw", FieldType::Hidden),
+                ("Website", "https://a.example", FieldType::Text),
+            ]
+        );
+    }
+
+    /// core-22: the date column marks archived items.
+    #[test]
+    fn archived_date() {
+        let csv = "folder,favorite,type,name,notes,fields,reprompt,archivedDate,login_uri,login_username,login_password,login_totp\n\
+                   ,,login,Old,,,0,2025-01-01T00:00:00Z,,me,pw,\n\
+                   ,,login,New,,,0,,,me,pw,\n";
+        let r = parse(csv).unwrap();
+        assert_eq!(r.items[0].tags, ["archived"]);
+        assert!(r.items[1].tags.is_empty());
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    }
+
+    /// A file with very many columns takes time in proportion to its size.
+    #[test]
+    fn many_columns() {
+        let wide = 200_000;
+        let header = (0..wide).map(|n| format!("c{n}")).collect::<Vec<_>>();
+        let csv = format!(
+            "name,{}\nA,{}\n",
+            header.join(","),
+            vec!["x"; wide].join(",")
+        );
+        let start = std::time::Instant::now();
+        let r = parse(&csv).unwrap();
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        assert_eq!(r.items[0].fields.len(), wide);
+        assert!(r.warnings[0].ends_with("\"c19\" and 199980 more"));
     }
 }

@@ -1511,15 +1511,32 @@ pub fn opaque_login_finish(
 }
 
 /// Parse an export from another password manager. Throws `password_required`
-/// for password-protected files when `password` is missing.
+/// for password-protected files when `password` is missing, and `decrypt_failed` for a wrong
+/// one. `keyFile`: the content of the key file a KeePass database may need besides or instead
+/// of the password (with one, an empty password counts as none).
 #[wasm_bindgen(js_name = importFile)]
 pub fn import_file(
     #[wasm_bindgen(unchecked_param_type = "Uint8Array")] data: JsValue,
     #[wasm_bindgen(unchecked_optional_param_type = "string | null")] password: JsValue,
+    #[wasm_bindgen(
+        js_name = "keyFile",
+        unchecked_optional_param_type = "Uint8Array | null"
+    )]
+    key_file: JsValue,
 ) -> R<JsValue> {
-    let data = bytes(&data)?;
-    let password = opt_string(password)?;
-    to_js(&import::import(&data, password.as_deref()).map_err(js_err)?)
+    let data = zeroize::Zeroizing::new(bytes(&data)?);
+    let password = opt_string(password)?.map(zeroize::Zeroizing::new);
+    let key_file = if key_file.is_undefined() || key_file.is_null() {
+        None
+    } else {
+        Some(zeroize::Zeroizing::new(bytes(&key_file)?))
+    };
+    let result = import::import(
+        &data,
+        password.as_deref().map(String::as_str),
+        key_file.as_deref().map(Vec::as_slice),
+    );
+    to_js(&result.map_err(js_err)?)
 }
 
 /// The browser's clock (std's SystemTime isn't available in wasm32).
