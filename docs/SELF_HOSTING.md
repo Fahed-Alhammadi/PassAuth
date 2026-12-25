@@ -71,7 +71,7 @@ Open `/admin` on your server (e.g. `https://vault.example.com/admin`) and sign i
 - manage users and send invitations,
 - open or close sign-ups, or limit them to email domains,
 - set up email delivery and send a test email,
-- choose whether new accounts must confirm their email, whether the server fetches website icons, and how much it logs,
+- choose whether accounts must confirm their email address before they can sign in (this also holds existing accounts that never confirmed theirs; it rests while email is off), whether the server fetches website icons, and how much it logs,
 - empty the trash automatically after 30, 60 or 90 days (off by default: deleted items stay in the trash until someone empties it). In vaults that keep a record of their changes (every vault once the apps of all members who can edit it are up to date) the apps do this, not the server, so old trash stays until someone who can edit the vault opens it in an app; an app never empties sooner than 7 days after it first saw an item in the trash, whatever is set here,
 - set limits: how long a sign-in lasts and how long a device may stay offline or skip two-step login, sign-in and two-step attempt limits, the largest item and import, an item or storage quota per user (off by default), live-sync connection checks, and how long deletions are kept for apps that sync only changes,
 - see the server's activity log (sign-ins and failed attempts, admin actions, vault, sharing and item changes; ids only, never vault contents), kept 365 days by default (30 days to 10 years), and choose whether it records IP addresses (on by default; turning it off also erases the ones kept),
@@ -88,11 +88,11 @@ These settings are saved in the database and take effect at once, without a rest
 
 **Protect the admin page.** Two extra locks, both recommended:
 
-- **Two-step login:** in **Admin security**, choose **Set up two-step login**, scan the QR code with an authenticator app and enter the code it shows. Save the recovery codes you get. From then on, signing in needs the password and a 6-digit code (or a recovery code). If you lose your phone and your recovery codes, turn it off from the server's terminal:
+- **Two-step login:** in **Admin security**, choose **Set up two-step login**, scan the QR code with an authenticator app and enter the code it shows. Save the recovery codes you get. From then on, signing in needs the password and a 6-digit code (or a recovery code). After 10 wrong 6-digit codes in an hour, from anywhere, these codes are refused for an hour; a recovery code still works, and the attempts are in the activity log. If you lose your phone and your recovery codes, turn it off from the server's terminal (this also ends such a pause):
   ```bash
   docker compose exec passauth passauth-server reset-admin-2fa
   ```
-- **Allowed networks:** set `PASSAUTH_ADMIN_ALLOWED_NETWORKS` in `.env` to the networks the admin page may be opened from, e.g. `192.168.1.0/24` for your home network or your VPN's range (several separated by commas), then run `docker compose up -d`. Visitors from anywhere else get "not allowed". Behind a reverse proxy, also set `IP_HEADER` (see [HTTPS](#https)), or every visitor looks like the proxy.
+- **Allowed networks:** set `PASSAUTH_ADMIN_ALLOWED_NETWORKS` in `.env` to the networks the admin page may be opened from, e.g. `192.168.1.0/24` for your home network or your VPN's range (several separated by commas), then run `docker compose up -d`. Visitors from anywhere else get "not allowed". Behind a reverse proxy, also set `IP_HEADER` (see [HTTPS](#https)), or every visitor looks like the proxy, and set `TRUSTED_PROXIES` to exactly your proxies.
 
 To change the admin password, edit `.env` and run `docker compose up -d`; anyone signed in to the admin page is signed out. To turn the admin page off, remove both admin lines from `.env` and run `docker compose up -d`.
 
@@ -100,7 +100,7 @@ If someone loses every two-step method (phone, email access and recovery codes),
 
 ### 6. Email (optional, recommended)
 
-With email set up, PassAuth sends sign-up verification, new-device alerts, two-step codes by email and invitations. On the admin page, open **Email delivery** and enter your mail provider's SMTP server, encryption, port, user name, password and the address to send from. Save, then check it with **Send test email**.
+With email set up, PassAuth sends sign-up verification, new-device alerts, two-step codes by email and invitations. On the admin page, open **Email delivery** and enter your mail provider's SMTP server, encryption, port, user name, password and the address to send from. Save, then check it with **Send test email**. The button in that email must open your server: if it doesn't, set `DOMAIN` in `.env` to the address people open and run `docker compose up -d`.
 
 ## HTTPS
 
@@ -119,6 +119,11 @@ Tell PassAuth which header carries each visitor's real address, so rate limits w
 - nginx and file attachments: nginx accepts only 1 MB request bodies by default. Set `client_max_body_size` to at least the admin page's largest file (100m by default) and preferably `proxy_request_buffering off;`, or uploads of larger files fail.
 
 PassAuth believes that header only from proxies on the same machine or a private network (loopback, `10.x`, `172.16–31.x`, `192.168.x`, IPv6 ULA). If your proxy connects from another address, list it in `TRUSTED_PROXIES`.
+
+The proxy should replace whatever the visitor sent in that header, as the setups above do. With a proxy that adds to it, PassAuth uses the last address in the header that isn't a trusted proxy's, and when all of them are private, the last one. So set `TRUSTED_PROXIES` to the exact addresses of your proxies when:
+
+- two proxies on private addresses stand in front of PassAuth. Without it, everyone on your local network appears as the inner proxy: they share one rate limit, and an allowed network for the admin page that contains that proxy lets them all in;
+- you limit the admin page with `PASSAUTH_ADMIN_ALLOWED_NETWORKS`.
 
 When the proxy runs on the same host, publish PassAuth on loopback only so nobody can reach it around the proxy (Docker's published ports bypass host firewalls): in `docker-compose.yml`, change the port line to `"127.0.0.1:8080:8080"`.
 
@@ -179,7 +184,7 @@ This writes a consistent copy into `./data` and never overwrites a file, plus a 
 
 Or stop the container (`docker compose stop`), copy the `data` folder, and start it again.
 
-To restore: stop the container, replace `data/passauth.db` with the backup and `data/attachments` with its `.attachments` folder (delete any `passauth.db-wal` and `passauth.db-shm` next to it), and start it again. After a restore from a `backup` copy, every app downloads its vaults in full once. After restoring a backup made any other way (a copied `data` folder, `pg_dump`), run this once before starting PassAuth, so apps don't trust what they synced after the backup was made:
+To restore: stop the container, replace `data/passauth.db` with the backup and `data/attachments` with its `.attachments` folder (delete any `passauth.db-wal` and `passauth.db-shm` next to it), give everything to the user PassAuth runs as with `sudo chown -R 1000:1000 ./data` (your `PUID:PGID`), and start it again. After a restore from a `backup` copy, every app downloads its vaults in full once. After restoring a backup made any other way (a copied `data` folder, `pg_dump`), run this once before starting PassAuth, so apps don't trust what they synced after the backup was made:
 
 ```bash
 docker compose run --rm passauth reset-sync
@@ -217,7 +222,7 @@ secrets:
     file: ./secrets/admin_password.txt
 ```
 
-Then remove `PASSAUTH_ADMIN_PASSWORD` from `.env`. How it works:
+Then remove `PASSAUTH_ADMIN_PASSWORD` from `.env`. A database address works the same way: `DATABASE_URL_FILE: /run/secrets/passauth_database_url`. How it works:
 
 - PassAuth reads the files when it starts, while it is still root, so a file only root can read (`chmod 600`, owned by root) works. A file only `PUID` can read works too: it is read again after the switch to `PUID:PGID`.
 - One line ending at the end of the file is removed (also a Windows one), so `echo 'my password' > file` is fine.
