@@ -6,7 +6,7 @@ import QRCode from "qrcode";
 import { About, ABOUT_LINKS } from "../components/About";
 import { SignInRequestsCard } from "../components/DeviceSignIn";
 import { KitActions } from "../components/KitActions";
-import { PersonTrust, PinBadge, ReviewDialog, SignerTrust, SigningNotices, TrustBadge, VerifyDialog, conflictText, personLabel, signerText } from "../components/SignedSharing";
+import { PersonTrust, PinBadge, ReviewDialog, SignerTrust, SigningNotices, TrustBadge, VerifyDialog, conflictText, personLabel, runReviewed, signerText } from "../components/SignedSharing";
 import { CodeField, MasterPasswordField, RecoveryCodesModal } from "../components/TwoStep";
 import { AccountPicture, ConfirmDialog, ConfirmPassword, CopyButton, ErrorText, Icon, Modal, PasswordInput, SheetActions, StrengthMeter, toast } from "../components/ui";
 import { ATTACHMENT_QUOTA_EXCEEDED, ApiError, api, friendlyError, hasErrorCode, hasFeature, usePolicies, usePublicConfig } from "../lib/api";
@@ -882,10 +882,12 @@ function AboutTab() {
 // --------------------------------------------------------------- security
 
 function SecurityTab() {
-  const { email, policyViolations } = useVault();
+  const { email, policyViolations, unsavedSecretKey } = useVault();
   const policies = usePolicies();
   const minLength = minPasswordLength(policies);
   const [skOn, setSkOn] = useState<boolean>(() => !!getBundle()?.secret_key_enabled);
+  // Also when a change whose answer got lost turns out to have been made (its new key shows then).
+  useEffect(() => setSkOn(!!getBundle()?.secret_key_enabled), [unsavedSecretKey]);
   // The server requires a Secret Key (policy): new keys get one, and it can't be turned off.
   const skRequired = policies.requireSecretKey;
   const kdfAsked = policyViolations.includes("kdf");
@@ -895,7 +897,6 @@ function SecurityTab() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toggling, setToggling] = useState(false);
-  const [newSecretKey, setNewSecretKey] = useState<string | null>(null);
   const savedKey = rememberedSecretKey(email);
 
   async function changePassword(e: FormEvent) {
@@ -906,13 +907,12 @@ function SecurityTab() {
     if (next !== confirm) return setError("The new passwords don't match. Type the same password in both fields.");
     setBusy(true);
     try {
-      const sk = await changeKeys(current, next, skOn || skRequired);
+      await changeKeys(current, next, skOn || skRequired);
       setSkOn(!!getBundle()?.secret_key_enabled);
       setCurrent("");
       setNext("");
       setConfirm("");
       toast("Master password changed. Other devices were signed out.");
-      if (sk) setNewSecretKey(sk);
     } catch (err) {
       setError(friendly(err));
     } finally {
@@ -922,11 +922,10 @@ function SecurityTab() {
 
   async function toggleSecretKey(password: string) {
     const turnOn = !skOn;
-    const sk = await changeKeys(password, password, turnOn);
+    await changeKeys(password, password, turnOn);
     setSkOn(!!getBundle()?.secret_key_enabled);
     setToggling(false);
-    if (sk) setNewSecretKey(sk);
-    else toast("Secret Key turned off. Other devices were signed out.");
+    if (!turnOn) toast("Secret Key turned off. Other devices were signed out.");
   }
 
   return (
@@ -1036,38 +1035,7 @@ function SecurityTab() {
         </ConfirmPassword>
       )}
 
-      {newSecretKey && <SecretKeyModal secretKey={newSecretKey} email={email} onClose={() => setNewSecretKey(null)} />}
     </>
-  );
-}
-
-function SecretKeyModal({ secretKey, email, onClose }: { secretKey: string; email: string; onClose: () => void }) {
-  const [saved, setSaved] = useState(false);
-  // It's shown only once: Escape or a click outside must not throw it away.
-  const close = useCallback(() => {
-    if (saved) onClose();
-  }, [saved, onClose]);
-
-  return (
-    <Modal title="Save your new Secret Key" subtitle="Shown only once. Any older Secret Key no longer works." icon="key" closable={false} onClose={close}>
-      <p className="card-text">Without it, you can't sign in on a new device.</p>
-      <div className="secret-box">
-        <div className="secret-key grow" aria-label="Secret Key">
-          {secretKey}
-        </div>
-        <CopyButton value={secretKey} label="Copy Secret Key" />
-      </div>
-      <KitActions email={email} secretKey={secretKey} />
-      <label className="check">
-        <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
-        <span>I saved my Secret Key somewhere safe</span>
-      </label>
-      <SheetActions>
-        <button type="button" className="btn btn-primary btn-block" disabled={!saved} onClick={onClose}>
-          Done
-        </button>
-      </SheetActions>
-    </Modal>
   );
 }
 
@@ -2081,6 +2049,11 @@ function VaultCard({ vault, count }: { vault: Vault; count: number }) {
         </div>
       </div>
 
+      {/* Who signed a vault shared with this account, to compare and mark as verified (managers have the members list). */}
+      {!canManage && vault.trust?.kind === "signed" && vault.trust.signer && !vault.trust.signer.deleted && !vault.trust.signer.verified && (
+        <SignerTrust signer={vault.trust.signer} />
+      )}
+
       {open && canManage && <VaultManager vault={vault} count={count} />}
 
       {leaving && (
@@ -2362,10 +2335,13 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
           review={review.review}
           title={review.title}
           action={review.action}
-          onConfirm={async (c) => {
-            const run = review.run;
-            setReview(null);
-            await run(c);
+          onConfirm={(c) => {
+            setMembersError(null);
+            return runReviewed(
+              () => review.run(c),
+              () => setReview(null),
+              (e) => setMembersError(friendly(e)),
+            );
           }}
           onClose={() => setReview(null)}
         />

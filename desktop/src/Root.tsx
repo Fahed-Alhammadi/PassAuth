@@ -5,6 +5,7 @@ import { LogoMark } from "@web/components/Logo";
 import { LostChangesWarning } from "@web/components/OfflineChanges";
 import { Modal, SheetActions } from "@web/components/ui";
 import { SESSION_KEY } from "@web/lib/api";
+import { pendingKeyKey } from "@web/lib/pending-key";
 import { loadSecrets, secretStore } from "@web/lib/platform";
 import { EMAIL_KEY, boot, holdsKeys, rememberKey, secretKeyKey, useVault } from "@web/lib/vault";
 import { AddCodeHost } from "./AddCode";
@@ -48,7 +49,7 @@ async function preloadSecrets(host: string) {
   setSecretsHost(host);
   await loadSecrets([SESSION_KEY, EMAIL_KEY, KEYS_KEY]);
   const email = secretStore.get(EMAIL_KEY);
-  if (email) await loadSecrets([secretKeyKey(email), rememberKey(email)]);
+  if (email) await loadSecrets([secretKeyKey(email), pendingKeyKey(email), rememberKey(email)]);
 }
 
 export function Root() {

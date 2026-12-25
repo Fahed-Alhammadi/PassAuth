@@ -101,9 +101,9 @@ export function LoginPage() {
     [],
   );
 
-  // Signed in: the vault, or the "requires two-step login" screen on the way to it. A device sign-in first shows which
-  // account it reached.
-  if ((status === "unlocked" || status === "two-step") && !device) return <Navigate to={next} replace />;
+  // Signed in: the vault, the "requires two-step login" screen on the way to it, or the unlock page when the vault
+  // couldn't be loaded. A device sign-in first shows which account it reached.
+  if ((status === "unlocked" || status === "two-step" || status === "locked") && !device) return <Navigate to={next} replace />;
 
   function showTwoStep(token: string, providers: string[]) {
     const usable = usableProviders(providers, handOff);

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ATTACHMENT_QUOTA_EXCEEDED,
   ApiError,
@@ -10,6 +10,7 @@ import {
   isOutOfStorage,
   isQuotaExceeded,
   nativeFailure,
+  signOutSession,
 } from "./api";
 import { server } from "./server";
 
@@ -81,5 +82,33 @@ describe("error wording", () => {
     expect(isOutOfStorage(err(403, "quota_exceeded", ""))).toBe(false);
     expect(isQuotaExceeded(err(403, "quota_exceeded", ""))).toBe(true);
     expect(isOutOfStorage(new Error("insufficient_storage"))).toBe(false);
+  });
+});
+
+describe("ending a session on the server", () => {
+  const real = server.fetch;
+  afterEach(() => {
+    server.fetch = real;
+  });
+  const answers = (...list: Response[]) => {
+    const calls: { url: string; auth: string | null }[] = [];
+    server.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(url), auth: new Headers(init?.headers).get("authorization") });
+      return list.shift()!;
+    }) as typeof fetch;
+    return calls;
+  };
+
+  it("needs one request while the access token is good", async () => {
+    const calls = answers(new Response("{}"));
+    await signOutSession({ access: "a1", refresh: "r1" });
+    expect(calls).toMatchObject([{ auth: "Bearer a1" }]);
+  });
+
+  it("renews an expired access token first, or the session would stay on the server", async () => {
+    const calls = answers(new Response("{}", { status: 401 }), new Response(JSON.stringify({ access_token: "a2", refresh_token: "r2" })), new Response("{}"));
+    await signOutSession({ access: "a1", refresh: "r1" });
+    expect(calls.map((c) => c.url.replace(/^.*\/api/, ""))).toEqual(["/auth/logout", "/auth/refresh", "/auth/logout"]);
+    expect(calls[2].auth).toBe("Bearer a2");
   });
 });

@@ -2,12 +2,23 @@ import { useState, type FormEvent } from "react";
 import { clientName } from "../lib/platform";
 import { LogoMark } from "../components/Logo";
 import { ErrorText, PasswordField, SheetActions } from "../components/ui";
-import { friendlyError } from "../lib/api";
-import { getBundle, rememberedSecretKey, unlock, useVault } from "../lib/vault";
+import { errorMessage, friendlyError } from "../lib/api";
+import { WRONG_UNLOCK, getBundle, rememberedSecretKey, unlock, useVault } from "../lib/vault";
 import { signOut } from "../components/OfflineChanges";
 
+/**
+ * What to show after a failed unlock, and whether to ask for the Secret Key. `savedKeyOnly`: the attempt used the key
+ * saved here without the field being shown; only when that key or the password was wrong may the key be out of date
+ * (the server being out of reach says nothing about it).
+ */
+export function unlockProblem(err: unknown, savedKeyOnly: boolean): { askKey: boolean; text: string } {
+  if (savedKeyOnly && errorMessage(err) === WRONG_UNLOCK)
+    return { askKey: true, text: `${WRONG_UNLOCK} If your Secret Key changed on another device, enter the new one from your Emergency Kit.` };
+  return { askKey: false, text: friendlyError(err) };
+}
+
 export function UnlockPage() {
-  const { email } = useVault();
+  const { email, lockedReason } = useVault();
   const needsKey = !!getBundle()?.secret_key_enabled;
   const stored = rememberedSecretKey(email);
   const [password, setPassword] = useState("");
@@ -15,7 +26,7 @@ export function UnlockPage() {
   // Shown when no key is saved, or when the saved one may be out of date (it changes with the master password).
   const [askKey, setAskKey] = useState(needsKey && !stored);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(lockedReason);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -25,10 +36,9 @@ export function UnlockPage() {
     try {
       await unlock(password, needsKey ? typed || stored : null);
     } catch (err) {
-      if (needsKey && stored && !typed && !askKey) {
-        setAskKey(true);
-        setError("Wrong master password or Secret Key. If your Secret Key changed on another device, enter the new one from your Emergency Kit.");
-      } else setError(friendlyError(err));
+      const problem = unlockProblem(err, needsKey && !!stored && !typed && !askKey);
+      if (problem.askKey) setAskKey(true);
+      setError(problem.text);
       setBusy(false);
     }
   }

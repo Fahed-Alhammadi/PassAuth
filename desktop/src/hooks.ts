@@ -28,6 +28,7 @@ export async function changeServer() {
   await logout();
   // The keychain entries are per server (`<host>|pa.*`): remove the old server's, or they'd pile up forever.
   const email = secretStore.get(EMAIL_KEY);
+  // A new Secret Key the user hasn't confirmed as saved (`pending-key.ts`) stays in the keychain: it may be the only copy.
   await Promise.all([
     secretStore.set(EMAIL_KEY, null),
     ...(email ? [secretStore.set(secretKeyKey(email), null), secretStore.set(rememberKey(email), null)] : []),
