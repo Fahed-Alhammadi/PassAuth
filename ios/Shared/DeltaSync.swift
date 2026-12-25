@@ -269,11 +269,38 @@ public struct SyncSnapshot: Codable, Equatable, Sendable {
         return SyncPosition(revision: revision, vaults: seqs)
     }
 
-    /// Compact JSON for the offline copy (slashes unescaped: the ciphertext is base64).
+    /// Everything but the items, for `encoded`.
+    private struct Head: Encodable {
+        let of: SyncSnapshot
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(of.revision, forKey: .revision)
+            try c.encodeIfPresent(of.cursor, forKey: .cursor)
+            try c.encodeIfPresent(of.user, forKey: .user)
+            try c.encodeIfPresent(of.bundle, forKey: .bundle)
+            try c.encode(of.vaults, forKey: .vaults)
+            try c.encode(of.invitations, forKey: .invitations)
+            try c.encodeIfPresent(of.warned, forKey: .warned)
+        }
+    }
+
+    /// Compact JSON for the offline copy (slashes unescaped: the ciphertext is base64). Written item
+    /// by item: encoding everything in one go would hold a large vault two more times in memory,
+    /// which the AutoFill extension doesn't have.
     public func encoded() throws -> Data {
         let e = JSONEncoder()
         e.outputFormatting = [.withoutEscapingSlashes]
-        return try e.encode(self)
+        var out = Data()
+        out.reserveCapacity(items.reduce(64 * 1024) { $0 + ($1.data?.utf8.count ?? 0) + ($1.itemKey?.utf8.count ?? 0) + 400 })
+        out.append(contentsOf: #"{"items":["#.utf8)
+        for (n, item) in items.enumerated() {
+            if n > 0 { out.append(UInt8(ascii: ",")) }
+            out.append(try autoreleasepool { try e.encode(item) })
+        }
+        out.append(contentsOf: "],".utf8)
+        out.append(try e.encode(Head(of: self)).dropFirst())
+        return out
     }
 
     /// The stored copy, or nil when it can't be read as one.

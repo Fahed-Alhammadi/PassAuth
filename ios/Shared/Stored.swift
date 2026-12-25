@@ -289,47 +289,67 @@ public struct Secrets: Codable, Equatable, Sendable {
         return out
     }
 
+    /// An entry an earlier version kept (by email alone) for this address.
+    func hasOlderSecretKey(_ email: String) -> Bool { secretKeys[Self.mail(email)] != nil }
+
     /// `key` opened this account: it is the one kept for it. An earlier version's entry with the
-    /// same key has found its account and goes; another one may be another server's and stays.
-    mutating func keepSecretKey(_ key: String, server: String, email: String) {
+    /// same key, under this address or one the account had before, has found its account and goes.
+    /// One with another key may be another server's and stays, and so does one that another record
+    /// of `others` has nothing else than (the same account on a server that moved, say).
+    mutating func keepSecretKey(_ key: String, server: String, email: String, others: [AccountData]) {
         secretKeys[Self.accountKey(server: server, email: email)] = key
-        if secretKeys[Self.mail(email)] == key { secretKeys[Self.mail(email)] = nil }
+        dropOlder(key, others: others)
     }
 
-    /// The account no longer uses a Secret Key, or is gone. `alone`: no other account on this
-    /// device has this email, so an earlier version's entry for it goes too.
-    mutating func forgetSecretKey(server: String, email: String, alone: Bool) {
-        let old = secretKeys.removeValue(forKey: Self.accountKey(server: server, email: email))
-        if alone || secretKeys[Self.mail(email)] == old { secretKeys[Self.mail(email)] = nil }
+    private mutating func dropOlder(_ key: String, others: [AccountData]) {
+        for (mail, _) in secretKeys.filter({ !$0.key.contains("://") && $0.value == key }) where !neededByOthers(mail, others) {
+            secretKeys[mail] = nil
+        }
     }
 
-    /// The user had this device forget the account's Secret Key: its own entry and one an earlier
-    /// version kept for the email go. An account of `others` with the same email that has only that
-    /// older entry gets it as its own first.
+    /// One of `others` with this address has no Secret Key of its own yet: the older entry may be its.
+    private func neededByOthers(_ mail: String, _ others: [AccountData]) -> Bool {
+        others.contains { $0.isListed && Self.mail($0.email) == mail && secretKeys[Self.accountKey(server: $0.server, email: $0.email)] == nil }
+    }
+
+    /// The account no longer uses a Secret Key, or is gone: its own entry goes, and an earlier
+    /// version's with the same key. Without an entry of its own, the older one for its address goes,
+    /// unless one of `others` may need it. An older entry with another key isn't this account's (its
+    /// own was proven by opening it), so it stays, also for an account signed out of meanwhile.
+    mutating func forgetSecretKey(server: String, email: String, others: [AccountData]) {
+        if let own = secretKeys.removeValue(forKey: Self.accountKey(server: server, email: email)) {
+            dropOlder(own, others: others)
+        } else if !neededByOthers(Self.mail(email), others) {
+            secretKeys[Self.mail(email)] = nil
+        }
+    }
+
+    /// The user had this device forget the account's Secret Key. An account of `others` with the same
+    /// email that has only the older entry gets it as its own first, so none is left for this one.
     mutating func forgetSecretKeyByChoice(server: String, email: String, others: [AccountData]) {
-        if let legacy = secretKeys[Self.mail(email)] {
+        let own = secretKeys[Self.accountKey(server: server, email: email)]
+        if let older = secretKeys[Self.mail(email)], own == nil || own == older {
             for o in others where o.isListed && Self.mail(o.email) == Self.mail(email) {
                 let key = Self.accountKey(server: o.server, email: o.email)
-                if secretKeys[key] == nil { secretKeys[key] = legacy }
+                if key != Self.accountKey(server: server, email: email), secretKeys[key] == nil { secretKeys[key] = older }
             }
         }
-        forgetSecretKey(server: server, email: email, alone: true)
+        forgetSecretKey(server: server, email: email, others: others)
     }
 
     /// What is kept under the address `from` of an account on `server` goes to its address `to`,
     /// replacing what is there: the entries under the old name are the ones this account uses.
     /// Without an old entry the new one stays. The old entries go unless one of `others` (the other
-    /// account records on this device) still uses them. `keepKey` / `keepToken`: one that is under
+    /// account records on this device) still uses them. An earlier version's entry (by email alone)
+    /// is copied and stays, since it may be another server's; it goes once its key has opened an
+    /// account (`keepSecretKey`) or is forgotten. `keepKey` / `keepToken`: one that is under
     /// the new name already came with the sign-in that brought the new address, so it stays.
     mutating func move(server: String, from: String, to: String, others: [AccountData], keepKey: Bool = false, keepToken: Bool = false) {
         let old = Self.accountKey(server: server, email: from), new = Self.accountKey(server: server, email: to)
         guard old != new else { return }
         let shared = others.contains { $0.isListed && Self.accountKey(server: $0.server, email: $0.email) == old }
-        let sharedAnywhere = others.contains { $0.isListed && Self.mail($0.email) == Self.mail(from) }
         if let key = secretKeys[old] ?? secretKeys[Self.mail(from)] {
             if !keepKey || secretKeys[new] == nil { secretKeys[new] = key }
-            // An earlier version's entry with another key may be another server's: it stays.
-            if !sharedAnywhere, secretKeys[Self.mail(from)] == key { secretKeys[Self.mail(from)] = nil }
         }
         if !shared { secretKeys[old] = nil }
         if let token = rememberTokens[old] {
@@ -370,16 +390,25 @@ public struct Stored: Equatable, Sendable {
 
     public func tokens(_ id: String) -> Tokens? { secrets.tokens[id] }
 
+    /// Every account record but `id`.
+    func others(_ id: String) -> [AccountData] { file.accounts.filter { $0.key != id }.map(\.value) }
+
     /// The server knows account `id` by another address than this device (its email was changed):
     /// the record takes it, and what is kept under the old one (Secret Key, "remember this device"
     /// token, pending Secret Key) goes along, in the one store update this is part of. Nothing
-    /// changes while another account on this device, on any server, already uses the new address:
-    /// the old one keeps signing in. Doing it twice changes nothing.
+    /// changes while another account on this device already uses the new address on the same server:
+    /// the old one keeps signing in. One on another server is in the way only while a Secret Key an
+    /// earlier version kept by email alone is involved (for the new address, or the only one this
+    /// account has): whose it is shows at the next unlock with the master password, and the address
+    /// moves at the sync after that. Doing it twice changes nothing.
     mutating func adoptEmail(_ id: String, _ email: String) {
         let next = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let a = file.accounts[id], a.isListed, !next.isEmpty, a.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != next.lowercased() else { return }
-        let others = file.accounts.filter { $0.key != id }.map(\.value)
-        guard !others.contains(where: { $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == next.lowercased() }) else { return }
+        let others = others(id)
+        let using = others.filter { $0.isListed && $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == next.lowercased() }
+        let older = secrets.hasOlderSecretKey(next)
+            || (secrets.secretKeys[Secrets.accountKey(server: a.server, email: a.email)] == nil && secrets.hasOlderSecretKey(a.email))
+        guard !using.contains(where: { older || $0.server == a.server }) else { return }
         secrets.move(server: a.server, from: a.email, to: next, others: others)
         file.accounts[id]?.email = next
     }
@@ -389,8 +418,7 @@ public struct Stored: Equatable, Sendable {
     mutating func forgetSecretsOfDeleted(_ id: String) {
         guard let a = file.accounts[id] else { return }
         let email = a.email.lowercased()
-        let sameEmailElsewhere = file.accounts.contains { $0.key != id && $0.value.email.lowercased() == email }
-        secrets.forgetSecretKey(server: a.server, email: email, alone: !sameEmailElsewhere)
+        secrets.forgetSecretKey(server: a.server, email: email, others: others(id))
         secrets.rememberTokens[Secrets.accountKey(server: a.server, email: email)] = nil
         secrets.setPending(nil, server: a.server, email: email)
     }

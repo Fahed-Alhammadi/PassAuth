@@ -541,16 +541,23 @@ extension VaultRepository {
 
     /// Encrypt and upload the file at `source` (`name` as picked, `size` bytes) and list it in item
     /// `itemId`. If the item can't be saved with it (after up to 3 tries from the item as last
-    /// synced), the uploaded file is deleted again.
+    /// synced), the uploaded file is deleted again, unless the item may list it all the same: a save
+    /// without a clear answer that no sync could settle. It is offered for deletion later
+    /// (`AttachmentList.leftovers`) if the item turns out not to list it.
     public func attachFile(_ source: URL, name: String, size: Int64, to itemId: String,
                            progress: @escaping @Sendable (TransferPhase, Double) -> Void = { _, _ in }) async throws {
         _ = try attachmentEntry(itemId)
         let account = activeId
         let done = try await attachmentTransfer().upload(source, size: size, itemId: itemId, progress: progress)
         let att = Attachment(id: done.id, name: AttachmentList.cleanFileName(name), size: size, key: done.key)
+        var unclear = false
         do {
-            try await listInItem(itemId, att, account: account)
+            try await listInItem(itemId, att, account: account, unclear: &unclear)
         } catch {
+            if unclear {
+                guard activeId == account, (try? await sync()) != nil, activeId == account, let v = vault else { throw error }
+                if AttachmentList.read(v.get(itemId)?.item).contains(where: { AttachmentList.sameId($0.id, att.id) }) { return }
+            }
             // The item doesn't list the file, so nobody could open it: delete it again.
             try? await deleteStoredAttachment(att.id, account: account)
             throw error
@@ -567,15 +574,19 @@ extension VaultRepository {
         return a.status == 409 || a.status == 429 || (a.status >= 500 && a.status != 507 && !a.hasCode("insufficient_storage"))
     }
 
-    private func listInItem(_ itemId: String, _ att: Attachment, account: String) async throws {
+    /// `unclear`: a request got no answer that says whether it was stored.
+    private func listInItem(_ itemId: String, _ att: Attachment, account: String, unclear: inout Bool) async throws {
         var attempt = 1
         while true {
             guard activeId == account else { throw UserError("The vault is locked. Unlock it and try again.") }
             let entry = try attachmentEntry(itemId)
+            // An earlier try was stored, only its answer got lost.
+            if AttachmentList.read(entry.item).contains(where: { AttachmentList.sameId($0.id, att.id) }) { return }
             do {
                 try await updateItem(entry, AttachmentList.add(entry.item, [att]))
                 return
             } catch {
+                if OfflineQueue.waits(error) || (error as? ApiError).map({ $0.status >= 500 }) ?? !(error is UserError || error is ConflictError) { unclear = true }
                 if attempt >= 3 || !Self.retryAttachmentSave(error) || vault == nil { throw error }
                 try await Task.sleep(for: .milliseconds(1500 * attempt))
                 try? await sync()

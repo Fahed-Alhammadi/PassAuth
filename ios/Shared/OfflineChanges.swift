@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PassAuthCore
 
@@ -58,9 +59,13 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
     public var state: OfflineState
     /// The text shown for `held` / `conflict`, else nil.
     public var reason: String?
+    /// Earlier tries (`OfflineQueue.mark` of what each sent): one whose answer got lost may be
+    /// stored all the same, also after a later one went out. nil: none.
+    public var tried: [String]?
 
     public init(id: String = UUID().uuidString.lowercased(), kind: OfflineKind, vaultId: String, itemId: String, baseRevision: Int64? = nil,
-                item: JSON? = nil, sent: OfflineSent? = nil, createdAt: Int64, state: OfflineState = .waiting, reason: String? = nil) {
+                item: JSON? = nil, sent: OfflineSent? = nil, createdAt: Int64, state: OfflineState = .waiting, reason: String? = nil,
+                tried: [String]? = nil) {
         self.id = id
         self.kind = kind
         self.vaultId = vaultId
@@ -71,10 +76,11 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         self.createdAt = createdAt
         self.state = state
         self.reason = reason
+        self.tried = tried?.isEmpty == false ? tried : nil
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, item, sent, state, reason
+        case id, kind, item, sent, state, reason, tried
         case vaultId = "vault_id", itemId = "item_id", baseRevision = "base_revision", createdAt = "created_at"
     }
 
@@ -91,6 +97,7 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         createdAt = try c.decode(Int64.self, forKey: .createdAt)
         state = (try? c.decode(OfflineState.self, forKey: .state)) ?? .waiting
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        tried = (try? c.decodeIfPresent([String].self, forKey: .tried)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -105,6 +112,26 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(state, forKey: .state)
         try c.encode(reason, forKey: .reason)
+        try c.encodeIfPresent(tried, forKey: .tried)
+    }
+
+    /// `body` goes out now: what was sent before is an earlier try.
+    mutating func sending(_ body: OfflineSent?) {
+        if let old = sent, old.data != body?.data { addTried([OfflineQueue.mark(old.data)]) }
+        sent = body
+    }
+
+    /// The newest few are kept: enough for a change that keeps losing its answer.
+    mutating func addTried(_ marks: [String]) {
+        var all = tried ?? []
+        for m in marks where !all.contains(m) { all.append(m) }
+        tried = all.isEmpty ? nil : Array(all.suffix(16))
+    }
+
+    /// The server's row is one this device sent for this change, whichever try it was.
+    func sentHere(_ data: String?) -> Bool {
+        guard let data else { return false }
+        return sent?.data == data || (tried.map { $0.contains(OfflineQueue.mark(data)) } ?? false)
     }
 
     /// The item as saved (create/edit), nil when it can't be read.
@@ -132,6 +159,20 @@ public struct OfflineChangeList: Codable, Equatable, Sendable {
         e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return String(decoding: (try? e.encode(self)) ?? Data("{\"version\":1,\"changes\":[]}".utf8), as: UTF8.self)
     }
+}
+
+/// What one open editor (or one attachment's save) sent for its item so far. A save whose answer
+/// got lost may be stored all the same: the item then has a newer revision that is its own and no
+/// other device's change.
+@MainActor
+public final class OwnTries {
+    /// `OfflineQueue.mark` of each.
+    public private(set) var marks: [String] = []
+
+    public init(_ marks: [String] = []) { self.marks = marks }
+
+    func add(_ data: String) { marks = Array((marks + [OfflineQueue.mark(data)]).suffix(16)) }
+    func has(_ data: String) -> Bool { !data.isEmpty && marks.contains(OfflineQueue.mark(data)) }
 }
 
 /// A write's request that may have reached the server (`VaultRepository.lastAttempt`).
@@ -343,6 +384,10 @@ public enum OfflineQueue {
         switch (old.kind, new.kind) {
         case (.create, .create), (.create, .edit), (.edit, .edit), (.edit, .create):
             old.item = new.item
+            // It was tried with the server before it came here (this device didn't know that a
+            // change waited): that try may be stored.
+            if let sent = new.sent { old.sending(sent) }
+            old.addTried(new.tried ?? [])
         case (.create, .trash):
             guard old.sent != nil else {
                 out.remove(at: i)
@@ -381,10 +426,12 @@ public enum OfflineQueue {
     /// What to send for `c` given the server's row of its item (nil: none) and why its vault is
     /// held (`hold`). `sentMatches`: the item the server holds is the change's own item (the
     /// last attempt landed with the content saved now); a change edited again after an attempt
-    /// that landed goes on as an edit of the landed row.
-    public static func decide(_ c: OfflineChange, row: OfflineServerRow?, hold: String?, sentMatches: Bool = true) -> OfflineStep {
+    /// that landed goes on as an edit of the landed row. `holds`: the server's item says exactly what
+    /// the change does, whoever wrote it: nothing is left to send or to decide.
+    public static func decide(_ c: OfflineChange, row: OfflineServerRow?, hold: String?, sentMatches: Bool = true, holds: Bool = false) -> OfflineStep {
         if let hold { return .hold(hold) }
-        let landed = row.map { r in c.sent != nil && r.data != nil && r.data == c.sent?.data } ?? false
+        if holds, let row, !row.trashed, c.kind != .trash { return .done }
+        let landed = c.sentHere(row?.data)
         switch c.kind {
         case .create:
             guard let row else { return .post }
@@ -467,6 +514,19 @@ public enum OfflineQueue {
         x.format = nil
         y.format = nil
         return x == y
+    }
+
+    /// The same item for the user, whenever each was saved (every try to save sets the time anew).
+    public static func holds(_ a: Item, _ b: Item) -> Bool {
+        var x = a, y = b
+        x.updatedAt = 0
+        y.updatedAt = 0
+        return sameContent(x, y)
+    }
+
+    /// Names what a request sent (`tried`, `OwnTries`) without keeping it.
+    public static func mark(_ data: String) -> String {
+        Data(SHA256.hash(data: Data(data.utf8))).base64EncodedString()
     }
 
     /// Both versions field by field (rows where both are empty left out).

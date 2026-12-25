@@ -30,6 +30,8 @@ struct EditDraft: Codable, Equatable {
     var newItemId: String
     /// Made by "Add verification code" from an opened setup link.
     var fromLink = false
+    /// What its saves sent (`OwnTries`), once there was one.
+    var tries: [String]?
 
     init(entry: Entry?, original: Item, item: Item, vaultId: String, newItemId: String, fromLink: Bool) {
         base = entry.map {

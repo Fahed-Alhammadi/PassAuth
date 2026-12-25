@@ -672,6 +672,43 @@ final class OfflineQueueRepoTests: XCTestCase {
         XCTAssertEqual(app.offlineChanges.map { $0.decodedItem?.name }, ["From AutoFill"])
     }
 
+    /// A vault that leaves an AutoFill extension too little memory: what a background refresh kept is
+    /// left to the app, and a save waits for the app instead of a sync that iOS would end.
+    func testAutoFillWithoutTheMemoryForASyncLeavesItToTheApp() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let app = try await repo(f)
+        try await until("synced") { app.vault?.offline == false }
+        var newer = f.item
+        newer.notes = "from elsewhere"
+        await app.store.writeRefreshedInBackground("acc", try syncBody(f, item: newer, revision: 9))
+        let copy = app.store.cacheSize("acc")
+        XCTAssertGreaterThan(copy, 500)
+        await app.lockActive()
+
+        let store = SecureStore(directory: dir, role: .appExtension)
+        store.load()
+        let autofill = VaultRepository(store: store, api: ApiClient(store: store) { $0.protocolClasses = [ScriptedServer.self] }).allowingOlderServers()
+        autofill.preferCache = true
+        autofill.availableMemory = { AutofillRoom.margin + copy * 5 - 1 }
+        XCTAssertTrue(autofill.copyTooLargeForAutofill)
+        autofill.availableMemory = { AutofillRoom.margin + copy * 5 }
+        XCTAssertFalse(autofill.copyTooLargeForAutofill)
+        try await autofill.unlock(password: password, secretKey: nil)
+        XCTAssertEqual(autofill.vault?.get(f.itemId)?.item.notes, "")
+        XCTAssertTrue(store.hasRefreshed("acc"), "still there for the app")
+        ScriptedServer.requests = []
+        let outcome = try await autofill.saveLogin(page: "https://new.example.com", username: "bob", password: "pw", target: SaveLogic.newLogin)
+        XCTAssertEqual(outcome, .created)
+        XCTAssertTrue(autofill.lastWriteQueued)
+        XCTAssertTrue(ScriptedServer.recorded().isEmpty)
+        // Without a limit (the app itself, a Mac) nothing is held back.
+        autofill.availableMemory = { nil }
+        XCTAssertFalse(autofill.copyTooLargeForAutofill || autofill.noRoomToSync)
+        app.availableMemory = { 0 }
+        XCTAssertFalse(app.copyTooLargeForAutofill)
+    }
+
     /// A save that can't be written on this device fails; it isn't reported as saved.
     func testAFailedWriteIsReported() async throws {
         let f = try fixture()

@@ -105,6 +105,23 @@ final class AutofillModelTests: XCTestCase {
         return (model, context)
     }
 
+    /// A vault that doesn't fit in what iOS gives AutoFill is said before the unlock, instead of the
+    /// extension disappearing during it.
+    func testAVaultTooLargeForAutofillSaysSo() async throws {
+        let w = try world()
+        let (first, _) = try await model(w, .list(pages: [page], passkey: nil))
+        try await unlock(first)
+        first.repo.preferCache = true
+        await first.repo.lockActive()
+        first.repo.availableMemory = { 12 << 20 }
+        await first.start()
+        XCTAssertEqual(first.screen, .unlock, "a small vault fits")
+        first.repo.availableMemory = { 1 << 20 }
+        await first.start()
+        XCTAssertEqual(first.screen, .message(title: "Your vault is too large for AutoFill",
+                                              body: "It needs more memory than iOS gives AutoFill. Open PassAuth and copy what you need from there."))
+    }
+
     private func unlock(_ m: AutofillModel) async throws {
         m.unlock(password: password, secretKey: "")
         try await until("unlocked") { m.screen != .unlock && !m.busy }

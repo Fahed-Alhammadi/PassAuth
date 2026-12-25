@@ -214,7 +214,7 @@ extension VaultRepository {
         store.update { s in
             if let t = result["remember_token"]?.string, !t.isEmpty { s.secrets.rememberTokens[Self.rememberKey(server: server, email: typed)] = t }
             if let sk = opened.1, DeviceLogin.keepsSecretKey(typedEmail: typed, sessionEmail: answered) {
-                s.secrets.keepSecretKey(sk, server: server, email: typed)
+                s.secrets.keepSecretKey(sk, server: server, email: typed, others: s.others(p.record))
                 newKey = true
             }
         }

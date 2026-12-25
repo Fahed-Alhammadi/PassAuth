@@ -24,6 +24,9 @@ struct EditView: View {
     /// A new item's id, the same for every Save of this editor: if an earlier Save reached the
     /// server but its answer didn't come back, the next one doesn't add the item twice.
     @State private var newItemId: String
+    /// What this editor's saves sent: one that was stored although its answer got lost is no other
+    /// device's change.
+    @State private var tries: OwnTries
     /// This editor, for the draft kept over a lock (`DraftKeeper`).
     @State private var editorId: UUID
     private let fromLink: Bool
@@ -34,6 +37,7 @@ struct EditView: View {
     init(entry: Entry?, kind: ItemKind, otp: OtpKey? = nil, onSaved: @escaping (String?) -> Void) {
         _entry = State(initialValue: entry)
         _newItemId = State(initialValue: UUID().uuidString.lowercased())
+        _tries = State(initialValue: OwnTries())
         _editorId = State(initialValue: UUID())
         fromLink = otp != nil
         self.onSaved = onSaved
@@ -61,6 +65,7 @@ struct EditView: View {
         _item = State(initialValue: (try? ItemCodec.decode(draft.item)) ?? original)
         _vaultId = State(initialValue: draft.vaultId)
         _newItemId = State(initialValue: draft.newItemId)
+        _tries = State(initialValue: OwnTries(draft.tries ?? []))
         _editorId = State(initialValue: editor)
         fromLink = draft.fromLink
         self.onSaved = onSaved
@@ -69,8 +74,9 @@ struct EditView: View {
     /// Tell the draft keeper what would be lost if the vault locked now.
     private func keepDraft() {
         guard model.state.status == .unlocked else { return }
-        let draft = item == original ? nil
+        var draft = item == original ? nil
             : EditDraft(entry: entry, original: original, item: item, vaultId: vaultId, newItemId: newItemId, fromLink: fromLink)
+        if !tries.marks.isEmpty { draft?.tries = tries.marks }
         model.drafts.edited(editorId, account: model.state.activeId, draft)
     }
 
@@ -460,7 +466,7 @@ struct EditView: View {
                     } else {
                         // The editor never changes the file list: the item as last synced keeps its
                         // files (an overwrite too), as in the web vault.
-                        try await model.repo.updateItem(entry, AttachmentList.withAttachments(of: entry.item, clean))
+                        try await model.repo.updateItem(entry, AttachmentList.withAttachments(of: entry.item, clean), tries: tries)
                     }
                     model.notify(model.repo.lastWriteQueued ? OfflineText.savedWaiting : "Changes saved.")
                     onSaved(entry.id)
@@ -477,6 +483,7 @@ struct EditView: View {
                 trashedElsewhere = true
             } catch {
                 self.error = errorMessage(error)
+                keepDraft()
             }
             busy = false
         }

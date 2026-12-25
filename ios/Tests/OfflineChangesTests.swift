@@ -158,6 +158,45 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertEqual(OfflineQueue.decide(change(.create), row: OfflineServerRow(revision: 1, data: "X", trashed: false), hold: nil), .newId)
     }
 
+    /// The one that lands may be an earlier try whose answer got lost, not the last one sent.
+    func testAnEarlierTryThatIsStoredIsTheChangesOwn() throws {
+        let earlier = OfflineServerRow(revision: 4, data: "try-1", trashed: false)
+        for kind in [OfflineKind.create, .edit] {
+            var c = change(kind, base: kind == .edit ? 3 : nil)
+            c.sending(OfflineSent(key: "k", data: "try-1", keyEpoch: nil))
+            c.sending(OfflineSent(key: "k", data: "B", keyEpoch: nil))
+            XCTAssertEqual(c.sent?.data, "B")
+            // Kept with the list, under names that say nothing.
+            let stored = OfflineChangeList(changes: [c]).encoded()
+            XCTAssertFalse(stored.contains("try-1"))
+            c = try OfflineChangeList.decode(stored).changes[0]
+            XCTAssertEqual(OfflineQueue.decide(c, row: earlier, hold: nil), .done)
+            XCTAssertEqual(OfflineQueue.decide(c, row: earlier, hold: nil, sentMatches: false), .edit(revision: 4))
+            XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 4, data: "C", trashed: false), hold: nil, sentMatches: false),
+                           kind == .create ? .newId : .conflict(.changed))
+        }
+        XCTAssertFalse(OfflineChangeList(changes: [change(.edit)]).encoded().contains("tried"))
+        // An older version's list has none.
+        XCTAssertNil(try OfflineChangeList.decode(OfflineChangeList(changes: [change(.edit)]).encoded()).changes[0].tried)
+    }
+
+    /// A save tried with the server before it joins a change that already waits (another process put
+    /// it there): its try may be the one that is stored.
+    func testAMergedSaveBringsItsTries() throws {
+        let out = try OfflineQueue.merge([change(.edit, base: 3)], change(.edit, base: 3, name: "B", sent: OfflineSent(key: "k", data: "B", keyEpoch: nil), at: 2))
+        XCTAssertEqual(OfflineQueue.decide(out[0], row: OfflineServerRow(revision: 4, data: "B", trashed: false), hold: nil), .done)
+    }
+
+    /// The server's item already says the same: nothing to ask, whoever wrote it.
+    func testTheSameContentIsNoConflict() {
+        let row = OfflineServerRow(revision: 9, data: "X", trashed: false)
+        for kind in [OfflineKind.create, .edit] {
+            XCTAssertEqual(OfflineQueue.decide(change(kind, base: 3), row: row, hold: nil, holds: true), .done)
+        }
+        XCTAssertEqual(OfflineQueue.decide(change(.trash, base: 3), row: row, hold: nil, holds: true), .conflict(.trash))
+        XCTAssertEqual(OfflineQueue.decide(change(.edit, base: 3), row: OfflineServerRow(revision: 9, data: "X", trashed: true), hold: nil, holds: true), .conflict(.trashed))
+    }
+
     // MARK: Sending: edit
 
     func testEditAtTheBaseRevisionIsSent() {

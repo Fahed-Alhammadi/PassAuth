@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PassAuthCore
 
@@ -213,17 +214,25 @@ public enum VaultManifest {
     public static let attempts = 3
 
     /// base64url SHA-256 of an item's `data` text, as the server sends it for rows without data.
-    public static func dataHash(_ data: String) -> String { manifestDataHash(data: data) }
+    ///
+    /// Made here and not by the core (`manifestDataHash`, the same value: tested), which would copy
+    /// the text first: every row of a large vault is hashed at each check.
+    public static func dataHash(_ data: String) -> String {
+        var text = data
+        let digest = text.withUTF8 { SHA256.hash(data: UnsafeRawBufferPointer($0)) }
+        return Data(digest).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
 
-    /// An item row as the core takes it: the id, where it is (`deleted_at`) and its data, or the
-    /// data's hash for a row held without it.
+    /// An item row as the core takes it: the id, where it is (`deleted_at`) and its data's hash
+    /// (never the data itself: a check would hold a large vault several more times in memory).
     public static func row(_ r: SyncItem) -> JSON {
         var o: [String: JSON] = ["id": .string(r.id), "deleted_at": r.deletedAt.map(JSON.int) ?? .null]
         if let served = r.servedSha256 {
             // A newer row this device kept: the manifest records what the server sent for it.
             o["data_sha256"] = .string(served)
         } else if let data = r.data {
-            o["data"] = .string(data)
+            o["data_sha256"] = .string(dataHash(data))
         } else if let hash = r.dataSha256 {
             o["data_sha256"] = .string(hash)
         }
@@ -446,7 +455,7 @@ public enum VaultManifest {
     /// in the trash) with its new data.
     public static func rotationRows(_ rows: [SyncItem], _ items: [JSON]) -> String {
         JSON.array(zip(rows, items).map { r, item in
-            ["id": .string(r.id), "deleted_at": r.deletedAt.map(JSON.int) ?? .null, "data": .string(item.str("data"))]
+            ["id": .string(r.id), "deleted_at": r.deletedAt.map(JSON.int) ?? .null, "data_sha256": .string(dataHash(item.str("data")))]
         }).text
     }
 }

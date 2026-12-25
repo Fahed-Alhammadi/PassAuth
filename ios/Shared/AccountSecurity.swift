@@ -383,14 +383,14 @@ extension VaultRepository {
         let server = a.server
         store.update { st in
             let email = (st.file.accounts[id]?.email ?? a.email).lowercased()
-            let sameEmailElsewhere = st.file.accounts.contains { $0.key != id && $0.value.email.lowercased() == email }
+            let others = st.others(id)
             st.file.accounts[id]?.bundle = next.bundleJson
             if let sk = next.secretKey {
-                st.secrets.keepSecretKey(sk, server: server, email: email)
+                st.secrets.keepSecretKey(sk, server: server, email: email, others: others)
             } else if withKey, let current {
-                st.secrets.keepSecretKey(current, server: server, email: email)
+                st.secrets.keepSecretKey(current, server: server, email: email, others: others)
             } else if !withKey {
-                st.secrets.forgetSecretKey(server: server, email: email, alone: !sameEmailElsewhere)
+                st.secrets.forgetSecretKey(server: server, email: email, others: others)
             }
             st.secrets.rememberTokens["\(server)|\(email)"] = nil
         }
@@ -407,7 +407,7 @@ extension VaultRepository {
         guard let a = s.file.accounts[id], let p = s.secrets.pendingSecretKeys?[Secrets.accountKey(server: a.server, email: a.email)],
               let wrapped = (try? JSON.parse(bundle))?["wrapped_account_key"]?.string, !wrapped.isEmpty, wrapped == p.wrapped else { return }
         if s.secrets.secretKeys[Secrets.accountKey(server: a.server, email: a.email)] != p.key {
-            store.update { $0.secrets.keepSecretKey(p.key, server: a.server, email: a.email) }
+            store.update { $0.secrets.keepSecretKey(p.key, server: a.server, email: a.email, others: $0.others(id)) }
         }
         rejectedSecretKeys.remove(id)
         // While the change itself runs, its own answer shows the key.

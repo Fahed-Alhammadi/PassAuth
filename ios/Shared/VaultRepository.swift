@@ -626,6 +626,8 @@ public final class VaultRepository {
     /// The body of this write's last request that may have reached the server (kept in the
     /// offline change when the request got no answer).
     @ObservationIgnored var lastAttempt: OfflineAttempt?
+    /// What was sent for a new item's id until the server answered that it has it (`OwnTries`).
+    @ObservationIgnored var createTries: [String: OwnTries] = [:]
     /// Saves without an answer wait in the offline list (iOS app and AutoFill); tests of the
     /// rules for apps without the list (the macOS AutoFill extension) turn it off.
     @ObservationIgnored var queuesOffline = OfflineQueue.enabled
@@ -657,6 +659,19 @@ public final class VaultRepository {
     /// AutoFill extension: open the vault from the on-device copy first (fast, no network;
     /// shown as offline until a sync with the server succeeded).
     @ObservationIgnored public var preferCache = false
+    /// What this process may still use before iOS ends it (`MemoryStats.available`); tests set it.
+    @ObservationIgnored var availableMemory: () -> UInt64? = { MemoryStats.available() }
+
+    /// The active account's copy doesn't fit in what iOS gives an AutoFill extension: it isn't
+    /// opened there (`AutofillRoom`).
+    public var copyTooLargeForAutofill: Bool {
+        preferCache && !AutofillRoom.fits(AutofillRoom.toOpen, copy: store.cacheSize(activeId), available: availableMemory())
+    }
+
+    /// An AutoFill extension with the copy open has too little memory left for a sync.
+    var noRoomToSync: Bool {
+        preferCache && vault != nil && !AutofillRoom.fits(AutofillRoom.toSync, copy: store.cacheSize(activeId), available: availableMemory())
+    }
     /// Tests only: how an item row is decrypted (nil: the core). Lets a test serve a row that
     /// decrypts but that this app can't read, which the core's own encryption never makes.
     @ObservationIgnored var itemDecrypt: (@Sendable (VaultKey, EncryptedItem) throws -> String)?
@@ -873,8 +888,11 @@ public final class VaultRepository {
     private func secretKeyWorked(_ id: String, _ key: String, server: String, email: String? = nil) {
         guard let email = email ?? store.get().file.accounts[id]?.email else { return }
         rejectedSecretKeys.remove(id)
-        if store.get().secrets.secretKeys[Secrets.accountKey(server: server, email: email)] == key { return }
-        store.update { $0.secrets.keepSecretKey(key, server: server, email: email) }
+        let own = Secrets.accountKey(server: server, email: email)
+        // Nothing to write: it is kept already, and nowhere else (an earlier version's entry).
+        let kept = store.get().secrets.secretKeys
+        if kept[own] == key, !kept.contains(where: { $0.key != own && !$0.key.contains("://") && $0.value == key }) { return }
+        store.update { $0.secrets.keepSecretKey(key, server: server, email: email, others: $0.others(id)) }
     }
 
     /// The first half of an OPAQUE login (`/auth/login/start`), with each Secret Key in turn until
@@ -1177,7 +1195,7 @@ public final class VaultRepository {
             } catch {
                 throw pending == nil ? error : UserError("Your server didn't answer, so it isn't clear whether your account was made. Try signing in: PassAuth kept your new Secret Key and shows it once you're in.")
             }
-            if let sk = created.secretKey { store.update { $0.secrets.keepSecretKey(sk, server: server, email: mail) } }
+            if let sk = created.secretKey { store.update { $0.secrets.keepSecretKey(sk, server: server, email: mail, others: $0.others(id)) } }
             return Registered(secretKey: created.secretKey, emailVerificationRequired: done["email_verification_required"]?.bool ?? false)
         }
     }
@@ -1448,7 +1466,7 @@ public final class VaultRepository {
                 store.update { st in
                     // As stored now: a new key made meanwhile and not saved yet stays.
                     guard st.activeId == id, Self.secretKeyAtSignOut(st) == .kept, let a = st.active else { return }
-                    st.secrets.forgetSecretKeyByChoice(server: a.server, email: a.email, others: st.file.accounts.filter { $0.key != id }.map(\.value))
+                    st.secrets.forgetSecretKeyByChoice(server: a.server, email: a.email, others: st.others(id))
                 }
             }
             twoStepGated.remove(id)
@@ -1915,6 +1933,8 @@ public final class VaultRepository {
     /// answer that wasn't checked are never shown or filled from.
     private func adoptRefreshed(_ id: String, _ session: Session) async {
         guard store.hasRefreshed(id), sessions[id] === session, activeId == id, let shown = served, let base = copyOf(id) else { return }
+        // An AutoFill extension without the memory for a second copy leaves it to the app.
+        if preferCache, !AutofillRoom.fits(AutofillRoom.toAdopt, copy: store.cacheSize(id), available: availableMemory()) { return }
         // Judged against the device memory as it is stored now, read before the side file is (the
         // other process may have written since this one opened the copy: what it learnt must
         // count, or an answer from before its write could replace the newer copy it stored).
@@ -3087,6 +3107,8 @@ public final class VaultRepository {
         next.createdAt = now
         next.updatedAt = now
         let json = ItemCodec.encode(next)
+        let tries = createTries[id] ?? OwnTries()
+        createTries[id] = tries
         var retried = false
         var sends = 0
         var written: (answer: JSON, enc: EncryptedItem, vault: String, sent: ManifestEntry?)?
@@ -3098,6 +3120,7 @@ public final class VaultRepository {
             // The vault's next manifest: with the new row (nil: the vault has none).
             let sent = try await nextManifest(targetId, removed: [], added: [SyncItem(id: id, vaultId: targetId, itemKey: nil, data: enc.data)])
             lastAttempt = OfflineAttempt(itemId: id, vaultId: targetId, sent: OfflineSent(key: enc.key, data: enc.data, keyEpoch: target.keyEpoch))
+            tries.add(enc.data)
             do {
                 let answer = try await api.call(activeId, "/items", body: Self.body(enc, keyEpoch: target.keyEpoch, manifests: [sent]))
                 written = (answer, enc, targetId, sent)
@@ -3118,10 +3141,12 @@ public final class VaultRepository {
                 guard let landed = served?.get(id), landed.vaultId == targetId, landed.deletedAt == nil else { throw e }
                 var mine = next
                 mine.createdAt = landed.item.createdAt
-                try await updateLocked(landed, mine, targetVaultId: nil)
+                if !OfflineQueue.holds(landed.item, mine) { try await updateLocked(landed, mine, targetVaultId: nil, tries: tries) }
+                createTries[id] = nil
                 return id
             }
         }
+        createTries[id] = nil
         if let w = written {
             let change = Self.number(w.answer["revision"]).map { rev in
                 LocalChange.put(SyncItem(id: id, vaultId: w.vault, itemKey: w.enc.key, data: w.enc.data, revision: rev, createdAt: now, updatedAt: now))
@@ -3143,23 +3168,28 @@ public final class VaultRepository {
     /// item of the vault), the vault is synced and the change saved again with the new key and
     /// the item's new revision, once, but only when the item's content is still the one the
     /// change was made to (else it is the usual conflict).
-    public func updateItem(_ given: Entry, _ item: Item, targetVaultId: String? = nil) async throws {
+    ///
+    /// `tries`: what the same editor sent before. One of them that is stored although its answer got
+    /// lost is no other device's change: this save goes on top of it, with both passwords in the
+    /// history.
+    public func updateItem(_ given: Entry, _ wanted: Item, targetVaultId: String? = nil, tries: OwnTries? = nil) async throws {
         let queued: Bool = try await lock.run {
             lastWriteQueued = false
             lastAttempt = nil
-            let entry = try currentEntry(given)
+            let entry = try currentEntry(given, tries)
+            let item = tries?.has(entry.enc.data) == true && given.enc.data != entry.enc.data ? overOwnTry(wanted, entry.item) : wanted
             let moving = targetVaultId != nil && targetVaultId != entry.vaultId
             if queuesOffline, !moving, entry.pending != nil || knownOffline {
-                try await queueEdit(entry, item)
+                try await queueEdit(entry, item, tries: tries)
                 return true
             }
             if moving, entry.pending != nil { throw UserError(OfflineText.pendingFirst) }
             do {
-                try await updateLocked(entry, item, targetVaultId: targetVaultId)
+                try await updateLocked(entry, item, targetVaultId: targetVaultId, tries: tries)
                 return false
             } catch where queuesOffline && !moving && OfflineQueue.waits(error) && served != nil {
                 served?.offline = true
-                try await queueEdit(entry, item)
+                try await queueEdit(entry, item, tries: tries)
                 return true
             }
         }
@@ -3169,8 +3199,9 @@ public final class VaultRepository {
 
     /// What an edit of `given` is saved on: the item as it is now, while its content is still the
     /// one editing started from (its vault got a new key, or a change that waited here went out while
-    /// the editor was open: neither is a conflict, and a new item is never added a second time).
-    private func currentEntry(_ given: Entry) throws -> Entry {
+    /// the editor was open: neither is a conflict, and a new item is never added a second time), or an
+    /// earlier try of this very save (`tries`).
+    private func currentEntry(_ given: Entry, _ tries: OwnTries?) throws -> Entry {
         // No ciphertext: a new item that waited when its editor was kept over a lock (`EditDraft`).
         let waited = given.pending != nil || given.enc.data.isEmpty
         guard let now = vault?.get(given.id) else {
@@ -3178,27 +3209,48 @@ public final class VaultRepository {
             return given
         }
         if now.vaultId == given.vaultId, (now.deletedAt == nil) == (given.deletedAt == nil), OfflineQueue.sameContent(now.item, given.item) { return now }
+        if now.pending == nil, (now.deletedAt == nil) == (given.deletedAt == nil), tries?.has(now.enc.data) == true { return now }
         // The change that waited is on the server, and the item was changed again since.
         if waited && now.pending == nil { throw ConflictError(itemId: given.id) }
         return given
     }
 
-    func updateLocked(_ base: Entry, _ item: Item, targetVaultId: String?) async throws {
+    /// `item` as saved over an own try that is stored: the password that one had and its history
+    /// stay in the history, and the files the item has stay listed.
+    private func overOwnTry(_ item: Item, _ stored: Item) -> Item {
+        AttachmentList.withAttachments(of: stored, item.replacing(stored, at: now))
+    }
+
+    func updateLocked(_ base: Entry, _ item: Item, targetVaultId: String?, tries: OwnTries? = nil) async throws {
         let ready = try await vaultForWrite()
         var v = ready.vault
         var next = item
         next.updatedAt = now
         next.keepPassword(of: base.item, at: now)
-        let json = ItemCodec.encode(next)
+        var json = ItemCodec.encode(next)
         var entry = base
-        if ready.synced {
-            // The copy moved on under the editor: the same rule as after any sync in between.
+        /// After a sync in between: go on from the item as it is now, only while it is still what the
+        /// change was made to, or an own try whose answer got lost. True: it holds this very save
+        /// already (such a try, or the same change made elsewhere).
+        func rebase() throws -> Bool {
             guard let fresh = v.get(base.id) else { throw UserError("This item was deleted on another device.") }
-            guard fresh.vaultId == base.vaultId, fresh.deletedAt == base.deletedAt, fresh.item == base.item else {
-                throw ConflictError(itemId: base.id)
+            guard fresh.deletedAt == base.deletedAt else { throw ConflictError(itemId: base.id) }
+            if fresh.vaultId == entry.vaultId, fresh.item == entry.item {
+                entry = fresh
+                return false
             }
+            if fresh.vaultId == targetVaultId ?? base.vaultId, OfflineQueue.holds(fresh.item, next) { return true }
+            guard tries?.has(fresh.enc.data) == true else { throw ConflictError(itemId: base.id) }
+            next = overOwnTry(next, fresh.item)
+            // The same save, tried again: only the time its old password went into the history differed.
+            if fresh.vaultId == targetVaultId ?? base.vaultId, OfflineQueue.holds(fresh.item, next) { return true }
+            json = ItemCodec.encode(next)
             entry = fresh
+            return false
         }
+        // The copy moved on under the editor: the same rule as after any sync in between.
+        if ready.synced, try rebase() { return }
+        var asked = false
         var retried = false
         var sends = 0
         var written: (answer: JSON, enc: EncryptedItem, vault: String, moved: Bool, sent: ManifestEntry?)?
@@ -3211,8 +3263,8 @@ public final class VaultRepository {
             guard let key = vaultKeys[target.id] else { throw UserError("Vault not found.") }
             let enc0 = entry.enc
             let same = target.id == entry.vaultId
-            let entryId = entry.id
-            let enc = try await core { same ? try key.updateItem(encrypted: enc0, itemJson: json) : try key.encryptItem(itemJson: json, id: entryId, vaultId: targetId) }
+            let entryId = entry.id, text = json
+            let enc = try await core { same ? try key.updateItem(encrypted: enc0, itemJson: text) : try key.encryptItem(itemJson: text, id: entryId, vaultId: targetId) }
             // The next manifest of the item's vault without the row as the copy holds it and, of
             // the vault it is in afterwards (the same, or the one it moves to), with the new one.
             let after = SyncItem(id: entryId, vaultId: targetId, itemKey: nil, data: enc.data, deletedAt: entry.deletedAt)
@@ -3227,6 +3279,7 @@ public final class VaultRepository {
                              try await nextManifest(targetId, removed: [], added: [after])]
             }
             if same { lastAttempt = OfflineAttempt(itemId: entryId, vaultId: targetId, sent: OfflineSent(key: enc.key, data: enc.data, keyEpoch: target.keyEpoch)) }
+            tries?.add(enc.data)
             do {
                 let answer = try await api.call(activeId, "/items/\(entry.id)",
                                                 body: Self.body(enc, keyEpoch: target.keyEpoch, revision: entry.revision, manifests: manifests), method: "PUT")
@@ -3239,22 +3292,21 @@ public final class VaultRepository {
                 guard sends < VaultManifest.attempts else { throw UserError(ManifestText.busy) }
                 try await syncLocked()
                 v = try requireVault()
-                guard let fresh = v.get(base.id) else { throw UserError("This item was deleted on another device.") }
-                guard fresh.vaultId == base.vaultId, fresh.deletedAt == base.deletedAt, fresh.item == base.item else {
-                    throw ConflictError(itemId: base.id)
-                }
-                entry = fresh
+                if try rebase() { return }
             } catch let e as ApiError where e.status == 409 && e.hasCode("vault_key_changed") {
                 if retried { throw e }
                 retried = true
                 try await syncLocked()
                 v = try requireVault()
-                guard let fresh = v.get(base.id), fresh.vaultId == base.vaultId, fresh.deletedAt == base.deletedAt, fresh.item == base.item else {
-                    throw ConflictError(itemId: base.id)
-                }
-                entry = fresh
+                guard v.get(base.id) != nil else { throw ConflictError(itemId: base.id) }
+                if try rebase() { return }
             } catch let e as ApiError where e.status == 409 {
-                throw ConflictError(itemId: entry.id)
+                // Changed since: by an own try whose answer got lost, or on another device.
+                guard e.hasCode("revision_conflict"), !asked, (try? await syncLocked()) != nil else { throw ConflictError(itemId: entry.id) }
+                asked = true
+                v = try requireVault()
+                guard v.get(base.id) != nil else { throw ConflictError(itemId: base.id) }
+                if try rebase() { return }
             }
         }
         guard let w = written else { return }

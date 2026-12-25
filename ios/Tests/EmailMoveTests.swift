@@ -72,15 +72,68 @@ final class EmailMoveTests: XCTestCase {
         assertHas(s, server, new, "there")
     }
 
-    func testNothingHappensWhileAnotherRecordUsesTheNewAddressOnAnyServer() {
-        for where_ in [server, other] {
-            var s = stored(["acc": (server, old), "second": (where_, "B@new.example")])
-            fill(&s, server, old, "mine")
-            fill(&s, where_, new, "theirs")
-            let before = s
-            s.adoptEmail("acc", new)
-            XCTAssertEqual(s, before, where_)
-        }
+    func testNothingHappensWhileAnotherRecordOnTheSameServerUsesTheNewAddress() {
+        var s = stored(["acc": (server, old), "second": (server, "B@new.example")])
+        fill(&s, server, old, "mine")
+        fill(&s, server, new, "theirs")
+        let before = s
+        s.adoptEmail("acc", new)
+        XCTAssertEqual(s, before)
+    }
+
+    /// The same address on another server is no reason to keep the old one: everything is kept per
+    /// server, and nothing of the other account changes.
+    func testTheSameAddressOnAnotherServerIsNotInTheWay() {
+        var s = stored(["acc": (server, old), "second": (other, "B@new.example")])
+        fill(&s, server, old, "mine")
+        fill(&s, other, new, "theirs")
+        s.adoptEmail("acc", new)
+        XCTAssertEqual(s.file.accounts["acc"]?.email, new)
+        assertHas(s, server, new, "mine")
+        assertHas(s, server, old, nil)
+        assertHas(s, other, new, "theirs")
+        XCTAssertEqual(s.file.accounts["second"]?.email, "B@new.example")
+        // Both accounts move to the same new address, one after the other.
+        s = stored(["acc": (server, old), "second": (other, old)])
+        fill(&s, server, old, "mine")
+        fill(&s, other, old, "theirs")
+        s.adoptEmail("acc", new)
+        s.adoptEmail("second", new)
+        assertHas(s, server, new, "mine")
+        assertHas(s, other, new, "theirs")
+        XCTAssertEqual(s.secrets.secretKeys.count, 2)
+        // An account without a Secret Key moves as well.
+        s = stored(["acc": (server, old), "second": (other, new)])
+        s.secrets.secretKeys["\(other)|\(new)"] = "theirs"
+        s.adoptEmail("acc", new)
+        XCTAssertEqual(s.file.accounts["acc"]?.email, new)
+        XCTAssertEqual(s.secrets.secretKeys, ["\(other)|\(new)": "theirs"])
+        XCTAssertNil(s.secrets.secretKey(server: server, email: new))
+    }
+
+    /// A Secret Key an earlier version kept by email alone doesn't say whose it is: while one is
+    /// involved, an account on any server that uses the new address is still in the way.
+    func testAnEarlierVersionsSecretKeyKeepsTheWiderRule() {
+        // For the new address: it may be the other account's only one.
+        var s = stored(["acc": (server, old), "second": (other, new)])
+        fill(&s, server, old, "mine")
+        s.secrets.secretKeys[new] = "theirs"
+        var before = s
+        s.adoptEmail("acc", new)
+        XCTAssertEqual(s, before)
+        // The other account opened with it: it is its own now, and the address moves.
+        s.secrets.keepSecretKey("theirs", server: other, email: new, others: s.others("second"))
+        s.adoptEmail("acc", new)
+        XCTAssertEqual(s.secrets.secretKeys, ["\(server)|\(new)": "key-mine", "\(other)|\(new)": "theirs"])
+        // The only one this account has.
+        s = stored(["acc": (server, old), "second": (other, new)])
+        s.secrets.secretKeys = [old: "mine", "\(other)|\(new)": "theirs"]
+        before = s
+        s.adoptEmail("acc", new)
+        XCTAssertEqual(s, before)
+        s.secrets.keepSecretKey("mine", server: server, email: old, others: s.others("acc"))
+        s.adoptEmail("acc", new)
+        XCTAssertEqual(s.secrets.secretKeys, ["\(server)|\(new)": "mine", "\(other)|\(new)": "theirs"])
     }
 
     func testAnEntryAnotherRecordUsesIsKept() {
@@ -107,13 +160,43 @@ final class EmailMoveTests: XCTestCase {
         s.secrets.secretKeys[old] = "legacy"
         s.adoptEmail("acc", new)
         XCTAssertEqual(s.secrets.secretKeyCandidates(server: server, email: new), ["legacy"])
-        XCTAssertNil(s.secrets.secretKeys[old])
+        // It may be the key of an account on another server that is signed out: it stays until it
+        // has opened this one, or is forgotten with it.
+        XCTAssertEqual(s.secrets.secretKeys[old], "legacy")
+        var opened = s
+        opened.secrets.keepSecretKey("legacy", server: server, email: new, others: [])
+        XCTAssertEqual(opened.secrets.secretKeys, ["\(server)|\(new)": "legacy"])
+        opened = s
+        opened.secrets.keepSecretKey("typed", server: server, email: new, others: [])
+        XCTAssertEqual(opened.secrets.secretKeys, ["\(server)|\(new)": "typed", old: "legacy"])
+        s.secrets.forgetSecretKeyByChoice(server: server, email: new, others: [])
+        XCTAssertEqual(s.secrets.secretKeys, [:])
         // Another server's account still needs it.
         s = stored(["acc": (server, old), "second": (other, old)])
         s.secrets.secretKeys[old] = "legacy"
         s.adoptEmail("acc", new)
         XCTAssertEqual(s.secrets.secretKey(server: server, email: new), "legacy")
         XCTAssertEqual(s.secrets.secretKey(server: other, email: old), "legacy")
+    }
+
+    /// An older entry goes only with the account it belongs to, and never while another record has
+    /// nothing else (the same account on a server that moved to another address).
+    func testAnEarlierVersionsSecretKeyOfAnotherServerIsNeverLost() {
+        // The other server's account is signed out: no record is left, only its older entry.
+        var s = stored(["acc": (server, old)])
+        s.secrets.secretKeys = ["\(server)|\(old)": "mine", old: "theirs"]
+        var deleted = s
+        deleted.forgetSecretsOfDeleted("acc")
+        XCTAssertEqual(deleted.secrets.secretKeys, [old: "theirs"])
+        s.secrets.forgetSecretKeyByChoice(server: server, email: old, others: [])
+        XCTAssertEqual(s.secrets.secretKeys, [old: "theirs"])
+        // Two records, one key.
+        s = stored(["acc": (server, old), "second": (other, old)])
+        s.secrets.secretKeys = [old: "both"]
+        s.secrets.keepSecretKey("both", server: server, email: old, others: s.others("acc"))
+        XCTAssertEqual(s.secrets.secretKey(server: other, email: old), "both")
+        s.secrets.keepSecretKey("both", server: other, email: old, others: s.others("second"))
+        XCTAssertEqual(s.secrets.secretKeys, ["\(server)|\(old)": "both", "\(other)|\(old)": "both"])
     }
 
     /// The account was deleted after its address had moved: nothing of it stays, and the same email
@@ -245,7 +328,7 @@ final class EmailMoveTests: XCTestCase {
     /// under the address typed; the server answers with that address), without the OPAQUE rounds a
     /// scripted server can't answer.
     private func signIn(_ repo: VaultRepository, _ f: Fixture, typed: String, given: String = "acc", token: String? = nil) async throws {
-        repo.store.update { $0.secrets.keepSecretKey(f.key, server: self.server, email: typed) }
+        repo.store.update { $0.secrets.keepSecretKey(f.key, server: self.server, email: typed, others: []) }
         var answer: [String: JSON] = ["email": .string(typed), "access_token": "A2", "refresh_token": "R2", "bundle": try JSON.parse(f.created.bundleJson)]
         if let token {
             answer["remember_token"] = .string(token)
@@ -439,7 +522,8 @@ final class EmailMoveTests: XCTestCase {
             s.secrets.secretKeys[self.old] = "from before"
         }
         await repo.logout(only: "acc", forgetSecretKey: true)
-        XCTAssertEqual(repo.store.get().secrets.secretKeys, ["\(other)|\(old)": "theirs"])
+        // The older entry has another key than this account: it is one of an account signed out of.
+        XCTAssertEqual(repo.store.get().secrets.secretKeys, ["\(other)|\(old)": "theirs", old: "from before"])
         // Both only have the one entry a version up to 0.18.1 kept: forgotten here, kept for the other.
         SecureStore.wipeAll(directory: dir)
         repo = self.repo(f) { s in

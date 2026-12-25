@@ -212,6 +212,8 @@ final class AutofillModel {
         }
         // Not offered here: nothing to unlock for.
         if case .save(let info) = request, saveBlocked(info) != nil { return cancel() }
+        // Said before anything is asked of the user: opening it would end the extension.
+        if repo.copyTooLargeForAutofill { return message(AutofillRoom.tooLargeTitle, AutofillRoom.tooLargeText) }
         // Vault timeout "Never": the keys kept in the Keychain open the vault without a prompt.
         await reopenKept()
         if repo.isUnlocked {
@@ -228,7 +230,8 @@ final class AutofillModel {
         let model = AutofillModel(request: .credential(request))
         model.context = context
         model.repo.store.load()
-        guard request.type == .password || model.isOneTimeCode(request), model.repo.store.exists else {
+        // (A vault too large to open here: the interface says so.)
+        guard request.type == .password || model.isOneTimeCode(request), model.repo.store.exists, !model.repo.copyTooLargeForAutofill else {
             return model.cancel(.userInteractionRequired)
         }
         await model.reopenKept()

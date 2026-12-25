@@ -35,3 +35,23 @@ public enum AutofillUnlock {
         return on ? nil : "To unlock AutoFill, turn on \(current.name) in Account security."
     }
 }
+
+/// Whether a vault fits in what iOS leaves an AutoFill extension (about 120 MB in all; an extension
+/// that goes over it is ended without a word). Measured on vaults of 20 to 67 MB: opening the copy
+/// takes up to 4.6 times its size, a sync after that up to 6 times more.
+public enum AutofillRoom {
+    static let toOpen: UInt64 = 5
+    static let toSync: UInt64 = 6
+    /// To check what a background refresh kept, next to the copy already open.
+    static let toAdopt: UInt64 = 10
+    static let margin: UInt64 = 8 << 20
+
+    /// `copy`: the size of the account's stored copy; `available`: nil where there is no limit.
+    static func fits(_ times: UInt64, copy: UInt64, available: UInt64?) -> Bool {
+        guard let available else { return true }
+        return available >= margin && (available - margin) / times >= copy
+    }
+
+    public static let tooLargeTitle = "Your vault is too large for AutoFill"
+    public static let tooLargeText = "It needs more memory than iOS gives AutoFill. Open PassAuth and copy what you need from there."
+}

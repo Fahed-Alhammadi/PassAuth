@@ -84,11 +84,12 @@ final class VaultManifestTests: XCTestCase {
 
     func testRowsAsTheCoreTakesThem() throws {
         let live = SyncItem(id: "i1", vaultId: "v", itemKey: "k", data: "DATA", deletedAt: nil)
-        XCTAssertEqual(VaultManifest.row(live), ["id": "i1", "deleted_at": nil, "data": "DATA"])
+        // The data's hash, never the data: the core counts the same (`LargeVaultTests`).
+        XCTAssertEqual(VaultManifest.row(live), ["id": "i1", "deleted_at": nil, "data_sha256": .string(manifestDataHash(data: "DATA"))])
         let trashed = SyncItem(id: "i2", vaultId: "v", itemKey: nil, data: nil, deletedAt: 9, dataSha256: "HASH")
         XCTAssertEqual(VaultManifest.row(trashed), ["id": "i2", "deleted_at": 9, "data_sha256": "HASH"])
         // Data wins over a hash; a row with neither says so by having neither.
-        XCTAssertEqual(VaultManifest.row(SyncItem(id: "i3", vaultId: "v", itemKey: "k", data: "D", dataSha256: "H")), ["id": "i3", "deleted_at": nil, "data": "D"])
+        XCTAssertEqual(VaultManifest.row(SyncItem(id: "i3", vaultId: "v", itemKey: "k", data: "D", dataSha256: "H")), ["id": "i3", "deleted_at": nil, "data_sha256": .string(manifestDataHash(data: "D"))])
         XCTAssertEqual(VaultManifest.row(SyncItem(id: "i4", vaultId: "v", itemKey: nil, data: nil, deletedAt: 1)), ["id": "i4", "deleted_at": 1])
         // A newer row this device kept after an item rollback counts with what the server sent.
         var keptRow = live

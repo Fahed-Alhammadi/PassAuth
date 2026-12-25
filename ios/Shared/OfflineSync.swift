@@ -107,7 +107,7 @@ extension VaultRepository {
                 guard stored.id == c.id else { return stored }
                 found = true
                 var n = stored
-                n.sent = body
+                n.sending(body)
                 return n
             }
         }
@@ -158,12 +158,12 @@ extension VaultRepository {
         next.updatedAt = now
         let attempt = lastAttempt.flatMap { $0.itemId == id ? $0.sent : nil }
         try addOffline(OfflineChange(kind: .create, vaultId: target.id, itemId: id, item: try JSON.parse(ItemCodec.encode(next)),
-                                     sent: attempt, createdAt: nowMs))
+                                     sent: attempt, createdAt: nowMs, tried: createTries[id]?.marks))
         return id
     }
 
     /// An edit of `entry` (as shown) into the list.
-    func queueEdit(_ entry: Entry, _ item: Item) async throws {
+    func queueEdit(_ entry: Entry, _ item: Item, tries: OwnTries? = nil) async throws {
         guard let v = served else { throw UserError("Your vault is locked.") }
         if entry.pending?.kind == .trash || (entry.deletedAt != nil && entry.pending == nil) { throw UserError(OfflineText.trashedOffline) }
         if let info = v.vaults.first(where: { $0.id == entry.vaultId }), info.role == .read {
@@ -175,7 +175,7 @@ extension VaultRepository {
         let attempt = lastAttempt.flatMap { $0.itemId == entry.id ? $0.sent : nil }
         let kind: OfflineKind = entry.pending?.kind == .create ? .create : .edit
         try addOffline(OfflineChange(kind: kind, vaultId: entry.vaultId, itemId: entry.id, baseRevision: kind == .create ? nil : entry.revision,
-                                     item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs))
+                                     item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs, tried: tries?.marks))
     }
 
     /// Moving `entry` (as shown) to the trash, into the list.
@@ -190,8 +190,13 @@ extension VaultRepository {
     }
 
     /// AutoFill saves: sync first, but a server that can't be reached leaves the copy on the
-    /// device to save into (the save waits in the list).
+    /// device to save into (the save waits in the list). So does a vault too large to sync in the
+    /// memory iOS leaves an AutoFill extension: the app sends the save.
     func syncBeforeSave() async throws {
+        if queuesOffline, noRoomToSync {
+            served?.offline = true
+            return
+        }
         do {
             try await sync()
         } catch where queuesOffline && OfflineQueue.waits(error) && served != nil {
@@ -305,12 +310,10 @@ extension VaultRepository {
             // may have moved the item), else the change's own.
             let hold = OfflineQueue.holdReason(vaultId: raw?.vaultId ?? c.vaultId, vaults: v.vaults, refused: v.refused)
             let row = raw.map { OfflineServerRow(revision: $0.revision ?? 0, data: $0.data, trashed: $0.deletedAt != nil) }
-            var sentMatches = true
-            if let raw, let sent = c.sent, raw.data == sent.data, let mine = c.decodedItem, let theirs = v.get(c.itemId)?.item {
-                sentMatches = OfflineQueue.sameContent(mine, theirs)
-            }
+            var same = false
+            if raw != nil, let mine = c.decodedItem, let theirs = v.get(c.itemId)?.item { same = OfflineQueue.holds(mine, theirs) }
             do {
-                switch OfflineQueue.decide(c, row: row, hold: hold, sentMatches: sentMatches) {
+                switch OfflineQueue.decide(c, row: row, hold: hold, sentMatches: same || c.kind == .trash, holds: same) {
                 case .done:
                     try finishSent(id, c)
                 case .hold(let reason):
@@ -331,6 +334,7 @@ extension VaultRepository {
                             var n = stored
                             n.itemId = fresh
                             n.sent = nil
+                            n.tried = nil
                             return n
                         }
                     }
@@ -406,7 +410,8 @@ extension VaultRepository {
         guard let entry = served?.get(c.itemId) else { throw UserError(OfflineText.deletedText) }
         let vid = entry.vaultId
         let p = try sendParts(c, vault: vid)
-        let json = ItemCodec.encode(p.item)
+        // Over an earlier try that is stored: the password that one had stays in the history.
+        let json = ItemCodec.encode(c.sentHere(entry.enc.data) ? p.item.replacing(entry.item, at: now) : p.item)
         let key = p.key, base = entry.enc
         let enc = try await core { try key.updateItem(encrypted: base, itemJson: json) }
         let before = copyRows([entry.id], in: vid)

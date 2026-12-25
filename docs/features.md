@@ -40,7 +40,7 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - Fingerprints to confirm who you share with
 - **Send:** a text through an encrypted link that expires, with a password if you like
 - **Emergency access:** view-only access to your personal vaults for a person you trust, after a waiting period you choose. The web
-  vault and the iPhone app show a waiting request above your items
+  vault and the phone apps, iPhone and Android, show a waiting request above your items
 
 ## Checking and getting back in
 

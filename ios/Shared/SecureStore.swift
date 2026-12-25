@@ -207,6 +207,11 @@ public final class SecureStore {
         }.value
     }
 
+    /// How large the stored copy is; 0 without one.
+    func cacheSize(_ id: String) -> UInt64 {
+        ((try? FileManager.default.attributesOfItem(atPath: cacheURL(id).path))?[.size] as? NSNumber)?.uint64Value ?? 0
+    }
+
     public func deleteCache(_ id: String) {
         try? FileManager.default.removeItem(at: cacheURL(id))
         try? FileManager.default.removeItem(at: refreshedURL(id))

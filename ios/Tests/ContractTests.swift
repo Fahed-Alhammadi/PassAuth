@@ -108,6 +108,8 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
         let wait = Self.delay?.path == path ? Self.delay?.seconds ?? 0 : 0
         Self.lock.unlock()
         if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+        // 0: the connection broke before the answer came.
+        if status == 0 { return client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) ?? () }
         let res = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
