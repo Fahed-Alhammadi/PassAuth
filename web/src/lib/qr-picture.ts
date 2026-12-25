@@ -20,13 +20,23 @@ const MAX_SIDE = 3000;
 /** No real setup address comes near this. */
 const MAX_LENGTH = 2048;
 
-/** `text` if it is the address of a time-based code with a secret, as authenticator apps get it, else null. */
+/**
+ * The setup address in `text`, if it is one of a time-based code with a base32 secret, as authenticator apps get it, else
+ * null. Written the way every PassAuth app's code reader takes it (crates/core/src/totp.rs): `otpauth://totp/` in small
+ * letters, the secret without escapes, spaces or padding, nothing after a `#`. The rest stays as the website wrote it.
+ */
 export function totpAddress(text: string): string | null {
   const address = text.trim();
-  if (address.length > MAX_LENGTH || !/^otpauth:\/\/totp[/?]/i.test(address)) return null;
-  const query = address.split("#")[0]!.split("?").slice(1).join("?");
-  const secret = [...new URLSearchParams(query)].find(([name]) => name.toLowerCase() === "secret")?.[1];
-  return secret?.trim() ? address : null;
+  const parts = address.length <= MAX_LENGTH ? /^otpauth:\/\/totp(?:\/([^?#]*))?\?([^#]*)/i.exec(address) : null;
+  if (!parts) return null;
+  let secret = "";
+  const query = parts[2]!.split("&").map((pair) => {
+    const [name, value] = [...new URLSearchParams(pair)][0] ?? [];
+    if (name?.toLowerCase() !== "secret") return pair;
+    secret = (value ?? "").replace(/[\s=-]/g, "").toUpperCase();
+    return `secret=${secret}`;
+  });
+  return /^[A-Z2-7]+$/.test(secret) ? `otpauth://totp/${parts[1] ?? ""}?${query.join("&")}` : null;
 }
 
 function crop(image: Pixels, x: number, y: number, width: number, height: number): Pixels {

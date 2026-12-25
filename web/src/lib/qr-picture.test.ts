@@ -1,7 +1,11 @@
 import QRCode from "qrcode";
 import { decodeQR } from "qr/decode.js";
-import { expect, test } from "vitest";
+import { beforeAll, expect, test } from "vitest";
+import { loadCore } from "./test-core";
+import { totpCode } from "../wasm/passauth_core";
 import { findSetupKey, type Pixels, totpAddress } from "./qr-picture";
+
+beforeAll(loadCore);
 
 const KEY = "otpauth://totp/Example%20Corp:alex@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example%20Corp";
 
@@ -58,8 +62,17 @@ test("no code, or a code for something else, is said as that", () => {
 
 test("only the address of a time-based code with a secret counts", () => {
   expect(totpAddress(` ${KEY}\n`)).toBe(KEY);
-  expect(totpAddress("OTPAUTH://TOTP/a?SECRET=AB")).toBe("OTPAUTH://TOTP/a?SECRET=AB");
-  for (const no of ["", "otpauth://totp/a", "otpauth://totp/a?secret=", "otpauth://totp/a?secret=%20", "otpauth://totp/a#?secret=AB", "otpauth://totpx/a?secret=AB", "javascript:otpauth://totp/a?secret=AB", `otpauth://totp/a?secret=AB&x=${"y".repeat(2048)}`]) {
+  // Written so that the core reads it: it takes only this prefix, and the secret unescaped.
+  for (const [code, written] of [
+    ["OTPAUTH://TOTP/Shop:Alex?SECRET=jbswy3dp&issuer=Shop", "otpauth://totp/Shop:Alex?secret=JBSWY3DP&issuer=Shop"],
+    ["otpauth://totp?secret=JBSWY3DP", "otpauth://totp/?secret=JBSWY3DP"],
+    ["otpauth://totp/a%20b?digits=8&secret=JBSW+Y3DP%3D%3D%3D#x", "otpauth://totp/a%20b?digits=8&secret=JBSWY3DP"],
+  ] as const) {
+    expect(totpAddress(code), code).toBe(written);
+    expect(() => totpCode(written, 0), code).not.toThrow();
+    expect(() => totpCode(code, 0), code).toThrow();
+  }
+  for (const no of ["", "otpauth://totp/a", "otpauth://totp/a?secret=", "otpauth://totp/a?secret=%20", "otpauth://totp/a?secret=not-a-key!", "otpauth://totp/a#?secret=AB", "otpauth://totpx/a?secret=AB", "javascript:otpauth://totp/a?secret=AB", `otpauth://totp/a?secret=AB&x=${"y".repeat(2048)}`]) {
     expect(totpAddress(no), no).toBeNull();
   }
 });
