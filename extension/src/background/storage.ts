@@ -44,6 +44,8 @@ export interface AccountData {
   secretKeyEnabled?: boolean;
   /** The account id the core authenticated at unlock (signed sharing: names the trust memory removed with the account). */
   userId?: string;
+  /** The server ended the session (signed out from another device, say): the sign-in form says so. Goes with the next sign-in or sign-out here. */
+  sessionEnded?: boolean;
 }
 
 export interface Shared {
@@ -73,7 +75,7 @@ export interface LocalData extends Shared, AccountData {
 /** A change to shared fields and to fields of one account. */
 export type LocalPatch = Partial<Shared & AccountData>;
 
-export const ACCOUNT_FIELDS = ["server", "email", "name", "tokens", "lastSync", "persistedKeys", "secretKeyEnabled", "userId"] as const;
+export const ACCOUNT_FIELDS = ["server", "email", "name", "tokens", "lastSync", "persistedKeys", "secretKeyEnabled", "userId", "sessionEnded"] as const;
 
 export const defaultSettings: Settings = {
   vaultTimeout: 15,

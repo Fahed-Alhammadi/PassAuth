@@ -524,6 +524,7 @@ export async function state(): Promise<PopupState> {
     ...(status === "unlocked" && info ? { avatarEditable: info.features.has(AVATAR_FEATURE), iconsOffered: info.features.has("icons") } : {}),
     server: l.server,
     email: l.email,
+    ...(status === "logged-out" && l.sessionEnded ? { sessionEnded: true } : {}),
     secretKeyRequired: await secretKeyRequired(l, s),
     secretKeyStored: !!l.secretKeys[accountKey(l.server, l.email)],
     rememberedDevice: !!l.rememberTokens[accountKey(l.server, l.email)],
@@ -589,7 +590,7 @@ export async function setServer(url: string) {
   // Change server: the account's offline changes that weren't sent are deleted (the popup warned first). The same server again keeps them.
   const { id: active, data } = await local.account();
   if (active && data?.server !== origin) await offlineChanges.clear(active);
-  await local.set({ server: origin, tokens: null });
+  await local.set({ server: origin, tokens: null, sessionEnded: false });
 }
 
 // ------------------------------------------------------------------- login
@@ -730,7 +731,7 @@ async function storeSession(id: string, server: string, userId: string, email: s
   const same = (a: AccountData | undefined) => !!a && a.server === server && (a.userId ? a.userId === userId : !!a.email && accountKey(server, a.email) === accountKey(server, email));
   const target = same(own) ? id : (Object.keys(accounts).find((o) => o !== id && same(accounts[o])) ?? id);
   const before = accounts[target]?.tokens ?? null;
-  await local.set({ tokens, email }, target);
+  await local.set({ tokens, email, sessionEnded: false }, target);
   if (target === id) return id || (await activeId());
   await local.setActive(target);
   // Never signed in to: nothing in it is anyone's.
@@ -1319,7 +1320,7 @@ export async function logout() {
   const { [id]: _gone, ...others } = accounts;
   if (server && email && !sharesDevice(others, { server, email })) await local.forgetDevice(server, email);
   if (Object.values(accounts).filter((a) => a.server).length > 1) await local.removeAccount(id);
-  else await local.set({ tokens: null }, id);
+  else await local.set({ tokens: null, sessionEnded: false }, id);
 }
 
 /** Forget the loaded keys in memory only (the session stays, so switching back is instant). */

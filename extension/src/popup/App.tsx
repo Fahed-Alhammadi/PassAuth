@@ -2,7 +2,7 @@ import { LogoMark } from "@web/components/Logo";
 import { ConfirmDialog, ErrorText, Icon, PasswordInput, SheetActions } from "@web/components/ui";
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appHandoff, sameServer } from "../shared/app-handoff";
-import { codeOf, EXPIRED, LOCKED, SECRET_KEY_REQUIRED, SIGNED_OUT, STORED_SECRET_KEY_REJECTED, TWO_STEP_REQUIRED } from "../shared/errors";
+import { codeOf, EXPIRED, LOCKED, SECRET_KEY_REQUIRED, SIGNED_OUT, STORED_SECRET_KEY_REJECTED, signedOutError, TWO_STEP_REQUIRED } from "../shared/errors";
 import { lostText } from "../shared/offline-text";
 import { callPopup, setFailureHandler } from "../shared/protocol";
 import { PIN_HINT_KEY, STATE_CHANGED_KEY } from "../shared/storage-keys";
@@ -300,7 +300,8 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote
   /** Where the two-step form starts when it comes back (a sign-in the popup left, a security key that didn't finish). */
   const [stepStart, setStepStart] = useState<StepStart>({});
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Why the user is here again, until they do something.
+  const [error, setError] = useState<string | null>(state.sessionEnded ? signedOutError().message : null);
   /** The server's key page is open in PassAuth's security-key window (background/two-step-key.ts). */
   const [waitingKey, setWaitingKey] = useState(false);
 
@@ -519,7 +520,8 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote
         <>
           <label className="field">
             <span>Secret Key</span>
-            <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} placeholder="PA1-XXXXXX-…" spellCheck={false} required />
+            {/* Asked for just now: the next thing to type. */}
+            <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} placeholder="PA1-XXXXXX-…" spellCheck={false} required autoFocus={!start.key} />
           </label>
           <StayOpen onOpen={toWindow} />
         </>

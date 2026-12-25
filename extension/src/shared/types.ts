@@ -78,6 +78,8 @@ export interface PopupState {
   iconsShown?: boolean;
   /** Whether the server offers website icons at all, whatever the setting says (absent: not known, it can't be reached). */
   iconsOffered?: boolean;
+  /** Only while signed out: the server ended the session (the sign-in form says so). */
+  sessionEnded?: boolean;
   /** Only while signed out: whether the server lets another device approve a sign-in (`login_with_device`; absent: not known). */
   deviceSignIn?: boolean;
   /** Only while signed out: whether the server takes new accounts (`signups_allowed`; absent: not known). */

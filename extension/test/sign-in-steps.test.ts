@@ -135,3 +135,15 @@ test("the sign-in screen learns whether the server offers a feature, or that it 
   const unknown = await state();
   expect("deviceSignIn" in unknown || "signUps" in unknown).toBe(false);
 });
+
+test("the server ended the session: the state says so while signed out, until the next sign-in or the user's own sign-out", async () => {
+  const ended = async () => (await vault.state()).sessionEnded;
+  await fake.local.set({ accounts: { a1: { ...accountRecord(), tokens: null, sessionEnded: true } }, active: "a1" });
+  expect(await ended()).toBe(true);
+  await vault.login(EMAIL, "pw");
+  await vault.verifyTwoFactor("tok-1", "email", "123456", false);
+  expect(await ended()).toBeUndefined();
+  await vault.logout();
+  const s = await vault.state();
+  expect([s.status, s.sessionEnded]).toStrictEqual(["logged-out", undefined]);
+});
