@@ -5,6 +5,7 @@
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { clipPathBox, outOfSight } from "../src/content/clipped";
+import { hasFields, Scan } from "../src/content/fields";
 import { fillCard, fillIdentity } from "../src/content/fill";
 import type { CardFill, IdentityFill } from "../src/shared/protocol";
 import { fakeLayout, page } from "./dom";
@@ -129,5 +130,26 @@ describe("fills", () => {
     expect(fillCard({ card: CARD, origin: ORIGIN, focused: false, ask: "Fill?" }).filled).toBe(true);
     expect(Object.values(f).map((x) => x.value)).toStrictEqual(["4242424242424242", "", ""]);
     expect(question).toBe("Fill?\n\nFills: card number.");
+  });
+
+  test("a field the page renames while the fill runs gets nothing the question didn't list", () => {
+    const f = page(`<form><input id="name" autocomplete="name"><input id="mail" autocomplete="email"></form>`, "name", "mail");
+    let question = "";
+    vi.stubGlobal("confirm", (q: string) => {
+      question = q;
+      return true;
+    });
+    f.name.addEventListener("input", () => f.mail.setAttribute("autocomplete", "address-line1"));
+    expect(fillIdentity({ identity: IDENTITY, origin: ORIGIN, focused: false, ask: "Fill?" }).filled).toBe(true);
+    expect(question).toBe("Fill?\n\nFills: name, email.");
+    expect(f.mail.value).toBe("alex@example.com");
+  });
+
+  test("a frame whose only address fields are hidden doesn't claim an identity fill", () => {
+    const form = (style: string) => page(`<form><div style="${style}" data-rect="10,10,300,0"><input id="a" autocomplete="name"><input id="b" autocomplete="tel"></div></form>`, "a");
+    form("overflow: hidden");
+    expect(hasFields(new Scan(), "identity")).toBe(false);
+    form("");
+    expect(hasFields(new Scan(), "identity")).toBe(true);
   });
 });

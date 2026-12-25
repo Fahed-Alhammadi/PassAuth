@@ -183,6 +183,7 @@ function identityPartOf(el: Field, hint: string): { part: IdentityPart; byToken:
   if (NOT_IDENTITY.test(own) || NOT_IDENTITY_AS_PREFIX.test(hint)) return null;
   // The field's own words first; else the prefix may say it ("phone[number]"), or say whose name it is ("company[name]", "first.name").
   const alone = identityHint(own);
+  if (alone === "address1" && identityHint(hint) === "email") return { part: "email", byToken: false }; // "email.address"
   const whole = alone === "name" || (alone === null && !NOT_IDENTITY.test(hint)) ? identityHint(hint) : null;
   const found = alone === "name" && whole && NOT_A_NAME.has(whole) ? alone : (whole ?? alone);
   return found ? { part: found, byToken: false } : null;

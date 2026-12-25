@@ -108,19 +108,6 @@ function bestScope(scan: Scan, wanted: (f: Field) => boolean): HTMLFormElement |
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
 
-/** Fill every field of `scope` the user can see that `valueFor` has a value for; true if any was. */
-function fillParts(scan: Scan, scope: HTMLFormElement | null, valueFor: (f: Field) => string | null): boolean {
-  let filled = false;
-  for (const f of scan.in(scope)) {
-    if (!scan.fillable(f)) continue;
-    const v = valueFor(f);
-    if (v === null) continue;
-    setValue(f, v);
-    filled = true;
-  }
-  return filled;
-}
-
 /** What an inline-menu fill of a card or identity came to after asking (`askFirst`). */
 export type AskedFill = { filled: boolean; declined?: boolean; blocked?: boolean };
 
@@ -168,23 +155,31 @@ function fillAsked<P extends CardPart | IdentityPart>(
   const scan = new Scan();
   const focused = cmd.focused ? targetField() : null;
   const scope = focused?.isConnected ? scopeOf(focused) : bestScope(scan, (f) => partOf(scan, f) !== null);
-  const valueFor = (f: Field) => {
-    const part = partOf(scan, f);
-    return part && valueIn(scan, f, part);
-  };
-  const fields = scan.in(scope).filter((f) => scan.fillable(f) && partOf(scan, f) !== null);
-  const fits = fields.filter((f) => valueFor(f) !== null);
+  // What each field is for is settled here, before the question: the page's own code runs with every field filled, and
+  // one it renames meanwhile must not get a part the question didn't list.
+  const fields = scan.in(scope).flatMap((f): { f: Field; part: P }[] => {
+    const part = scan.fillable(f) ? partOf(scan, f) : null;
+    return part ? [{ f, part }] : [];
+  });
+  const fits = fields.filter(({ f, part }) => valueIn(scan, f, part) !== null);
   // Nothing to fill here: no question either.
   if (!fits.length) return { filled: false };
   if (cmd.ask) {
     // A select may get its options only once another field is filled (the states of a country): named as well.
-    const parts = new Set(fields.filter((f) => f instanceof HTMLSelectElement || fits.includes(f)).map((f) => partOf(scan, f)!));
+    const parts = new Set(fields.filter((x) => x.f instanceof HTMLSelectElement || fits.includes(x)).map((x) => x.part));
     const answer = askFirst(`${cmd.ask}\n\n${fillsText(parts)}`);
     if (answer === "no") return { filled: false, declined: true };
     if (answer === "blocked") return { filled: false, blocked: true };
   }
   suppressInlineMenu();
-  return { filled: fillParts(scan, scope, valueFor) };
+  let filled = false;
+  for (const { f, part } of fields) {
+    const v = valueIn(scan, f, part);
+    if (v === null) continue;
+    setValue(f, v);
+    filled = true;
+  }
+  return { filled };
 }
 
 /** fill:card: only on https pages, only into fields that ask for a card part (the security code only into a security-code field). */

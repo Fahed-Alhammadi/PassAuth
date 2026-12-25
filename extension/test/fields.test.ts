@@ -229,11 +229,11 @@ describe("identities", () => {
     const g = page(
       `<form><input name="first_name"><input name="city"><input id="a" name="user[name]"><input id="b" name="user_name"><input id="c" name="username"><input id="d" name="account_name">
        <input id="e" name="user[login]"><input id="f" name="user[card_name]"><input id="g" name="coupon[name]"><input id="h" name="nick_name"><input id="i" name="phone[number]"><input id="j" name="user[email]">
-       <input id="k" name="company[name]"><input id="l" name="first.name"><input id="m" name="shipping_address[name]"></form>`,
-      ..."abcdefghijklm",
+       <input id="k" name="company[name]"><input id="l" name="first.name"><input id="m" name="shipping_address[name]"><input id="n" name="contact.email.address"></form>`,
+      ..."abcdefghijklmn",
     );
     const s = new Scan();
-    expect(Object.values(g).map((el) => s.identityPart(el))).toStrictEqual(["name", null, null, null, null, null, null, null, "tel", "email", "company", "given", "name"]);
+    expect(Object.values(g).map((el) => s.identityPart(el))).toStrictEqual(["name", null, null, null, null, null, null, null, "tel", "email", "company", "given", "name", "email"]);
   });
 
   test("a lone e-mail field is the first step of a sign-in; a lone 'name' field is nothing", () => {

@@ -413,6 +413,6 @@ export function hasFields(scan: Scan, what: "login" | "card" | "identity"): bool
   // A user-name-first sign-in (Apple ID, Google, Microsoft) shows no password field until "Continue": its user name
   // field alone counts, the one fillLogin would fill there.
   if (what === "login") return scan.loginPasswords().length > 0 || !!otpField(scan) || !!usernameFieldFor(null, scan);
-  if (what === "card") return scan.fields.some((f) => scan.usable(f) && !!scan.cardPart(f));
-  return scan.fields.some((f) => scan.usable(f) && !!scan.identityPart(f));
+  if (what === "card") return scan.fields.some((f) => scan.fillable(f) && !!scan.cardPart(f));
+  return scan.fields.some((f) => scan.fillable(f) && !!scan.identityPart(f));
 }
