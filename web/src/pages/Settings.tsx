@@ -515,7 +515,7 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
         </p>
       </section>
 
-      {changingEmail && <EmailChangeDialog current={account.email} mail={account.email_enabled} onChanged={reload} onClose={() => setChangingEmail(false)} />}
+      {changingEmail && <EmailChangeDialog current={account.email} confirmed={account.email_verified} mail={account.email_enabled} onChanged={reload} onClose={() => setChangingEmail(false)} />}
 
       {deleting && (
         <ConfirmPassword

@@ -581,6 +581,9 @@ async function followEmail(next: string) {
     if (!sameEmail(state.email, next)) takeEmail(next);
     return;
   }
+  // The stored address is neither this account's as this tab knows it nor the new one: another tab signed in to
+  // another account meanwhile, and what is stored under it is that account's.
+  if (!sameEmail(old, state.email)) return;
   const current = () => state.userId === user && sameEmail(lastEmail() || old, old);
   await adoptEmail(old, next, current, () => {
     takeEmail(next);
@@ -4408,7 +4411,10 @@ export async function changeKeys(currentPassword: string, newPassword: string, w
   const existing = bundle.secret_key_enabled ? rememberedSecretKey(state.email) : null;
   const next = account.rewrapWithKdf(bundle, newPassword, withSecretKey, existing ?? undefined, kdf.memory, kdf.iterations);
   const master = next.takeMaster();
-  const email = state.email;
+  const [user, before] = [state.userId, state.email];
+  // The address at that moment: a sync during the requests may move what is stored to a new one (`followEmail`), and a
+  // new key kept under the old one would never be found again. Signed out meanwhile: the one this began with.
+  const here = () => (state.userId === user ? state.email : before);
   const created = next.secretKey ?? null;
   const wrapped = String((next.bundle as Bundle).wrapped_account_key);
   changingKeys++;
@@ -4417,28 +4423,28 @@ export async function changeKeys(currentPassword: string, newPassword: string, w
     const resp = expectStrings(await api("/account/keys/start", { body: { message: start.message } }), "message");
     const upload = core.opaqueRegisterFinish(start.state, master, resp.message);
     // From here on the server may use the new Secret Key: kept until the user saved it (`secretKeySaved`).
-    if (created) await addPendingKey(email, created, wrapped);
+    if (created) await addPendingKey(here(), created, wrapped);
     try {
       await api("/account/keys/finish", { body: { upload, bundle: next.bundle }, headers: { "x-reauth-token": reauthToken } });
     } catch (e) {
       if (refusedByServer(e)) {
-        if (created) dropPendingKey(email, created);
+        if (created) dropPendingKey(here(), created);
         throw e;
       }
       // No answer: the change may have been made all the same. When that can't be told now, the pending key stays and
       // the next sync, start-up or sign-in tells (`settlePendingKey`).
       const made = await serverUsesBundle(wrapped);
-      if (!made && created) watchPendingKey(email, generation);
+      if (!made && created) watchPendingKey(here(), generation);
       if (made === null && created) throw new Error(NEW_KEY_UNCONFIRMED);
       if (!made) throw e;
     }
     bundle = next.bundle as Bundle;
     if (!withSecretKey) {
-      rememberSecretKey(email, null);
-      clearPendingKeys(email);
+      rememberSecretKey(here(), null);
+      clearPendingKeys(here());
     } else if (created) {
-      rememberSecretKey(email, created);
-      if (account) set({ unsavedSecretKey: { email, key: created } });
+      rememberSecretKey(here(), created);
+      if (account) set({ unsavedSecretKey: { email: here(), key: created } });
     }
     // New keys may meet policies the old ones didn't (Secret Key, key derivation).
     void refreshPolicyViolations().catch(() => {});

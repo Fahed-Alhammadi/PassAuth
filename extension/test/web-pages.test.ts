@@ -378,6 +378,19 @@ test("changing the email address: the form, a code, a wrong one, and what still 
   expect(all("dialog")).toEqual([]);
 });
 
+test("changing the email address: one that was never confirmed isn't said to keep signing in", async () => {
+  const { EmailChangeDialog } = await import("../../web/src/components/EmailChange");
+  h.change = { email: "sam@new.test", seq: 1, codeRequired: false, emailSent: false, emailError: null };
+  const props = { current: "typo@example.test", confirmed: false, mail: false, onChanged: async () => {}, onClose: () => {} };
+  await act(async () => root.render(createElement(EmailChangeDialog, props)));
+  await put(field("#new-email"), "sam@new.test");
+  await put(field("#email-change-password"), "pw");
+  await click("Continue");
+  await click("Change email address");
+  expect(text("dialog")).toContain("typo@example.test was never confirmed, so it no longer signs you in.");
+  expect(text("dialog")).not.toContain("You can still sign in");
+});
+
 test("changing the email address: a mail that wasn't sent keeps the form, and a server without mail shows the address once more", async () => {
   h.emailProblem = null;
   h.change = { email: "sam@new.test", seq: 1, codeRequired: true, emailSent: false, emailError: "no such mailbox" };

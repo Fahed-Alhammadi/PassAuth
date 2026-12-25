@@ -266,7 +266,7 @@ interface Session {
   /** "Your list of known keys is missing" / "no earlier copy here", while such vaults wait. */
   missingNotice: string | null;
   /** Signed address changes (user id → address) the pins had no room for: shown in this session only. */
-  moves: Map<string, { seq: number; email: string }>;
+  moves: Map<string, { seq: number; email: string; identity: string }>;
   /** Bumped whenever the pinned people change (cached verdicts depend on them). */
   peopleVersion: number;
   peopleJson: string;
@@ -894,9 +894,11 @@ export function emailText(email: unknown): string {
 
 /** The address a pinned person signed as their new one: from the pins, or from this session when they had no room. */
 function movedEmailOf(s: Session, userId: string): string | null {
-  const pinned = pinOf(s, userId)?.moved;
+  const pin = pinOf(s, userId);
+  const pinned = pin?.moved;
   const here = s.moves.get(userId);
-  const newest = here && (!pinned || here.seq > pinned.seq) ? here : pinned;
+  // Only the identity that signed it: other keys trusted since start without a move, as in the pins.
+  const newest = here && here.identity === pin?.identity && (!pinned || here.seq > pinned.seq) ? here : pinned;
   return emailText(newest?.email) || null;
 }
 
@@ -928,7 +930,10 @@ export function noteEmails(people: readonly (SignedEmail | null | undefined)[]) 
     if (s.frozen) throw new Error(SHARING_PAUSED);
     setPins(s, pins);
   } catch {
-    for (const id of noted) s.moves.set(id, pins.pins.find((x) => x.user_id === id)!.moved!);
+    for (const id of noted) {
+      const pin = pins.pins.find((x) => x.user_id === id)!;
+      s.moves.set(id, { ...pin.moved!, identity: pin.identity });
+    }
     s.cache.clear();
   }
 }
@@ -1913,8 +1918,8 @@ export function planChange(input: ChangeInput): ChangePlan {
   return { trusted, review, rows: withShownEmails(input.rows, emails), emails };
 }
 
-/** A move only this session knows (`Session.moves`). */
-const movedHere = (userId: string): string | null => emailText(session?.moves.get(userId)?.email) || null;
+/** The address someone moved to, also one only this session knows (`Session.moves`). */
+const movedHere = (userId: string): string | null => (session ? movedEmailOf(session, userId) : null);
 
 function reviewView(review: core.RosterReview, missing: core.ReviewMissing[], names: (id: string) => string | null): ReviewView {
   return {
@@ -1933,7 +1938,7 @@ function reviewView(review: core.RosterReview, missing: core.ReviewMissing[], na
         pin: m.pin,
         verified: m.verified,
         label: m.is_self ? "You" : pinned || listed || "Someone your server lists",
-        listedAs: m.is_self ? null : listedAs(pinned, listed, emailText(m.moved_email) || movedHere(m.user_id)),
+        listedAs: m.is_self ? null : listedAs(pinned, listed, m.pin === "match" ? movedHere(m.user_id) : null),
         change: m.change,
         email: m.is_self ? "" : pinned || listed,
       };

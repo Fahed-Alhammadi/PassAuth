@@ -8,11 +8,13 @@ import { ErrorText, Modal, SheetActions, toast } from "./ui";
 
 /**
  * Change the account's email address: the new address with the master password, then the code sent there (or, on a
- * server without email, one more look at the address), then what still names the old one.
+ * server without email, one more look at the address), then what still names the old one. `confirmed`: `current` is.
  */
-export function EmailChangeDialog({ current, mail, onChanged, onClose }: { current: string; mail: boolean; onChanged: () => Promise<void>; onClose: () => void }) {
+export function EmailChangeDialog({ current, confirmed, mail, onChanged, onClose }: { current: string; confirmed: boolean; mail: boolean; onChanged: () => Promise<void>; onClose: () => void }) {
   const { email: here } = useVault();
   const [old] = useState(current);
+  // An address that was never confirmed isn't kept for the account: it stops signing in.
+  const [kept] = useState(confirmed);
   const [askKey] = useState(() => !!getBundle()?.secret_key_enabled && !rememberedSecretKey(here));
   const [address, setAddress] = useState("");
   const [password, setPassword] = useState("");
@@ -79,7 +81,7 @@ export function EmailChangeDialog({ current, mail, onChanged, onClose }: { curre
     return (
       <Modal title="Email address changed" subtitle={change.email} icon="mail" onClose={onClose}>
         <p className="card-text wrap-anywhere">
-          Your email address is now {change.email}. You can still sign in with {old}. Your saved Emergency Kit shows the old address.
+          Your email address is now {change.email}. {kept ? `You can still sign in with ${old}.` : `${old} was never confirmed, so it no longer signs you in.`} Your saved Emergency Kit shows the old address.
         </p>
         {kit && saved && <KitActions email={change.email} secretKey={saved} />}
         <SheetActions

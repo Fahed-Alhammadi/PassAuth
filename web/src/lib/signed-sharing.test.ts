@@ -616,6 +616,23 @@ describe("someone's email address changed", () => {
     expect(listed("alice@two.example").movedEmail).toBe("alice@two.example");
   });
 
+  it("one the pins have no room for shows in this session, and only for the keys that signed it", async () => {
+    await as("bob");
+    pinAlice();
+    const account = acct("bob").account;
+    const full = vi.spyOn(account, "sealKeyPins").mockImplementation(() => {
+      throw new Error("too_large");
+    });
+    noteEmails([move()]);
+    full.mockRestore();
+    expect(listed(NEW).movedEmail).toBe(NEW);
+    // Alice made new keys, and Bob trusts them: they signed no move.
+    const made = acct("alice").account.newSigningIdentity();
+    const next = made.takeIdentity().publicIdentity() as ReturnType<typeof pub>;
+    trustPerson(next, EMAIL.alice, { mode: "trust", shownHash: core.verifyIdentity(next).hash });
+    expect(personState(next, NEW)).toMatchObject({ status: "match", movedEmail: null });
+  });
+
   it("the member review shows it, isn't blocked and signs the same list", async () => {
     await as("bob");
     pinAlice();

@@ -87,6 +87,7 @@ import {
   rememberSecretKey,
   rememberedSecretKey,
   resync,
+  secretKeyKey,
   secretKeySaved,
   sync as syncNow,
   unlock,
@@ -484,6 +485,35 @@ describe("the account's email address changed", () => {
     w.syncUser = "00000000-0000-4000-8000-0000000000ff";
     await expect(syncNow()).rejects.toThrow();
     expect([getState().email, lastEmail(), rememberedSecretKey(EMAIL)]).toEqual([EMAIL, EMAIL, key]);
+  });
+
+  it("nothing moves while the stored address is another account's (another tab signed in to it meanwhile)", async () => {
+    await signUp(true);
+    const BOB = "bob@example.com";
+    storage.set("pa.email", BOB);
+    storage.set(secretKeyKey(BOB), "PA1-BOB");
+    changeTo(NEW);
+    await syncNow();
+    expect([lastEmail(), rememberedSecretKey(BOB), rememberedSecretKey(NEW)]).toEqual([BOB, "PA1-BOB", null]);
+  });
+
+  it("changed while a new Secret Key is on its way: the new key ends up under the new address", async () => {
+    await signUp();
+    const api = h.api!;
+    h.api = async (path, opts) => {
+      if (path === "/account/keys/start") {
+        changeTo(NEW);
+        await syncNow();
+      }
+      return api(path, opts);
+    };
+    const key = (await changeKeys(PASSWORD, PASSWORD, true))!;
+    expect(getState()).toMatchObject({ email: NEW, unsavedSecretKey: { email: NEW, key } });
+    expect([rememberedSecretKey(NEW), rememberedSecretKey(EMAIL)]).toEqual([key, null]);
+    expect([pendingKeys(NEW).map((p) => p.key), pendingKeys(EMAIL)]).toEqual([[key], []]);
+    lock();
+    await unlock(PASSWORD, rememberedSecretKey(getState().email));
+    expect(getState().status).toBe("unlocked");
   });
 
   it("another tab, locked, looks under the new address as soon as this one moved it", async () => {
