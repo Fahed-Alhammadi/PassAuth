@@ -11,7 +11,6 @@ import {
   isTwoStepRequired,
   minPasswordLength,
   minutesLabel,
-  newKeyKdf,
   newKeysMeetKdf,
   policyNotices,
   readPolicies,
@@ -117,14 +116,6 @@ describe("export", () => {
 });
 
 describe("key derivation", () => {
-  it("gives new keys the core's settings, raised to the server's minimums", () => {
-    expect(newKeyKdf(DEFAULT_POLICIES)).toEqual({ memoryMib: 128, iterations: 3 });
-    expect(newKeyKdf(with_({ minKdfMemoryMib: 64, minKdfIterations: 3 }))).toEqual({ memoryMib: 128, iterations: 3 });
-    expect(newKeyKdf(with_({ minKdfMemoryMib: 256 }))).toEqual({ memoryMib: 256, iterations: 3 });
-    expect(newKeyKdf(with_({ minKdfIterations: 6 }))).toEqual({ memoryMib: 128, iterations: 6 });
-    expect(newKeyKdf(readPolicies(config({ min_kdf_memory_mib: 1024, min_kdf_iterations: 20 })))).toEqual({ memoryMib: 1024, iterations: 20 });
-  });
-
   it("can meet every minimum the server allows", () => {
     expect(newKeysMeetKdf(DEFAULT_POLICIES)).toBe(true);
     expect(newKeysMeetKdf(with_({ minKdfMemoryMib: 129, minKdfIterations: 4 }))).toBe(true);

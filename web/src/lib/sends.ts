@@ -55,9 +55,6 @@ const V2_MARKER = 1;
 /** UTF-8 bytes of `text`. */
 export const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
 
-/** Characters of the encrypted field (unpadded base64url) for `plainBytes` bytes of text: what the server limits. */
-export const encryptedFieldLength = (plainBytes: number, v2 = false): number => Math.ceil(((plainBytes + OVERHEAD + (v2 ? V2_MARKER : 0)) * 4) / 3);
-
 /** The most text (UTF-8 bytes) that fits the server's limit on the encrypted text (`limits.send_max_bytes`). */
 export const maxTextBytes = (maxEncrypted: number): number => Math.max(0, Math.floor((maxEncrypted * 3) / 4) - OVERHEAD - V2_MARKER);
 

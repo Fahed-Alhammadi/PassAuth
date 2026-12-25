@@ -80,15 +80,6 @@ export const minPasswordLength = (p: Policies): number => Math.max(MIN_MASTER_PA
 export const exportAllowed = (p: Policies): boolean => !p.disableExport;
 
 /**
- * The key-derivation settings this app gives new account keys under the server's policy: memory = max(128 MiB,
- * minimum), passes = max(3, minimum), as the core's `createAccountWithKdf` / `rewrapWithKdf` do with the same minimums.
- */
-export const newKeyKdf = (p: Policies): { memoryMib: number; iterations: number } => ({
-  memoryMib: Math.max(NEW_KEY_KDF.memoryMib, p.minKdfMemoryMib),
-  iterations: Math.max(NEW_KEY_KDF.iterations, p.minKdfIterations),
-});
-
-/**
  * Whether this app can create account keys that meet the server's key-derivation minimums (the core follows any
  * minimum up to 1024 MiB and 20 passes, the server's own ceiling). Then registration and a master password change
  * follow the policy, and a change with the same password fixes a `kdf` violation.

@@ -114,15 +114,6 @@ export type PasskeyKind = "create" | "get";
 
 // ---------------------------------------------------------------- page <-> bridge
 
-/** page -> bridge, via window.postMessage. */
-export type PageToBridgeMessage =
-  | { source: "passauth-page"; id: string; kind: "create"; options: CreateRequest }
-  | { source: "passauth-page"; id: string; kind: "get"; options: GetRequest }
-  /** The page's request was aborted or timed out: close PassAuth's confirmation. */
-  | { source: "passauth-page"; id: string; kind: "cancel" }
-  /** Whether PassAuth can hold passkeys for this page (asked when the device has no authenticator of its own). */
-  | { source: "passauth-page"; id: string; kind: "available" };
-
 /**
  * bridge -> page, via window.postMessage. Exactly one of `ack`, `result`,
  * `fallback`, `error`, `available` is set. `ack` is sent immediately on receipt so the page

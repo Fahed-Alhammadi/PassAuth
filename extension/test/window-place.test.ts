@@ -1,20 +1,7 @@
 // Window placement (src/shared/window-place.ts): PassAuth's windows open centred over the browser window.
 
 import { expect, test } from "vitest";
-import {
-  type Bounds,
-  centerOver,
-  clampTo,
-  defaultFrame,
-  outerSize,
-  plausibleFrame,
-  resizeCentered,
-  resizeFrom,
-  sameBounds,
-  TOOLBAR_SPOT,
-  underToolbar,
-  usableBounds,
-} from "../src/shared/window-place";
+import { type Bounds, centerOver, clampTo, defaultFrame, outerSize, plausibleFrame, resizeFrom, sameBounds, TOOLBAR_SPOT, underToolbar, usableBounds } from "../src/shared/window-place";
 
 const centre = (b: Bounds) => [b.left + b.width / 2, b.top + b.height / 2];
 
@@ -73,16 +60,16 @@ test("clampTo: a window larger than the display is shrunk to it", () => {
   expect(clampTo({ left: 100, top: 100, width: 380, height: 760 }, area)).toStrictEqual({ left: 100, top: 0, width: 380, height: 600 });
 });
 
-test("resizeCentered: a size correction keeps the centre", () => {
+test("resizeFrom center: a size correction keeps the centre", () => {
   const cur = { left: 850, top: 340, width: 380, height: 420 };
-  const next = resizeCentered(cur, { width: 380, height: 452 });
+  const next = resizeFrom(cur, { width: 380, height: 452 }, "center");
   expect(next).toStrictEqual({ left: 850, top: 324, width: 380, height: 452 });
   expect(centre(next)).toStrictEqual(centre(cur));
 });
 
-test("resizeCentered: stays on the display when growing near its edge", () => {
+test("resizeFrom center: stays on the display when growing near its edge", () => {
   const area = { left: 0, top: 0, width: 1440, height: 900 };
-  const next = resizeCentered({ left: 1060, top: 560, width: 380, height: 300 }, { width: 380, height: 400 }, area);
+  const next = resizeFrom({ left: 1060, top: 560, width: 380, height: 300 }, { width: 380, height: 400 }, "center", area);
   expect(next).toStrictEqual({ left: 1060, top: 500, width: 380, height: 400 });
 });
 
@@ -145,6 +132,4 @@ test("resizeFrom top-right: the top-right corner stays where it is", () => {
   expect(wider.top).toBe(current.top);
   // Still kept inside the display.
   expect(resizeFrom({ left: 100, top: 700, width: 380, height: 100 }, { width: 380, height: 400 }, "top-right", { left: 0, top: 0, width: 1440, height: 900 }).top).toBe(500);
-  // "center" is resizeCentered.
-  expect(resizeFrom(current, { width: 380, height: 520 }, "center")).toStrictEqual(resizeCentered(current, { width: 380, height: 520 }));
 });
