@@ -50,7 +50,7 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 
 ## Moving in and out
 
-- Import JSON (including password-protected), CSV, `.1pux` and KDBX exports; the [list of formats](IMPORT_FORMATS.md)
+- Import JSON (including password-protected and the zip with attachments, without its files), CSV, `.1pux` and KDBX exports (with a password, a key file or both); the [list of formats](IMPORT_FORMATS.md)
 - Export your vault at any time, unless the server's admin turned it off
 
 ## The server

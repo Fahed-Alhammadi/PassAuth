@@ -683,17 +683,26 @@ fn golden_vectors() {
     }
     for c in cases(&v, "downgrade") {
         let (page, url, m) = (str_of(c, "page"), str_of(c, "url"), str_of(c, "match"));
+        // Without `defaultMatch` the bindings use "domain".
+        let default = c["defaultMatch"].as_str().unwrap_or("domain");
         let got = site::downgrade(
             page,
             url,
             site::parse_url_match(m).unwrap_or(UrlMatch::Domain),
+            site::parse_url_match(default).unwrap_or(UrlMatch::Domain),
         );
         check(
             "downgrade",
-            format!("{page}|{url}|{m}"),
+            format!("{page}|{url}|{m}|{default}"),
             &c["expected"],
             json!(got),
         );
+    }
+    for c in cases(&v, "totpKey") {
+        let key = str_of(c, "key");
+        let time = c["unixSeconds"].as_u64().unwrap();
+        let got = passauth_core::totp::Totp::parse(key).map(|t| t.generate(time));
+        check("totpKey", key.to_owned(), &c["expected"], json!(got.ok()));
     }
     for c in cases(&v, "regexError") {
         let pattern = str_of(c, "pattern");

@@ -159,6 +159,12 @@ describe("findDuplicates", () => {
     expect(totpKey("otpauth://totp/X?secret=AAAA&digits=8")).not.toBe(totpKey("AAAA"));
   });
 
+  it("reads all-capitals links like the core, so two different keys never count as one", () => {
+    expect(totpKey("OTPAUTH://TOTP/X?SECRET=AAAA")).toBe(totpKey("AAAA"));
+    expect(totpKey("OTPAUTH://TOTP/X?SECRET=AAAA")).not.toBe(totpKey("OTPAUTH://TOTP/X?SECRET=BBBB"));
+    expect(totpKey("otpauth://totp/X?secret=AAAA%3D%3D%3D%3D")).toBe(totpKey("AAAA"));
+  });
+
   it("leaves out the trash, empty passwords, other item kinds and logins without a website", () => {
     const note = { ...login(), item: emptyItem("note") };
     expect(findDuplicates([login(), login({ deleted: true })], opts)).toEqual([]);

@@ -1,34 +1,14 @@
-//! 1Password `.1pux` exports (zip containing `export.data` JSON).
-
-use std::io::{Cursor, Read};
+//! 1Password `.1pux` exports: the `export.data` JSON (`zip_export` reads it from the archive).
 
 use serde_json::Value;
 
-use super::{Format, ImportResult, err, login_item};
+use super::dates::{unix_seconds, unix_to_date};
+use super::{Format, ImportResult, SETUP_KEY, drop_login, err, field, login_item};
 use crate::Result;
-use crate::item::{Card, Field, FieldType, Identity, Item, PasswordHistory, SshKey};
+use crate::item::{Card, Field, Identity, Item, PasswordHistory, SshKey};
 
-pub fn parse_1pux(data: &[u8]) -> Result<ImportResult> {
-    let mut zip =
-        zip::ZipArchive::new(Cursor::new(data)).map_err(|_| err("not a valid .1pux archive"))?;
-    // A zip bomb would otherwise expand without limit in the browser or app.
-    const MAX_EXPORT_DATA: u64 = 256 * 1024 * 1024;
-    let too_big = || err("export.data is too large to import");
-    let entry = zip
-        .by_name("export.data")
-        .map_err(|_| err(".1pux archive has no export.data"))?;
-    if entry.size() > MAX_EXPORT_DATA {
-        return Err(too_big());
-    }
-    let mut json = String::new();
-    entry
-        .take(MAX_EXPORT_DATA + 1)
-        .read_to_string(&mut json)
-        .map_err(|_| err("could not read export.data"))?;
-    if json.len() as u64 > MAX_EXPORT_DATA {
-        return Err(too_big());
-    }
-    let v: Value = serde_json::from_str(&json).map_err(|_| err("export.data is not valid JSON"))?;
+pub fn parse(json: &str) -> Result<ImportResult> {
+    let v: Value = serde_json::from_str(json).map_err(|_| err("export.data is not valid JSON"))?;
 
     let mut items = Vec::new();
     let mut warnings = Vec::new();
@@ -44,13 +24,6 @@ pub fn parse_1pux(data: &[u8]) -> Result<ImportResult> {
             }
         }
     }
-    let attachments = zip
-        .file_names()
-        .filter(|n| n.as_ref().is_ok_and(|n| n.starts_with("files/")))
-        .count();
-    if attachments > 0 {
-        warnings.push(format!("{attachments} attached file(s) were not imported"));
-    }
     Ok(ImportResult {
         format: Format::OnePassword1pux,
         items,
@@ -63,6 +36,79 @@ fn s(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         _ => String::new(),
+    }
+}
+
+/// A field of an item's sections.
+struct SectionField {
+    id: String,
+    title: String,
+    /// The value object's key ("concealed", "address", "date"…).
+    kind: String,
+    value: Value,
+    text: String,
+    hidden: bool,
+    /// Its value went into the item's typed part, so it isn't a custom field too.
+    used: bool,
+}
+
+struct Sections(Vec<SectionField>);
+
+impl Sections {
+    /// The first of these field ids that has a value (the last field with that id counts).
+    fn find(&mut self, ids: &[&str]) -> Option<&mut SectionField> {
+        let at = ids
+            .iter()
+            .find_map(|id| self.0.iter().rposition(|f| f.id.eq_ignore_ascii_case(id)))?;
+        self.0.get_mut(at)
+    }
+
+    /// The text of [`Self::find`], for the item's typed part.
+    fn take(&mut self, ids: &[&str]) -> String {
+        self.find(ids).map_or_else(String::new, |f| {
+            f.used = true;
+            f.text.clone()
+        })
+    }
+
+    /// A card's `(month, year)`; left as a custom field when it isn't a month.
+    fn take_expiry(&mut self) -> (String, String) {
+        let Some(f) = self.find(&["expiry"]) else {
+            return Default::default();
+        };
+        let Some((year, month)) = year_month(&s(&f.value)) else {
+            return Default::default();
+        };
+        f.used = true;
+        (month.trim_start_matches('0').to_owned(), year)
+    }
+
+    /// An identity's address: its parts, or one line when it isn't in parts.
+    fn take_address(&mut self, to: &mut Identity) {
+        let Some(f) = self.find(&["address"]) else {
+            return;
+        };
+        f.used = true;
+        if f.kind != "address" {
+            to.address1 = f.text.clone();
+            return;
+        }
+        let part = |key: &str| s(&f.value[key]).trim().to_owned();
+        let street = part("street");
+        let mut lines = street.lines().map(str::trim).filter(|l| !l.is_empty());
+        to.address1 = lines.next().unwrap_or("").to_owned();
+        to.address2 = lines.collect::<Vec<_>>().join(", ");
+        to.city = part("city");
+        to.state = part("state");
+        to.postal_code = part("zip");
+        to.country = part("country");
+    }
+
+    fn into_fields(self) -> impl Iterator<Item = Field> {
+        self.0.into_iter().filter(|f| !f.used).map(|f| {
+            let name = if f.title.is_empty() { f.id } else { f.title };
+            field(name, f.text, f.hidden)
+        })
     }
 }
 
@@ -84,61 +130,49 @@ fn convert(it: &Value, vault: &str, warnings: &mut Vec<String>) -> Item {
     let (mut username, mut password) = (String::new(), s(&d["password"]));
     let mut fields = Vec::new();
     for lf in d["loginFields"].as_array().into_iter().flatten() {
+        let value = s(&lf["value"]);
         match s(&lf["designation"]).as_str() {
-            "username" => username = s(&lf["value"]),
-            "password" => password = s(&lf["value"]),
-            _ => {
-                let value = s(&lf["value"]);
-                if !value.is_empty() {
-                    let field_type = if s(&lf["fieldType"]) == "P" {
-                        FieldType::Hidden
-                    } else {
-                        FieldType::Text
-                    };
-                    fields.push(Field {
-                        extra: Default::default(),
-                        name: s(&lf["name"]),
-                        value,
-                        field_type,
-                    });
-                }
-            }
+            "username" => username = value,
+            "password" => password = value,
+            _ if value.is_empty() => {}
+            _ => fields.push(field(s(&lf["name"]), value, s(&lf["fieldType"]) == "P")),
         }
     }
 
-    // Section fields: pull out well-known values, keep the rest as custom fields.
-    let mut totp = None;
-    let mut by_id = std::collections::HashMap::new();
+    // Section fields: well-known values go to the item's typed part, the rest stay as custom
+    // fields. A login holds one one-time code; the keys of any others are kept as hidden fields.
+    let mut totp: Option<String> = None;
+    let mut sections = Sections(Vec::new());
     for section in d["sections"].as_array().into_iter().flatten() {
         for f in section["fields"].as_array().into_iter().flatten() {
             let id = s(&f["id"]);
-            let (value, hidden, kind) = field_value(&f["value"]);
+            let title = s(&f["title"]);
+            let (text, mut hidden, kind) = field_value(&f["value"]);
+            if text.is_empty() {
+                continue;
+            }
             if kind == "totp" || id.starts_with("TOTP_") {
-                totp.get_or_insert(value);
-                continue;
+                if totp.is_none() {
+                    totp = Some(text);
+                    continue;
+                }
+                hidden = true;
             }
-            if value.is_empty() {
-                continue;
-            }
-            by_id.insert(id.to_ascii_lowercase(), value.clone());
-            let name = Some(s(&f["title"])).filter(|t| !t.is_empty()).unwrap_or(id);
-            fields.push(Field {
-                extra: Default::default(),
-                name,
-                value,
-                field_type: if hidden {
-                    FieldType::Hidden
+            sections.0.push(SectionField {
+                title: if title.is_empty() && kind == "totp" {
+                    SETUP_KEY.to_owned()
                 } else {
-                    FieldType::Text
+                    title
                 },
+                value: f["value"][kind.as_str()].clone(),
+                id,
+                kind,
+                text,
+                hidden,
+                used: false,
             });
         }
     }
-    let get = |ids: &[&str]| {
-        ids.iter()
-            .find_map(|i| by_id.get(*i).cloned())
-            .unwrap_or_default()
-    };
 
     let mut item = login_item(
         &title,
@@ -151,6 +185,7 @@ fn convert(it: &Value, vault: &str, warnings: &mut Vec<String>) -> Item {
     item.folder = Some(vault.to_owned()).filter(|v| !v.is_empty());
     item.tags = ov["tags"].as_array().into_iter().flatten().map(s).collect();
     item.favorite = it["favIndex"].as_i64().unwrap_or(0) > 0;
+    item.created_at = unix_seconds(&it["createdAt"]);
     if s(&it["state"]) == "archived" {
         item.tags.push("archived".into());
     }
@@ -161,55 +196,67 @@ fn convert(it: &Value, vault: &str, warnings: &mut Vec<String>) -> Item {
         .map(|h| PasswordHistory {
             extra: Default::default(),
             password: s(&h["value"]),
-            changed_at: h["time"].as_i64().unwrap_or(0),
+            changed_at: unix_seconds(&h["time"]),
         })
         .collect();
 
+    let mut keep_login = false;
     match category.as_str() {
-        "001" | "005" => {}
+        "001" | "005" => keep_login = true,
         "002" => {
-            let expiry = get(&["expiry"]);
+            let (exp_month, exp_year) = sections.take_expiry();
             item.card = Some(Card {
                 extra: Default::default(),
-                cardholder_name: get(&["cardholder"]),
-                brand: get(&["type"]),
-                number: get(&["ccnum", "number"]),
-                exp_month: expiry
-                    .get(4..)
-                    .map(|m| m.trim_start_matches('0').to_owned())
-                    .unwrap_or_default(),
-                exp_year: expiry.get(..4).unwrap_or("").to_owned(),
-                code: get(&["cvv"]),
+                cardholder_name: sections.take(&["cardholder"]),
+                brand: sections.take(&["type"]),
+                number: sections.take(&["ccnum", "number"]),
+                exp_month,
+                exp_year,
+                code: sections.take(&["cvv"]),
             });
-            item.login = None;
         }
         "004" => {
-            item.identity = Some(Identity {
-                first_name: get(&["firstname"]),
-                middle_name: get(&["initial"]),
-                last_name: get(&["lastname"]),
-                company: get(&["company"]),
-                email: get(&["email"]),
-                phone: get(&["defphone", "cellphone", "homephone"]),
-                address1: get(&["address"]),
-                username: get(&["username"]),
+            let mut identity = Identity {
+                first_name: sections.take(&["firstname"]),
+                middle_name: sections.take(&["initial"]),
+                last_name: sections.take(&["lastname"]),
+                company: sections.take(&["company"]),
+                email: sections.take(&["email"]),
+                phone: sections.take(&["defphone", "cellphone", "homephone"]),
+                username: sections.take(&["username"]),
                 ..Default::default()
-            });
-            item.login = None;
+            };
+            sections.take_address(&mut identity);
+            item.identity = Some(identity);
         }
         "114" => {
-            item.ssh_key = ssh_key(d);
-            item.login = None;
+            item.ssh_key = sections.0.iter_mut().find_map(|f| {
+                (f.kind == "sshKey" && f.value.is_object()).then(|| {
+                    f.used = true;
+                    SshKey {
+                        extra: Default::default(),
+                        private_key: s(&f.value["privateKey"]),
+                        public_key: s(&f.value["metadata"]["publicKey"]),
+                        fingerprint: s(&f.value["metadata"]["fingerprint"]),
+                    }
+                })
+            });
         }
-        "003" => item.login = None,
+        "003" => {}
         other => {
-            // Bank accounts, licences, servers, databases…: keep the data as fields.
-            let keep_login = item
-                .login
-                .as_ref()
-                .is_some_and(|l| !l.username.is_empty() || !l.password.is_empty());
-            if !keep_login {
-                item.login = None;
+            // Bank accounts, licences, servers, databases…: keep the data as fields. A website
+            // alone doesn't make a login (a membership has one too); a one-time code does.
+            if let Some(l) = &mut item.login {
+                keep_login = !l.username.is_empty() || !l.password.is_empty() || l.totp.is_some();
+                // Databases, servers, email accounts and API credentials.
+                if keep_login && matches!(other, "102" | "110" | "111" | "112") {
+                    if l.username.is_empty() {
+                        l.username = sections.take(&["username", "pop_username"]);
+                    }
+                    if l.password.is_empty() {
+                        l.password = sections.take(&["password", "credential", "pop_password"]);
+                    }
+                }
             }
             if !matches!(other, "") {
                 warnings.push(format!(
@@ -218,30 +265,20 @@ fn convert(it: &Value, vault: &str, warnings: &mut Vec<String>) -> Item {
             }
         }
     }
+    fields.extend(sections.into_fields());
     item.fields = fields;
+    if !keep_login {
+        drop_login(&mut item);
+    }
     item
 }
 
-fn ssh_key(d: &Value) -> Option<SshKey> {
-    d["sections"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find_map(|sec| {
-            sec["fields"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find_map(|f| {
-                    let k = &f["value"]["sshKey"];
-                    k.is_object().then(|| SshKey {
-                        extra: Default::default(),
-                        private_key: s(&k["privateKey"]),
-                        public_key: s(&k["metadata"]["publicKey"]),
-                        fingerprint: s(&k["metadata"]["fingerprint"]),
-                    })
-                })
-        })
+/// `(year, month)` of a `monthYear` value (YYYYMM), both as written.
+fn year_month(v: &str) -> Option<(String, String)> {
+    let digits = v.len() == 6 && v.bytes().all(|b| b.is_ascii_digit());
+    let (year, month) = (v.get(..4)?, v.get(4..)?);
+    let known = digits && (1..=12).contains(&month.parse::<u8>().ok()?);
+    known.then(|| (year.to_owned(), month.to_owned()))
 }
 
 /// `(text, hidden, kind)` for a section field's single-key value object.
@@ -250,8 +287,8 @@ fn field_value(v: &Value) -> (String, bool, String) {
         return (String::new(), false, String::new());
     };
     let text = match kind.as_str() {
-        "email" => s(&inner["email_address"]),
-        "address" => ["street", "city", "state", "zip", "country"]
+        "email" if inner.is_object() => s(&inner["email_address"]),
+        "address" if inner.is_object() => ["street", "city", "state", "zip", "country"]
             .iter()
             .map(|k| s(&inner[*k]))
             .filter(|p| !p.is_empty())
@@ -259,6 +296,14 @@ fn field_value(v: &Value) -> (String, bool, String) {
             .join(", "),
         "sshKey" => s(&inner["privateKey"]),
         "file" => String::new(),
+        "date" => inner
+            .as_i64()
+            .and_then(unix_to_date)
+            .unwrap_or_else(|| s(inner)),
+        "monthYear" => match year_month(&s(inner)) {
+            Some((year, month)) => format!("{month}/{year}"),
+            None => s(inner),
+        },
         _ => s(inner),
     };
     let hidden = matches!(kind.as_str(), "concealed" | "creditCardNumber" | "sshKey");
@@ -268,16 +313,32 @@ fn field_value(v: &Value) -> (String, bool, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use crate::item::FieldType;
 
     fn pux(json: &str) -> Vec<u8> {
-        let mut buf = Cursor::new(Vec::new());
-        let mut z = zip::ZipWriter::new(&mut buf);
-        z.start_file("export.data", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        z.write_all(json.as_bytes()).unwrap();
-        z.finish().unwrap();
-        buf.into_inner()
+        super::super::zip_export::tests::archive(&[
+            ("export.data", json.as_bytes()),
+            ("files/", b""),
+            ("files/d1__scan.pdf", b"x"),
+        ])
+    }
+
+    /// An export with these items (JSON objects).
+    fn items(json: &str) -> ImportResult {
+        let data = pux(&format!(
+            r#"{{"accounts":[{{"vaults":[{{"attrs":{{"name":"V"}},"items":[{json}]}}]}}]}}"#
+        ));
+        super::super::import(&data, None, None).unwrap()
+    }
+
+    fn fields(i: &Item) -> Vec<(&str, &str, bool)> {
+        i.fields
+            .iter()
+            .map(|f| {
+                let hidden = f.field_type == FieldType::Hidden;
+                (f.name.as_str(), f.value.as_str(), hidden)
+            })
+            .collect()
     }
 
     #[test]
@@ -295,7 +356,7 @@ mod tests {
              {"title":"expiry","id":"expiry","value":{"monthYear":203007}},{"title":"cvv","id":"cvv","value":{"concealed":"123"}}]}]}}
         ]}]}]}"#,
         );
-        let r = super::super::import(&data, None).unwrap();
+        let r = super::super::import(&data, None, None).unwrap();
         assert_eq!(r.format, Format::OnePassword1pux);
         let gh = &r.items[0];
         assert_eq!(gh.folder.as_deref(), Some("Private"));
@@ -314,5 +375,112 @@ mod tests {
             ("4111", "7", "2030")
         );
         assert!(r.items[1].login.is_none());
+        // core-14: nothing twice.
+        assert!(r.items[1].fields.is_empty());
+        assert_eq!(r.warnings, ["1 attached file was not imported"]);
+    }
+
+    const URI: &str = "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP";
+
+    /// core-1: a one-time-code key and websites survive in every kind of item.
+    #[test]
+    fn codes_and_websites_of_items_that_are_no_logins() {
+        let r = items(
+            r#"{"categoryUuid":"003","overview":{"title":"Note","urls":[{"url":"https://a.example"}]},
+                "details":{"notesPlain":"n","sections":[{"fields":[{"id":"TOTP_1","title":"","value":{"totp":"KEY1"}}]}]}},
+               {"categoryUuid":"112","overview":{"title":"API"},
+                "details":{"sections":[{"fields":[{"id":"username","title":"username","value":{"string":"svc"}},
+                  {"id":"credential","title":"credential","value":{"concealed":"tok"}},
+                  {"id":"hostname","title":"hostname","value":{"string":"h"}},
+                  {"id":"TOTP_1","title":"code","value":{"totp":"otpauth://totp/x?secret=JBSWY3DPEHPK3PXP"}}]}]}},
+               {"categoryUuid":"112","overview":{"title":"API 2"},
+                "details":{"sections":[{"fields":[{"id":"credential","title":"credential","value":{"concealed":"tok"}}]}]}},
+               {"categoryUuid":"106","overview":{"title":"Passport","urls":[{"url":"https://gov.example"}]},"details":{}},
+               {"categoryUuid":"001","overview":{"title":"Two"},
+                "details":{"sections":[{"fields":[{"id":"TOTP_0","title":"empty","value":{"totp":""}},
+                  {"id":"TOTP_1","title":"one","value":{"totp":"KEY1"}},
+                  {"id":"TOTP_2","title":"two","value":{"totp":"KEY2"}},
+                  {"id":"x","title":"","value":{"totp":"KEY3"}}]}]}}"#,
+        );
+        let note = &r.items[0];
+        assert!(note.login.is_none());
+        assert_eq!(
+            fields(note),
+            [
+                (SETUP_KEY, "KEY1", true),
+                ("Website", "https://a.example", false)
+            ]
+        );
+        let api = &r.items[1];
+        let l = api.login.as_ref().unwrap();
+        assert_eq!((l.username.as_str(), l.password.as_str()), ("svc", "tok"));
+        assert_eq!(l.totp.as_deref(), Some(URI));
+        assert_eq!(fields(api), [("hostname", "h", false)]);
+        assert!(r.items[2].login.is_none());
+        assert_eq!(fields(&r.items[2]), [("credential", "tok", true)]);
+        assert!(r.items[3].login.is_none(), "a website makes no login");
+        assert_eq!(
+            fields(&r.items[3]),
+            [("Website", "https://gov.example", false)]
+        );
+        let two = &r.items[4];
+        assert_eq!(two.login.as_ref().unwrap().totp.as_deref(), Some("KEY1"));
+        assert_eq!(
+            fields(two),
+            [("two", "KEY2", true), (SETUP_KEY, "KEY3", true)]
+        );
+    }
+
+    /// core-14: typed values once, addresses in parts, readable dates; core-7: the item's date.
+    #[test]
+    fn typed_values_are_not_doubled() {
+        let r = items(
+            r#"{"categoryUuid":"004","createdAt":1700000000,"overview":{"title":"Me"},"details":{"sections":[{"fields":[
+                 {"id":"firstname","title":"first name","value":{"string":"Sam"}},
+                 {"id":"cellphone","title":"cell","value":{"phone":"2"}},
+                 {"id":"defphone","title":"default phone","value":{"phone":"1"}},
+                 {"id":"birthdate","title":"birth date","value":{"date":1893456000}},
+                 {"id":"address","title":"address","value":{"address":{"street":"1 High St\nFlat 2","city":"Town","state":"ST","zip":"123","country":"ae"}}}]}]}},
+               {"categoryUuid":"114","overview":{"title":"Key"},"details":{"sections":[{"fields":[
+                 {"id":"private_key","title":"private key","value":{"sshKey":{"privateKey":"PRIV","metadata":{"publicKey":"PUB","fingerprint":"FP"}}}}]}]}},
+               {"categoryUuid":"002","overview":{"title":"Card"},"details":{"sections":[{"fields":[
+                 {"id":"validFrom","title":"valid from","value":{"monthYear":202401}},
+                 {"id":"expiry","title":"expiry date","value":{"monthYear":203099}},
+                 {"id":"far","title":"far","value":{"date":9223372036854775807}},
+                 {"id":"pin","title":"PIN","value":{"concealed":"1"}}]}]}}"#,
+        );
+        let me = &r.items[0];
+        let id = me.identity.as_ref().unwrap();
+        assert_eq!(me.created_at, 1_700_000_000);
+        assert_eq!((id.first_name.as_str(), id.phone.as_str()), ("Sam", "1"));
+        assert_eq!(
+            [
+                &id.address1,
+                &id.address2,
+                &id.city,
+                &id.state,
+                &id.postal_code,
+                &id.country
+            ],
+            ["1 High St", "Flat 2", "Town", "ST", "123", "ae"]
+        );
+        assert_eq!(
+            fields(me),
+            [("cell", "2", false), ("birth date", "2030-01-01", false)]
+        );
+        let key = &r.items[1];
+        assert_eq!(key.ssh_key.as_ref().unwrap().public_key, "PUB");
+        assert!(key.fields.is_empty());
+        let card = &r.items[2];
+        assert_eq!(card.card.as_ref().unwrap().exp_year, "");
+        assert_eq!(
+            fields(card),
+            [
+                ("valid from", "01/2024", false),
+                ("expiry date", "203099", false),
+                ("far", "9223372036854775807", false),
+                ("PIN", "1", true)
+            ]
+        );
     }
 }

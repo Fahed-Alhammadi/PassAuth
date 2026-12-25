@@ -49,7 +49,7 @@ export function parseOtpLink(link: string): OtpParse {
   if (!lower.startsWith(PREFIX)) {
     return { problem: "This isn't an authenticator key. Look for a QR code or key on the website's two-step login setup page." };
   }
-  // The core matches the prefix exactly.
+  // Stored with the usual spelling, which older apps need.
   const uri = PREFIX + text.slice(PREFIX.length);
   const rest = uri.slice(PREFIX.length);
   const q = rest.indexOf("?");
@@ -62,9 +62,9 @@ export function parseOtpLink(link: string): OtpParse {
     if (!pair) continue;
     const eq = pair.indexOf("=");
     const k = (eq < 0 ? pair : pair.slice(0, eq)).toLowerCase();
-    const v = eq < 0 ? "" : pair.slice(eq + 1);
+    const v = eq < 0 ? "" : decode(pair.slice(eq + 1));
     if (k === "secret") secret = v;
-    else if (k === "issuer") issuerParam = decode(v);
+    else if (k === "issuer") issuerParam = v;
     else if (k === "algorithm" && !["SHA1", "SHA256", "SHA512"].includes(v.toUpperCase())) {
       return { problem: `This key uses an unsupported algorithm (${v}).` };
     } else if (k === "digits" && !(isUint(v) && +v >= 6 && +v <= 10)) {

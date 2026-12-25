@@ -35,7 +35,7 @@ interface Vectors {
   baseDomain: (Case & { host: string; expected: string })[];
   publicSuffix: (Case & { host: string; expected: string })[];
   urlMatch: (Case & { page: string; url: string; match: string; defaultMatch: string; allowRegex: boolean; expected: boolean; note: string })[];
-  downgrade: (Case & { page: string; url: string; match: string; expected: boolean; note: string })[];
+  downgrade: (Case & { page: string; url: string; match: string; defaultMatch?: DefaultMatch; expected: boolean; note: string })[];
   regexError: (Case & { pattern: string; expected: string | null })[];
   savePlan: (Case & { name: string; candidates: SaveCandidate[]; typedUser: string; password: string; expected: unknown })[];
   passkeyTargets: (Case & { name: string; logins: PasskeyLogin[]; host: string; rpId: string; userName: string; displayName: string; expected: unknown; expectedDefault: string })[];
@@ -98,7 +98,7 @@ test("the match index (toolbar badge, inline menu icon) counts by the same rule"
 });
 
 test("the https → http downgrade rule and refused regular expressions", () => {
-  for (const c of mine(v.downgrade)) expect(downgrade(c.page, saved(c.url, c.match)), c.note).toBe(expectedFor(c));
+  for (const c of mine(v.downgrade)) expect(downgrade(c.page, saved(c.url, c.match), c.defaultMatch), c.note).toBe(expectedFor(c));
   for (const c of mine(v.regexError)) expect(regexError(c.pattern), c.pattern.slice(0, 40)).toBe(expectedFor(c));
 });
 

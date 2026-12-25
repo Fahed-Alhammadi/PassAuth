@@ -63,7 +63,9 @@ On a phone's browser, **More** holds Lock, Password health, Send, Import, Export
 ## Import
 
 In the web vault or the desktop app, open **Import** and choose the export file from your old password manager. JSON (including
-password-protected), CSV, `.1pux` and KDBX exports are supported. The file is read and encrypted on your device; nothing unencrypted
+password-protected and the zip with attachments), CSV, `.1pux` and KDBX exports are supported. For a KeePass database that uses a key
+file, choose that file in the password step. Attached files are not imported; the preview says how many there are and lists everything else
+PassAuth could not keep as it was. Read these notes before you delete the export. The file is read and encrypted on your device; nothing unencrypted
 reaches the server. Which field goes where is in [Import formats](../IMPORT_FORMATS.md).
 
 If an import stops halfway, choose **Continue** on the same page: nothing is saved twice. After you leave the page you'd have to import the

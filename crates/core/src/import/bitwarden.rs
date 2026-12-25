@@ -13,7 +13,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
-use super::{Format, ImportResult, err};
+use super::dates::iso_to_unix;
+use super::{Format, ImportResult, count, err, words};
 use crate::item::{
     Card, Field, FieldType, Identity, Item, Login, LoginUrl, Passkey, PasswordHistory, SshKey,
     UrlMatch,
@@ -72,6 +73,7 @@ fn parse_plain(v: &Value) -> Result<ImportResult> {
                 .as_str()
                 .or_else(|| it["collectionIds"][0].as_str())
                 .and_then(|id| folders.get(id).cloned()),
+            created_at: iso_to_unix(&s(&it["creationDate"])),
             ..Default::default()
         };
         if !it["archivedDate"].is_null() {
@@ -90,11 +92,25 @@ fn parse_plain(v: &Value) -> Result<ImportResult> {
             .map(|h| PasswordHistory {
                 extra: Default::default(),
                 password: s(&h["password"]),
-                changed_at: 0,
+                changed_at: iso_to_unix(&s(&h["lastUsedDate"])),
             })
             .collect();
         match it["type"].as_i64() {
-            Some(1) => item.login = Some(login(&it["login"])),
+            Some(1) => {
+                let l = login(&it["login"]);
+                let listed = it["login"]["fido2Credentials"]
+                    .as_array()
+                    .map_or(0, Vec::len);
+                let lost = listed.saturating_sub(l.passkeys.len());
+                if lost > 0 {
+                    warnings.push(format!(
+                        "\"{}\": {} could not be imported",
+                        item.name,
+                        count(lost, "passkey", "passkeys")
+                    ));
+                }
+                item.login = Some(l);
+            }
             Some(2) => {}
             Some(3) => {
                 let c = &it["card"];
@@ -128,23 +144,31 @@ fn parse_plain(v: &Value) -> Result<ImportResult> {
                                 "login" | "card" | "identity" | "sshKey" | "secureNote"
                             )
                         }) {
-                            for (fk, fv) in inner {
-                                if !s(fv).is_empty() {
-                                    item.fields.push(Field {
-                                        extra: Default::default(),
-                                        name: fk.clone(),
-                                        value: s(fv),
-                                        field_type: FieldType::Text,
-                                    });
+                            for (key, v) in inner {
+                                let value = match v {
+                                    Value::Array(_) | Value::Object(_) => v.to_string(),
+                                    _ => s(v),
+                                };
+                                if !value.is_empty() {
+                                    item.fields.push(super::field(
+                                        label(key),
+                                        value,
+                                        is_secret(key),
+                                    ));
                                 }
                             }
                         }
                     }
                 }
+                let kind = match other {
+                    Some(6) => "bank account".to_owned(),
+                    Some(7) => "driver's license".to_owned(),
+                    Some(8) => "passport".to_owned(),
+                    other => format!("unknown item type {}", other.unwrap_or(0)),
+                };
                 warnings.push(format!(
-                    "\"{}\": item type {:?} imported as a note",
-                    item.name,
-                    other.unwrap_or(0)
+                    "\"{}\": {kind} imported as a note with custom fields",
+                    item.name
                 ));
             }
         }
@@ -155,6 +179,45 @@ fn parse_plain(v: &Value) -> Result<ImportResult> {
         items,
         warnings,
     })
+}
+
+/// A JSON key as a field name: "accountNumber" is "Account number".
+fn label(key: &str) -> String {
+    let words: Vec<String> = words(key)
+        .into_iter()
+        .map(|w| match w.as_str() {
+            "pin" | "iban" | "ssn" | "id" => w.to_uppercase(),
+            _ => w,
+        })
+        .collect();
+    let text = words.join(" ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => key.to_owned(),
+    }
+}
+
+/// Whether a value of a bank account, licence, passport or later type (or of a CSV column) is
+/// hidden on the item page. Whole words only: a country code or a "shipping" key is no secret.
+pub(super) fn is_secret(key: &str) -> bool {
+    let words = words(key);
+    let has = |w: &str| words.iter().any(|x| x == w);
+    ["pin", "iban", "ssn", "password", "secret", "cvv"]
+        .iter()
+        .any(|w| has(w))
+        || (has("number")
+            && [
+                "account",
+                "card",
+                "license",
+                "licence",
+                "passport",
+                "identification",
+                "id",
+            ]
+            .iter()
+            .any(|w| has(w)))
 }
 
 fn field(f: &Value) -> Option<Field> {
@@ -209,7 +272,10 @@ fn login(l: &Value) -> Login {
 }
 
 fn passkey(p: &Value) -> Option<Passkey> {
-    if s(&p["keyAlgorithm"]) != "ECDSA" || s(&p["keyCurve"]) != "P-256" {
+    if s(&p["keyAlgorithm"]) != "ECDSA"
+        || s(&p["keyCurve"]) != "P-256"
+        || s(&p["keyValue"]).is_empty()
+    {
         return None;
     }
     let raw_id = s(&p["credentialId"]);
@@ -229,7 +295,7 @@ fn passkey(p: &Value) -> Option<Passkey> {
         private_key: s(&p["keyValue"]),
         counter: s(&p["counter"]).parse().unwrap_or(0),
         discoverable: s(&p["discoverable"]) == "true",
-        created_at: 0,
+        created_at: iso_to_unix(&s(&p["creationDate"])),
     })
 }
 
@@ -302,8 +368,13 @@ fn decrypt_protected(v: &Value, password: &str) -> Result<String> {
     hk.expand(b"mac", &mut mac).map_err(|_| Error::Kdf)?;
 
     let result = decrypt_enc_string(&s(&v["encKeyValidation_DO_NOT_EDIT"]), &enc, &mac)
-        .map_err(|_| err("wrong password for this export"))
-        .and_then(|_| decrypt_enc_string(&s(&v["data"]), &enc, &mac));
+        // `Decrypt` here is a wrong password: this value only exists to check it.
+        .and_then(|_| {
+            decrypt_enc_string(&s(&v["data"]), &enc, &mac).map_err(|e| match e {
+                Error::Decrypt => err("the export is damaged"),
+                e => e,
+            })
+        });
     enc.zeroize();
     mac.zeroize();
     String::from_utf8(result?).map_err(|_| err("decrypted export is not text"))
@@ -417,13 +488,115 @@ mod tests {
             parse_json(&file, None),
             Err(Error::PasswordRequired)
         ));
-        assert!(
-            parse_json(&file, Some("nope"))
-                .unwrap_err()
-                .to_string()
-                .contains("wrong password")
-        );
+        assert!(matches!(
+            parse_json(&file, Some("nope")),
+            Err(Error::Decrypt)
+        ));
         assert_eq!(parse_json(&file, Some("export-pw")).unwrap().items.len(), 3);
+
+        // Not the password's fault: a damaged content or an unreadable check value.
+        let mut v: Value = serde_json::from_str(&file).unwrap();
+        v["data"] = enc_string(PLAIN.as_bytes(), &enc, &[1; 32]).into();
+        let e = parse_json(&v.to_string(), Some("export-pw")).unwrap_err();
+        assert!(matches!(e, Error::Import(_)), "{e}");
+        v["encKeyValidation_DO_NOT_EDIT"] = "7.abc".into();
+        let e = parse_json(&v.to_string(), Some("export-pw")).unwrap_err();
+        assert!(matches!(e, Error::Import(_)), "{e}");
+    }
+
+    /// core-7: dates in the file are kept.
+    #[test]
+    fn dates_are_kept() {
+        let r = parse_json(
+            r#"{"encrypted":false,"items":[{"type":1,"name":"A","creationDate":"2023-11-14T22:13:20.000Z",
+              "revisionDate":"2024-01-01T00:00:00.000Z",
+              "passwordHistory":[{"password":"old","lastUsedDate":"2023-11-14T22:13:21.5Z"},{"password":"older","lastUsedDate":null}],
+              "login":{"fido2Credentials":[{"credentialId":"b64.AAEC","keyAlgorithm":"ECDSA","keyCurve":"P-256","keyValue":"MIGH",
+                "creationDate":"2023-11-14T22:13:22.000Z"}]}}]}"#,
+            None,
+        )
+        .unwrap();
+        let i = &r.items[0];
+        assert_eq!(i.created_at, 1_700_000_000);
+        assert_eq!(i.password_history[0].changed_at, 1_700_000_001);
+        assert_eq!(i.password_history[1].changed_at, 0);
+        assert_eq!(
+            i.login.as_ref().unwrap().passkeys[0].created_at,
+            1_700_000_002
+        );
+    }
+
+    /// core-20: the secrets of the newer types are hidden, their names readable.
+    #[test]
+    fn newer_types_hide_their_secrets() {
+        let r = parse_json(
+            r#"{"encrypted":false,"items":[
+              {"type":6,"name":"Bank","bankAccount":{"bankName":"B","accountNumber":"12345","pin":"9876","iban":"XX00","countryCode":"AE","shipping":"no","contacts":["a"],"branch":null}},
+              {"type":7,"name":"Car","driversLicense":{"licenseNumber":"L1"}},
+              {"type":8,"name":"Pass","passport":{"passportNumber":"P1","nationalIdentificationNumber":"N1"}},
+              {"type":99,"name":"New","thing":{"a":"b"}}]}"#,
+            None,
+        )
+        .unwrap();
+        let fields = |n: usize| -> Vec<(String, String, bool)> {
+            let mut out: Vec<_> = r.items[n]
+                .fields
+                .iter()
+                .map(|f| {
+                    let hidden = f.field_type == FieldType::Hidden;
+                    (f.name.clone(), f.value.clone(), hidden)
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let f = |n: &str, v: &str, h: bool| (n.to_owned(), v.to_owned(), h);
+        assert_eq!(
+            fields(0),
+            [
+                f("Account number", "12345", true),
+                f("Bank name", "B", false),
+                f("Contacts", "[\"a\"]", false),
+                f("Country code", "AE", false),
+                f("IBAN", "XX00", true),
+                f("PIN", "9876", true),
+                f("Shipping", "no", false),
+            ]
+        );
+        assert_eq!(fields(1), [f("License number", "L1", true)]);
+        assert!(fields(2).iter().all(|f| f.2));
+        assert_eq!(
+            r.warnings,
+            [
+                "\"Bank\": bank account imported as a note with custom fields",
+                "\"Car\": driver's license imported as a note with custom fields",
+                "\"Pass\": passport imported as a note with custom fields",
+                "\"New\": unknown item type 99 imported as a note with custom fields",
+            ]
+        );
+    }
+
+    /// core-21: a passkey that can't be converted is reported.
+    #[test]
+    fn lost_passkeys_are_reported() {
+        let good = r#"{"credentialId":"b64.AAEC","keyAlgorithm":"ECDSA","keyCurve":"P-256","keyValue":"MIGH"}"#;
+        let bad = [
+            r#"{"credentialId":"b64.AAEC","keyAlgorithm":"RSA","keyCurve":"P-256","keyValue":"MIGH"}"#,
+            r#"{"credentialId":"odd","keyAlgorithm":"ECDSA","keyCurve":"P-256","keyValue":"MIGH"}"#,
+            r#"{"credentialId":"b64.AAEC","keyAlgorithm":"ECDSA","keyCurve":"P-256","keyValue":""}"#,
+        ];
+        let file = |keys: &str| {
+            format!(
+                r#"{{"encrypted":false,"items":[{{"type":1,"name":"Site","login":{{"fido2Credentials":[{keys}]}}}}]}}"#
+            )
+        };
+        let r = parse_json(&file(good), None).unwrap();
+        assert!(r.warnings.is_empty());
+        let r = parse_json(&file(&format!("{good},{}", bad[0])), None).unwrap();
+        assert_eq!(r.items[0].login.as_ref().unwrap().passkeys.len(), 1);
+        assert_eq!(r.warnings, ["\"Site\": 1 passkey could not be imported"]);
+        let r = parse_json(&file(&bad.join(",")), None).unwrap();
+        assert_eq!(r.warnings, ["\"Site\": 3 passkeys could not be imported"]);
     }
 
     #[test]

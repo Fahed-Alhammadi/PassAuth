@@ -28,13 +28,14 @@ impl Totp {
             digits: 6,
             period: 30,
         };
-        let secret = if let Some(rest) = input.strip_prefix("otpauth://totp/") {
+        let secret = if let Some(rest) = strip_totp_prefix(input) {
             let query = rest.split_once('?').map(|(_, q)| q).unwrap_or("");
             let mut secret = None;
             for pair in query.split('&') {
                 let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                let v = percent_decode(v);
                 match k.to_ascii_lowercase().as_str() {
-                    "secret" => secret = Some(v.to_owned()),
+                    "secret" => secret = Some(v),
                     "algorithm" => {
                         totp.algorithm = match v.to_ascii_uppercase().as_str() {
                             "SHA1" => Algorithm::Sha1,
@@ -78,6 +79,36 @@ impl Totp {
     pub fn remaining(&self, unix_time: u64) -> u64 {
         self.period - unix_time % self.period
     }
+}
+
+/// What follows `otpauth://totp/`, in any case (QR codes in alphanumeric mode are all upper case).
+fn strip_totp_prefix(uri: &str) -> Option<&str> {
+    const PREFIX: &str = "otpauth://totp/";
+    let head = uri.get(..PREFIX.len())?;
+    head.eq_ignore_ascii_case(PREFIX)
+        .then(|| &uri[PREFIX.len()..])
+}
+
+/// `%XX` sequences decoded, nothing else ("+" is not a space). A value that isn't valid
+/// afterwards (a stray "%", bytes that aren't UTF-8) stays as it is, as in the apps' parsers.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = |at: usize| b.get(at).and_then(|c| char::from(*c).to_digit(16));
+            let (Some(high), Some(low)) = (hex(i + 1), hex(i + 2)) else {
+                return s.to_owned();
+            };
+            out.push((high * 16 + low) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_owned())
 }
 
 fn hmac<D: EagerHash>(key: &[u8], msg: &[u8]) -> Vec<u8>
@@ -150,6 +181,31 @@ mod tests {
         assert_eq!(bare.secret, b"Hello!\xde\xad\xbe\xef");
         assert_eq!(bare.generate(0).len(), 6);
         assert!(Totp::parse("not base32 !!").is_err());
+    }
+
+    /// core-8: links with percent sequences or an upper-case scheme.
+    #[test]
+    fn encoded_and_upper_case_links() {
+        let want = Totp::parse("JBSWY3DPEHPK3PXP").unwrap();
+        for link in [
+            "otpauth://totp/Ex:me?secret=JBSWY3DPEHPK3PXP%3D%3D%3D%3D&issuer=Ex",
+            "otpauth://totp/x?secret=JBSW%20Y3DP%20EHPK%203PXP",
+            "OTPAUTH://TOTP/EX:ME?SECRET=JBSWY3DPEHPK3PXP&ISSUER=EX",
+            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=%36&period=3%30&algorithm=SHA%31",
+        ] {
+            assert_eq!(Totp::parse(link).unwrap(), want, "{link}");
+        }
+        for link in [
+            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP%",
+            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP%3",
+            "otpauth://totp/x?secret=JBSWY3DP+EHPK3PXP",
+            "otpauth://totp/x?secret=%FF%FE",
+            "otpauth://totp/x?secret=%",
+            "otpauth://totp%2Fx?secret=JBSWY3DPEHPK3PXP",
+            "otpauth://é",
+        ] {
+            assert!(Totp::parse(link).is_err(), "{link}");
+        }
     }
 
     #[test]

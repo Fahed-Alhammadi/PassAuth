@@ -44,6 +44,16 @@ final class OtpAuthTests: XCTestCase {
         invalid("otpauth://totp/x?secret=not*base32")
     }
 
+    func testPercentSequencesAreDecodedForTheChecks() {
+        // The link is stored as it is; the core reads it the same way.
+        let uri = "otpauth://totp/Ex:me?secret=JBSWY3DP%3D%3D%3D%3D&issuer=Ex%20Co&digits=%38"
+        XCTAssertEqual(valid(uri).value, uri)
+        XCTAssertEqual(valid(uri).issuer, "Ex Co")
+        invalid("otpauth://totp/x?secret=JBSWY3DP+EHPK3PXP")
+        invalid("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP%")
+        invalid("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=%35")
+    }
+
     func testUnsupportedKinds() {
         invalid("otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1")
         invalid("otpauth-migration://offline?data=CjEKCkhlbGxvId6tvu8")

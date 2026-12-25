@@ -143,7 +143,7 @@ struct ItemView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     if i.updatedAt > 0 { Text("Last edited \(formatDate(i.updatedAt))") }
                     if i.createdAt > 0 { Text("Created \(formatDate(i.createdAt))") }
-                    if let p = i.passwordHistory.first { Text("Password changed \(formatDate(p.changedAt))") }
+                    if let p = i.passwordHistory.first, p.changedAt > 0 { Text("Password changed \(formatDate(p.changedAt))") }
                 }
                 .font(.footnote).foregroundStyle(Color.paMuted)
                 .accessibilityElement(children: .combine)

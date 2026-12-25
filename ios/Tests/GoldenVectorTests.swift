@@ -21,7 +21,7 @@ final class GoldenVectorTests: XCTestCase {
         return object
     }()
 
-    private static let sections = ["normalizeHost", "baseDomain", "publicSuffix", "urlMatch", "downgrade", "regexError", "savePlan", "passkeyTargets", "rpId"]
+    private static let sections = ["normalizeHost", "baseDomain", "publicSuffix", "urlMatch", "downgrade", "totpKey", "regexError", "savePlan", "passkeyTargets", "rpId"]
 
     private func cases(_ name: String) -> [Object] {
         Self.vectors[name] as? [Object] ?? []
@@ -78,7 +78,14 @@ final class GoldenVectorTests: XCTestCase {
         for c in cases("downgrade") {
             let page = c["page"] as? String ?? "", url = c["url"] as? String ?? ""
             let match = UrlMatch(rawValue: c["match"] as? String ?? "") ?? .domain
-            XCTAssertEqual(UrlMatcher.downgrade(page, LoginUrl(url: url, match: match)), c["expected"] as? Bool, "downgrade \(page) vs \(url) (\(c["note"] ?? ""))")
+            let fallback = UrlMatch(rawValue: c["defaultMatch"] as? String ?? "") ?? .domain
+            XCTAssertEqual(UrlMatcher.downgrade(page, LoginUrl(url: url, match: match), fallback: fallback), c["expected"] as? Bool, "downgrade \(page) vs \(url) (\(c["note"] ?? ""))")
+        }
+        // Setup keys: the app's parser accepts exactly the keys the core makes codes from.
+        for c in cases("totpKey") {
+            let key = c["key"] as? String ?? ""
+            let got = OtpAuth.parse(key).key.flatMap { try? totpCode(secret: $0.value, unixSeconds: 59).code }
+            XCTAssertEqual(got, string(c["expected"]), "totpKey \(key) (\(c["note"] ?? ""))")
         }
         for c in cases("regexError") {
             let pattern = c["pattern"] as? String ?? ""

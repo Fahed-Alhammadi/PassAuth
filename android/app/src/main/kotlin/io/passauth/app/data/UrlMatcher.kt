@@ -93,8 +93,9 @@ object UrlMatcher {
     fun matchesAny(page: String, login: Login, fallback: UrlMatch = UrlMatch.Domain, allowRegex: Boolean = true): Boolean =
         login.urls.isNotEmpty() && matchUrls(page, fallback.wire, login.urls.map { SavedUrl(it.url, it.match.wire, allowRegex) }).any { it }
 
-    /** Refuse to send a secret saved for an https site to an http page (localhost excepted). */
-    fun downgrade(page: String, item: LoginUrl): Boolean = coreDowngrade(page, item.url, item.match.wire)
+    /** Refuse to send a secret saved for an https site to an http page (localhost excepted). `fallback` as in [matches]. */
+    fun downgrade(page: String, item: LoginUrl, fallback: UrlMatch = UrlMatch.Domain): Boolean =
+        coreDowngrade(page, item.url, item.match.wire, fallback.wire)
 
     /**
      * Why the core refuses [pattern] as a website pattern (longer than 300 characters, too large,

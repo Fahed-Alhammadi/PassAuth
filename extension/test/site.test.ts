@@ -131,6 +131,10 @@ test("downgrade: https logins are not sent to http pages", () => {
   expect(downgrade("http://example.com/", { url: "https://example.com", match: "domain" })).toBe(true);
   expect(downgrade("https://example.com/", { url: "https://example.com", match: "domain" })).toBe(false);
   expect(downgrade("http://localhost:8080/", { url: "https://localhost", match: "domain" })).toBe(false);
+  // "default" is judged as what it resolves to; a plain host name stays saved for https.
+  expect(downgrade("http://nas.local/", { url: "nas\\.local", match: "default" }, "regex")).toBe(false);
+  expect(downgrade("http://nas.local/", { url: "nas\\.local", match: "default" })).toBe(true);
+  expect(downgrade("http://bank.com/", { url: "bank.com", match: "default" }, "regex")).toBe(true);
 });
 
 test("parse: a missing scheme reads as https; nonsense is null", () => {

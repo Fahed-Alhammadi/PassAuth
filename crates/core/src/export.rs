@@ -140,15 +140,10 @@ pub fn csv(items: &[Item]) -> Result<String> {
             _ => continue,
         };
         let login = i.login.as_ref();
-        let uris = login
-            .map(|l| {
-                l.urls
-                    .iter()
-                    .map(|u| u.url.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .unwrap_or_default();
+        let uris = match login {
+            Some(l) => uri_cell(l.urls.iter().map(|u| u.url.as_str()))?,
+            None => String::new(),
+        };
         w.write_record([
             i.folder.as_deref().unwrap_or(""),
             if i.favorite { "1" } else { "" },
@@ -164,6 +159,25 @@ pub fn csv(items: &[Item]) -> Result<String> {
     }
     let bytes = w.into_inner().map_err(|e| Error::Import(e.to_string()))?;
     String::from_utf8(bytes).map_err(|_| Error::Import("CSV is not UTF-8".into()))
+}
+
+/// Several addresses in one cell: a CSV row of its own, so an address with a comma or a quote
+/// is quoted (the importer reads the cell the same way). Empty without addresses.
+fn uri_cell<'a>(urls: impl Iterator<Item = &'a str>) -> Result<String> {
+    let urls: Vec<&str> = urls.filter(|u| !u.is_empty()).collect();
+    if urls.is_empty() {
+        return Ok(String::new());
+    }
+    let mut w = csv::Writer::from_writer(Vec::new());
+    w.write_record(&urls)
+        .map_err(|e| Error::Import(e.to_string()))?;
+    let bytes = w.into_inner().map_err(|e| Error::Import(e.to_string()))?;
+    let mut cell =
+        String::from_utf8(bytes).map_err(|_| Error::Import("CSV is not UTF-8".into()))?;
+    if cell.ends_with('\n') {
+        cell.pop();
+    }
+    Ok(cell)
 }
 
 #[cfg(test)]
@@ -210,7 +224,7 @@ mod tests {
     #[test]
     fn json_roundtrips_through_import() {
         let out = json(&items()).unwrap();
-        let r = crate::import::import(out.as_bytes(), None).unwrap();
+        let r = crate::import::import(out.as_bytes(), None, None).unwrap();
         assert_eq!(r.format, crate::import::Format::PassAuthJson);
         assert_eq!(r.items.len(), 3);
         assert_eq!(r.items[0].login.as_ref().unwrap().password, "p, \"quoted\"");
@@ -222,14 +236,14 @@ mod tests {
         let out = encrypted(&items(), "correct horse battery").unwrap();
         assert!(!out.contains("octo"));
         assert!(matches!(
-            crate::import::import(out.as_bytes(), None),
+            crate::import::import(out.as_bytes(), None, None),
             Err(Error::PasswordRequired)
         ));
         assert!(matches!(
-            crate::import::import(out.as_bytes(), Some("wrong password!!")),
+            crate::import::import(out.as_bytes(), Some("wrong password!!"), None),
             Err(Error::Decrypt)
         ));
-        let r = crate::import::import(out.as_bytes(), Some("correct horse battery")).unwrap();
+        let r = crate::import::import(out.as_bytes(), Some("correct horse battery"), None).unwrap();
         assert_eq!(r.items.len(), 3);
         assert!(encrypted(&items(), "short").is_err());
     }
@@ -241,10 +255,50 @@ mod tests {
             "folder,favorite,type,name,notes,login_uri,login_username,login_password,login_totp"
         ));
         assert!(!out.contains("4111"));
-        let r = crate::import::import(out.as_bytes(), None).unwrap();
+        let r = crate::import::import(out.as_bytes(), None, None).unwrap();
         assert_eq!(r.items.len(), 2);
         let gh = r.items.iter().find(|i| i.name == "GitHub").unwrap();
         assert_eq!(gh.login.as_ref().unwrap().password, "p, \"quoted\"");
         assert_eq!(gh.folder.as_deref(), Some("Work"));
+    }
+
+    /// core-12: an address with a comma stays one address.
+    #[test]
+    fn csv_keeps_addresses_with_commas() {
+        let urls = [
+            "https://example.com/map?at=1,2",
+            "[a-z]{1,3}",
+            "https://example.com/\"q\"",
+            "https://plain.example",
+        ];
+        let login = |urls: &[&str]| Item {
+            name: "Map".into(),
+            login: Some(Login {
+                username: "me".into(),
+                urls: urls
+                    .iter()
+                    .map(|u| LoginUrl {
+                        url: (*u).into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let read = |out: &str| -> Vec<String> {
+            let r = crate::import::import(out.as_bytes(), None, None).unwrap();
+            let l = r.items[0].login.clone().unwrap();
+            l.urls.into_iter().map(|u| u.url).collect()
+        };
+        assert_eq!(read(&csv(&[login(&urls)]).unwrap()), urls);
+        assert_eq!(read(&csv(&[login(&urls[..1])]).unwrap()), urls[..1]);
+        // Ordinary cells look as before; no address is an empty cell.
+        let out = csv(&[login(&["https://a.example", "https://b.example"])]).unwrap();
+        assert!(
+            out.contains(",\"https://a.example,https://b.example\",me,"),
+            "{out}"
+        );
+        assert!(csv(&[login(&[])]).unwrap().contains(",login,Map,,,me,"));
     }
 }
