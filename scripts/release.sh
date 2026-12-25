@@ -2,9 +2,9 @@
 # Bump one part's version, commit only its version files, and tag it locally.
 #
 #   scripts/release.sh server    X.Y.Z   Cargo.toml (+ Cargo.lock) + web/package.json  -> server-X.Y.Z    (GHCR X.Y.Z + latest; notes added to CHANGELOG.md)
-#   scripts/release.sh extension X.Y.Z   extension/package.json + manifest.json        -> extension-X.Y.Z (Chrome Web Store)
-#   scripts/release.sh ios       X.Y.Z   ios/VERSION                                    -> ios-X.Y.Z       (TestFlight)
-#   scripts/release.sh android   X.Y.Z   android/VERSION                                -> android-X.Y.Z   (Play internal testing)
+#   scripts/release.sh extension X.Y.Z   extension/package.json + manifest.json        -> extension-X.Y.Z (Chrome Web Store + Firefox Add-ons)
+#   scripts/release.sh ios       X.Y.Z   ios/VERSION                                    -> ios-X.Y.Z       (TestFlight, internal testers)
+#   scripts/release.sh android   X.Y.Z   android/VERSION                                -> android-X.Y.Z   (Google Play, track of the repository variable PLAY_TRACK)
 #   scripts/release.sh desktop   X.Y.Z   desktop/package.json + src-tauri/Cargo.toml (+ Cargo.lock) -> vX.Y.Z (GitHub release with the installers, marked Latest; the apps update from it). The macOS extensions (desktop/macos) read their version from desktop/package.json
 #
 # ios/android also need updated "What's new" notes, committed before running this:
@@ -13,11 +13,15 @@
 #
 # Then: git push origin main, wait for CI, git push origin <tag>.
 # The new version must be higher than the current one (stores reject lower build numbers).
+# Runs on main only: the tag must be a commit that main gets. If a step fails, the version files, the commit and the
+# tag are put back as they were.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 part=${1:-} version=${2:-}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "usage: $0 server|extension|ios|android|desktop X.Y.Z" >&2; exit 1; }
+
+[ "$(git branch --show-current)" = main ] || { echo "switch to main first: releases are tagged there" >&2; exit 1; }
 
 json_version() { node -p "require('./$1').version"; }
 # Replace only the top-level "version" value, keeping the file's formatting.
@@ -77,7 +81,8 @@ unreleased() {
 }
 if [ "$part" = server ]; then
   grep -q '^## Unreleased[[:space:]]*$' CHANGELOG.md || { echo "CHANGELOG.md has no '## Unreleased' section" >&2; exit 1; }
-  first=$(unreleased | head -n 1)
+  # Not "head": it stops reading, and with a long section the script would end right here without a word (pipefail).
+  first=$(unreleased | sed -n 1p)
   [ -n "$first" ] || { echo "write this release's changes under '## Unreleased' in CHANGELOG.md first" >&2; exit 1; }
   case "$first" in
     '**'*'**') ;;
@@ -88,6 +93,21 @@ if ! git diff --quiet -- "${files[@]}" CHANGELOG.md || ! git diff --cached --qui
   echo "commit or stash changes to ${files[*]} (and anything staged) first" >&2
   exit 1
 fi
+
+start=$(git rev-parse HEAD) entry=""
+undo() {
+  status=$?
+  rm -f Cargo.toml.tmp desktop/src-tauri/Cargo.toml.tmp CHANGELOG.md.tmp ${entry:+"$entry"}
+  [ "$status" -ne 0 ] || return 0
+  trap - EXIT
+  git tag -d "$tag" >/dev/null 2>&1 || true
+  # Only the files this script writes, which were clean at the start; other changes stay.
+  git reset -q --soft "$start"
+  git restore --staged --worktree -- "${files[@]}" CHANGELOG.md
+  echo "Release $part $version failed; nothing was committed or tagged." >&2
+  exit "$status"
+}
+trap undo EXIT
 
 case "$part" in
   server)
@@ -130,7 +150,6 @@ if [ "$part" = server ]; then
     skip && /^## / { skip = 0 }
     !skip { print }' CHANGELOG.md > CHANGELOG.md.tmp
   mv CHANGELOG.md.tmp CHANGELOG.md
-  rm -f "$entry"
   git add CHANGELOG.md
   git commit -q --amend --no-edit
   git tag -f "$tag" >/dev/null
