@@ -206,6 +206,54 @@ async fn an_address_changes_with_a_code_and_a_signature() {
 }
 
 #[tokio::test]
+async fn members_of_shared_vaults_hear_about_a_new_address() {
+    let app = app().await;
+    let a = user(&app, "tella@example.com").await;
+    let b = user(&app, "tellb@example.com").await;
+    let c = user(&app, "tellc@example.com").await;
+    let vault = (a.c.vault_id.as_str(), &a.c.vault_key);
+    let (s, v) = share_vault(&app, vault, &a.t, "tellb@example.com", "read", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let before = [rev_of(&app, &a.t).await, rev_of(&app, &c.t).await];
+    // Still invited: the owner's list shows the address all the same.
+    change(&app, &b, "tellb@example.com", "tellb2@example.com").await;
+    let after = [rev_of(&app, &a.t).await, rev_of(&app, &c.t).await];
+    assert!(after[0] > before[0], "{before:?} {after:?}");
+    assert_eq!(after[1], before[1]);
+    let list = members(&app, &a.t, &a.c.vault_id).await;
+    assert_eq!(member(&list, &b.id).unwrap()["email"], "tellb2@example.com");
+}
+
+#[tokio::test]
+async fn a_restored_server_goes_on_from_the_number_the_app_knows() {
+    let (app, state) = app_with_state().await;
+    let a = user(&app, "seq@example.com").await;
+    let alice = identity(&app, &a).await;
+    let ask = async |last: Value| {
+        let reauth = reauth_token(&app, "seq@example.com", PW, &a.t).await;
+        call_with(
+            &app,
+            Method::POST,
+            "/api/account/email/start",
+            Some(&a.t),
+            &[("x-reauth-token", &reauth)],
+            json!({ "email": "seq2@example.com", "last_seq": last }),
+        )
+        .await
+    };
+    // Its own count, whatever an app says that is lower or far too high.
+    for last in [json!(null), json!(-4), json!(9_007_199_254_740_991_i64)] {
+        let (s, v) = ask(last).await;
+        assert_eq!((s, &v["seq"]), (StatusCode::OK, &json!(1)), "{v}");
+    }
+    let (s, started) = ask(json!(7)).await;
+    assert_eq!((s, &started["seq"]), (StatusCode::OK, &json!(8)));
+    let (s, v) = confirm(&app, &a.t, json!(null), signed(&alice, &started)).await;
+    assert_eq!((s, &v["seq"]), (StatusCode::OK, &json!(8)), "{v}");
+    assert_eq!(count(&state, "SELECT email_seq FROM users").await, 8);
+}
+
+#[tokio::test]
 async fn a_change_needs_a_fresh_password_and_the_code() {
     let (app, state) = app_with_state().await;
     let a = user(&app, "ra@example.com").await;

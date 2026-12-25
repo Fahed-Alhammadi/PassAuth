@@ -39,8 +39,10 @@ export interface DesktopHooks {
     get(name: string): Promise<string | null>;
     set(name: string, value: string): Promise<void>;
     delete(name: string): Promise<void>;
-    /** False when the OS has no keychain and the secrets are kept in memory only (signed out at quit). */
+    /** False while the OS keychain can't be used and the secrets are kept in memory only (signed out at quit). */
     persistent?(): boolean;
+    /** With `persistent` false: the OS has no keychain at all. Otherwise it is locked or refuses access, and is tried again. */
+    missing?(): boolean;
   };
   /** Vault timeout setting (the extension's options). Settings shows the card only when present. */
   vaultTimeout?: VaultTimeoutHook;

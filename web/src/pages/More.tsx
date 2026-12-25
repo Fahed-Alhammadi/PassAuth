@@ -2,6 +2,7 @@ import { useNavigate } from "react-router";
 import { signOut } from "../components/OfflineChanges";
 import { ActionRow, Icon } from "../components/ui";
 import { hasFeature, usePolicies, usePublicConfig } from "../lib/api";
+import { askEnd } from "../lib/leave-guard";
 import { exportAllowed } from "../lib/policies";
 import { filterPath, VAULT_SETTINGS } from "../lib/routes";
 import { lock } from "../lib/vault";
@@ -18,7 +19,7 @@ export function MorePage() {
         <header className="page-head">
           <h1>More</h1>
         </header>
-        <button type="button" className="btn btn-primary" onClick={() => lock()}>
+        <button type="button" className="btn btn-primary" onClick={() => askEnd("lock", lock)}>
           <Icon name="lock" /> Lock PassAuth
         </button>
         <nav className="choices" aria-label="Tools">
@@ -42,7 +43,7 @@ export function MorePage() {
           <ActionRow icon="trash" title="Trash" sub="Restore items or delete them forever" onClick={() => nav(filterPath("trash"))} />
         </nav>
         <nav className="choices" aria-label="Account">
-          <ActionRow icon="logout" title="Sign out" onClick={() => void signOut()} />
+          <ActionRow icon="logout" title="Sign out" onClick={() => askEnd("sign out", () => void signOut())} />
         </nav>
       </div>
     </div>

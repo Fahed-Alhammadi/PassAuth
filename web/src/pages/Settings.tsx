@@ -16,6 +16,7 @@ import { ATTACHMENT_QUOTA_EXCEEDED, ApiError, api, friendlyError, hasErrorCode, 
 import { clientInfo, deviceKindInfo } from "../lib/clients";
 import { sharerListedAs, sharerName, sharerShortName, type Invitation } from "../lib/invitations";
 import { clientName, getDesktop, isDesktop, reloadText, type DesktopAppHook, type DesktopHooks, type TimeoutSettings, type VaultTimeoutHook } from "../lib/platform";
+import { askEnd } from "../lib/leave-guard";
 import { MIN_MASTER_PASSWORD, clampTimeout, minPasswordLength, minutesLabel, newKeysMeetKdf, timeoutOptions, webLockMinutes, webLockOptions } from "../lib/policies";
 import { server } from "../lib/server";
 import { UNEXPECTED_RESPONSE, isTrashed, readRecoveryCodes, type Role } from "../lib/types";
@@ -311,7 +312,7 @@ export function SettingsPage() {
               </div>
             );
           })}
-          <button type="button" className="btn btn-ghost rail-signout" onClick={() => void signOut()}>
+          <button type="button" className="btn btn-ghost rail-signout" onClick={() => askEnd("sign out", () => void signOut())}>
             <Icon name="logout" /> Sign out
           </button>
         </nav>
@@ -747,7 +748,9 @@ function DesktopAppCard({ desktop, hook }: { desktop: DesktopHooks; hook?: Deskt
       <h2 id="app-title">This app</h2>
       {desktop.secrets.persistent?.() === false && (
         <p className="muted">
-          This computer has no keychain service, so PassAuth keeps your session and Secret Key in memory only. You sign in again each time the app starts.
+          {desktop.secrets.missing?.() === false
+            ? "PassAuth can't use this computer's keychain right now, so your session and Secret Key are kept in memory only. Unlock it or allow access, then lock and unlock PassAuth."
+            : "This computer has no keychain service, so PassAuth keeps your session and Secret Key in memory only. You sign in again each time the app starts."}
         </p>
       )}
       <UpdateCheck desktop={desktop} />
@@ -2126,7 +2129,7 @@ function memberTitle(m: Member): string {
 }
 
 function VaultManager({ vault, count }: { vault: Vault; count: number }) {
-  const { userId, pendingRotations } = useVault();
+  const { userId, pendingRotations, revision } = useVault();
   const activityLog = usePublicConfig() !== null;
   const [securing, setSecuring] = useState(false);
   const [secureError, setSecureError] = useState<string | null>(null);
@@ -2173,20 +2176,27 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
   const [changing, setChanging] = useState<{ member: Member; role: Role } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Only the latest answer counts: a slower one from before would show the list as it was.
+  const asked = useRef(0);
   const reloadMembers = useCallback(async () => {
+    const mine = ++asked.current;
     try {
       const answer = await loadMembers(vault.id);
+      if (mine !== asked.current) return;
       setMembers(answer.members);
       setUnsigned(needsSigning(answer));
       setMembersError(null);
     } catch (e) {
+      if (mine !== asked.current) return;
       setMembersError(`Couldn't load the members of this vault. ${friendly(e)}`);
     }
   }, [vault.id]);
 
+  // Every change the server announces has a new sync revision: an accepted invitation or a new address changes neither
+  // the member roster nor the key.
   useEffect(() => {
-    reloadMembers();
-  }, [reloadMembers, vault.rosterSeq, vault.epoch]);
+    void reloadMembers();
+  }, [reloadMembers, revision]);
 
   async function rename(e: FormEvent) {
     e.preventDefault();

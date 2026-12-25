@@ -5,7 +5,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { ApiError, errorMessage, isOutOfStorage, isQuotaExceeded, UnreachableError } from "./api";
-import { holdPage } from "./leave-guard";
+import { holdPage, type LeaveQuestion } from "./leave-guard";
 import type { VaultTimeout } from "./platform";
 import { minutesLabel } from "./policies";
 import type { Item } from "./types";
@@ -49,6 +49,14 @@ export function lockNote(timeout: VaultTimeout): string | null {
   return `PassAuth locks after ${minutesLabel(timeout)} without a click or key press, and that stops the import. Click on this page now and then until it finishes.`;
 }
 
+/** Before what ends a running import: a lock, signing out, another server, quitting (`endQuestion` names the button). */
+export const STOP_IMPORT: LeaveQuestion = {
+  title: "Stop the import?",
+  body: "This stops the import. Items already saved stay in your vault. For the rest you would have to import the file again and delete the items that are there twice.",
+  action: "Stop the import",
+  cancel: "Go back",
+};
+
 let run: ImportRun | null = null;
 const listeners = new Set<() => void>();
 function set(next: ImportRun | null) {
@@ -83,7 +91,7 @@ export async function startImport(o: { vaultId: string; items: Item[]; ids: stri
     mine = next;
   };
   set(mine);
-  const release = holdPage();
+  const release = holdPage(STOP_IMPORT);
   try {
     await importItems(o.vaultId, o.items, (n) => show({ ...mine, done: before + n }), o.limits, o.ids);
     show({ ...mine, state: "done" });

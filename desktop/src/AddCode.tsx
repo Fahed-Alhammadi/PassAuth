@@ -3,11 +3,12 @@
  * login the verification code belongs to, then the web vault's item editor opens with it filled in.
  * The key waits in memory until the vault is unlocked; nothing is saved until the user saves.
  */
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { ConfirmDialog, Icon, Modal, SheetActions, SiteIcon, toast } from "@web/components/ui";
-import { clearDraft, hasUnsavedEdit, openDraft } from "@web/lib/drafts";
-import { forgetUnsaved } from "@web/lib/leave-guard";
+import { dialogOpen, whenNoDialog } from "@web/lib/dialogs";
+import { clearDraft, openDraft } from "@web/lib/drafts";
+import { DISCARD_EDIT, forgetUnsaved, leaveQuestion, type LeaveQuestion } from "@web/lib/leave-guard";
 import { useShowIcons } from "@web/lib/prefs";
 import { isTrashed, siteHost, type VaultEntry } from "@web/lib/types";
 import { useVault } from "@web/lib/vault";
@@ -143,7 +144,22 @@ export function AddCodeHost() {
   }, [current, status]);
 
   if (!current || status !== "unlocked") return null;
-  return <AddCodeDialog key={current.seq} otp={current.key} />;
+  return (
+    <OnceAlone>
+      <AddCodeDialog key={current.seq} otp={current.key} />
+    </OnceAlone>
+  );
+}
+
+/** Another dialog comes first: choosing a login leaves the page it belongs to, and what it shows may be shown only once. */
+function OnceAlone({ children }: { children: ReactNode }) {
+  const [alone, setAlone] = useState(() => !dialogOpen());
+  useEffect(() => {
+    if (alone) return;
+    toast("Finish what is open. Then choose the login for the verification code.");
+    return whenNoDialog(() => setAlone(true));
+  }, [alone]);
+  return alone ? children : null;
 }
 
 function done() {
@@ -179,11 +195,12 @@ function AddCodeDialog({ otp }: { otp: OtpKey }) {
   const writable = useMemo(() => new Set(vaults.filter((v) => v.role !== "read").map((v) => v.id)), [vaults]);
   const logins = useMemo(() => rankLogins(items, writable, otp.issuer, deferred), [items, writable, otp.issuer, deferred]);
   const label = otpLabel(otp);
-  // Opening the editor replaces one with unsaved changes: ask first.
-  const [replacing, setReplacing] = useState<{ entry: VaultEntry | null } | null>(null);
+  // Opening the editor takes the open page away: ask first when that loses something. Kept as it was asked.
+  const [replacing, setReplacing] = useState<{ entry: VaultEntry | null; question: LeaveQuestion } | null>(null);
 
   const choose = (entry: VaultEntry | null, force = false) => {
-    if (!force && hasUnsavedEdit()) return setReplacing({ entry });
+    const question = leaveQuestion();
+    if (!force && question) return setReplacing({ entry, question });
     // Asked here (or nothing to lose): the router doesn't ask again.
     forgetUnsaved();
     done();
@@ -196,18 +213,20 @@ function AddCodeDialog({ otp }: { otp: OtpKey }) {
   };
 
   if (replacing) {
+    const { question } = replacing;
+    const edit = question === DISCARD_EDIT;
     return (
       <ConfirmDialog
         key="discard"
-        title="Discard your changes?"
-        subtitle="The item you're editing has unsaved changes"
+        title={question.title}
+        subtitle={edit ? "The item you're editing has unsaved changes" : undefined}
         icon="edit"
-        action="Discard changes"
-        cancel="Go back"
+        action={question.action}
+        cancel={edit ? "Go back" : question.cancel}
         onClose={() => setReplacing(null)}
         onConfirm={() => choose(replacing.entry, true)}
       >
-        <p className="card-text">Adding the verification code opens another editor and discards them.</p>
+        <p className="card-text">{edit ? "Adding the verification code opens another editor and discards them." : question.body}</p>
       </ConfirmDialog>
     );
   }

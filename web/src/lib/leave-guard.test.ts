@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { createMemoryRouter, type BlockerFunction } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { onUnsavedChange, setEditorDirty } from "./drafts";
-import { askLeave, asksBeforeClosing, blocksLeaving, DISCARD_EDIT, forgetUnsaved, holdPage, leaveQuestion, onAskLeave, setLeaveQuestion } from "./leave-guard";
+import { askEnd, askLeave, asksBeforeClosing, blocksLeaving, DISCARD_EDIT, endQuestion, forgetUnsaved, holdPage, leaveQuestion, onAskLeave, setLeaveQuestion } from "./leave-guard";
 
 /** The app's router with the guard's rule, as `LeaveGuard` registers it. */
 function open(path: string) {
@@ -71,6 +71,45 @@ describe("leaving a form with unsaved changes", () => {
     expect(leaveQuestion()).toBe(own);
     setEditorDirty(true);
     expect(leaveQuestion()).toBe(DISCARD_EDIT);
+  });
+});
+
+describe("closing the vault while work runs", () => {
+  const stop = { title: "Stop the import?", body: "This stops the import.", action: "Stop", cancel: "Go back" };
+
+  it("Lock, Sign out and Change server say that it stops, whatever page is open and whatever that page would ask", () => {
+    const own = { title: "Leave this page?", body: "The import goes on.", action: "Leave", cancel: "Stay" };
+    const asked = vi.fn();
+    const go = vi.fn();
+    onAskLeave(asked);
+    const release = holdPage(stop);
+    for (const page of [own, null]) {
+      setLeaveQuestion(page);
+      expect(leaveQuestion()).toBe(page);
+      expect(endQuestion("change server")).toEqual({ ...stop, action: "Stop and change server", stops: true });
+    }
+    askEnd("lock", go);
+    expect(asked).toHaveBeenCalledWith(go, "lock");
+    // The editor's Cancel stays inside the vault: the import goes on.
+    askLeave(go);
+    expect(go).toHaveBeenCalledTimes(1);
+    release();
+    expect(endQuestion("lock")).toBeNull();
+    askEnd("lock", go);
+    expect(go).toHaveBeenCalledTimes(2);
+  });
+
+  it("names an unsaved item too, and without running work asks what the page asks", () => {
+    setEditorDirty(true);
+    expect(endQuestion("quit")).toBe(DISCARD_EDIT);
+    const release = holdPage(stop);
+    expect(endQuestion("quit")!.body).toBe("This stops the import. What you typed in the open item isn't saved either.");
+    release();
+    // Other work (a change to several items) has no question of its own.
+    forgetUnsaved();
+    const other = holdPage();
+    expect(endQuestion("lock")).toBeNull();
+    other();
   });
 });
 

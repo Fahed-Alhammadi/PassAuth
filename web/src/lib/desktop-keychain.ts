@@ -60,6 +60,11 @@ export class KeychainStore {
     return !this.inMemory;
   }
 
+  /** While in memory: this computer has no keychain at all, not one that is locked or refused access (`recover` goes back to that one). */
+  get noKeychain(): boolean {
+    return this.inMemory && this.missing;
+  }
+
   /** Whether the keychain may hold something for `name` that couldn't be read. */
   unsure(name: string): boolean {
     return this.unread.has(name);

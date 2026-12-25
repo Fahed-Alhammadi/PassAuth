@@ -11,18 +11,18 @@ import { ConfirmDialog, Modal, SheetActions } from "@web/components/ui";
 import { onUnsavedChange } from "@web/lib/drafts";
 import { onUploads, uploading } from "@web/lib/files";
 import { closeNotice } from "@web/lib/desktop-timeout";
-import { asksBeforeClosing, leaveQuestion, type LeaveQuestion } from "@web/lib/leave-guard";
+import { asksBeforeClosing, endQuestion, type LeaveQuestion } from "@web/lib/leave-guard";
 import { effectiveTimeout, unlockedHere } from "./timeout";
 
 type Reason = "quit" | "update";
 /** What is asked: kept as it was asked, because the work it is about may end while the question is open. */
-type Question = Pick<LeaveQuestion, "title" | "body" | "cancel"> & { icon: "edit" | "info" };
+type Question = Pick<LeaveQuestion, "title" | "body" | "cancel" | "stops"> & { icon: "edit" | "info" };
 type Shown = { kind: "ask"; reason: Reason; question: Question; answer: (go: boolean) => void } | { kind: "notice" } | null;
 
 const unsavedWork = () => asksBeforeClosing() || uploading();
 
-function question(): Question {
-  const page = leaveQuestion();
+function question(reason: Reason): Question {
+  const page = endQuestion(reason);
   if (page) return { ...page, icon: "edit" };
   return {
     title: "PassAuth is still working",
@@ -49,7 +49,7 @@ export function confirmClosing(reason: Reason): Promise<boolean> {
     show({
       kind: "ask",
       reason,
-      question: question(),
+      question: question(reason),
       answer(go) {
         show(null);
         resolve(go);
@@ -117,7 +117,7 @@ export function ClosingDialog() {
     <ConfirmDialog
       title={s.question.title}
       icon={s.question.icon}
-      action={s.reason === "quit" ? "Discard and quit" : "Discard and update"}
+      action={`${s.question.stops ? "Stop" : "Discard"} and ${s.reason}`}
       cancel={s.question.cancel}
       onClose={() => s.answer(false)}
       onConfirm={() => s.answer(true)}

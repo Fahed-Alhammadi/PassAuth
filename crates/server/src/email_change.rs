@@ -37,6 +37,9 @@ use crate::twofactor;
 /// How long a started change waits for its code.
 const CHANGE_TTL: i64 = 600;
 const CODE_ATTEMPTS: i64 = 5;
+/// How far above the own count an app's `last_seq` is believed. The apps don't sign a
+/// number further than this above the last one either.
+const SEQ_STEP: i64 = 1000;
 const STARTS_PER_HOUR: u32 = 5;
 /// Codes sent to one address per hour, whoever asks.
 const STARTS_PER_ADDRESS: u32 = 5;
@@ -161,11 +164,16 @@ async fn check_allowed(
 #[derive(Deserialize)]
 struct Start {
     email: String,
+    /// The highest number the account signed a change with, as far as its app knows.
+    #[serde(default)]
+    last_seq: Option<i64>,
 }
 
-/// `POST /account/email/start {email}` with a reauth token: `{email, seq, code_required,
-/// email_sent, email_error}`. `email` is the address as it will be stored and `seq` its
-/// number: what the app signs. The code goes to the new address; without email on this
+/// `POST /account/email/start {email, last_seq}` with a reauth token: `{email, seq,
+/// code_required, email_sent, email_error}`. `email` is the address as it will be stored
+/// and `seq` its number: what the app signs. A server restored from a backup may have
+/// counted less than the account signed: it goes on from `last_seq` then, or the account's
+/// contacts would ignore the change. The code goes to the new address; without email on this
 /// server `code_required` is false. A new start replaces the one before.
 async fn start(
     State(state): State<AppState>,
@@ -226,6 +234,17 @@ async fn start(
         .then(|| random_bytes::<4>().map(|r| format!("{:06}", u32::from_le_bytes(r) % 1_000_000)))
         .transpose()?;
     require_reauth_or(&state, &user, reauth, REAUTH_FIRST)?;
+    let seq = match b.last_seq {
+        Some(last) if last > seq && last - seq <= SEQ_STEP => {
+            sqlx::query("UPDATE users SET email_seq = $1 WHERE id = $2 AND email_seq < $1")
+                .bind(last)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            last
+        }
+        _ => seq,
+    };
     sqlx::query(
         "INSERT INTO email_changes (user_id, id, email, code_hash, attempts, expires_at)
          VALUES ($1, $2, $3, $4, 0, $5)
@@ -454,6 +473,10 @@ async fn confirm(
     }
     if was_confirmed != 0 {
         state.mailer.send_later(old, changed_email());
+    }
+    // The change is made: a problem here only means that others see it at their next sync.
+    if let Err(e) = crate::vault::tell_co_members(&state, id).await {
+        tracing::warn!(user = %id, error = %e, "the members of shared vaults weren't told about a new address");
     }
     tracing::info!(user = %id, "email address changed");
     Ok(Json(json!({ "ok": true, "email": email, "seq": seq })))

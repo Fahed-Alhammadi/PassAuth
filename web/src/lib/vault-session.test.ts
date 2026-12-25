@@ -71,7 +71,9 @@ import { ApiError, UnreachableError } from "./api";
 import { PENDING_GRACE_MS, pendingKeyKey, pendingKeys } from "./pending-key";
 import {
   NEW_ACCOUNT_UNCONFIRMED,
+  KEY_OFF_UNCONFIRMED,
   NEW_KEY_UNCONFIRMED,
+  NEW_PASSWORD_UNCONFIRMED,
   SIGNED_IN_NOT_LOADED,
   SIGN_OUT_MS,
   WRONG_CREDENTIALS,
@@ -96,6 +98,7 @@ import {
   unlock,
   usesKeptKey,
   OTHER_ADDRESS,
+  WRONG_CHANGE_NUMBER,
   confirmEmailChange,
   startEmailChange,
 } from "./vault";
@@ -114,6 +117,8 @@ interface World {
   /** A started email change, and whose id `/sync` names. */
   change: string | null;
   statement: unknown;
+  /** The server's own count of address changes. */
+  emailSeq: number;
   syncUser: string;
   bundle: Bundle | null;
   vault: { id: string; meta: string; wrapped_key: string } | null;
@@ -156,11 +161,14 @@ function handle(path: string, body: Record<string, unknown>): unknown {
       return { user_id: ACCOUNT, email: w.typed, access_token: "a", refresh_token: "r", bundle: w.bundle };
     case "/account/email/start":
       w.change = String(body.email);
-      return { email: w.change.toLowerCase(), seq: 1, code_required: true, email_sent: true, email_error: null };
+      w.emailSeq = Math.max(w.emailSeq, Number(body.last_seq));
+      return { email: w.change.toLowerCase(), seq: w.emailSeq + 1, code_required: true, email_sent: true, email_error: null };
     case "/account/email/confirm":
       if (!w.change) throw new ApiError(400, "expired", "start again");
       if (body.code !== "123456") throw new ApiError(400, "invalid_code", "invalid code");
+      if ((body.statement as { seq: number }).seq !== w.emailSeq + 1) throw new ApiError(400, "bad_signature", "bad signature");
       w.statement = body.statement;
+      w.emailSeq++;
       changeTo(w.change.toLowerCase());
       w.change = null;
       return { ok: true };
@@ -177,7 +185,7 @@ function handle(path: string, body: Record<string, unknown>): unknown {
     case "/sync":
       return {
         revision: w.revision,
-        user: { id: w.syncUser, email: w.email, name: "Ada", email_verified: true, identity: w.identity, key_pins_seq: w.pins.seq },
+        user: { id: w.syncUser, email: w.email, name: "Ada", email_verified: true, identity: w.identity, key_pins_seq: w.pins.seq, email_statement: w.statement },
         bundle: w.bundle,
         vaults: [{ ...w.vault, role: "owner", key_kind: "account", rotation_pending: 0, key_epoch: 0, member_roster: null, member_roster_seq: 0, share: null }],
         items: [],
@@ -202,7 +210,7 @@ afterAll(() => vi.unstubAllGlobals());
 beforeEach(async () => {
   h.signOut = async () => {};
   h.config = "answers";
-  w = { email: EMAIL, former: [], typed: "", change: null, statement: null, syncUser: ACCOUNT, bundle: null, vault: null, identity: null, pins: { key_pins: null, seq: 0 }, revision: 1, sessions: 0, calls: [], fail: [] };
+  w = { email: EMAIL, former: [], typed: "", change: null, statement: null, emailSeq: 0, syncUser: ACCOUNT, bundle: null, vault: null, identity: null, pins: { key_pins: null, seq: 0 }, revision: 1, sessions: 0, calls: [], fail: [] };
   h.api = async (path, opts) => {
     w.calls.push(path);
     const i = w.fail.findIndex((f) => f.path === path);
@@ -274,6 +282,20 @@ describe("a new Secret Key and a lost answer", () => {
     expect(rememberedSecretKey(EMAIL)).toBe(key);
     // The master password is accepted again (it needs the key now).
     await expect(reauth(PASSWORD)).resolves.toBe("t");
+  });
+
+  it("a lost answer to a new master password, or to turning the key off, says that it may count", async () => {
+    await signUp(true);
+    const next = "a new and longer passphrase";
+    const lose = () => {
+      failNext("/account/keys/finish", true);
+      failNext("/sync");
+    };
+    lose();
+    await expect(changeKeys(PASSWORD, next, true)).rejects.toThrow(NEW_PASSWORD_UNCONFIRMED);
+    await syncNow();
+    lose();
+    await expect(changeKeys(next, next, false)).rejects.toThrow(KEY_OFF_UNCONFIRMED);
   });
 
   it("confirming the master password first finds out that the lost change was made", async () => {
@@ -572,6 +594,59 @@ describe("the account's email address changed", () => {
     };
     await expect(startEmailChange(NEW, PASSWORD, null)).rejects.toThrow(OTHER_ADDRESS);
     expect(w.calls).not.toContain("/account/email/confirm");
+  });
+
+  /** The server answers every start with this change number. */
+  const answerSeq = (seq: number) => {
+    const api = h.api!;
+    h.api = async (path, opts) => {
+      const a = await api(path, opts);
+      return path === "/account/email/start" ? { ...(a as object), seq } : a;
+    };
+  };
+
+  it("a change number that can't come next is never signed: contacts would ignore every later change", async () => {
+    await signUp();
+    const real = h.api!;
+    for (const seq of [Number.MAX_SAFE_INTEGER, 1001, 0, -1]) {
+      h.api = real;
+      answerSeq(seq);
+      await expect(startEmailChange(NEW, PASSWORD, null)).rejects.toThrow(WRONG_CHANGE_NUMBER);
+    }
+    h.api = real;
+    // An account whose earlier changes weren't signed: a little above is fine.
+    w.emailSeq = 6;
+    await confirmEmailChange(await startEmailChange(NEW, PASSWORD, null), "123456");
+    expect(w.statement).toMatchObject({ seq: 7 });
+    // The one just signed doesn't come again either.
+    answerSeq(7);
+    await expect(startEmailChange("ada@third.example", PASSWORD, null)).rejects.toThrow(WRONG_CHANGE_NUMBER);
+  });
+
+  it("a server restored from a backup goes on from the number this account signed, also after a reload", async () => {
+    await signUp();
+    w.emailSeq = 4;
+    const backup = structuredClone({ email: w.email, former: w.former, pins: w.pins, emailSeq: w.emailSeq, statement: w.statement });
+    await confirmEmailChange(await startEmailChange(NEW, PASSWORD, null), "123456");
+    expect(w.statement).toMatchObject({ seq: 5 });
+    Object.assign(w, backup, { former: [NEW] });
+    lock();
+    await boot();
+    await unlock(PASSWORD, null);
+    const again = await startEmailChange("ada@third.example", PASSWORD, null);
+    expect(again.seq).toBe(6);
+    await confirmEmailChange(again, "123456");
+    expect(w.statement).toMatchObject({ seq: 6, email: "ada@third.example" });
+  });
+
+  it("a number signed for a change that wasn't finished isn't used for another address", async () => {
+    await signUp();
+    const first = await startEmailChange(NEW, PASSWORD, null);
+    await expect(confirmEmailChange(first, "000000")).rejects.toMatchObject({ code: "invalid_code" });
+    const other = await startEmailChange("ada@third.example", PASSWORD, null);
+    expect([first.seq, other.seq]).toEqual([1, 2]);
+    await confirmEmailChange(other, "123456");
+    expect(getState().email).toBe("ada@third.example");
   });
 
   it("says that another account has the address, and asks for the Secret Key when none is kept", async () => {

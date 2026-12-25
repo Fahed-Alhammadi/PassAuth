@@ -73,6 +73,9 @@ const store = new KeychainStore(
 /** False while the OS keychain can't be used and secrets live in memory instead (gone at quit). */
 export const keychainAvailable = () => store.available;
 
+/** This computer has no keychain; with `keychainAvailable` false and this too, it is locked or refuses access for now. */
+export const keychainMissing = () => store.noKeychain;
+
 /** Whether the keychain may hold something for `key` that couldn't be read. */
 export const keychainUnsure = (key: string) => store.unsure(name(key));
 
@@ -84,4 +87,5 @@ export const secrets: DesktopHooks["secrets"] = {
   set: (key, value) => store.set(name(key), value),
   delete: (key) => store.delete(name(key)),
   persistent: keychainAvailable,
+  missing: keychainMissing,
 };

@@ -1098,6 +1098,43 @@ pub(crate) async fn bump_user(conn: &mut AnyConnection, user_id: &str) -> ApiRes
     .await?)
 }
 
+/// A new sync revision and notice for the active members of every vault `user_id` is in or
+/// invited to (their address changed, and open member lists show it). In its own
+/// transaction, after the caller's: that one holds the user's row, and two such changes at
+/// once could wait for each other.
+pub(crate) async fn tell_co_members(state: &AppState, user_id: &str) -> ApiResult<()> {
+    let postgres = crate::db::is_postgres(&state.config.database_url);
+    let mut conn = state.db.acquire().await?;
+    let vaults: Vec<String> =
+        sqlx::query_scalar("SELECT vault_id FROM vault_members WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_all(&mut *conn)
+            .await?;
+    let others: Vec<String> = members_of(&mut conn, postgres, &vaults)
+        .await?
+        .into_iter()
+        .map(|(user, _)| user)
+        .filter(|u| u != user_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    drop(conn);
+    if others.is_empty() {
+        return Ok(());
+    }
+    // Begun for the write alone (SQLite then never has to upgrade a read transaction).
+    let mut tx = state.db.begin().await?;
+    let revisions = bump_users(&mut tx, postgres, &others).await?;
+    tx.commit().await?;
+    state.notify_sync(
+        revisions
+            .into_iter()
+            .map(|(u, revision)| (u, SyncNotice::new(revision, None)))
+            .collect(),
+    );
+    Ok(())
+}
+
 /// Lock a vault the server is about to change for a reason other than a
 /// vault write (account deletion), taking its next sequence number like a
 /// write; false when it no longer exists.

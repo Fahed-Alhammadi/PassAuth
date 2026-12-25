@@ -46,6 +46,19 @@ describe("the desktop app's keychain", () => {
     expect(onMemory).not.toHaveBeenCalled();
   });
 
+  it("tells a computer without a keychain from one that is locked or refuses access", async () => {
+    const store = start();
+    expect(store.noKeychain).toBe(false);
+    os.error = "no-access";
+    await store.set(SESSION, "s1");
+    expect([store.available, store.noKeychain]).toEqual([false, false]);
+    os.error = null;
+    expect(await store.recover()).toBe(true);
+    os.error = "unavailable";
+    await store.set(SESSION, "s2");
+    expect([store.available, store.noKeychain]).toEqual([false, true]);
+  });
+
   it("a lock in memory mode still removes the keys from the keychain", async () => {
     const store = start();
     await store.set(KEYS, "keys");

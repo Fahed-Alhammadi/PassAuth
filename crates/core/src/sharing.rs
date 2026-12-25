@@ -1970,6 +1970,11 @@ pub struct KeyPins {
     /// Vaults this account left or deleted.
     #[serde(default)]
     pub left: BTreeMap<String, Tombstone>,
+    /// The highest change number this account's own identity signed for its email address,
+    /// as far as its apps saw ([`KeyPins::note_own_email`]): an app signs only numbers a
+    /// little above it. Apps from before keep it as an unknown field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_email_seq: Option<u64>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -2706,6 +2711,26 @@ impl KeyPins {
         }
     }
 
+    /// The pins with the number of this account's own `statement` remembered
+    /// ([`own_email_seq`](Self::own_email_seq)), only if `identity` isn't another one than
+    /// [`own_identity`](Self::own_identity), signed it, and the number is above the
+    /// remembered one. Otherwise they come back unchanged: a server can only repeat what
+    /// this account signed.
+    pub fn note_own_email(&self, identity: &PublicIdentity, statement: &EmailStatement) -> KeyPins {
+        let mut out = self.clone();
+        if out.own_email_seq.is_none_or(|n| statement.seq > n)
+            && identity.verify().is_ok_and(|v| {
+                self.own_identity
+                    .as_ref()
+                    .is_none_or(|own| same(own, &v.hash_b64()))
+            })
+            && statement.verify(identity).is_ok()
+        {
+            out.own_email_seq = Some(statement.seq);
+        }
+        out
+    }
+
     /// What to do with a vault row or invitation (see [`VaultObservation`]), in this
     /// order: `roster_version` and `roster_hash` not together, or an `account` invitation
     /// → malformed; no key epoch → refused (`missing_epoch`); a sealed row while paused →
@@ -3106,6 +3131,7 @@ impl KeyPins {
         if out.own_identity.is_none() {
             out.own_identity = ours.own_identity.clone();
         }
+        out.own_email_seq = out.own_email_seq.max(ours.own_email_seq);
         out.grandfathered = match (out.grandfathered.take(), &ours.grandfathered) {
             (Some(mut a), Some(b)) => {
                 // The union; a vault both list with different keys keeps the server
@@ -6249,6 +6275,39 @@ mod tests {
         first_seen: i64,
         #[serde(flatten)]
         extra: serde_json::Map<String, serde_json::Value>,
+    }
+
+    #[test]
+    fn the_own_change_number_only_goes_up_and_only_with_the_own_signature() {
+        let (alice, _, pins) = email_pins();
+        let me = alice.public();
+        let pins = pins.set_own_identity(&b64(&alice.identity_hash())).unwrap();
+        assert!(!serde_json::to_string(&pins).unwrap().contains("own_email"));
+        let three = pins.note_own_email(&me, &alice.sign_email("a@new.example", 3).unwrap());
+        assert_eq!(three.own_email_seq, Some(3));
+        let two = alice.sign_email("a@old.example", 2).unwrap();
+        assert_eq!(three.note_own_email(&me, &two), three);
+        // A number nobody signed, and someone else's signature.
+        let mut forged = two.clone();
+        forged.seq = 900;
+        assert_eq!(three.note_own_email(&me, &forged), three);
+        let (_, bob, bob_pub) = signer("bob", 9);
+        let theirs = bob.sign_email("b@new.example", 9).unwrap();
+        assert_eq!(three.note_own_email(&bob_pub, &theirs), three);
+        assert_eq!(three.note_own_email(&me, &theirs), three);
+        // Merges keep the higher one, either way round.
+        for merged in [
+            pins.merge(&three),
+            three.merge(&pins),
+            pins.merge_last_known(&three),
+            three.merge_last_known(&pins),
+        ] {
+            assert_eq!(merged.unwrap().own_email_seq, Some(3));
+        }
+        // Sealed and opened.
+        let a = account("me", 3);
+        let sealed = a.seal_key_pins(&three, 5).unwrap();
+        assert_eq!(a.open_key_pins(&sealed, 5).unwrap().own_email_seq, Some(3));
     }
 
     #[test]

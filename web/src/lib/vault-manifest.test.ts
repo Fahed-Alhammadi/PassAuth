@@ -64,7 +64,7 @@ import {
   manifestsKey,
 } from "./manifest";
 import { importRun, startImport } from "./import-run";
-import { asksBeforeClosing } from "./leave-guard";
+import { askEnd, asksBeforeClosing, endQuestion, leaveQuestion, onAskLeave } from "./leave-guard";
 import { emptyItem, type Item } from "./types";
 import {
   acceptServerCopy,
@@ -2837,8 +2837,21 @@ describe("going on with an import that stopped", () => {
     const failed = startImport({ vaultId: A(), items, ids });
     expect(importRun()).toEqual({ state: "running", vaultId: A(), total: 5, done: 0, error: null });
     expect(asksBeforeClosing()).toBe(true);
+    // On any page: opening another one loses nothing, but a lock ends the import, so that asks first.
+    expect(leaveQuestion()).toBeNull();
+    expect(endQuestion("lock")).toMatchObject({ title: "Stop the import?", action: "Stop and lock" });
+    const asked = vi.fn();
+    const go = vi.fn();
+    onAskLeave(asked);
+    askEnd("sign out", go);
+    expect(asked).toHaveBeenCalledWith(go, "sign out");
+    expect(go).not.toHaveBeenCalled();
     await expect(startImport({ vaultId: A(), items, ids })).rejects.toThrow("still running");
     await failed;
+    expect(endQuestion("lock")).toBeNull();
+    askEnd("sign out", go);
+    expect(go).toHaveBeenCalledTimes(1);
+    onAskLeave(null);
     h.handler = real;
     expect(asksBeforeClosing()).toBe(false);
     expect(importRun()).toMatchObject({ state: "stopped", done: 0, total: 5 });

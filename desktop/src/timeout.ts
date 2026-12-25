@@ -29,7 +29,7 @@ import { secretStore, type TimeoutSettings, type VaultTimeout, type VaultTimeout
 import { clampTimeout, readPolicies } from "@web/lib/policies";
 import { server } from "@web/lib/server";
 import { UnreachableError, getState, holdsKeys, lock, logout, onVaultChange, restoreUnlocked, sessionKeys, type Status } from "@web/lib/vault";
-import { keychainAvailable, keychainUnsure, recoverKeychain } from "./secrets";
+import { keychainAvailable, keychainMissing, keychainUnsure, recoverKeychain } from "./secrets";
 
 export const KEYS_KEY = "pa.keys";
 const SETTINGS_KEY = "desktop.vaultTimeout";
@@ -39,6 +39,7 @@ const MAX_MINUTES = 43_200;
 const TICK_MS = 30_000;
 const RETRY_MS = 30_000;
 const NO_KEYCHAIN = "this computer has no keychain service.";
+const KEYCHAIN_REFUSED = "PassAuth can't use this computer's keychain right now.";
 
 const defaults: TimeoutSettings = { vaultTimeout: DEFAULT_TIMEOUT, timeoutAction: "lock" };
 
@@ -187,7 +188,7 @@ export const vaultTimeoutHook: VaultTimeoutHook = {
     return options;
   },
   help: HELP,
-  disabledReason: (value) => (value === "never" && !neverAllowed() ? NO_KEYCHAIN : null),
+  disabledReason: (value) => (value === "never" && !neverAllowed() ? (keychainMissing() ? NO_KEYCHAIN : KEYCHAIN_REFUSED) : null),
   maxMinutes,
   get: () => shown,
   set: (patch) => save({ ...settings, ...patch }),
