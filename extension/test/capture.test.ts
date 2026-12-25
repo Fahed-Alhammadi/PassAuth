@@ -230,3 +230,34 @@ test("a form swapped for a spinner and back isn't done; one that stays away is",
     vi.useRealTimers();
   }
 });
+
+test("a sign-up form beside the sign-in one doesn't hold the prompt back; a form that came back starts the wait anew", async () => {
+  vi.useFakeTimers();
+  const done = () => fake.runtimeMessages.filter((m) => (m as { type: string }).type === "page:formDone");
+  try {
+    form(`<form id="in"><input id="u" name="user"><input id="p" type="password"></form><form><input name="email"><input type="password" name="new_password"></form>`, "alex", "pw-two-forms");
+    watchForm(document.getElementById("p") as HTMLInputElement);
+    document.getElementById("in")!.remove();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(done()).toHaveLength(1);
+    fake.runtimeMessages.length = 0;
+    // The same form hidden for a moment, shown again, and hidden for the next try: not gone for long enough yet.
+    form(`<form id="in"><input id="u" name="user"><input id="p" type="password"></form>`, "alex", "pw-again-hidden");
+    watchForm(document.getElementById("p") as HTMLInputElement);
+    const show = (on: boolean) => {
+      document.getElementById("in")!.style.display = on ? "" : "none";
+      document.getElementById("p")!.dataset.rect = on ? "10,50,200,30" : "0,0,0,0";
+    };
+    show(false);
+    await vi.advanceTimersByTimeAsync(500);
+    show(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    show(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(done()).toStrictEqual([]);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(done()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -153,12 +153,14 @@ export function watchForm(pw: HTMLInputElement, ms = 8_000) {
   const signIn = ms <= 60_000;
   const every = signIn ? 400 : 1_000;
   const until = Date.now() + ms;
+  // Password fields of other forms that were there all along (a sign-up form beside the sign-in one) say nothing about this one.
+  const others = new Set(signIn && pw.isConnected && visible(pw) ? new Scan().loginPasswords().filter((p) => scopeOf(p) !== scopeOf(pw)) : []);
   let goneAt = 0;
   const timer = setInterval(() => {
     const moved = location.href !== start;
     if (moved || !pw.isConnected || !visible(pw)) {
       if (signIn && !moved) {
-        const back = new Scan().loginPasswords()[0];
+        const back = new Scan().loginPasswords().find((p) => !others.has(p));
         if (back) {
           // The form is back (perhaps drawn anew): watch that one.
           pw = back;
@@ -173,7 +175,11 @@ export function watchForm(pw: HTMLInputElement, ms = 8_000) {
       }
       clearInterval(timer);
       callContent("page:formDone").catch(ignore);
-    } else if (Date.now() > until) {
+      return;
+    }
+    // There, or there again: the next time it goes, the wait starts anew.
+    goneAt = 0;
+    if (Date.now() > until) {
       clearInterval(timer);
       // Still there: the sign-in most likely failed; trying the same values again is sent again.
       lastSent = "";

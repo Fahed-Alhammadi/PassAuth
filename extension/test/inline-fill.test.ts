@@ -434,6 +434,16 @@ describe("a pending save that changes", () => {
     // The right one is still there to be answered.
     expect(fake.session.data.get("save:1")).toMatchObject({ password: "right" });
   });
+
+  test("a mistyped password isn't offered any more once the saved one was sent", async () => {
+    v.data.entries = [login("alex")];
+    frames();
+    await fake.deliver({ type: "page:submitted", username: "alex@example.com", password: "secret-pq" }, page(0));
+    const first = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+    expect((await fake.deliver({ type: "page:submitted", username: "alex@example.com", password: "secret-pw" }, page(0))).data).toBe(false);
+    expect(fake.session.data.get("save:1")).toBe(undefined);
+    expect(sent("save:close").map((s) => s.message.nonce)).toStrictEqual([first]);
+  });
 });
 
 describe("the save prompt after a page load (no content script asks)", () => {

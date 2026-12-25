@@ -174,7 +174,15 @@ export async function onSubmitted(sender: Sender, username: string, password: st
   user = user.trim() || (generated && before ? before.username : "");
   // Update a login the vault already has for this site instead of saving a second one.
   const plan = await planFor(page.href, user, password);
-  if (!plan) return false;
+  if (!plan) {
+    // This one is saved already: an earlier try with another password (a mistyped one) isn't offered over it any more.
+    if (before && !before.generated) {
+      await saves.remove(tabId);
+      forgetNonce(before.nonce);
+      await closePrompt(tabId, before.nonce);
+    }
+    return false;
+  }
   const next: PendingSave = {
     accountId: activeId,
     url: page.href,
