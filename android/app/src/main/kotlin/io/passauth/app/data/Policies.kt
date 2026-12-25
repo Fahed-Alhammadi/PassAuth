@@ -46,7 +46,7 @@ enum class Violation(val wire: String) { TwoStep("two_step"), SecretKey("secret_
 enum class PolicyFix { TwoStep, ChangePassword }
 
 /** One line of the policy notice, with the place that fixes it when this app can. */
-data class PolicyNotice(val violation: Violation, val text: String, val action: String? = null, val fix: PolicyFix? = null)
+data class PolicyNotice(val text: String, val action: String? = null, val fix: PolicyFix? = null)
 
 /**
  * A server's minimums for new account keys (`policies.min_kdf_memory_mib` / `min_kdf_iterations`),
@@ -66,6 +66,8 @@ data class ServerConfig(
     val api: Int? = null,
     /** `/api/config` `limits` as sent (Send and attachment sizes are read from it). */
     val limits: JsonObject? = null,
+    /** The server can send email; null when it doesn't say. */
+    val emailEnabled: Boolean? = null,
 ) {
     /** `limits.max_import_items`: how many items one batch request may name; null when the server doesn't say. */
     val maxImportItems: Int?
@@ -80,6 +82,7 @@ data class ServerConfig(
                 policies = PolicyRules.read(o["policies"]),
                 api = (o["api"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() }?.toInt(),
                 limits = o["limits"] as? JsonObject,
+                emailEnabled = (o["email_enabled"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull,
             )
         }
     }
@@ -196,10 +199,10 @@ object PolicyRules {
     /** The notice lines for an account's violations, each with the place that fixes it. */
     fun notices(violations: List<Violation>): List<PolicyNotice> = violations.map { v ->
         when (v) {
-            Violation.TwoStep -> PolicyNotice(v, "Your server requires two-step login.", "Set up two-step login", PolicyFix.TwoStep)
-            Violation.SecretKey -> PolicyNotice(v, "Your server asks you to turn on a Secret Key.", "Turn on a Secret Key", PolicyFix.ChangePassword)
+            Violation.TwoStep -> PolicyNotice("Your server requires two-step login.", "Set up two-step login", PolicyFix.TwoStep)
+            Violation.SecretKey -> PolicyNotice("Your server asks you to turn on a Secret Key.", "Turn on a Secret Key", PolicyFix.ChangePassword)
             // New keys always meet the server's minimums (the core makes them), so a password change fixes it.
-            Violation.Kdf -> PolicyNotice(v, KDF_NOTICE, "Change master password", PolicyFix.ChangePassword)
+            Violation.Kdf -> PolicyNotice(KDF_NOTICE, "Change master password", PolicyFix.ChangePassword)
         }
     }
 

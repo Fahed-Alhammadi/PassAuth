@@ -1,12 +1,13 @@
 package io.passauth.app.ui.vault
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContactEmergency
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -31,6 +33,8 @@ import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,9 +60,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,16 +73,22 @@ import io.passauth.app.data.InvitationText
 import io.passauth.app.data.ItemKind
 import io.passauth.app.data.PolicyFix
 import io.passauth.app.data.PolicyRules
+import io.passauth.app.data.VaultData
+import io.passauth.app.data.VaultInfo
 import io.passauth.app.ui.Route
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.components.AccountMenu
 import io.passauth.app.ui.components.Alert
 import io.passauth.app.ui.components.AlertKind
+import io.passauth.app.ui.components.LocalOnTyping
 import io.passauth.app.ui.components.PageBar
 import io.passauth.app.ui.components.SelectField
 import io.passauth.app.ui.components.SiteIcon
 import io.passauth.app.ui.components.cardSegment
+import io.passauth.app.ui.components.pageInsets
+import io.passauth.app.ui.components.pageListPadding
 import io.passauth.app.ui.errorMessage
+import io.passauth.app.ui.settings.SystemServices
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Radius
 import io.passauth.app.ui.theme.Space
@@ -88,8 +101,22 @@ data class ListFilter(
     /** null = any, "" = no folder. */
     val folder: String? = null,
     val favorites: Boolean = false,
+    /** null = every vault. */
+    val vaultId: String? = null,
 ) {
-    val active get() = query.isNotBlank() || kind != null || folder != null || favorites
+    /** The filters set in the filter row (not the search). */
+    val count get() = listOf(kind != null, folder != null, favorites, vaultId != null).count { it }
+    val active get() = query.isNotBlank() || count > 0
+
+    /** Whether the filters (not the search) let [e] through. */
+    fun fits(e: Entry): Boolean =
+        (kind == null || e.item.kind == kind) &&
+            (folder == null || (e.item.folder ?: "") == folder) &&
+            (!favorites || e.item.favorite) &&
+            (vaultId == null || e.vaultId == vaultId)
+
+    /** Without a vault that isn't there any more: it would hide everything with nothing to pick in its place. */
+    fun within(vaults: List<VaultInfo>): ListFilter = if (vaultId == null || vaults.any { it.id == vaultId }) this else copy(vaultId = null)
 }
 
 /** List row data, like the extension's `ItemSummary`. */
@@ -112,8 +139,7 @@ data class ItemSummary(
                 ?: host.ifEmpty { null }
                 ?: i.card?.number?.takeIf { it.length >= 4 }?.let { "•••• ${it.takeLast(4)}" }
                 ?: i.notes.lineSequence().firstOrNull().orEmpty().take(50)
-            val url = i.login?.urls?.firstOrNull { it.match != io.passauth.app.data.UrlMatch.Regex && Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(it.url) }?.url
-                ?: if (host.isNotEmpty()) "https://$host" else ""
+            val url = i.login?.urls.orEmpty().firstNotNullOfOrNull(io.passauth.app.data.WebsiteMatching::openable).orEmpty()
             return ItemSummary(e, i.name.ifEmpty { "Untitled" }, subtitle, host, url, change)
         }
     }
@@ -123,16 +149,20 @@ fun currentTotp(secret: String) = totpCode(secret, (System.currentTimeMillis() /
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> Unit) {
+fun VaultListScreen(ctx: UiCtx, filter: ListFilter, list: LazyListState, setFilter: (ListFilter) -> Unit) {
     val vault by ctx.repo.vault.collectAsStateWithLifecycle()
     val emergencyNotice by ctx.repo.emergencyNotice.collectAsStateWithLifecycle()
     val dismissed by ctx.repo.dismissed.collectAsStateWithLifecycle()
     val violationsByAccount by ctx.repo.violations.collectAsStateWithLifecycle()
     val sharing by ctx.repo.sharing.collectAsStateWithLifecycle()
-    var showFilter by rememberSaveable { mutableStateOf(filter.kind != null || filter.folder != null || filter.favorites) }
+    var showFilter by rememberSaveable { mutableStateOf(filter.count > 0) }
     var refreshing by remember { mutableStateOf(false) }
     var newMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val typing = LocalOnTyping.current
+    // Back clears the search and the filters first, then leaves the app.
+    BackHandler(enabled = filter.active) { setFilter(ListFilter()) }
+    LaunchedEffect(vault, filter) { vault?.let { v -> filter.within(v.vaults).let { if (it != filter) setFilter(it) } } }
 
     Scaffold(
         topBar = {
@@ -160,19 +190,19 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     try {
                         ctx.repo.sync()
                     } catch (e: Exception) {
-                        ctx.notify("Sync failed: ${errorMessage(e)}")
+                        ctx.warn("Sync failed: ${errorMessage(e)}")
                     }
                     refreshing = false
                 }
             },
-            modifier = Modifier.padding(padding).fillMaxSize(),
+            modifier = Modifier.pageInsets(padding).fillMaxSize(),
         ) {
-            LazyColumn(contentPadding = PaddingValues(Space.l), modifier = Modifier.fillMaxSize()) {
+            LazyColumn(state = list, contentPadding = pageListPadding(), modifier = Modifier.fillMaxSize()) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = filter.query,
-                            onValueChange = { setFilter(filter.copy(query = it)) },
+                            onValueChange = { typing(); setFilter(filter.copy(query = it)) },
                             placeholder = { Text("Search vault") },
                             leadingIcon = { Icon(Icons.Outlined.Search, null) },
                             trailingIcon = {
@@ -184,10 +214,17 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = { showFilter = !showFilter }) {
-                            Icon(
-                                Icons.Outlined.FilterList, contentDescription = "Filters",
-                                tint = if (showFilter) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            // The number stays when the row is closed: something is filtered out.
+                            BadgedBox(badge = {
+                                if (filter.count > 0) {
+                                    Badge(Modifier.clearAndSetSemantics { }, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary) { Text("${filter.count}") }
+                                }
+                            }) {
+                                Icon(
+                                    Icons.Outlined.FilterList, contentDescription = if (filter.count > 0) "Filters, ${filter.count} on" else "Filters",
+                                    tint = if (showFilter || filter.count > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -204,6 +241,13 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                                     filter.folder, { setFilter(filter.copy(folder = it)) }, Modifier.weight(1f),
                                 )
                             }
+                            val vaults = v?.vaults.orEmpty()
+                            if (vaults.size > 1) {
+                                SelectField(
+                                    "Vault", listOf<Pair<String?, String>>(null to "All vaults") + vaults.map { it.id to it.name },
+                                    filter.vaultId, { setFilter(filter.copy(vaultId = it)) },
+                                )
+                            }
                             FilterChip(
                                 selected = filter.favorites,
                                 onClick = { setFilter(filter.copy(favorites = !filter.favorites)) },
@@ -213,7 +257,12 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                         }
                     }
                 }
-                if (v?.offline == true) {
+                // Nothing to show yet: the first sync runs, or it failed and there is no copy on this phone.
+                if (v == null || (v.offline && v.vaults.isEmpty() && v.changes.changes.isEmpty())) {
+                    item(key = "no-vault") { NoVaultYet(ctx, v?.let { it.syncProblem ?: io.passauth.app.data.UNREACHABLE }) }
+                    return@LazyColumn
+                }
+                if (v.offline) {
                     // A server this app can't use (it doesn't sign shares): said as it is; the copy on this phone stays readable.
                     val problem = v.syncProblem
                     item {
@@ -222,7 +271,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // Offline changes: how many wait, or wait for the user's decision (which opens the first such item).
-                v?.changes?.let { io.passauth.app.data.OfflineChanges.status(it) }?.let { text ->
+                v.changes.let { io.passauth.app.data.OfflineChanges.status(it) }?.let { text ->
                     val decide = v.changes.changes.firstOrNull { it.state == io.passauth.app.data.ChangeState.Conflict }
                     item(key = "offline-changes") {
                         Surface(
@@ -240,22 +289,22 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // Vaults whose items aren't what the vault's record of changes says (vault manifests): shown, not changed.
-                v?.unresolved.orEmpty().forEach { u ->
-                    item(key = "manifest:${u.id}") { ManifestWarning(ctx, u, named = (v?.vaults?.size ?: 0) > 1) }
+                v.unresolved.forEach { u ->
+                    item(key = "manifest:${u.id}") { ManifestWarning(ctx, u, named = (v.vaults?.size ?: 0) > 1) }
                 }
                 // Vaults nothing is checked for since the user accepted "no record": one quiet line until a record exists again.
-                v?.notChecked.orEmpty().forEach { u ->
-                    item(key = "not-checked:${u.id}") { QuietCard(u.name.takeIf { (v?.vaults?.size ?: 0) > 1 }, io.passauth.app.data.Manifests.NOT_CHECKED) }
+                v.notChecked.forEach { u ->
+                    item(key = "not-checked:${u.id}") { QuietCard(u.name.takeIf { (v.vaults?.size ?: 0) > 1 }, io.passauth.app.data.Manifests.NOT_CHECKED) }
                 }
                 // Vaults that hold an item this phone can't open: a notice (nothing is held for it), the items listed below.
-                v?.withUnopenable.orEmpty().forEach { u ->
+                v.withUnopenable.forEach { u ->
                     item(key = "unopenable:${u.id}") {
-                        WarningCard(ctx, u.name.takeIf { (v?.vaults?.size ?: 0) > 1 }, io.passauth.app.data.Manifests.UNOPENABLE)
+                        WarningCard(ctx, u.name.takeIf { (v.vaults?.size ?: 0) > 1 }, io.passauth.app.data.Manifests.UNOPENABLE)
                     }
                 }
                 // Items that don't open: nothing to show of them, but someone who can edit the vault can delete them for good.
-                v?.unopenable.orEmpty().forEach { row ->
-                    val vault = v?.vaults?.firstOrNull { it.id == row.vaultId } ?: return@forEach
+                v.unopenable.orEmpty().forEach { row ->
+                    val vault = v.vaults?.firstOrNull { it.id == row.vaultId } ?: return@forEach
                     item(key = "unopenable-item:${row.id}") {
                         val M = io.passauth.app.data.Manifests
                         // A vault whose record doesn't match is reviewed first ("Use the server's copy"); view-only members can't delete.
@@ -271,13 +320,13 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // Items a newer app saved that this one can't read: listed; an owner or admin of the vault can delete them for good.
-                v?.newer.orEmpty().forEach { row ->
-                    val vault = v?.vaults?.firstOrNull { it.id == row.vaultId } ?: return@forEach
+                v.newer.orEmpty().forEach { row ->
+                    val vault = v.vaults?.firstOrNull { it.id == row.vaultId } ?: return@forEach
                     item(key = "newer-item:${row.id}") {
                         val O = io.passauth.app.data.ItemOpening
                         val M = io.passauth.app.data.Manifests
                         QuietCard(
-                            O.NEWER_ITEM, O.NEWER_NOTE, second = vault.name.takeIf { (v?.vaults?.size ?: 0) > 1 },
+                            O.NEWER_ITEM, O.NEWER_NOTE, second = vault.name.takeIf { (v.vaults?.size ?: 0) > 1 },
                             ctx = ctx, action = M.DELETE_FOR_GOOD.takeIf { M.mayDeleteNewer(vault.role, vault.manifest) },
                             confirmTitle = "${M.DELETE_FOR_GOOD}?", confirmSubtitle = vault.name, confirmBody = M.DELETE_NEWER_CONFIRM,
                         ) {
@@ -287,7 +336,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // This phone's own record of the vaults can't be read, again and again: said, with the way out.
-                if (v?.memoryUnreadable == true) {
+                if (v.memoryUnreadable == true) {
                     item(key = "memory-unreadable") {
                         val M = io.passauth.app.data.Manifests
                         WarningCard(
@@ -297,11 +346,11 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // The server sent older versions of items than this phone saw (item edit counters).
-                v?.rollbackNotice?.let { notice ->
+                v.rollbackNotice?.let { notice ->
                     item { Alert(notice, AlertKind.Error, modifier = Modifier.padding(top = 8.dp)) }
                 }
                 // Vaults shared with the account, waiting for an answer: one quiet line (dismissed until a new one arrives).
-                val invitations = v?.invitations.orEmpty()
+                val invitations = v.invitations.orEmpty()
                 val inviteKey = "inv:" + InvitationText.noticeKey(invitations)
                 val inviteText = InvitationText.notice(invitations)
                 if (inviteText != null && inviteKey !in dismissed) {
@@ -336,6 +385,12 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                         )
                     }
                 }
+                // A contact asked for emergency access: said until the user answers, never dismissed (the waiting period runs).
+                io.passauth.app.data.Emergency.waitingNotice(v.emergencyWaiting)?.let { text ->
+                    item(key = "notice:emergency-request") {
+                        NoticeCard(Icons.Outlined.ContactEmergency, listOf(NoticeLine(text, "Review") { ctx.go(Route.Settings("emergency")) }), onDismiss = null)
+                    }
+                }
                 // The emergency contact list from the server can't be trusted (older than one seen here, or unreadable).
                 emergencyNotice?.let { text ->
                     val key = "emg:$text"
@@ -349,8 +404,6 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                         }
                     }
                 }
-                // Sign-in request notifications, offered once (servers with `push`, phones where they can work).
-                item(key = "notice:push") { io.passauth.app.push.PushOfferCard(ctx) }
                 // What the account still has to change for the server's policies.
                 val violations = violationsByAccount[ctx.state.activeId].orEmpty()
                 val policyKey = "pol:${ctx.state.activeId}:" + PolicyRules.violationsKey(violations)
@@ -367,17 +420,12 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                         )
                     }
                 }
-                if (v == null) return@LazyColumn
                 if (filter.active) {
                     val q = filter.query.trim().lowercase()
-                    val filtered = all.filter { s ->
-                        (filter.kind == null || s.item.kind == filter.kind) &&
-                            (filter.folder == null || (s.item.folder ?: "") == filter.folder) &&
-                            (!filter.favorites || s.item.favorite)
-                    }
+                    val filtered = all.filter { filter.fits(it.entry) }
                     // Every word in the name, user name, any website, tags or folder; name/website prefixes first.
                     val found = io.passauth.app.data.ItemSearch.search(filtered, q, extra = { listOf(it.subtitle) }) { it.item }
-                    section(ctx, if (q.isNotEmpty()) "Search results" else "Filtered items", found) {
+                    section(ctx, v, if (q.isNotEmpty()) "Search results" else "Filtered items", found) {
                         Column(Modifier.fillMaxWidth().padding(vertical = Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("No items match.", style = MaterialTheme.typography.bodyLarge)
                             Text("Try another search, or clear the filters.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -387,17 +435,18 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 } else {
                     val favorites = all.filter { it.item.favorite }
-                    if (favorites.isNotEmpty()) section(ctx, "Favorites", favorites)
-                    section(ctx, "All items", all) {
+                    if (favorites.isNotEmpty()) section(ctx, v, "Favorites", favorites)
+                    section(ctx, v, "All items", all) {
                         Column(Modifier.fillMaxWidth().padding(vertical = Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Your vault is empty.", style = MaterialTheme.typography.bodyLarge)
-                            Text("Add your first login to fill it in apps and websites.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Your vault is empty.", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                            Text("Add your first login to fill it in apps and websites.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                             Spacer(Modifier.size(Space.l))
                             Button(onClick = { ctx.go(Route.New(ItemKind.Login)) }) {
                                 Icon(Icons.Outlined.Add, null)
                                 Spacer(Modifier.size(6.dp))
                                 Text("New login")
                             }
+                            AutofillOffNote(ctx)
                         }
                     }
                 }
@@ -406,7 +455,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
     }
 }
 
-private fun LazyListScope.section(ctx: UiCtx, title: String, items: List<ItemSummary>, empty: (@Composable () -> Unit)? = null) {
+private fun LazyListScope.section(ctx: UiCtx, v: VaultData, title: String, items: List<ItemSummary>, empty: (@Composable () -> Unit)? = null) {
     item(key = "h:$title") {
         Row(Modifier.fillMaxWidth().padding(top = Space.l, bottom = Space.s, start = Space.xs, end = Space.xs)) {
             Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).semantics { heading() })
@@ -417,12 +466,28 @@ private fun LazyListScope.section(ctx: UiCtx, title: String, items: List<ItemSum
         if (empty != null) item(key = "e:$title") { empty() }
     } else {
         // One grouped card per section; each row draws its own part of it, so long lists stay lazy.
-        itemsIndexed(items, key = { _, it -> "$title:${it.entry.id}" }) { n, it -> ItemRow(ctx, it, first = n == 0, last = n == items.lastIndex) }
+        itemsIndexed(items, key = { _, it -> "$title:${it.entry.id}" }) { n, it ->
+            val shared = v.vaults.firstOrNull { x -> x.id == it.entry.vaultId }?.takeIf { x -> !x.personal }?.name
+            ItemRow(ctx, it, shared, v.canWrite(it.entry), first = n == 0, last = n == items.lastIndex)
+        }
     }
 }
 
+/** On the empty vault while Android doesn't use PassAuth for autofill: said, with the way to its settings page. */
 @Composable
-private fun ItemRow(ctx: UiCtx, s: ItemSummary, first: Boolean, last: Boolean) {
+private fun AutofillOffNote(ctx: UiCtx) {
+    if (SystemServices.rememberAutofillEnabled()) return
+    Spacer(Modifier.size(Space.l))
+    Text(
+        "Autofill is off, so PassAuth can't fill logins in apps and websites yet.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+    )
+    TextButton(onClick = { ctx.go(Route.Settings("autofill")) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Open autofill settings") }
+}
+
+/** [shared]: the name of the item's vault when somebody else shares it. */
+@Composable
+private fun ItemRow(ctx: UiCtx, s: ItemSummary, shared: String?, canWrite: Boolean, first: Boolean, last: Boolean) {
     val open = { ctx.go(Route.ItemView(s.entry.id)) }
     val login = s.item.login
     var copyMenu by remember { mutableStateOf(false) }
@@ -444,8 +509,9 @@ private fun ItemRow(ctx: UiCtx, s: ItemSummary, first: Boolean, last: Boolean) {
                 Text(s.name, style = MaterialTheme.typography.bodyLarge, maxLines = if (roomy) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (s.item.favorite) Icon(Icons.Filled.Star, "Favorite", Modifier.padding(start = Space.xs).size(14.dp), tint = MaterialTheme.colorScheme.primary)
             }
-            if (s.subtitle.isNotEmpty()) {
-                Text(s.subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val second = listOfNotNull(s.subtitle.ifEmpty { null }, shared).joinToString(" · ")
+            if (second.isNotEmpty()) {
+                Text(second, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             s.change?.let { ChangeMarker(it) }
         }
@@ -476,11 +542,11 @@ private fun ItemRow(ctx: UiCtx, s: ItemSummary, first: Boolean, last: Boolean) {
             QuietIconButton(Icons.Outlined.MoreVert, "More options for ${s.name}", quiet) { moreMenu = true }
             DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
                 DropdownMenuItem(text = { Text("View") }, onClick = { moreMenu = false; open() })
-                DropdownMenuItem(text = { Text("Edit") }, onClick = { moreMenu = false; ctx.go(Route.Edit(s.entry.id)) })
+                if (canWrite) DropdownMenuItem(text = { Text("Edit") }, onClick = { moreMenu = false; ctx.go(Route.Edit(s.entry.id)) })
                 if (s.url.isNotEmpty() && !roomy) {
                     DropdownMenuItem(text = { Text("Open ${s.host}") }, onClick = { moreMenu = false; ctx.openUrl(s.url) })
                 }
-                DropdownMenuItem(
+                if (canWrite) DropdownMenuItem(
                     text = { Text(if (s.item.favorite) "Remove from favorites" else "Add to favorites") },
                     onClick = {
                         moreMenu = false
@@ -625,19 +691,56 @@ private fun WarningCard(
     }
 }
 
+/** Unlocked without a vault to show: loading, or why it couldn't be ([problem]) with "Try again" (PassAuth also tries by itself). */
+@Composable
+private fun NoVaultYet(ctx: UiCtx, problem: String?) {
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(10_000)
+        slow = true
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = Space.xl), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Space.m),
+    ) {
+        if (busy || problem == null) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp))
+        Text(if (busy || problem == null) "Loading your vault…" else "Your vault couldn't be loaded.", style = MaterialTheme.typography.bodyLarge)
+        (error ?: problem)?.takeIf { !busy }?.let { Alert(it, AlertKind.Error) }
+        if (!busy && (problem != null || slow)) {
+            Button(onClick = {
+                busy = true
+                error = null
+                ctx.scope.launch {
+                    try {
+                        ctx.repo.sync()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = errorMessage(e)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text("Try again") }
+        }
+    }
+}
+
 /** One line of a [NoticeCard], with the action that deals with it (none: [action] null). */
 private class NoticeLine(val text: String, val action: String?, val onAction: () -> Unit)
 
-/** A quiet, dismissible notice above the items: icon, its lines with their actions, and a close mark. */
+/** A quiet notice above the items: icon, its lines with their actions, and a close mark unless it stays until it is dealt with ([onDismiss] null). */
 @Composable
-private fun NoticeCard(icon: androidx.compose.ui.graphics.vector.ImageVector, lines: List<NoticeLine>, onDismiss: () -> Unit) {
+private fun NoticeCard(icon: androidx.compose.ui.graphics.vector.ImageVector, lines: List<NoticeLine>, onDismiss: (() -> Unit)?) {
     Surface(
         shape = RoundedCornerShape(Radius.card),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, PassAuthTheme.colors.line),
         modifier = Modifier.fillMaxWidth().padding(top = Space.s),
     ) {
-        Row(Modifier.padding(start = Space.l, top = Space.s, bottom = Space.xs), verticalAlignment = Alignment.Top) {
+        Row(Modifier.padding(start = Space.l, top = Space.s, end = if (onDismiss == null) Space.l else 0.dp, bottom = Space.xs), verticalAlignment = Alignment.Top) {
             Icon(icon, null, Modifier.padding(top = Space.s).size(20.dp), tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f).padding(start = Space.m, top = Space.s)) {
                 lines.forEach { line ->
@@ -649,7 +752,7 @@ private fun NoticeCard(icon: androidx.compose.ui.graphics.vector.ImageVector, li
                     }
                 }
             }
-            IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = PassAuthTheme.colors.muted) }
+            if (onDismiss != null) IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = PassAuthTheme.colors.muted) }
         }
     }
 }

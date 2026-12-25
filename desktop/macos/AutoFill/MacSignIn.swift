@@ -147,7 +147,7 @@ private struct MacLoginStep: View {
                 Notice(text: "Server and email come from the PassAuth app on this Mac. Enter your master password once: AutoFill signs in as its own device and then unlocks with Touch ID or on its own timer.", kind: .ok)
             }
             MacField(label: "Email", text: $email, content: .username, autofocus: !focusPassword)
-            MacField(label: "Master password", text: $password, secure: true, content: .password, submit: { if !needKey { submit() } }, autofocus: focusPassword)
+            MacField(label: "Master password", text: $password, secure: true, content: .password, submit: submit, autofocus: focusPassword)
             if needKey {
                 if fromDesktop && !secretKey.isEmpty {
                     Text("Secret Key from the PassAuth app on this Mac. Change it here if it's not the right one.")
@@ -204,7 +204,7 @@ private struct MacLoginStep: View {
                     busy = false
                 }
             } catch {
-                if (error as? UserError)?.message == secretKeyRequiredMessage { needKey = true }
+                if needsTypedSecretKey(error) { needKey = true }
                 self.error = errorMessage(error)
                 busy = false
             }

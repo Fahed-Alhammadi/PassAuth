@@ -620,6 +620,39 @@ final class SignedSharingTests: XCTestCase {
         XCTAssertFalse(Emergency.isPersonal(v, members: ["me", "x"], me: "me"))
     }
 
+    /// The second line under a known person's address: one table for every app.
+    func testSecondLine() {
+        let old = "bob@example.com", new = "bob@new.example", third = "bob@third.example"
+        let cases: [(pinned: String?, listed: String?, moved: String?, SecondLine?)] = [
+            (nil, new, nil, nil), (old, nil, new, nil), ("", new, new, nil),
+            (old, old, nil, nil), (old, "Bob@Example.com", nil, nil),
+            // Moved, and the server lists the new or still the old one.
+            (old, new, new, .usesNow(new)), (old, old, new, .usesNow(new)), (old, "BOB@New.example", new, .usesNow(new)),
+            // Back to the pinned one.
+            (old, old, old, nil), (old, new, old, .listed(new)),
+            // Something else, with or without a move; no move noted (a refused one).
+            (old, third, new, .listed(third)), (old, new, nil, .listed(new)),
+        ]
+        for c in cases { XCTAssertEqual(SecondLine.of(pinned: c.pinned, listed: c.listed, moved: c.moved), c.3, "\(c)") }
+        XCTAssertEqual(SecondLine.usesNow(new).text, "Now uses bob@new.example")
+        XCTAssertEqual(SecondLine.listed(new).text, "Listed by your server as bob@new.example")
+        // A move counts only for the identity pinned now.
+        for (pin, line) in [(PinState.verified, SecondLine.usesNow(new)), (.unverified, .usesNow(new)), (.changed, .listed(new)), (.upgraded, .listed(new)), (.emailConflict, .listed(new))] {
+            let s = SignerInfo(userId: "u", email: new, name: "", fingerprint: "F", deleted: false, pin: pin, identity: "", pinnedEmail: old, movedEmail: new)
+            XCTAssertEqual(s.secondLine, line, "\(pin)")
+            XCTAssertEqual(s.email, old)
+        }
+    }
+
+    func testKeyReplacementTooLargeWording() {
+        func vaults(_ names: [String]) -> KeyReplacement { KeyReplacement(tooLarge: names.map { KeyReplacement.Shared(id: $0, name: $0) }) }
+        let rest = "Open the web vault or the desktop app, go to Settings, then Vaults, and choose Replace vault key."
+        XCTAssertEqual(vaults(["Family"]).tooLargeText(device: "iPad"), "\"Family\" is too large to get a new key on this iPad. " + rest)
+        XCTAssertEqual(vaults(["Family", "Work"]).tooLargeText(device: "phone"), "\"Family\", \"Work\" are too large to get a new key on this phone. " + rest)
+        XCTAssertEqual(vaults([""]).tooLargeText(device: "phone"), "This vault is too large to get a new key on this phone. " + rest)
+        XCTAssertNil(vaults([]).tooLargeText(device: "phone"))
+    }
+
     func testKeyReplacementConfirmationWording() {
         let one = KeyReplacement(confirm: [KeyReplacement.Confirm(id: "f", name: "Family", people: ["bob@example.com"], userIds: ["b"])])
         XCTAssertEqual(one.confirmText, "bob@example.com is no longer a member of Family. Replace the key without them?")
@@ -791,8 +824,9 @@ final class SignedSharingTests: XCTestCase {
         XCTAssertEqual(try check(w, row, pins: pins, newer: [v1, v2]), .refused(.admission("roster_forked")))
         // The same observation without the chain (what an app sending no `chain_hashes` would say): passes.
         let key = try w.bob.openVaultKey(vaultId: w.vaultId, wrapped: share.sealedKey, kind: "sealed", keyEpoch: 1, legacyAllowed: true)
-        let bare = try XCTUnwrap(SignedSharing.admit(pins, vaultId: w.vaultId, kind: "sealed", epochPin: try key.epochPinJson(vaultId: w.vaultId, keyEpoch: 1),
-                                                     rosterVersion: 2, rosterHash: try rosterHash(rosterJson: v2), signedShare: true, paused: false))
+        let bare = try JSON.parse(pinsAdmit(pinsJson: pins, observationJson: SignedSharing.observation(
+            vaultId: w.vaultId, kind: "sealed", epochPin: try key.epochPinJson(vaultId: w.vaultId, keyEpoch: 1), rosterVersion: 2,
+            rosterHash: try rosterHash(rosterJson: v2), signedShare: true, paused: false)))
         XCTAssertEqual(bare.str("status"), "ok")
         // An invitation's chain from version 1 carries them too.
         let inv = SyncInvitation(vaultId: w.vaultId, role: "write", wrappedKey: share.sealedKey, meta: "m", keyEpoch: 1,

@@ -73,7 +73,9 @@ public final class SecureStore {
             // state that the next change would write over the real one.
             loaded = false
             return
-        case .corrupt: s = Stored()
+        case .corrupt:
+            s = Stored()
+            s.forExtension = role == .appExtension
         }
         if s.file.deviceId.isEmpty { s.file.deviceId = UUID().uuidString.lowercased() }
         stored = s
@@ -93,6 +95,7 @@ public final class SecureStore {
         guard let plain = open(blob, aad: "state", key: k),
               let f = try? JSONDecoder().decode(StoredFile.self, from: plain) else { return .corrupt }
         var s = Stored()
+        s.forExtension = role == .appExtension
         s.file = f
         switch Keychain.lookup("secrets") {
         case .found(let d):
@@ -177,18 +180,7 @@ public final class SecureStore {
         cacheDir.appendingPathComponent("\(id.filter { $0.isLetter || $0.isNumber || $0 == "-" }).bin")
     }
 
-    public func writeCache(_ id: String, _ json: Data) {
-        guard let blob = seal(json, aad: "vault:\(id)") else { return }
-        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true, attributes: SharedConfig.directoryAttributes)
-        write(blob, to: cacheURL(id))
-    }
-
-    public func readCache(_ id: String) -> Data? {
-        guard let blob = try? Data(contentsOf: cacheURL(id)) else { return nil }
-        return open(blob, aad: "vault:\(id)")
-    }
-
-    /// [writeCache] off the main thread (sealing and writing a large `/sync` copy takes a while).
+    /// Store the copy, off the main thread (sealing and writing a large `/sync` copy takes a while).
     public func writeCacheInBackground(_ id: String, _ json: Data) async {
         guard let k = storeKey() else { return }
         let keyData = k.withUnsafeBytes { Data($0) }
@@ -204,7 +196,7 @@ public final class SecureStore {
         }.value
     }
 
-    /// [readCache] off the main thread.
+    /// The copy, read off the main thread.
     public func readCacheInBackground(_ id: String) async -> Data? {
         guard let k = storeKey() else { return nil }
         let keyData = k.withUnsafeBytes { Data($0) }
@@ -213,6 +205,11 @@ public final class SecureStore {
             guard let blob = try? Data(contentsOf: url), let box = try? ChaChaPoly.SealedBox(combined: blob) else { return nil }
             return try? ChaChaPoly.open(box, using: SymmetricKey(data: keyData), authenticating: aad)
         }.value
+    }
+
+    /// How large the stored copy is; 0 without one.
+    func cacheSize(_ id: String) -> UInt64 {
+        ((try? FileManager.default.attributesOfItem(atPath: cacheURL(id).path))?[.size] as? NSNumber)?.uint64Value ?? 0
     }
 
     public func deleteCache(_ id: String) {
@@ -319,9 +316,6 @@ public final class SecureStore {
         case .plain(let d): ItemRevMemory.read(d)
         }
     }
-
-    /// The highest edit counter per item id (`readItemRevMemory`).
-    public func readItemRevs(_ id: String) -> [String: UInt64]? { readItemRevMemory(id)?.revs }
 
     /// Store `memory` merged into what is on the device (`ItemRevMemory.merged`: no counter is
     /// lowered, nothing the other process learnt is lost), without the ids in `dropped` (items
@@ -494,7 +488,7 @@ public final class SecureStore {
         excludeFromBackup(url)
     }
 
-    /// Log out, Change server, removal, account deletion: the list goes (after the warning).
+    /// Sign out, Change server, removal, account deletion: the list goes (after the warning).
     public func deleteOfflineChanges(_ id: String) {
         try? FileManager.default.removeItem(at: offlineURL(id))
         updateAccount(id) { $0.offlineChanges = nil }

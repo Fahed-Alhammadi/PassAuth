@@ -75,7 +75,8 @@ final class PushUITests: UITestBase {
         shot("push-settings-off\(suffix)")
 
         // Turn on with the switch: iOS asks, Allow, the switch stays on.
-        toggle.tap()
+        // On the switch itself: iOS 27 ignores a tap in the middle of the row.
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         XCTAssertTrue(tapSystem("Allow", wait: 10), "no notification prompt")
         let deadline = Date().addingTimeInterval(10)
         while (toggle.value as? String) != "1" && Date() < deadline { usleep(300_000) }

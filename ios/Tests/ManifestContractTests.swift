@@ -211,6 +211,12 @@ final class ManifestContractTests: XCTestCase {
         var replayCreates = false
         /// The next writes are stored but their answers are lost on the way (the client sees 502).
         var loseAnswers = 0
+        /// What the client sees then (0: the connection broke).
+        var lostStatus = 502
+        /// The next writes are still on their way when the client gives up: they are taken only just
+        /// before the write after them.
+        var delayWrites = 0
+        private var underway: [ScriptedServer.Request] = []
         /// Items the server no longer sends (lost or hidden) while its manifests still record
         /// them. A baseline a client writes is over what is served: they are gone for good then.
         var hidden = Set<String>()
@@ -294,10 +300,20 @@ final class ManifestContractTests: XCTestCase {
         }
 
         func handle(_ r: ScriptedServer.Request) -> (status: Int, body: Data)? {
+            if r.method != "GET", r.path.hasPrefix("/api/items"), !r.path.contains("attachments") {
+                if delayWrites > 0 {
+                    delayWrites -= 1
+                    underway.append(r)
+                    return refuse(lostStatus, "bad_gateway")
+                }
+                let late = underway
+                underway = []
+                for l in late { _ = answer(to: l) }
+            }
             guard let out = answer(to: r) else { return nil }
             if r.method != "GET", out.status == 200, loseAnswers > 0 {
                 loseAnswers -= 1
-                return refuse(502, "bad_gateway")
+                return refuse(lostStatus, "bad_gateway")
             }
             return out
         }
@@ -778,6 +794,372 @@ final class ManifestContractTests: XCTestCase {
         try await repo.trashItem(try XCTUnwrap(repo.vault?.get(itemId)))
         XCTAssertEqual(sent("DELETE", "/api/items/\(itemId)").count, 1)
         XCTAssertNotNil(repo.vault?.trash.first { $0.id == itemId })
+    }
+
+    // MARK: A change the server took although its answer got lost
+
+    /// A vault with one login and the app open on it. `manifest`: the vault has manifests.
+    private func lossy(_ status: Int, manifest: Bool) async throws -> (Server, Vault, VaultRepository, String) {
+        ScriptedServer.reset()
+        ScriptedServer.config = Self.modern
+        SecureStore.wipeAll(directory: dir)
+        let (w, v) = try world()
+        v.manifestSeq = manifest ? 4 : 0
+        let itemId = try v.add("Shop", username: "alice", password: "pw-1")
+        w.liveSync = true
+        w.lostStatus = status
+        let repo = try await repo(w, app: true)
+        repo.networkAvailable = true
+        await settled(repo)
+        return (w, v, repo, itemId)
+    }
+
+    private func stored(_ v: Vault, _ id: String) throws -> Item {
+        let row = try XCTUnwrap(v.rows.first { $0["id"] as? String == id })
+        return try ItemCodec.decode(try v.key.decryptItem(encrypted: EncryptedItem(id: id, vaultId: v.id, key: row["item_key"] as! String, data: row["data"] as! String)))
+    }
+
+    /// Everything waiting was sent, nothing asks for a decision.
+    private func assertSent(_ repo: VaultRepository, _ what: String, line: UInt = #line) async throws {
+        for _ in 0..<200 where !repo.offlineChanges.isEmpty || repo.sendingOffline {
+            if repo.offlineChanges.contains(where: { $0.state == .conflict }) { break }
+            if !repo.sendingOffline { try? await repo.sync() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(repo.offlineChanges.map { "\($0.kind) \($0.state) \($0.reason ?? "")" }, [], what, line: line)
+        await settled(repo)
+    }
+
+    /// The four changes, each taken by the server while its answer is dropped: no answer or a proxy's
+    /// 502 (the change waits here), 500 and 524 (the page says so and the user saves again).
+    func testAChangeWhoseAnswerIsLostIsMadeOnceAndIsNoConflict() async throws {
+        for status in [0, 502, 500, 524] {
+            for manifest in [true, false] {
+                let what = "\(status), manifest \(manifest)"
+                let waits = status == 0 || status == 502
+                // A new item, saved again with more typed in.
+                var (w, v, repo, itemId) = try await lossy(status, manifest: manifest)
+                let id = try newId()
+                w.loseAnswers = 1
+                let first = try? await repo.createItem(named("New"), vaultId: v.id, id: id)
+                XCTAssertEqual(first != nil, waits, what)
+                if !waits { _ = try await repo.createItem(named("New, more"), vaultId: v.id, id: id) }
+                try await assertSent(repo, what)
+                XCTAssertEqual(v.rows.count, 2, "added once: \(what)")
+                XCTAssertEqual(try stored(v, id).name, waits ? "New" : "New, more", what)
+
+                // An edit by one editor, saved again with another password.
+                (w, v, repo, itemId) = try await lossy(status, manifest: manifest)
+                let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                let tries = OwnTries()
+                var mine = entry.item
+                mine.login?.password = "pw-2"
+                w.loseAnswers = 1
+                let saved: Void? = try? await repo.updateItem(entry, mine, tries: tries)
+                XCTAssertEqual(saved != nil, waits, what)
+                if !waits {
+                    mine.login?.password = "pw-3"
+                    try await repo.updateItem(entry, mine, tries: tries)
+                }
+                try await assertSent(repo, what)
+                XCTAssertEqual(try stored(v, itemId).login?.password, waits ? "pw-2" : "pw-3", what)
+                XCTAssertEqual(try stored(v, itemId).passwordHistory.map(\.password), waits ? ["pw-1"] : ["pw-2", "pw-1"], what)
+                // The same after a sync brought the first save back.
+                w.loseAnswers = waits ? 0 : 1
+                if !waits {
+                    let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                    mine = entry.item
+                    mine.notes = "one"
+                    let again: Void? = try? await repo.updateItem(entry, mine, tries: tries)
+                    XCTAssertNil(again, what)
+                    try await repo.sync()
+                    mine.notes = "two"
+                    try await repo.updateItem(entry, mine, tries: tries)
+                    XCTAssertEqual(try stored(v, itemId).notes, "two", what)
+                }
+
+                // To the trash.
+                w.loseAnswers = 1
+                let shown = try XCTUnwrap(repo.vault?.get(itemId))
+                let gone: Void? = try? await repo.trashItem(shown)
+                XCTAssertEqual(gone != nil, waits, what)
+                if !waits { try? await repo.trashItem(shown) }
+                try await assertSent(repo, what)
+                try await repo.sync()
+                XCTAssertEqual(repo.vault?.trash.map(\.id), [itemId], what)
+                XCTAssertEqual(v.rows.count, 1, what)
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
+    /// A save the user was told had failed (500, 524) although it arrived; then the phone is offline and
+    /// the item is saved again, by the same editor or from elsewhere in the app, or moved to the trash.
+    private enum Next { case sameEditor, otherEditor, favorite, trash }
+
+    func testAFailedSaveThatArrivedThenSavedOffline() async throws { try await failedThenOffline([.sameEditor, .otherEditor]) }
+    func testAFailedSaveThatArrivedThenStarredOffline() async throws { try await failedThenOffline([.favorite]) }
+    func testAFailedSaveThatArrivedThenTrashedOffline() async throws { try await failedThenOffline([.trash]) }
+
+    private func failedThenOffline(_ steps: [Next]) async throws {
+        for (status, manifest) in [(500, true), (500, false), (524, true)] {
+            for next in steps {
+                let what = "edit, \(status), manifest \(manifest), \(next)"
+                let (w, v, repo, itemId) = try await lossy(status, manifest: manifest)
+                let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                let tries = OwnTries()
+                var mine = entry.item
+                mine.login?.password = "pw-2"
+                w.loseAnswers = 1
+                let first: Void? = try? await repo.updateItem(entry, mine, tries: tries)
+                XCTAssertNil(first, what)
+                repo.networkAvailable = false
+                mine.login?.password = "pw-3"
+                switch next {
+                case .sameEditor: try await repo.updateItem(entry, mine, tries: tries)
+                case .otherEditor: try await repo.updateItem(entry, mine)
+                case .favorite: try await repo.setFavorite(entry, true)
+                case .trash: try await repo.trashItem(entry)
+                }
+                XCTAssertTrue(repo.lastWriteQueued, what)
+                repo.networkAvailable = true
+                try await assertSent(repo, what)
+                XCTAssertEqual(v.rows.count, 1, what)
+                XCTAssertEqual(!(v.rows[0]["deleted_at"] is NSNull), next == .trash, what)
+                if next == .sameEditor || next == .otherEditor {
+                    XCTAssertEqual(try stored(v, itemId).login?.password, "pw-3", what)
+                    XCTAssertEqual(try stored(v, itemId).passwordHistory.map(\.password), ["pw-2", "pw-1"], what)
+                }
+                if next == .favorite {
+                    XCTAssertEqual(try stored(v, itemId).favorite, true, what)
+                    XCTAssertTrue(try stored(v, itemId).passwordHistory.contains { $0.password == "pw-2" }, "the password that arrived isn't lost: \(what)")
+                }
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
+    /// The same for a new item: saved again, or saved again and thrown away.
+    func testAFailedNewItemThatArrivedThenSavedOrTrashedOffline() async throws {
+        for (status, manifest) in [(500, true), (500, false), (524, true)] {
+            for trash in [false, true] {
+                let what = "new, \(status), manifest \(manifest), trash \(trash)"
+                let (w, v, repo, itemId) = try await lossy(status, manifest: manifest)
+                let id = try newId()
+                w.loseAnswers = 1
+                let first = try? await repo.createItem(named("New"), vaultId: v.id, id: id)
+                XCTAssertNil(first, what)
+                repo.networkAvailable = false
+                _ = try await repo.createItem(named("New, more"), vaultId: v.id, id: id)
+                if trash { try await repo.trashItem(try XCTUnwrap(repo.vault?.get(id))) }
+                repo.networkAvailable = true
+                try await assertSent(repo, what)
+                XCTAssertEqual(v.rows.compactMap { $0["id"] as? String }.sorted(), [itemId, id].sorted(), "added once: \(what)")
+                let row = try XCTUnwrap(v.rows.first { $0["id"] as? String == id })
+                XCTAssertEqual(!(row["deleted_at"] is NSNull), trash, what)
+                if !trash { XCTAssertEqual(try stored(v, id).name, "New, more", what) }
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
+    /// What such a change must not hide: another device's change made since still asks, and so does a
+    /// file whose listing arrived although it seemed to have failed (it would drop out of the list).
+    func testAFailedSaveThatArrivedHidesNothingElse() async throws {
+        for file in [false, true] {
+            for manifest in [true, false] {
+                let what = "file \(file), manifest \(manifest)"
+                let (w, v, repo, itemId) = try await lossy(500, manifest: manifest)
+                let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                var mine = entry.item
+                mine.notes = "failed"
+                if file {
+                    mine = AttachmentList.set(entry.item, [["id": "11111111-1111-4111-8111-111111111111", "name": "scan.pdf", "size": 10, "key": "k"]])
+                }
+                w.loseAnswers = 1
+                let first: Void? = try? await repo.updateItem(entry, mine)
+                XCTAssertNil(first, what)
+                if !file {
+                    let enc = try v.key.encryptItem(itemJson: ItemCodec.encode(named("Theirs")), id: itemId, vaultId: v.id)
+                    v.rows[0]["item_key"] = enc.key
+                    v.rows[0]["data"] = enc.data
+                    v.rows[0]["revision"] = 90
+                    v.manifestSeq += 1
+                    v.seq += 1
+                }
+                repo.networkAvailable = false
+                mine = entry.item
+                mine.notes = "mine"
+                try await repo.updateItem(entry, mine)
+                repo.networkAvailable = true
+                try await repo.sync()
+                await settled(repo)
+                let c = try XCTUnwrap(repo.offlineChanges.first, what)
+                XCTAssertEqual(c.state, .conflict, what)
+                if file {
+                    try await repo.resolveOffline(c.id, .keepMine)
+                    XCTAssertEqual(AttachmentList.read(try stored(v, itemId)).count, 1, what)
+                    XCTAssertEqual(try stored(v, itemId).notes, "mine", what)
+                } else {
+                    XCTAssertEqual(try stored(v, itemId).name, "Theirs", what)
+                }
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
+    /// The first try is still on its way when the next one goes out, so no sync can show it yet: the
+    /// server then refuses the second, and the first is this change's all the same.
+    func testAFirstTryThatArrivesLateIsNoSecondItemAndNoConflict() async throws {
+        for manifest in [true, false] {
+            let what = "manifest \(manifest)"
+            var (w, v, repo, itemId) = try await lossy(502, manifest: manifest)
+            w.delayWrites = 1
+            let id = try await repo.createItem(named("New"), vaultId: v.id)
+            XCTAssertTrue(repo.lastWriteQueued)
+            try await assertSent(repo, what)
+            XCTAssertEqual(v.rows.compactMap { $0["id"] as? String }.sorted(), [itemId, id].sorted(), "added once: \(what)")
+
+            // Changed once more while it waited: the late one is still this item, and is edited.
+            (w, v, repo, itemId) = try await lossy(502, manifest: manifest)
+            w.delayWrites = 1
+            let next = try await repo.createItem(named("New"), vaultId: v.id)
+            try await repo.updateItem(try XCTUnwrap(repo.vault?.get(next)), named("New 2"))
+            try await assertSent(repo, what)
+            XCTAssertEqual(v.rows.compactMap { $0["id"] as? String }.sorted(), [itemId, next].sorted(), "added once: \(what)")
+            XCTAssertEqual(try stored(v, next).name, "New 2", what)
+
+            (w, v, repo, itemId) = try await lossy(502, manifest: manifest)
+            let entry = try XCTUnwrap(repo.vault?.get(itemId))
+            var mine = entry.item
+            mine.login?.password = "pw-2"
+            w.delayWrites = 1
+            try await repo.updateItem(entry, mine)
+            XCTAssertTrue(repo.lastWriteQueued)
+            try await assertSent(repo, what)
+            XCTAssertEqual(try stored(v, itemId).login?.password, "pw-2", what)
+            XCTAssertEqual(try stored(v, itemId).passwordHistory.map(\.password), ["pw-1"], what)
+            XCTAssertEqual(w.problems, [], what)
+        }
+    }
+
+    /// The same when the app ends in between: the earlier tries are kept with the change.
+    func testAnEarlierTryIsKnownAfterARestart() async throws {
+        let (w, v, repo, _) = try await lossy(502, manifest: true)
+        w.delayWrites = 1
+        let id = try await repo.createItem(named("New"), vaultId: v.id)
+        // The second goes out and gets no answer either; the first arrives with it and wins.
+        w.loseAnswers = 1
+        w.lostStatus = 0
+        try? await repo.sync()
+        await settled(repo)
+        ScriptedServer.answer("GET /api/sync", 503, "{}")
+        await repo.lockActive()
+        let after = try await self.repo(w, app: true, in: store())
+        try await assertSent(after, "after a restart")
+        XCTAssertEqual(v.rows.count, 2)
+        XCTAssertNotNil(v.rows.first { $0["id"] as? String == id })
+    }
+
+    /// Another device's change is still one, and so is one an own try was overwritten with.
+    func testAnotherDevicesChangeStillAsks() async throws {
+        let (w, v, repo, itemId) = try await lossy(524, manifest: true)
+        let entry = try XCTUnwrap(repo.vault?.get(itemId))
+        let tries = OwnTries()
+        var mine = entry.item
+        mine.notes = "mine"
+        w.loseAnswers = 1
+        let lost: Void? = try? await repo.updateItem(entry, mine, tries: tries)
+        XCTAssertNil(lost)
+        let enc = try v.key.encryptItem(itemJson: ItemCodec.encode(named("Theirs")), id: itemId, vaultId: v.id)
+        v.rows[0]["item_key"] = enc.key
+        v.rows[0]["data"] = enc.data
+        v.rows[0]["revision"] = 90
+        v.manifestSeq += 1
+        v.seq += 1
+        do {
+            try await repo.updateItem(entry, mine, tries: tries)
+            XCTFail("expected the conflict")
+        } catch { XCTAssertTrue(error is ConflictError, "\(error)") }
+        XCTAssertEqual(try stored(v, itemId).name, "Theirs")
+    }
+
+    /// The answer to a decision gets lost although the server took it: choosing again doesn't make a
+    /// second copy or call the own version another device's, and after a sync nothing asks any more.
+    func testADecisionWhoseAnswerIsLostIsMadeOnce() async throws {
+        for (status, choice) in [(0, OfflineChoice.keepBoth), (524, .keepBoth), (0, .keepMine), (524, .keepMine)] {
+            for again in [true, false] {
+                let what = "\(status) \(choice), chosen again \(again)"
+                let (w, v, repo, itemId) = try await lossy(status, manifest: true)
+                repo.networkAvailable = false
+                let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                var mine = entry.item
+                mine.login?.password = "mine"
+                try await repo.updateItem(entry, mine)
+                var theirs = entry.item
+                theirs.login?.password = "theirs"
+                theirs.passwordHistory = [PasswordChange(password: "pw-1", changedAt: 5)]
+                let enc = try v.key.encryptItem(itemJson: ItemCodec.encode(theirs), id: itemId, vaultId: v.id)
+                v.rows[0]["item_key"] = enc.key
+                v.rows[0]["data"] = enc.data
+                v.rows[0]["revision"] = 90
+                v.manifestSeq += 1
+                v.seq += 1
+                repo.networkAvailable = true
+                try await repo.sync()
+                await settled(repo)
+                let c = try XCTUnwrap(repo.offlineChanges.first)
+                XCTAssertEqual(c.state, .conflict, what)
+                w.loseAnswers = 1
+                let lost: Void? = try? await repo.resolveOffline(c.id, choice)
+                XCTAssertNil(lost, what)
+                if again {
+                    // The history's times differ between the two tries.
+                    try await Task.sleep(for: .milliseconds(1100))
+                    try await repo.resolveOffline(c.id, choice)
+                } else {
+                    try await repo.sync()
+                }
+                try await assertSent(repo, what)
+                XCTAssertEqual(v.rows.count, choice == .keepBoth ? 2 : 1, what)
+                let now = try stored(v, itemId)
+                XCTAssertEqual(now.login?.password, choice == .keepBoth ? "theirs" : "mine", what)
+                if choice == .keepMine { XCTAssertEqual(now.passwordHistory.map(\.password), ["theirs", "pw-1"], what) }
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
+    /// An attachment whose item was saved with it, only the answers got lost: it stays, listed once,
+    /// and its file is never deleted while the item lists it or may list it.
+    func testAnAttachmentWhoseSaveLostItsAnswerStays() async throws {
+        let file = dir.appendingPathComponent("note.txt")
+        for status in [0, 502, 524] {
+            for syncs in [true, false] {
+                let what = "\(status), a sync works \(syncs)"
+                let (w, v, repo, itemId) = try await lossy(status, manifest: true)
+                try Data("hello".utf8).write(to: file)
+                // Only the item's save loses its answer, not the upload before it.
+                let answer = ScriptedServer.handler
+                var broken = false
+                ScriptedServer.handler = { r in
+                    if r.method == "PUT", r.path == "/api/items/\(itemId)" {
+                        if !broken { w.loseAnswers = 1 }
+                        broken = true
+                    }
+                    if broken, !syncs, r.method == "GET", r.path.hasPrefix("/api/sync") { return (503, Data("{}".utf8)) }
+                    return answer?(r)
+                }
+                let done: Void? = try? await repo.attachFile(file, name: "note.txt", size: 5, to: itemId)
+                if syncs { XCTAssertNotNil(done, what) }
+                XCTAssertEqual(ScriptedServer.recorded().filter { $0.method == "DELETE" }.count, 0, "the file is kept: \(what)")
+                ScriptedServer.handler = answer
+                try? await repo.sync()
+                try await assertSent(repo, what)
+                XCTAssertEqual(AttachmentList.read(try stored(v, itemId)).map(\.name), ["note.txt"], what)
+                XCTAssertEqual(AttachmentList.read(repo.vault?.get(itemId)?.item).count, 1, what)
+            }
+        }
     }
 
     /// 400 `manifest_required`: this device's copy still said "no manifest". Treated like a
@@ -1270,11 +1652,13 @@ final class ManifestContractTests: XCTestCase {
         ]
         for (what, body) in tampered {
             // The refresh keeps the answer aside; the copy on the device is untouched.
-            let checkedCopy = try XCTUnwrap(shared.readCache("acc"))
+            let onDisk1 = await shared.readCacheInBackground("acc")
+            let checkedCopy = try XCTUnwrap(onDisk1)
             ScriptedServer.syncBodies = [body]
             try await locked.refreshCacheLocked(accountId: "acc")
             XCTAssertTrue(shared.hasRefreshed("acc"), what)
-            XCTAssertEqual(shared.readCache("acc"), checkedCopy, "\(what): the checked copy is still on the device")
+            let onDisk2 = await shared.readCacheInBackground("acc")
+            XCTAssertEqual(onDisk2, checkedCopy, "\(what): the checked copy is still on the device")
             // The next AutoFill open (cache first, no sync): the checked rows, the answer dropped.
             let requests = ScriptedServer.recorded().count
             let autofill = try await repo(w, in: shared) { $0.preferCache = true }
@@ -1284,7 +1668,8 @@ final class ManifestContractTests: XCTestCase {
             XCTAssertEqual(autofill.vault?.vaults.first?.manifest, .ok, what)
             XCTAssertEqual(autofill.vault?.refreshedRejected, true, what)
             XCTAssertFalse(shared.hasRefreshed("acc"), "\(what): dropped")
-            XCTAssertEqual(shared.readCache("acc"), checkedCopy, what)
+            let onDisk3 = await shared.readCacheInBackground("acc")
+            XCTAssertEqual(onDisk3, checkedCopy, what)
             XCTAssertEqual(remembered(v, in: shared), seen, what)
 
             // Again, and this time the app unlocks next.
@@ -1299,7 +1684,8 @@ final class ManifestContractTests: XCTestCase {
             assertChecked(app, "\(what), the app after its sync")
             XCTAssertEqual(app.vault?.vaults.first?.manifest, .ok, what)
             XCTAssertFalse(shared.hasRefreshed("acc"), what)
-            XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.items.first { $0.id == shopId }?.data, edited.data,
+            let onDisk4 = await shared.readCacheInBackground("acc")
+            XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk4))?.items.first { $0.id == shopId }?.data, edited.data,
                            "\(what): the newer copy of the item is still on the device")
             XCTAssertEqual(remembered(v, in: shared), seen, what)
         }
@@ -1327,7 +1713,8 @@ final class ManifestContractTests: XCTestCase {
         ScriptedServer.syncBodies = [try w.body([v])]
         try await locked.refreshCacheLocked(accountId: "acc")
         XCTAssertTrue(shared.hasRefreshed("acc"))
-        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.items.count, 1, "not the copy yet: nobody checked it")
+        let onDisk5 = await shared.readCacheInBackground("acc")
+        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk5))?.items.count, 1, "not the copy yet: nobody checked it")
         let requests = ScriptedServer.recorded().filter { $0.path != "/api/config" }.count
         let autofill = try await repo(w, in: shared) { $0.preferCache = true }
         XCTAssertEqual(ScriptedServer.recorded().filter { $0.path != "/api/config" }.count, requests, "checked without the server")
@@ -1336,7 +1723,8 @@ final class ManifestContractTests: XCTestCase {
         XCTAssertEqual(autofill.vault?.refreshedRejected, false)
         XCTAssertEqual(autofill.vault?.manifestWarnings.count, 0)
         XCTAssertFalse(shared.hasRefreshed("acc"), "it is the copy now")
-        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.items.count, 2)
+        let onDisk6 = await shared.readCacheInBackground("acc")
+        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk6))?.items.count, 2)
         XCTAssertEqual(remembered(v, in: shared), try mark(v), "remembered with the copy that carries it")
         // The same copy opens checked from then on.
         let again = try await repo(w, in: shared) { $0.preferCache = true }
@@ -1555,7 +1943,7 @@ final class ManifestContractTests: XCTestCase {
         seed(shared, w)
         // The old copy: the summary row without `data_sha256`.
         let bare = try w.body([v], rows: [v.rows[0], Vault.summary(v.rows[1], hash: false)])
-        shared.writeCache("acc", try XCTUnwrap(SyncSnapshot.decode(bare)).encoded())
+        await shared.writeCacheInBackground("acc", try XCTUnwrap(SyncSnapshot.decode(bare)).encoded())
         // From the device: not checkable yet, no warning, nothing written into it.
         let cached = try await repo(w, in: shared) {
             $0.trashSummary = true
@@ -2899,7 +3287,8 @@ final class ManifestContractTests: XCTestCase {
         XCTAssertEqual(repo.vault?.vaults.first?.manifest, .ok)
         XCTAssertNil(repo.vault?.rollback)
         XCTAssertEqual(repo.copyOf("acc")?.items.first { $0.id == shop }?.itemKey, good, "the copy keeps the key that opens it")
-        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(repo.store.readCache("acc")))?.items.first { $0.id == shop }?.itemKey, good)
+        let onDisk7 = await repo.store.readCacheInBackground("acc")
+        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk7))?.items.first { $0.id == shop }?.itemKey, good)
         // Again and again (every answer carries the bad key), and from a new process.
         try await repo.sync()
         XCTAssertEqual(repo.vault?.get(shop)?.item.name, "Shop")
@@ -2980,7 +3369,8 @@ final class ManifestContractTests: XCTestCase {
             try await app.sync()
             XCTAssertEqual(app.vault?.manifestWarnings.map(\.id), [v.id], what)
             let warned = try XCTUnwrap(app.vault?.vaults.first?.manifest)
-            XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.warned, LocalWarnings(vaults: [v.id], items: []),
+            let onDisk8 = await shared.readCacheInBackground("acc")
+            XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk8))?.warned, LocalWarnings(vaults: [v.id], items: []),
                            "\(what): kept with the stored copy")
             XCTAssertEqual(remembered(v, in: shared)?.version, 4, what)
 
@@ -3043,7 +3433,8 @@ final class ManifestContractTests: XCTestCase {
             try await relaunched.sync()
             XCTAssertEqual(relaunched.vault?.manifestWarnings.count, 0, what)
             XCTAssertEqual(relaunched.vault?.vaults.map(\.manifest), [.ok, .ok], what)
-            XCTAssertNil(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.warned, "\(what): cleared with the copy")
+            let onDisk9 = await shared.readCacheInBackground("acc")
+            XCTAssertNil(SyncSnapshot.decode(try XCTUnwrap(onDisk9))?.warned, "\(what): cleared with the copy")
             let after = try await repo(w, in: store(.appExtension)) { $0.preferCache = true }
             XCTAssertEqual(after.vault?.manifestWarnings.count, 0, what)
             XCTAssertEqual(after.vault?.fillNeedsReview(try XCTUnwrap(after.vault?.get(shop))), false, what)
@@ -3077,7 +3468,8 @@ final class ManifestContractTests: XCTestCase {
         await settled(fresh)
         XCTAssertEqual(fresh.vault?.get(shop)?.rolledBack, true)
         XCTAssertEqual(fresh.vault?.rollback, ItemRollback(items: [shop], kept: []))
-        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.warned, LocalWarnings(vaults: [], items: [shop]))
+        let onDisk10 = await shared.readCacheInBackground("acc")
+        XCTAssertEqual(SyncSnapshot.decode(try XCTUnwrap(onDisk10))?.warned, LocalWarnings(vaults: [], items: [shop]))
         // A new process opens that copy, with no server.
         w.liveSync = false
         let ext = try await repo(w, in: store(.appExtension)) { $0.preferCache = true }
@@ -3093,7 +3485,8 @@ final class ManifestContractTests: XCTestCase {
         try await ext.sync()
         XCTAssertEqual(ext.vault?.get(shop)?.rolledBack, false)
         XCTAssertNil(ext.vault?.rollback)
-        XCTAssertNil(SyncSnapshot.decode(try XCTUnwrap(shared.readCache("acc")))?.warned)
+        let onDisk11 = await shared.readCacheInBackground("acc")
+        XCTAssertNil(SyncSnapshot.decode(try XCTUnwrap(onDisk11))?.warned)
     }
 
     // MARK: Round 3: a restored server (T2), accepting (T3, T4), adoption (N10)
@@ -3243,10 +3636,12 @@ final class ManifestContractTests: XCTestCase {
         XCTAssertEqual(syncs().count, before, "applied to the copy")
         XCTAssertEqual(remembered(v, in: shared)?.version, 5)
         XCTAssertTrue(shared.hasRefreshed("acc"), "still there")
-        let newer = try XCTUnwrap(shared.readCache("acc"))
+        let onDisk12 = await shared.readCacheInBackground("acc")
+        let newer = try XCTUnwrap(onDisk12)
         // The extension adopts now, with the memory it read before the app's write.
         await ext.adoptRefreshedNow()
-        XCTAssertEqual(shared.readCache("acc"), newer, "the app's newer copy stays")
+        let onDisk13 = await shared.readCacheInBackground("acc")
+        XCTAssertEqual(onDisk13, newer, "the app's newer copy stays")
         XCTAssertEqual(SyncSnapshot.decode(newer)?.vaults.first?.manifestVersion, 5)
         XCTAssertFalse(shared.hasRefreshed("acc"), "dropped")
         XCTAssertEqual(ext.vault?.manifestWarnings.count, 0)

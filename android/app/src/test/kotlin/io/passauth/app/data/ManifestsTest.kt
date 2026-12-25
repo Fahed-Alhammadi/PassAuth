@@ -1086,7 +1086,7 @@ class ManifestsTest {
         /** The WorkManager refresh while the account is locked: no keys, so [answer] can't be checked. */
         fun backgroundRefresh(answer: SyncSnapshot = s.snapshot()) = runBlocking {
             val cached = (files.readRefreshed("acct") ?: files.readChecked("acct"))?.let { SyncSnapshot.decode(it) }
-            val r = DeltaSync.refresh(cached, delta = false, trashSummary = true) { answer.copy(bundle = bundle).encode() }
+            val r = DeltaSync.refresh(cached, delta = false, trashSummary = true) { answer.copy(bundle = bundle).encode().byteInputStream() }
             if (r is DeltaSync.CacheRefresh.Write) files.writeRefreshed("acct", r.snapshot.encode())
             r
         }
@@ -1268,7 +1268,7 @@ class ManifestsTest {
         assertTrue(s.snapshot().revision < have.revision)
         assertTrue("the revision check sees a server that is behind", SyncDecision.isStale(s.snapshot().revision, mapOf(vaultId to s.seq), have.position))
         // The sync that follows: whatever the server sends is applied; a lower revision is no reason to keep the copy.
-        val next = runBlocking { DeltaSync.fetch(have, delta = true, trashSummary = true) { s.snapshot().encode() } }
+        val next = runBlocking { DeltaSync.fetch(have, delta = true, trashSummary = true) { s.snapshot().encode().byteInputStream() } }
         assertEquals(s.snapshot().revision, next.revision)
         assertEquals(s.rows.map { it.id }.toSet(), next.items.map { it.id }.toSet())
         assertTrue(next.whole)
@@ -1807,7 +1807,7 @@ class ManifestsTest {
             override fun crypto(a: EmergencyAccount): EmergencyCrypto = crypto
             override fun unlocked(a: EmergencyAccount) = true
             override fun vaults(a: EmergencyAccount) = emptyList<VaultInfo>()
-            override suspend fun reauth(a: EmergencyAccount, password: String) = error("not used")
+            override suspend fun reauth(a: EmergencyAccount, proof: MasterProof): String = error("not used")
             override suspend fun rotateVaultKeys(a: EmergencyAccount, ids: List<String>) = error("not used")
             override suspend fun sharedBefore(a: EmergencyAccount, vaultId: String) = false
             override suspend fun sync(a: EmergencyAccount) {}

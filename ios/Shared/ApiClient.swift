@@ -48,6 +48,13 @@ public final class ApiClient {
     /// and iOS terminates apps suspended while holding one). Returns the function ending it.
     public var beginBackgroundWork: (@MainActor () -> (@MainActor () -> Void))?
 
+    /// The AutoFill extension answered the system and may end at any moment: a refresh that runs
+    /// is finished (`settleRefreshes`), but no new one is started (its answer could get lost,
+    /// and the server treats the old refresh token as reused after that).
+    public private(set) var startsNoRefresh = false
+
+    /// `refreshed`: the account has a newer access token than the refused one (try again).
+    /// `rejected`: it has none any more (signed out here, or the server refused the session).
     enum RefreshResult: Sendable { case refreshed, rejected, unavailable }
 
     /// Sent with every request to a PassAuth server (API v2): which app and version is asking.
@@ -122,7 +129,6 @@ public final class ApiClient {
             case .unavailable:
                 throw UserError(cantReachServerMessage)
             case .rejected:
-                store.update { $0.secrets.tokens[accountId] = nil }
                 onSessionLost?(accountId)
                 throw ApiError(status: 401, code: "unauthorized", message: "Your session ended. Sign in again.")
             }
@@ -186,7 +192,6 @@ public final class ApiClient {
             case .unavailable:
                 throw UserError(cantReachServerMessage)
             case .rejected:
-                store.update { $0.secrets.tokens[accountId] = nil }
                 onSessionLost?(accountId)
                 throw ApiError(status: 401, code: "unauthorized", message: "Your session ended. Sign in again.")
             }
@@ -262,9 +267,15 @@ public final class ApiClient {
         try await execute(URLRequest(url: url))
     }
 
+    /// [get], with the connection's own error (`ConnectProblem` says what it means).
+    func probe(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        try await transfer(URLRequest(url: url))
+    }
+
     /// Rotate the tokens after `rejected` (the access token sent) got a 401.
     func refresh(_ accountId: String, rejected: String) async -> RefreshResult {
         if let running = refreshing[accountId] { return await running.value }
+        guard !startsNoRefresh else { return .unavailable }
         let task = Task<RefreshResult, Never> { @MainActor in
             let endWork = beginBackgroundWork?()
             defer { endWork?() }
@@ -272,6 +283,8 @@ public final class ApiClient {
             // The other process may be refreshing right now (one request, at most 20 s).
             guard let lock = await FileLock.acquire(lockURL, timeout: 25) else { return .unavailable }
             defer { lock.release() }
+            // Waited for the other process, and this one is about to end: leave the token alone.
+            guard !startsNoRefresh else { return .unavailable }
             store.reload()
             let s = store.get()
             guard let a = s.file.accounts[accountId], let tokens = s.tokens(accountId), let url = URL(string: a.server + "/api/auth/refresh") else { return .rejected }
@@ -287,17 +300,48 @@ public final class ApiClient {
                 // Only the server's own refusal signs out: a proxy or firewall in front of it answers
                 // with a page (or JSON) of its own.
                 let refused = [400, 401, 403].contains(res.statusCode) && (try? JSON.parse(data))?["error"]?.string != nil
-                return refused ? .rejected : .unavailable
+                guard refused else { return .unavailable }
+                // Only the session that was refused ends, never one signed in to meanwhile.
+                return replaceTokens(accountId, sent: tokens, with: nil) || store.get().tokens(accountId) == nil ? .rejected : .refreshed
             }
             // A malformed success isn't a refusal: keep the session and try again later.
-            guard let tokens = Self.refreshedTokens(data) else { return .unavailable }
-            store.update { $0.secrets.tokens[accountId] = tokens }
-            return .refreshed
+            guard let fresh = Self.refreshedTokens(data) else { return .unavailable }
+            if replaceTokens(accountId, sent: tokens, with: fresh) { return .refreshed }
+            // Signed out (or in again) while the server answered: the tokens it just gave belong to
+            // a session this device has left, so they are never stored and that session ends.
+            let end = beginBackgroundWork?()
+            Task {
+                await self.logoutRemote(server: a.server, tokens: fresh)
+                end?()
+            }
+            return store.get().tokens(accountId) == nil ? .rejected : .refreshed
         }
         refreshing[accountId] = task
         let result = await task.value
         refreshing[accountId] = nil
         return result
+    }
+
+    /// Put `next` in place of the tokens a refresh was sent with, only while they are still the
+    /// account's (compared on the state as it is on disk, under the cross-process lock).
+    private func replaceTokens(_ accountId: String, sent: Tokens, with next: Tokens?) -> Bool {
+        var done = false
+        store.update { s in
+            guard s.file.accounts[accountId] != nil, s.secrets.tokens[accountId]?.refresh == sent.refresh else { return }
+            s.secrets.tokens[accountId] = next
+            done = true
+        }
+        return done
+    }
+
+    /// From now on no refresh is started (one that already asked the server goes on).
+    public func stopNewRefreshes() { startsNoRefresh = true }
+
+    /// Wait until the refreshes under way have stored their tokens, at most `timeout`. Starts none.
+    public func settleRefreshes(timeout: Duration) async {
+        let running = Array(refreshing.values)
+        guard !running.isEmpty else { return }
+        await waitAtMost(timeout) { for t in running { _ = await t.value } }
     }
 
     /// Best-effort sign-out with an account's own server and token.
@@ -322,13 +366,17 @@ public final class ApiClient {
         _ = await logout(fresh.access)
     }
 
-    private func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func transfer(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         var req = request
         req.setValue(Self.clientHeader, forHTTPHeaderField: Self.clientHeaderName)
+        let (data, res) = try await session.data(for: req)
+        guard let http = res as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return (data, http)
+    }
+
+    private func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
-            let (data, res) = try await session.data(for: req)
-            guard let http = res as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            return (data, http)
+            return try await transfer(request)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -361,5 +409,28 @@ public final class ApiClient {
             requestId: requestId,
             fields: j
         )
+    }
+}
+
+/// Runs `body` and returns when it is done or `timeout` has passed, whichever comes first (`body` goes on).
+@MainActor
+func waitAtMost(_ timeout: Duration, _ body: @escaping @MainActor () async -> Void) async {
+    let once = Once()
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        Task { await body(); once.run { c.resume() } }
+        Task { try? await Task.sleep(for: timeout); once.run { c.resume() } }
+    }
+}
+
+/// Runs only the first of several closures.
+final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func run(_ body: () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !done else { return }
+        done = true
+        body()
     }
 }

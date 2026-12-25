@@ -1,0 +1,309 @@
+package io.passauth.app.data
+
+import io.passauth.core.Account
+import io.passauth.core.newId
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private const val MAIL = "alex@example.com"
+private const val PASSWORD = "correct horse battery"
+
+/** The server takes a change and its answer gets lost: the phone never adds the item twice and never meets its own change as another device's. */
+class LostAnswerTest {
+    private val server = FakeVaultServer()
+    private val phones = mutableListOf<TestPhone>()
+
+    private fun phone() = TestPhone(server).also { phones += it }
+
+    @After
+    fun stop() = phones.forEach { it.stop() }
+
+    /** The next request of [method] to `/items` arrives, and its answer doesn't. */
+    private fun loseAnswer(method: String) {
+        server.after = { m, p -> if (m == method && p.startsWith("/items")) { server.after = { _, _ -> }; throw IOException("lost") } }
+    }
+
+    /** The next request of [method] to `/items` never arrives. */
+    private fun loseRequest(method: String) {
+        server.on = { m, p -> if (m == method && p.startsWith("/items")) { server.on = { _, _ -> }; throw IOException("gone") } }
+    }
+
+    private suspend fun TestPhone.signedIn(vararg names: String): Triple<ServerAccount, Account, List<String>> {
+        val (a, account, _) = server.addAccount(MAIL, PASSWORD)
+        val ids = names.map { n -> newId().also { server.elsewhere(a, account, it, login(n, "old")) } }
+        signIn(server, MAIL, PASSWORD)
+        until("the vault") { repo.vault.value?.offline == false }
+        return Triple(a, account, ids)
+    }
+
+    /** What a form that shows [e] saves with another password. */
+    private fun typed(e: Entry, password: String) = e.item.copy(login = e.item.login!!.copy(password = password))
+
+    private suspend fun TestPhone.edit(id: String, password: String) = repo.vault.value!!.get(id)!!.let { repo.updateItem(it, typed(it, password)) }
+
+    private suspend fun TestPhone.settled() = until("nothing waits") { repo.vault.value!!.changes.changes.isEmpty() && !repo.vault.value!!.offline }
+
+    @Test
+    fun aNewItemIsThereOnce() = phone().run {
+        val (a, account, _) = signedIn()
+        loseAnswer("POST")
+        val id = repo.createItem(login("Shop"), null)
+        assertEquals(1, repo.vault.value!!.changes.waiting)
+        repo.sync()
+        settled()
+        assertEquals(setOf(id), a.items.keys)
+        assertEquals("Shop", server.item(a, account, id)!!.name)
+        assertEquals("not sent again", 1, server.count("POST /items"))
+        assertEquals(1, repo.vault.value!!.entries.size)
+    }
+
+    /** The first try arrived; the edit typed after it doesn't: the item on the server is still the phone's own. */
+    @Test
+    fun aNewItemEditedAfterwardsIsThereOnceAlsoWhenTheEditGetsLost() = phone().run {
+        val (a, account, _) = signedIn()
+        loseAnswer("POST")
+        val id = repo.createItem(login("Shop", "one"), null)
+        edit(id, "two")
+        loseRequest("PUT")
+        repo.sync()
+        until("the edit was tried") { server.count("PUT /items/$id") == 1 && repo.vault.value!!.offline }
+        repo.sync()
+        settled()
+        assertEquals(setOf(id), a.items.keys)
+        assertEquals("two", server.item(a, account, id)!!.login!!.password)
+    }
+
+    @Test
+    fun anEditIsNoConflictWithItself() = phone().run {
+        val (a, account, ids) = signedIn("Mail")
+        val id = ids.single()
+        loseAnswer("PUT")
+        edit(id, "one")
+        edit(id, "two")
+        loseRequest("PUT")
+        repo.sync()
+        until("the second edit was tried") { server.count("PUT /items/$id") == 2 && repo.vault.value!!.offline }
+        repo.sync()
+        settled()
+        val item = server.item(a, account, id)!!
+        assertEquals("two", item.login!!.password)
+        assertEquals("both replaced passwords stay known", setOf("one", "old"), item.passwordHistory.map { it.password }.toSet())
+    }
+
+    /** A sync asked before the change was made, whose answer comes after the change's own got lost, says nothing about it. */
+    @Test
+    fun anAnswerFromBeforeTheChangeSendsNothingAgain() = phone().run {
+        val (a, account, ids) = signedIn("Mail")
+        val id = ids.single()
+        val held = CountDownLatch(1)
+        server.after = { m, p ->
+            if (m == "GET" && p.startsWith("/sync?")) {
+                loseAnswer("PUT")
+                held.await()
+            }
+        }
+        coroutineScope {
+            val asked = server.log.size
+            val sync = launch { runCatching { repo.sync() } }
+            until("asked") { server.log.size > asked }
+            launch { delay(300); held.countDown() }
+            edit(id, "new")
+            sync.join()
+        }
+        settled()
+        assertEquals("new", server.item(a, account, id)!!.login!!.password)
+        assertEquals("sent once", 1, server.count("PUT /items/$id"))
+        assertEquals(0, repo.vault.value!!.changes.conflicts)
+    }
+
+    @Test
+    fun aTrashedItemIsTrashedOnce() = phone().run {
+        val (a, _, ids) = signedIn("Mail")
+        val id = ids.single()
+        loseAnswer("DELETE")
+        repo.trashItem(repo.vault.value!!.get(id)!!)
+        repo.sync()
+        settled()
+        assertEquals(1, server.log.count { it.startsWith("DELETE /items/$id") })
+        assertEquals(1_700_000_000, a.items.getValue(id).long("deleted_at"))
+        assertTrue(repo.vault.value!!.entries.isEmpty())
+        assertEquals(listOf(id), repo.vault.value!!.trash.map { it.id })
+    }
+
+    /** The save was told to have failed (a 500 from a proxy) and the form stays open: its next save goes on top of its own first one. */
+    @Test
+    fun savingAgainAfterAFailureThatWasNone() = phone().run {
+        val (a, account, ids) = signedIn("Mail")
+        val id = ids.single()
+        val opened = repo.vault.value!!.get(id)!!
+        server.refuseAfter = { p -> if (p.startsWith("/items/")) Refusal(500, "internal") else null }
+        assertTrue(runCatching { repo.updateItem(opened, typed(opened, "one")) }.exceptionOrNull() is ApiException)
+        server.refuseAfter = { null }
+        for (synced in listOf(false, true)) {
+            if (synced) repo.sync()
+            val password = if (synced) "three" else "two"
+            repo.updateItem(opened, typed(opened, password))
+            assertEquals(password, server.item(a, account, id)!!.login!!.password)
+            if (synced) break
+            // Once more, this time with the server's answer to the sync seen first.
+            server.refuseAfter = { p -> if (p.startsWith("/items/")) Refusal(500, "internal") else null }
+            runCatching { edit(id, "between") }
+            server.refuseAfter = { null }
+        }
+        assertEquals(setOf("old", "one", "two", "between"), server.item(a, account, id)!!.passwordHistory.map { it.password }.toSet())
+        // Another device's change in between is still a conflict.
+        val again = repo.vault.value!!.get(id)!!
+        server.elsewhere(a, account, id, login("Mail", "elsewhere"))
+        assertTrue(runCatching { repo.updateItem(again, typed(again, "mine")) }.exceptionOrNull() is ConflictException)
+        assertEquals("elsewhere", server.item(a, account, id)!!.login!!.password)
+    }
+
+    /** A save was told to have failed although it arrived; then the phone is offline and the form is saved again. */
+    @Test
+    fun savingAgainOfflineAfterAFailureThatWasNone() = phone().run {
+        val (a, account, ids) = signedIn("Mail", "Old")
+        val (mail, old) = ids
+        fun failing(on: Boolean) {
+            server.refuseAfter = { p -> if (on && p.startsWith("/items")) Refusal(500, "internal") else null }
+        }
+        val new = newId()
+        val opened = repo.vault.value!!.get(mail)!!
+        val gone = repo.vault.value!!.get(old)!!
+        failing(true)
+        assertTrue(runCatching { repo.createItem(login("Shop", "one"), null, new) }.isFailure)
+        assertTrue(runCatching { repo.updateItem(opened, typed(opened, "one")) }.isFailure)
+        assertTrue(runCatching { repo.updateItem(gone, typed(gone, "one")) }.isFailure)
+        failing(false)
+        repo.networkAvailable = { false }
+        repo.createItem(login("Shop", "two"), null, new)
+        repo.updateItem(opened, typed(opened, "two"))
+        repo.trashItem(gone)
+        assertEquals(3, repo.vault.value!!.changes.waiting)
+        repo.networkAvailable = { true }
+        repo.sync()
+        settled()
+        assertEquals("nothing twice", setOf(mail, old, new), a.items.keys)
+        assertEquals("two", server.item(a, account, new)!!.login!!.password)
+        assertEquals("two", server.item(a, account, mail)!!.login!!.password)
+        assertEquals(1_700_000_000, a.items.getValue(old).long("deleted_at"))
+    }
+
+    /** The same for a new item that is thrown away again: what may have arrived goes to the trash. */
+    @Test
+    fun aNewItemThatMayHaveArrivedIsTrashedThere() = phone().run {
+        val (a, _, _) = signedIn()
+        val id = newId()
+        server.refuseAfter = { p -> if (p == "/items") Refusal(500, "internal") else null }
+        assertTrue(runCatching { repo.createItem(login("Shop"), null, id) }.isFailure)
+        server.refuseAfter = { null }
+        repo.networkAvailable = { false }
+        repo.createItem(login("Shop"), null, id)
+        repo.trashItem(repo.vault.value!!.get(id)!!)
+        repo.networkAvailable = { true }
+        repo.sync()
+        settled()
+        assertEquals(1_700_000_000, a.items.getValue(id).long("deleted_at"))
+    }
+
+    /** The change arrived and the connection broke in the middle of its answer: it waits, like one without any answer. */
+    @Test
+    fun anAnswerCutInTheMiddleIsNoAnswer() = phone().run {
+        val (a, account, ids) = signedIn("Mail")
+        val id = ids.single()
+        server.cut = { m, p -> (m == "PUT" && p.startsWith("/items")).also { if (it) server.cut = { _, _ -> false } } }
+        edit(id, "new")
+        assertEquals(1, repo.vault.value!!.changes.waiting)
+        repo.sync()
+        settled()
+        assertEquals("new", server.item(a, account, id)!!.login!!.password)
+        assertEquals("not sent again", 1, server.count("PUT /items/$id"))
+    }
+
+    /** The connection broke and the same request went out twice: the second one is refused because of the first. */
+    @Test
+    fun aRequestThatArrivedTwiceIsNoConflict() = phone().run {
+        val (a, account, ids) = signedIn("Mail")
+        val id = ids.single()
+        server.refuseAfter = { p -> if (p.startsWith("/items/")) { server.refuseAfter = { null }; Refusal(409, "revision_conflict") } else null }
+        edit(id, "new")
+        assertEquals("new", server.item(a, account, id)!!.login!!.password)
+        assertEquals("new", repo.vault.value!!.get(id)!!.item.login!!.password)
+        assertEquals(1, server.count("PUT /items/$id"))
+    }
+
+    /** The new item arrived and another device moved it to the trash; what was typed here since is asked about, not dropped. */
+    @Test
+    fun aNewItemTrashedElsewhereKeepsWhatWasTypedSince() = phone().run {
+        val (a, account, _) = signedIn()
+        loseAnswer("POST")
+        val id = repo.createItem(login("Shop", "one"), null)
+        edit(id, "two")
+        server.elsewhere(a, account, id, trashed = true)
+        repo.sync()
+        until("asked") { repo.vault.value!!.changes.conflicts == 1 }
+        assertEquals("two", repo.conflictView(id)!!.mine!!.login!!.password)
+        repo.resolveConflict(id, VaultRepository.ConflictChoice.Both)
+        until("saved as a new item") { a.items.size == 2 }
+        settled()
+        assertEquals("two", server.item(a, account, a.items.keys.first { it != id })!!.login!!.password)
+    }
+
+    // ------------------------------------------------------------ attachments
+
+    private val att = Attachment("11111111-1111-4111-8111-111111111111", "scan.pdf", 10, "k")
+
+    @Test
+    fun aFileIsListedOnce() = phone().run {
+        val (a, account, ids) = signedIn("Passport")
+        val id = ids.single()
+        loseAnswer("PUT")
+        val listing = FileListing(repo) {}
+        listing.add(id, att)
+        assertEquals(1, server.count("PUT /items/$id"))
+        assertEquals(1, (server.item(a, account, id)!!.extra["attachments"] as kotlinx.serialization.json.JsonArray).size)
+        assertTrue(!listing.unsure)
+    }
+
+    /** Nobody knows whether the item lists the file: it must not be deleted on the server. */
+    @Test
+    fun aFileThatMayBeListedIsNotDeleted() = phone().run {
+        val (a, account, ids) = signedIn("Passport")
+        val id = ids.single()
+        server.after = { m, p -> if (m == "PUT" && p.startsWith("/items")) { server.on = { _, _ -> throw IOException("gone") }; throw IOException("lost") } }
+        val listing = FileListing(repo) {}
+        assertTrue(runCatching { listing.add(id, att) }.isFailure)
+        assertTrue(listing.unsure)
+        assertEquals(1, Attachments.read(server.item(a, account, id)!!).size)
+    }
+
+    /** A form opened before the file was added, whose listing lost its answer: saving it leaves the file in the list. */
+    @Test
+    fun aFormSavedOnTopOfAListingKeepsTheFile() = phone().run {
+        val (a, account, ids) = signedIn("Passport")
+        val id = ids.single()
+        val opened = repo.vault.value!!.get(id)!!
+        loseAnswer("PUT")
+        assertTrue(runCatching { repo.updateItem(opened, Attachments.add(opened.item, listOf(att)), queueable = false) }.isFailure)
+        repo.updateItem(opened, typed(opened, "new"))
+        val item = server.item(a, account, id)!!
+        assertEquals("new", item.login!!.password)
+        assertEquals(listOf(att.id), Attachments.read(item).map { it.id })
+    }
+
+    @Test
+    fun aRefusedListingIsCertain() = phone().run {
+        val (a, account, ids) = signedIn("Passport")
+        server.refuse = { p -> if (p.startsWith("/items/")) Refusal(507, "storage_full") else null }
+        val listing = FileListing(repo) {}
+        assertTrue(runCatching { listing.add(ids.single(), att) }.isFailure)
+        assertTrue("a sync showed that it isn't listed", !listing.unsure)
+        assertTrue(Attachments.read(server.item(a, account, ids.single())!!).isEmpty())
+    }
+}

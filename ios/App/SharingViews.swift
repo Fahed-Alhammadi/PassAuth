@@ -96,8 +96,8 @@ private struct SharedVaultRow: View {
                 Label(SharingText.signedBy(s), systemImage: "checkmark.seal")
                     .font(.subheadline).foregroundStyle(Color.paInk)
                     .accessibilityIdentifier("sharing.signed.\(vault.id)")
-                if let other = s.otherListedEmail {
-                    Text(SharingText.listedAs(other)).font(.footnote).foregroundStyle(Color.paMuted)
+                if let second = s.secondLine {
+                    Text(second.text).font(.footnote).foregroundStyle(Color.paMuted)
                 }
                 if s.pin != .me {
                     FingerprintRow(label: SharingText.fingerprintLabel(s), fingerprint: s.fingerprint)
@@ -139,8 +139,8 @@ struct TrustNewKeySheet: View {
                 }
                 Section {
                     Text(SharingText.keyChanged(signer)).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
-                    if let other = signer.otherListedEmail {
-                        Text(SharingText.listedAs(other)).font(.footnote).foregroundStyle(Color.paMuted)
+                    if let second = signer.secondLine {
+                        Text(second.text).font(.footnote).foregroundStyle(Color.paMuted)
                     }
                     FingerprintRow(label: SharingText.fingerprintLabel(signer), fingerprint: signer.fingerprint)
                     // Exactly the email pinned with the new key.
@@ -279,8 +279,8 @@ struct InvitationTrustView: View {
             Label(SharingText.signedBy(s) + (s.pin != .new || s.name.isEmpty || s.name == s.email ? "" : " (\(s.name))"), systemImage: "checkmark.seal")
                 .font(.subheadline).foregroundStyle(Color.paInk)
                 .accessibilityIdentifier("invitation.signed")
-            if let other = s.otherListedEmail {
-                Text(SharingText.listedAs(other)).font(.footnote).foregroundStyle(Color.paMuted)
+            if let second = s.secondLine {
+                Text(second.text).font(.footnote).foregroundStyle(Color.paMuted)
             }
             if s.pin != .me {
                 FingerprintRow(label: SharingText.fingerprintLabel(s), fingerprint: s.fingerprint)
@@ -346,13 +346,15 @@ struct MemberReviewSheet: View {
                                 Spacer(minLength: 8)
                                 Text(InvitationText.role(m.role)).font(.footnote).foregroundStyle(Color.paMuted)
                             }
-                            if let other = m.otherListedEmail {
-                                Text(SharingText.listedAs(other)).font(.footnote).foregroundStyle(Color.paMuted)
+                            if let second = m.secondLine {
+                                Text(second.text).font(.footnote).foregroundStyle(Color.paMuted)
                             }
                             if !m.isSelf {
                                 FingerprintRow(label: "Identity fingerprint", fingerprint: m.fingerprint)
-                                Text(m.pinLabel).font(.footnote.weight(.semibold))
-                                    .foregroundStyle(m.pin == "match" && m.verified ? Color.paOk : Color.paMuted)
+                                if let label = m.pinLabel {
+                                    Text(label).font(.footnote.weight(.semibold))
+                                        .foregroundStyle(m.pin == "match" && m.verified ? Color.paOk : Color.paMuted)
+                                }
                             }
                         }
                         .padding(.vertical, 4)

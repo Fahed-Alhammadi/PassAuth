@@ -23,7 +23,7 @@ public struct SessionInfo: Equatable, Sendable, Identifiable {
     /// Unix seconds.
     public var createdAt: Int64
     public var lastUsed: Int64
-    /// This app's own session (signing it out is "Log out").
+    /// This app's own session (signing it out is "Sign out").
     public var current: Bool
 
     public init(id: String, deviceId: String = "", deviceName: String = "", deviceKind: String = "", client: String? = nil, createdAt: Int64 = 0, lastUsed: Int64 = 0, current: Bool = false) {
@@ -38,23 +38,12 @@ public struct SessionInfo: Equatable, Sendable, Identifiable {
     }
 }
 
-/// The account's sessions as the server lists them (most recently used first), and whether it
-/// can sign out all the others in one request.
+/// The account's sessions as the server lists them (most recently used first).
 public struct SessionList: Equatable, Sendable {
     public var sessions: [SessionInfo]
-    /// "Sign out other sessions" is offered (the server's `/api/config` could be read).
-    public var canRevokeOthers: Bool
-    /// "Forget…" is offered (the server's `/api/config` could be read).
-    public var canForget: Bool
-
-    public init(sessions: [SessionInfo], canRevokeOthers: Bool, canForget: Bool = false) {
-        self.sessions = sessions
-        self.canRevokeOthers = canRevokeOthers
-        self.canForget = canForget
-    }
 
     /// `{"current": id, "sessions": [{id, device_id, device_name, device_kind, client, created_at, last_used}]}`.
-    public init(json j: JSON, canRevokeOthers: Bool, canForget: Bool = false) {
+    public init(json j: JSON) {
         let current = j.str("current")
         sessions = (j["sessions"]?.array ?? []).compactMap { s in
             let id = s.str("id")
@@ -64,15 +53,13 @@ public struct SessionList: Equatable, Sendable {
                                client: client?.isEmpty == false ? client : nil,
                                createdAt: s["created_at"]?.int ?? 0, lastUsed: s["last_used"]?.int ?? 0, current: id == current)
         }
-        self.canRevokeOthers = canRevokeOthers
-        self.canForget = canForget
     }
 
     /// The sessions other than this app's.
     public var others: [SessionInfo] { sessions.filter { !$0.current } }
 
-    /// Whether "Forget…" is offered for a session (the server has the feature and named its device).
-    public func canForget(_ s: SessionInfo) -> Bool { canForget && !s.deviceId.isEmpty }
+    /// Whether "Forget…" is offered for a session (the server named its device).
+    public func canForget(_ s: SessionInfo) -> Bool { !s.deviceId.isEmpty }
 
     /// How many listed sessions belong to a device.
     public func sessionCount(device deviceId: String) -> Int { sessions.filter { $0.deviceId == deviceId }.count }
@@ -167,11 +154,9 @@ public enum SessionText {
         return "\(n) other \(n == 1 ? "session" : "sessions") signed out."
     }
 
-    /// The page's intro, with a line about forgetting where the server offers it.
-    public static func intro(canForget: Bool) -> String {
-        "Signing a device out ends its session there. It needs your master password to sign in again."
-            + (canForget ? " Forgetting a device also ends its other sessions and makes its next sign-in count as a new device, so a remembered device has to use two-step login again." : "")
-    }
+    /// The page's intro.
+    public static let intro = "Signing a device out ends its session there. It needs your master password to sign in again."
+        + " Forgetting a device also ends its other sessions and makes its next sign-in count as a new device, so a remembered device has to use two-step login again."
 
     public static let forgetTitle = "Forget this device?"
 
@@ -191,12 +176,12 @@ public enum SessionText {
 }
 
 extension VaultRepository {
-    /// The active account's sessions, and whether its server signs out all others in one request.
+    /// The active account's sessions. Every server this app works with (0.12 and later) can also
+    /// sign out all others and forget a device; a request it refuses says why.
     public func accountSessions() async throws -> SessionList {
         let id = activeId
         let j = try await api.call(id, "/account/sessions")
-        // Every server this app works with (0.12 and later) has both; a request it refuses says why.
-        return SessionList(json: j, canRevokeOthers: true, canForget: true)
+        return SessionList(json: j)
     }
 
     /// Forget one of the account's devices: every session it holds ends at once and its next
@@ -212,7 +197,7 @@ extension VaultRepository {
         return true
     }
 
-    /// Sign out one of the account's other sessions (this app's own is "Log out").
+    /// Sign out one of the account's other sessions (this app's own is "Sign out").
     public func revokeSession(_ sessionId: String) async throws {
         let path = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? sessionId
         _ = try await api.call(activeId, "/account/sessions/\(path)", method: "DELETE")

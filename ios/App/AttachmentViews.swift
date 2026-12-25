@@ -3,9 +3,9 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Attachments on the item page (servers with the `attachments` feature): the item's files with
-// download (into a temporary file handed to the system share sheet, deleted when it closes) and
-// remove, files added from Files or Photos (encrypted 1 MiB at a time into a temporary file and
+// Attachments on the item page (servers with the `attachments` feature): the item's files, each
+// opened inside the app with the system's preview or handed to the share sheet (both from a
+// temporary file, deleted when they close) and removed, files added from Files or Photos (encrypted 1 MiB at a time into a temporary file and
 // uploaded from it, one upload at a time), files the server no longer has marked, and finished
 // uploads no item lists offered for deleting. Rules and transfers in `Shared/Attachments.swift`.
 
@@ -133,10 +133,13 @@ final class AttachmentDownloads {
     /// Raised each time the vault closes.
     private(set) var generation = 0
 
-    /// Run `fetch` (a download into a temporary file), then hand the file to the share sheet,
-    /// which deletes it when it closes. `done` gets an error message, or nil (shared, or stopped
-    /// because the vault closed).
-    func run(repo: VaultRepository, _ fetch: @escaping @MainActor () async throws -> URL, done: @escaping @MainActor (String?) -> Void) {
+    /// What happens with a downloaded file.
+    enum Use: Equatable { case view, share }
+
+    /// Run `fetch` (a download into a temporary file), then show the file in the app, or hand it to
+    /// the share sheet (also when the system can't show its type); either deletes it when it
+    /// closes. `done` gets an error message, or nil (shown, or stopped because the vault closed).
+    func run(_ use: Use, repo: VaultRepository, _ fetch: @escaping @MainActor () async throws -> URL, done: @escaping @MainActor (String?) -> Void) {
         let id = UUID()
         let started = generation
         let account = repo.state.activeId
@@ -150,7 +153,11 @@ final class AttachmentDownloads {
                     done(nil)
                     return
                 }
-                ShareSheet.present(items: [url]) { AttachmentTransfer.discardDownload(url) }
+                if use == .view && FilePreview.canShow(url) {
+                    FilePreview.present(url) { AttachmentTransfer.discardDownload(url) }
+                } else {
+                    ShareSheet.present(items: [url]) { AttachmentTransfer.discardDownload(url) }
+                }
                 done(nil)
             } catch TransferError.cancelled {
                 done(nil)
@@ -215,62 +222,58 @@ struct AttachmentsSection: View {
         let canAttach = feature && canWrite
         let missing = stored.map { AttachmentList.missingOnServer(files, $0) } ?? []
         let extra = unlisted
-        // Shown for every writable item, also when the server doesn't offer attachments (then the
-        // buttons are off and a note says why), so the feature never disappears with the server.
-        if canWrite || !files.isEmpty || !uploads.isEmpty {
-            Section {
-                ForEach(files) { f in
-                    FileRow(file: f, missing: missing.contains(f.id), busy: downloading == f.id,
-                            download: { download(f) }, remove: canWrite ? { removing = f } : nil)
-                        .confirmationDialog("Remove this file?", isPresented: Binding(get: { removing?.id == f.id }, set: { if !$0 { removing = nil } }),
-                                            titleVisibility: .visible) {
-                            Button("Remove file", role: .destructive) { remove(f) }
-                            Button("Cancel", role: .cancel) {}
-                        } message: {
-                            Text("“\(f.name)” is deleted from the server, for everyone who can open this item. Earlier versions of the item that list it can't bring it back.")
-                        }
-                }
-                ForEach(uploads) { UploadRow(upload: $0) { id in model.uploads.cancel(id) } }
-                if canWrite {
-                    Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip").fadedWhenOff() }
-                        .accessibilityIdentifier("attachments.add")
-                        .disabled(!canAttach)
-                        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                            switch result {
-                            case .success(let urls): add(urls.map { ($0, true) })
-                            case .failure(let e): error = fileErrorMessage(e)
-                            }
-                        }
-                    Button { pickingPhotos = true } label: { Label("Attach a photo or video", systemImage: "photo.on.rectangle").fadedWhenOff() }
-                        .accessibilityIdentifier("attachments.addPhoto")
-                        .photosPicker(isPresented: $pickingPhotos, selection: $photo, matching: .any(of: [.images, .videos]), photoLibrary: .shared())
-                        .onChange(of: photo) { _, picked in
-                            guard let picked else { return }
-                            photo = nil
-                            Task { await addPhotos([picked]) }
-                        }
-                        .disabled(!canAttach)
-                    if !feature { ServerFeatureNote(text: ServerFeatureText.attachments) }
-                }
-                if !extra.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Notice(text: "\(extra.count == 1 ? "An upload" : "\(extra.count) uploads") to this item didn't finish, and \(extra.count == 1 ? "its file is" : "their files are") still using \(sizeText(extra.reduce(0) { $0 + $1.size })) of storage.")
-                        Button(cleaning ? "Deleting…" : (extra.count == 1 ? "Delete it" : "Delete them")) { clean(extra) }
-                            .disabled(cleaning)
+        // Always shown: when the server doesn't offer attachments, or the item can only be viewed,
+        // the buttons are off and a note here or on top of the page says why.
+        Section {
+            ForEach(files) { f in
+                FileRow(file: f, missing: missing.contains(f.id), busy: downloading == f.id,
+                        view: { open(f, .view) }, share: { open(f, .share) }, remove: canWrite ? { removing = f } : nil)
+                    .confirmationDialog("Remove this file?", isPresented: Binding(get: { removing?.id == f.id }, set: { if !$0 { removing = nil } }),
+                                        titleVisibility: .visible) {
+                        Button("Remove file", role: .destructive) { remove(f) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("“\(f.name)” is deleted from the server, for everyone who can open this item. Earlier versions of the item that list it can't bring it back.")
                     }
-                    .padding(.vertical, 4)
-                }
-                ErrorText(text: error)
-            } header: {
-                Text(files.isEmpty ? "Attachments" : "Attachments (\(files.count))")
-            } footer: {
-                if canAttach && files.isEmpty && uploads.isEmpty {
-                    Text("Add scans, documents or keys. Each file is encrypted on this device before it's uploaded\(config?.limitMb.map { ", up to \($0) MB each" } ?? "").")
-                }
             }
-            .paRow()
-            .task(id: "\(entry.id)-\(entry.revision)-\(files.map(\.id).joined(separator: ","))") { await load(files: files) }
+            ForEach(uploads) { UploadRow(upload: $0) { id in model.uploads.cancel(id) } }
+            Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip").fadedWhenOff() }
+                .accessibilityIdentifier("attachments.add")
+                .disabled(!canAttach)
+                .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                    switch result {
+                    case .success(let urls): add(urls.map { ($0, true) })
+                    case .failure(let e): error = fileErrorMessage(e)
+                    }
+                }
+            Button { pickingPhotos = true } label: { Label("Attach a photo or video", systemImage: "photo.on.rectangle").fadedWhenOff() }
+                .accessibilityIdentifier("attachments.addPhoto")
+                .photosPicker(isPresented: $pickingPhotos, selection: $photo, matching: .any(of: [.images, .videos]), photoLibrary: .shared())
+                .onChange(of: photo) { _, picked in
+                    guard let picked else { return }
+                    photo = nil
+                    Task { await addPhotos([picked]) }
+                }
+                .disabled(!canAttach)
+            if canWrite && !feature { ServerFeatureNote(text: ServerFeatureText.attachments) }
+            if !extra.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Notice(text: "\(extra.count == 1 ? "An upload" : "\(extra.count) uploads") to this item didn't finish, and \(extra.count == 1 ? "its file is" : "their files are") still using \(sizeText(extra.reduce(0) { $0 + $1.size })) of storage.")
+                    Button(cleaning ? "Deleting…" : (extra.count == 1 ? "Delete it" : "Delete them")) { clean(extra) }
+                        .disabled(cleaning)
+                }
+                .padding(.vertical, 4)
+            }
+            ErrorText(text: error)
+        } header: {
+            Text(files.isEmpty ? "Attachments" : "Attachments (\(files.count))")
+        } footer: {
+            if canAttach && files.isEmpty && uploads.isEmpty {
+                Text("Add scans, documents or keys. Each file is encrypted on this device before it's uploaded\(config?.limitMb.map { ", up to \($0) MB each" } ?? "").")
+            }
         }
+        .paRow()
+        .task(id: "\(entry.id)-\(entry.revision)-\(files.map(\.id).joined(separator: ","))") { await load(files: files) }
     }
 
     private func load(files: [Attachment]) async {
@@ -329,13 +332,13 @@ struct AttachmentsSection: View {
         add(urls)
     }
 
-    private func download(_ f: Attachment) {
+    private func open(_ f: Attachment, _ use: AttachmentDownloads.Use) {
         guard downloading == nil else { return }
         downloading = f.id
         error = nil
         let itemId = entry.id
         let repo = model.repo
-        model.downloads.run(repo: repo, { try await repo.downloadAttachment(f, itemId: itemId) }) { problem in
+        model.downloads.run(use, repo: repo, { try await repo.downloadAttachment(f, itemId: itemId) }) { problem in
             downloading = nil
             if let problem { error = problem }
         }
@@ -374,31 +377,41 @@ struct AttachmentsSection: View {
     }
 }
 
-/// One file: name, size (or that the server no longer has it), download and remove.
+/// One file: name and size (or that the server no longer has it). A tap shows it in the app; share and remove are buttons.
 struct FileRow: View {
     let file: Attachment
     var missing = false
     var busy = false
-    let download: () -> Void
+    let view: () -> Void
+    let share: () -> Void
     var remove: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "doc").foregroundStyle(Color.paAccent).frame(width: 28).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(file.name).foregroundStyle(Color.paInk).lineLimit(2).truncationMode(.middle)
-                Text(missing ? "This file is no longer on the server" : sizeText(file.size))
-                    .font(.footnote).foregroundStyle(missing ? Color.paDanger : Color.paMuted)
+            Button(action: view) {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc").foregroundStyle(Color.paAccent).frame(width: 28).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.name).foregroundStyle(Color.paInk).lineLimit(2).truncationMode(.middle)
+                        Text(missing ? "This file is no longer on the server" : sizeText(file.size))
+                            .font(.footnote).foregroundStyle(missing ? Color.paDanger : Color.paMuted)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
+            .disabled(busy || missing)
             .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
+            .accessibilityHint(missing ? "" : "Opens the file")
+            .accessibilityIdentifier("attachments.view")
             if busy {
-                ProgressView().accessibilityLabel("Downloading \(file.name)")
+                ProgressView().accessibilityLabel("Opening \(file.name)")
             } else if !missing {
-                Button(action: download) { Image(systemName: "square.and.arrow.down").iconTarget() }
+                Button(action: share) { Image(systemName: "square.and.arrow.up").iconTarget() }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("Download \(file.name)")
-                    .accessibilityIdentifier("attachments.download")
+                    .accessibilityLabel("Share \(file.name)")
+                    .accessibilityIdentifier("attachments.share")
             }
             if let remove {
                 Button(action: remove) { Image(systemName: "trash").iconTarget() }

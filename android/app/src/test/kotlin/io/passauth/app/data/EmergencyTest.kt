@@ -134,7 +134,7 @@ class EmergencyTest {
     fun tellsTheContactWhatEachStepMeans() {
         assertTrue(Emergency.granteeStatus(grant("invited"), whenText).text.contains("Sam Lee named you as their emergency contact"))
         assertEquals("Waiting for Sam Lee to confirm you.", Emergency.granteeStatus(grant("accepted"), whenText).text)
-        assertTrue(Emergency.granteeStatus(grant("confirmed"), whenText).text.contains("Sam Lee is told at once and has 7 days to say no"))
+        assertTrue(Emergency.granteeStatus(grant("confirmed"), whenText).text.contains("Sam Lee sees your request in PassAuth and has 7 days to say no"))
         assertTrue(Emergency.granteeStatus(grant("requested", "auto_approve_at" to 5000), whenText).text.contains("you can view their vaults from t5000"))
         val approved = Emergency.granteeStatus(grant("approved"), whenText)
         assertEquals("Access granted", approved.label)
@@ -162,12 +162,6 @@ class EmergencyTest {
         assertEquals(listOf(GranteeAction.Remove), Emergency.granteeActions(grant("requested")))
         assertEquals(listOf(GranteeAction.View, GranteeAction.Remove), Emergency.granteeActions(grant("approved")))
         assertEquals(listOf(GranteeAction.Request, GranteeAction.Remove), Emergency.granteeActions(grant("rejected")))
-    }
-
-    @Test
-    fun countsWhatWaitsForAnAnswer() {
-        assertEquals(3, Emergency.needsAnswer(listOf(grant("accepted"), grant("requested"), grant("approved")), listOf(grant("invited"), grant("confirmed"))))
-        assertEquals(0, Emergency.needsAnswer(emptyList(), emptyList()))
     }
 
     // ----------------------------------------------- what is said about keys
@@ -629,5 +623,14 @@ class EmergencyTest {
         )
         assertEquals(r, Emergency.readRoster(Emergency.rosterJson(r)))
         assertTrue(AppJson.parseToJsonElement(Emergency.rosterJson(r)).jsonObject.containsKey("removed"))
+    }
+
+    @Test
+    fun aRequestStaysAnswerableWhileTheAdminTurnedItOff() {
+        // The server takes these while the feature is off (it refuses confirm and approve then).
+        val works = GrantorAction.entries.filter(Emergency::worksWhileOff)
+        assertEquals(listOf(GrantorAction.Reject, GrantorAction.End, GrantorAction.Wait, GrantorAction.Remove), works)
+        assertTrue("reject a request" in Emergency.offText(named = true))
+        assertTrue("reject" !in Emergency.offText(named = false))
     }
 }

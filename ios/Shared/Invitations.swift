@@ -21,17 +21,36 @@ public struct SyncInvitation: Codable, Equatable, Sendable {
         public var email: String
         public var name: String
         public var publicKey: String
+        /// Their signing key with its signatures, and the address change they signed
+        /// (`email_statement`), for the key pins (`SignedSharing.emailClaims`); nil: none sent.
+        public var signingKey: String?
+        public var identitySignature: String?
+        public var x25519Signature: String?
+        public var emailStatement: JSON?
 
-        public init(id: String, email: String = "", name: String = "", publicKey: String = "") {
+        public init(id: String, email: String = "", name: String = "", publicKey: String = "", signingKey: String? = nil,
+                    identitySignature: String? = nil, x25519Signature: String? = nil, emailStatement: JSON? = nil) {
             self.id = id
             self.email = email
             self.name = name
             self.publicKey = publicKey
+            self.signingKey = signingKey
+            self.identitySignature = identitySignature
+            self.x25519Signature = x25519Signature
+            self.emailStatement = emailStatement
         }
 
         enum CodingKeys: String, CodingKey {
             case id, email, name
-            case publicKey = "public_key"
+            case publicKey = "public_key", signingKey = "signing_key", identitySignature = "identity_signature"
+            case x25519Signature = "x25519_signature", emailStatement = "email_statement"
+        }
+
+        /// As the server sent the row (what the core reads).
+        var json: JSON {
+            func opt(_ s: String?) -> JSON { s.map(JSON.string) ?? .null }
+            return ["id": .string(id), "email": .string(email), "name": .string(name), "public_key": .string(publicKey), "signing_key": opt(signingKey),
+                    "identity_signature": opt(identitySignature), "x25519_signature": opt(x25519Signature), "email_statement": emailStatement ?? .null]
         }
     }
 
@@ -88,7 +107,9 @@ public struct SyncInvitation: Codable, Equatable, Sendable {
             guard !vaultId.isEmpty, !seen.contains(vaultId), !wrapped.isEmpty, !meta.isEmpty, !role.isEmpty else { continue }
             var sharer: Sharer?
             if let by = raw["invited_by"], case .object = by, let id = by["id"]?.string {
-                sharer = Sharer(id: id, email: by.str("email"), name: by.str("name"), publicKey: by.str("public_key"))
+                sharer = Sharer(id: id, email: by.str("email"), name: by.str("name"), publicKey: by.str("public_key"), signingKey: by["signing_key"]?.string,
+                                identitySignature: by["identity_signature"]?.string, x25519Signature: by["x25519_signature"]?.string)
+                if let st = by["email_statement"], case .object = st { sharer?.emailStatement = st }
             }
             let at = raw["invited_at"]?.number
             seen.insert(vaultId)
@@ -242,7 +263,7 @@ public struct Invitation: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Invitation wording, as the web vault's Settings → Vaults & sharing (pure, unit-tested).
+/// Invitation wording, as the web vault's Settings → Vaults (pure, unit-tested).
 public enum InvitationText {
     public static let pageTitle = "Vault invitations"
     public static let intro = "A vault shared with you appears in your apps only after you accept it."

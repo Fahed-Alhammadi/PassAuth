@@ -5,11 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -32,11 +28,14 @@ import io.passauth.app.data.UserException
 import io.passauth.app.data.VaultExport
 import io.passauth.app.ui.Route
 import io.passauth.app.ui.UiCtx
+import io.passauth.app.ui.auth.SecretKeyAsk
+import io.passauth.app.ui.auth.SecretKeyField
 import io.passauth.app.ui.components.Alert
 import io.passauth.app.ui.components.AlertKind
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.ErrorText
 import io.passauth.app.ui.components.PageBar
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PasswordField
 import io.passauth.app.ui.components.SelectField
 import io.passauth.app.ui.errorMessage
@@ -61,6 +60,9 @@ fun ExportScreen(ctx: UiCtx) {
     var exportPassword by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var master by remember { mutableStateOf("") }
+    var secretKey by remember { mutableStateOf("") }
+    var askKey by remember { mutableStateOf(SecretKeyAsk.No) }
+    val sharing by ctx.repo.sharing.collectAsStateWithLifecycle()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // The finished file, held in memory only between "Export" and the file picker's answer.
@@ -81,7 +83,7 @@ fun ExportScreen(ctx: UiCtx) {
                     context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(content.toByteArray()) }
                         ?: throw UserException("PassAuth couldn't write to that file.")
                 }
-                exportPassword = ""; confirm = ""; master = ""
+                exportPassword = ""; confirm = ""; master = ""; secretKey = ""
                 ctx.notify("Vault exported.")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -107,7 +109,7 @@ fun ExportScreen(ctx: UiCtx) {
         busy = true
         scope.launch {
             try {
-                ctx.repo.verifyMasterPassword(master)
+                ctx.repo.verifyMasterPassword(master, secretKey.ifBlank { null })
                 val items = ctx.repo.itemsJsonForExport()
                 val f = format
                 val pw = exportPassword
@@ -118,17 +120,19 @@ fun ExportScreen(ctx: UiCtx) {
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 pending = null
+                askKey = SecretKeyAsk.after(e, askKey)
                 error = errorMessage(e)
+                busy = false
+            } catch (_: OutOfMemoryError) {
+                pending = null
+                error = "Your vault is too large to export on this device. Use the web vault or the desktop app instead."
                 busy = false
             }
         }
     }
 
     Scaffold(topBar = { PageBar("Export vault", onBack = { ctx.go(Route.Settings("vault")) }) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding) {
             if (!allowed) {
                 CardSection(null) {
                     Column(Modifier.padding(vertical = 10.dp)) { Alert(PolicyRules.EXPORT_OFF_PAGE) }
@@ -155,11 +159,17 @@ fun ExportScreen(ctx: UiCtx) {
                         )
                     }
                     if (format == ExportFormat.Csv) {
-                        Alert("CSV holds logins and secure notes only. Cards, identities and SSH keys are left out; choose JSON for a full export.")
+                        Alert(remember(vault) { VaultExport.csvNote(vault?.entries.orEmpty().map { it.item }) })
+                    }
+                    vault?.let { v ->
+                        val missing = VaultExport.missing(v, sharing)
+                        if (missing.isNotEmpty()) Alert("Not in this export:\n" + missing.joinToString("\n") { "• $it" })
+                        VaultExport.conflictNote(v)?.let { Muted(it) }
                     }
                     val withFiles = remember(vault) { io.passauth.app.data.Attachments.any(vault?.entries.orEmpty().map { it.item }) }
                     if (withFiles) Muted("Attached files aren't included. Download the ones you need from their items.")
                     PasswordField(master, { master = it }, "Master password", onImeAction = ::export)
+                    SecretKeyField(askKey, secretKey, { secretKey = it }, ::export)
                     Muted("Confirm it's you before your vault leaves PassAuth.")
                     ErrorText(error)
                     Button(onClick = ::export, enabled = !busy) { Text(if (busy) "Exporting…" else "Export vault") }

@@ -120,9 +120,39 @@ move it to the Trash, download the new one once from the link above and sign in 
 ## Android
 
 Install PassAuth from [Google Play](https://play.google.com/store/apps/details?id=io.passauth.app&hl=en), sign in, then open
-**Settings → Autofill** in the app. It takes you to the system setting where you choose PassAuth. Updates come through Google Play.
+**Settings → Autofill** in the app. It takes you to the system setting where you choose PassAuth. If you use Chrome, turn on its own
+switch too: the same page has a button for it. Updates come through Google Play.
+
+- **Without a connection** you can add, change and delete items. They wait on the phone and go out when the server answers. Signing in
+  to another account on the same phone asks before it deletes changes that still wait.
+- **If you changed your Secret Key** on another device, sign in or unlock with your master password. When the key on the phone no
+  longer fits, a field for the new one appears.
+- **Signing out:** the phone keeps your Secret Key so that signing in again is easy. Turn on **Also forget the Secret Key on this phone**
+  in the sign-out question to remove it; you then need your Emergency Kit to sign in there again.
+- **Emergency access:** when a contact asks for access, a notice stays above your items until you answer it.
+
+When an app shows a web page inside itself, PassAuth offers the app's login there only if the page is on the app's own website, or if the
+login is saved for that website too. On other pages it stays quiet, so a link opened in an app can't ask for that app's password. If
+PassAuth stays quiet on an app's real sign-in page, add the page's website to that login.
 
 ## iPhone and iPad
 
 The app isn't in the App Store yet. To use it now, [join the beta on TestFlight](https://testflight.apple.com/join/MGBhGbhp); updates
-arrive by themselves. Sign in, then turn on PassAuth in the iPhone's **Settings → General → AutoFill & Passwords**.
+arrive by themselves. Sign in, then turn on PassAuth in the iPhone's **Settings → General → AutoFill & Passwords**
+(on iOS 17: **Settings → Passwords → Password Options**). **Settings → AutoFill** in the app takes you there.
+
+With the usual key settings, AutoFill on iPhone and iPad opens with Face ID or Touch ID only, because iOS gives it too little memory for
+the master password. Turn it on in the app under **Settings → Account security**. With several accounts, AutoFill uses the one that is
+active in the app.
+
+- **When it locks:** **Settings → Account security → Lock after**, and what happens **When time is up**. An item you were editing comes
+  back after you unlock, for 10 minutes.
+- **On which pages a login is suggested:** **Settings → AutoFill → Website matching**. A single website can have its own choice in the
+  item.
+- **Verification codes at a glance:** choose **With verification code** in the vault's filter menu.
+- **Without a connection** you can add, change and delete items. They wait on the device and go out when the server answers.
+- **Emergency access:** when a contact asks for access, a notice stays above your items until you answer it.
+- **Your Secret Key again:** **Settings → Account security → Emergency Kit**, on a device that has the key.
+- **Signing out:** the phone keeps your Secret Key so that signing in again is easy. Turn on **Also forget the Secret Key on this phone**
+  in the sign-out question to remove it; you then need your Emergency Kit to sign in there again.
+- **iPad with a keyboard:** hold Command to see the shortcuts, such as Command-F to search and Shift-Command-P to copy the password.

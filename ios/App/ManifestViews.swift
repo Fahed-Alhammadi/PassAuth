@@ -51,10 +51,12 @@ struct ManifestWarnings: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.paDanger.opacity(0.12), in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
                     .accessibilityIdentifier("vault.manifestWarning.\(v.id)")
+                    // Each row opens its own sheet: one on the section goes to every row, and with
+                    // two warnings it never opens.
+                    .sheet(item: Binding(get: { reviewing?.id == v.id ? reviewing : nil }, set: { reviewing = $0 })) { ServerCopySheet(vault: $0) }
                 }
             }
             .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
-            .sheet(item: $reviewing) { v in ServerCopySheet(vault: v) }
         }
         let unopenable = model.repo.vault?.unopenableNotices ?? []
         let notChecked = model.repo.vault?.notCheckedVaults ?? []

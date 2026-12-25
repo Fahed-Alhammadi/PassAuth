@@ -1,25 +1,22 @@
 package io.passauth.app
 
-import androidx.biometric.BiometricManager
 import io.passauth.app.data.AppJson
 import io.passauth.app.data.Onboarding
 import io.passauth.app.data.Stored
 import io.passauth.app.ui.permissions.Access
-import io.passauth.app.ui.permissions.Action
-import io.passauth.app.ui.permissions.Feature
 import io.passauth.app.ui.permissions.PermissionModel
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PermissionsTest {
     @Test
     fun onboardingSurvivesStorageAndOldFilesDefault() {
-        val s = Stored(onboarding = Onboarding(permissionsShown = true, cameraAsked = true, offerBiometric = true))
+        val s = Stored(onboarding = Onboarding(cameraAsked = true, notificationsAsked = true))
         val back = AppJson.decodeFromString(Stored.serializer(), AppJson.encodeToString(Stored.serializer(), s))
         assertEquals(s.onboarding, back.onboarding)
+        // Files of versions that had a first-launch screen have more fields.
+        val old = """{"deviceId":"d","onboarding":{"permissionsShown":true,"cameraAsked":true,"offerBiometric":true,"pushOfferDismissed":true}}"""
+        assertEquals(Onboarding(cameraAsked = true), AppJson.decodeFromString(Stored.serializer(), old).onboarding)
         // Files written before this feature have no "onboarding".
         assertEquals(Onboarding(), AppJson.decodeFromString(Stored.serializer(), """{"deviceId":"d"}""").onboarding)
     }
@@ -32,37 +29,5 @@ class PermissionsTest {
         // Denied once elsewhere (rationale) even if this screen never asked.
         assertEquals(Access.Off, PermissionModel.runtime(granted = false, asked = false, rationale = true))
         assertEquals(Access.Blocked, PermissionModel.runtime(granted = false, asked = true, rationale = false))
-    }
-
-    @Test
-    fun biometricStates() {
-        val ok = BiometricManager.BIOMETRIC_SUCCESS
-        assertEquals(Access.Off, PermissionModel.biometrics(ok, chosen = false))
-        assertEquals(Access.Chosen, PermissionModel.biometrics(ok, chosen = true))
-        assertEquals(Access.NotSetUp, PermissionModel.biometrics(BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED, false))
-        assertEquals(Access.Unavailable, PermissionModel.biometrics(BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE, true))
-    }
-
-    @Test
-    fun actionsAndLabels() {
-        assertEquals(Action.Request, PermissionModel.action(Feature.Camera, Access.NotAsked))
-        assertEquals(Action.OpenAppSettings, PermissionModel.action(Feature.Camera, Access.Blocked))
-        assertEquals(Action.OpenSystemScreen, PermissionModel.action(Feature.Autofill, Access.Off))
-        assertEquals(Action.OpenSystemScreen, PermissionModel.action(Feature.Passkeys, Access.Off))
-        assertEquals(Action.Choose, PermissionModel.action(Feature.Biometrics, Access.Off))
-        assertEquals(Action.Enroll, PermissionModel.action(Feature.Biometrics, Access.NotSetUp))
-        assertEquals(Action.None, PermissionModel.action(Feature.Camera, Access.On))
-
-        assertEquals("Allow", PermissionModel.actionLabel(Feature.Camera, Access.NotAsked))
-        assertEquals("Turn on", PermissionModel.actionLabel(Feature.Autofill, Access.Off))
-        assertEquals("Open settings", PermissionModel.actionLabel(Feature.Camera, Access.Blocked))
-        assertNull(PermissionModel.actionLabel(Feature.Camera, Access.On))
-        assertEquals("Allowed", PermissionModel.doneLabel(Feature.Camera))
-        assertEquals("On", PermissionModel.doneLabel(Feature.Passkeys))
-
-        assertEquals("Allowed", PermissionModel.status(Feature.Camera, Access.On))
-        assertEquals("Not allowed", PermissionModel.status(Feature.Camera, Access.Off))
-        assertEquals("Not asked", PermissionModel.status(Feature.Camera, Access.NotAsked))
-        assertEquals("Off", PermissionModel.status(Feature.Autofill, Access.Off))
     }
 }

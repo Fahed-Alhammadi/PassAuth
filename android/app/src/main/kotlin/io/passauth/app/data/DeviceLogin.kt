@@ -190,17 +190,18 @@ object DeviceLogin {
     }
 
     /**
-     * This device's Secret Keys after a sign-in approved with [received] (once the code was
-     * confirmed): it is kept only under the email typed on this device ([typedEmail]), only when the
+     * What this device keeps after a sign-in to [server] approved with [received] (once the code was
+     * confirmed): the Secret Key only under the email typed on this device ([typedEmail]), only when the
      * server signed in that same account ([sessionEmail]), and never over a different key already
-     * kept for that email (the kept one stays). Otherwise [kept] comes back unchanged.
+     * kept for that account (the kept one stays). Otherwise [kept] comes back unchanged.
      */
-    fun keepSecretKey(kept: Map<String, String>, received: String?, typedEmail: String, sessionEmail: String): Map<String, String> {
+    fun keepSecretKey(kept: Stored, server: String, received: String?, typedEmail: String, sessionEmail: String): Stored {
         val key = received?.takeIf { it.isNotBlank() } ?: return kept
         val email = typedEmail.trim().lowercase()
         if (email.isEmpty() || email != sessionEmail.trim().lowercase()) return kept
-        val old = kept[email]
-        return if (old == null || old == key) kept + (email to key) else kept
+        // One kept by the email alone (up to 0.17.1) may be another server's: it stays beside this one.
+        val old = kept.ownSecretKey(server, email)
+        return if (old == null || old == key) kept.withSecretKey(server, email, key) else kept
     }
 }
 

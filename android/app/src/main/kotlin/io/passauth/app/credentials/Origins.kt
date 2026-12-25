@@ -37,10 +37,30 @@ object Origins {
     /** SHA-256 of the calling app's current signing certificates. */
     fun certDigests(caller: CallingAppInfo): List<ByteArray> = AppSigning.certificateDigests(caller.signingInfo, ::sha256)
 
+    /** The caller as [UnlockGrant] remembers it; null for a browser PassAuth doesn't trust or an app whose signature can't be read. */
+    fun callerKey(context: Context, caller: CallingAppInfo): String? = runCatching {
+        val origin = privilegedOrigin(context, caller)
+        val prints = certDigests(caller).map(AssetLinks::fingerprint)
+        if (prints.isEmpty()) null else UnlockGrant.callerKey(caller.packageName, prints, origin)
+    }.getOrNull()
+
     /** Cheap check for listing entries (no network): the RP ID for this caller. */
     fun rpIdForBegin(context: Context, caller: CallingAppInfo, requested: String?): String {
         val web = privilegedOrigin(context, caller)
         return if (web != null) WebAuthn.effectiveRpId(requested, web) else WebAuthn.appRpId(requested)
+    }
+
+    /** Why an app may not use [rpId]'s passkeys, or null when the site lists it. A check without an answer refuses too. */
+    fun refusal(check: LinkCheck, rpId: String, packageName: String): WebAuthnException? = when (check) {
+        LinkCheck.Listed -> null
+        LinkCheck.NotListed -> WebAuthnException(
+            WebAuthnException.Kind.Security,
+            "$rpId doesn't list this app ($packageName) in its Digital Asset Links, so PassAuth won't use its passkeys here.",
+        )
+        LinkCheck.Unknown -> WebAuthnException(
+            WebAuthnException.Kind.NotAllowed,
+            "PassAuth couldn't check this app with $rpId. Check your connection and try again.",
+        )
     }
 
     /** The full check before creating or using a passkey (fetches the RP's asset links for apps). */
@@ -52,12 +72,7 @@ object Origins {
         val digests = certDigests(caller)
         if (digests.isEmpty()) throw WebAuthnException(WebAuthnException.Kind.Security, "The app's signature couldn't be read.")
         val prints = digests.map(AssetLinks::fingerprint)
-        if (!graph.assetLinks.verify(rpId, caller.packageName, prints)) {
-            throw WebAuthnException(
-                WebAuthnException.Kind.Security,
-                "$rpId doesn't list this app (${caller.packageName}) in its Digital Asset Links, so PassAuth won't use its passkeys here.",
-            )
-        }
+        refusal(graph.assetLinks.check(rpId, caller.packageName, prints), rpId, caller.packageName)?.let { throw it }
         return CheckedOrigin(WebAuthn.appOrigin(digests.first()), rpId, app = true)
     }
 }

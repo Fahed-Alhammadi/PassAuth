@@ -6,7 +6,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.put
 
 /*
  * Vault invitations (servers with the `vault_invitations` feature; the server side is
@@ -31,7 +33,22 @@ data class InvitedBy(
     /** Signed sharing: their signing identity (null for an account without one). */
     @SerialName("signing_key") val signingKey: String? = null,
     @SerialName("identity_signature") val identitySignature: String? = null,
-)
+    @SerialName("x25519_signature") val x25519Signature: String? = null,
+    /** The address change they signed (`{email, seq, signature}`); null when there is none. */
+    @SerialName("email_statement") val emailStatement: JsonElement? = null,
+) {
+    /** The same person as a member row ([SharingSession.noteEmails]); null without a signed address change. */
+    fun signedRow(): JsonObject? = (emailStatement as? JsonObject)?.let { st ->
+        buildJsonObject {
+            put("user_id", id)
+            put("public_key", publicKey)
+            put("signing_key", signingKey)
+            put("identity_signature", identitySignature)
+            put("x25519_signature", x25519Signature)
+            put("email_statement", st)
+        }
+    }
+}
 
 /** A pending invitation as `/sync` lists it (the vault key and name still encrypted). */
 @Serializable
@@ -97,7 +114,10 @@ object Invitations {
             val by = (o["invited_by"] as? JsonObject)?.let { b ->
                 text(b["id"])?.let { id ->
                     // Server-chosen text: shown cleaned (one line, no invisible characters, capped).
-                    InvitedBy(id, CleanText.oneLine(text(b["email"]), 128), CleanText.oneLine(text(b["name"]), 128), text(b["public_key"]).orEmpty(), text(b["signing_key"]), text(b["identity_signature"]))
+                    InvitedBy(
+                        id, CleanText.oneLine(text(b["email"]), 128), CleanText.oneLine(text(b["name"]), 128), text(b["public_key"]).orEmpty(),
+                        text(b["signing_key"]), text(b["identity_signature"]), text(b["x25519_signature"]), b["email_statement"] as? JsonObject,
+                    )
                 }
             }
             fun whole(v: JsonElement?) = (v as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
@@ -160,13 +180,14 @@ object InvitationText {
     /**
      * The checked signer of a signed invitation as shown: the pinned email (the one its share lists
      * when they're new), never the server's `invited_by`; a different email the server lists only as
-     * "listed by your server as …" (re-review M). Null for an invitation that isn't signed and checked.
+     * "listed by your server as …" (re-review M). `invited_by` often lists the address a sharer moved to while the share
+     * still has the old one: with their own signed move that is "now uses …". Null for an invitation that isn't signed and checked.
      */
     fun signer(inv: Invitation): String? {
         val t = inv.trust as? InvitationTrust.Signed ?: return null
-        val listed = t.signer.listedEmail
-            ?: inv.invitedBy?.email?.takeIf { it.isNotBlank() && !SignedSharing.sameEmail(it, t.signer.email) }?.let { SignedSharing.clean(SignedSharing.normalized(it)) }
-        return t.signer.email + (listed?.let { " (listed by your server as $it)" } ?: "")
+        val by = if (t.signer.listedEmail != null) null else inv.invitedBy?.email?.takeIf { it.isNotBlank() }?.let { SignedSharing.emails(t.signer.email, it, t.signer.usesNow) }
+        val s = if (by == null) t.signer else t.signer.copy(listedEmail = by.listed, usesNow = by.usesNow)
+        return s.email + SignedSharing.secondAddress(s)
     }
 
     /** Who shared the vault: "Alex Morgan (alex@example.com)", the email alone, or a note when their account is gone (a signed one: [signer]). */

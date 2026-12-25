@@ -179,12 +179,15 @@ public struct SyncResponse: Decodable, Sendable {
     /// (0: kept forever); servers with `vault_manifest` (old trash is then deleted by the apps).
     public var serverTime: Int64?
     public var trashDays: Int64?
+    /// Emergency access requests waiting for this account's answer (a number; servers after
+    /// 0.22.1). Read leniently, so a malformed one never makes the answer unreadable.
+    public var emergencyWaiting: JSON?
     /// Only in this device's own stored copy (`LocalWarnings`); a server's is never used.
     public var localWarned: JSON?
 
     enum CodingKeys: String, CodingKey {
         case revision, cursor, user, bundle, vaults, items, deleted, reset, delta, invitations
-        case serverTime = "server_time", trashDays = "trash_days", localWarned = "local_warned"
+        case serverTime = "server_time", trashDays = "trash_days", emergencyWaiting = "emergency_waiting", localWarned = "local_warned"
     }
 }
 
@@ -221,6 +224,9 @@ public struct SyncSnapshot: Codable, Equatable, Sendable {
     /// (`SyncResponse`); not stored with the copy (nil in one read from the device).
     public var serverTime: Int64?
     public var trashDays: Int64?
+    /// The requests for emergency access of the last answer (`SyncResponse.emergencyWaiting`), always
+    /// the whole number; not stored with the copy. nil: the server doesn't say.
+    public var emergencyWaiting: Int?
     /// The warnings the answer this copy came from was left with (`LocalWarnings`; nil: none).
     /// Written by this device only, kept only when its own stored copy is read back.
     public var warned: LocalWarnings?
@@ -263,11 +269,38 @@ public struct SyncSnapshot: Codable, Equatable, Sendable {
         return SyncPosition(revision: revision, vaults: seqs)
     }
 
-    /// Compact JSON for the offline copy (slashes unescaped: the ciphertext is base64).
+    /// Everything but the items, for `encoded`.
+    private struct Head: Encodable {
+        let of: SyncSnapshot
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(of.revision, forKey: .revision)
+            try c.encodeIfPresent(of.cursor, forKey: .cursor)
+            try c.encodeIfPresent(of.user, forKey: .user)
+            try c.encodeIfPresent(of.bundle, forKey: .bundle)
+            try c.encode(of.vaults, forKey: .vaults)
+            try c.encode(of.invitations, forKey: .invitations)
+            try c.encodeIfPresent(of.warned, forKey: .warned)
+        }
+    }
+
+    /// Compact JSON for the offline copy (slashes unescaped: the ciphertext is base64). Written item
+    /// by item: encoding everything in one go would hold a large vault two more times in memory,
+    /// which the AutoFill extension doesn't have.
     public func encoded() throws -> Data {
         let e = JSONEncoder()
         e.outputFormatting = [.withoutEscapingSlashes]
-        return try e.encode(self)
+        var out = Data()
+        out.reserveCapacity(items.reduce(64 * 1024) { $0 + ($1.data?.utf8.count ?? 0) + ($1.itemKey?.utf8.count ?? 0) + 400 })
+        out.append(contentsOf: #"{"items":["#.utf8)
+        for (n, item) in items.enumerated() {
+            if n > 0 { out.append(UInt8(ascii: ",")) }
+            out.append(try autoreleasepool { try e.encode(item) })
+        }
+        out.append(contentsOf: "],".utf8)
+        out.append(try e.encode(Head(of: self)).dropFirst())
+        return out
     }
 
     /// The stored copy, or nil when it can't be read as one.
@@ -319,10 +352,12 @@ public enum SyncMerge {
         // Only trashed items may come without key and data (`trash=summary`).
         guard items.allSatisfy({ ($0.itemKey != nil && $0.data != nil) || $0.deletedAt != nil }) else { return nil }
         let invitations = SyncInvitation.read(r.invitations)
+        let waiting = r.emergencyWaiting?.number.flatMap { $0 >= 0 ? Int(clamping: $0) : nil }
         guard r.delta == true else {
             var full = SyncSnapshot(revision: revision, cursor: r.cursor, user: r.user, bundle: bundle, vaults: vaults, items: items, invitations: invitations)
             full.serverTime = r.serverTime
             full.trashDays = r.trashDays
+            full.emergencyWaiting = waiting
             if local, let kept = r.localWarned, let data = try? JSONEncoder().encode(kept),
                let w = try? JSONDecoder().decode(LocalWarnings.self, from: data), !w.isEmpty {
                 full.warned = w
@@ -345,6 +380,7 @@ public enum SyncMerge {
                                   invitations: invitations)
         merged.serverTime = r.serverTime
         merged.trashDays = r.trashDays
+        merged.emergencyWaiting = waiting
         return merged
     }
 

@@ -60,6 +60,8 @@ public enum PasskeyLogic {
         case attach(Entry, Item)
         /// A new login for `https://<rpId>`.
         case create(Item)
+        /// The login already has this very passkey (an earlier save whose answer got lost).
+        case saved
     }
 
     /// Save target meaning "create a new login" (never an item id: those are UUIDs).
@@ -116,10 +118,17 @@ public enum PasskeyLogic {
         return "Saving here shares this passkey with everyone in \(name)."
     }
 
-    /// Where a new passkey goes: the login the user chose (still one they can edit for this
-    /// site), else a new login for `https://<rpId>`.
-    public static func storePlan(_ vault: VaultData, _ p: Passkey, target: String) -> StorePlan {
-        if target != newLogin, let e = saveTargets(vault, rpId: p.rpId, userName: "").first(where: { $0.id == target }), var l = e.item.login {
+    /// Where a new passkey goes: the login the user chose, or a new login for `https://<rpId>`.
+    /// Never another place than the sheet showed: a chosen login that is gone, or that can't take
+    /// it any more, throws `SaveChoiceChanged`. `newItemId`: the new login's id on a retry.
+    public static func storePlan(_ vault: VaultData, _ p: Passkey, target: String, newItemId: String? = nil) throws -> StorePlan {
+        func has(_ e: Entry) -> Bool { e.item.login?.passkeys.contains { $0.credentialId == p.credentialId } ?? false }
+        if target == newLogin, let newItemId, vault.entries.contains(where: { $0.id == newItemId && has($0) }) { return .saved }
+        if target != newLogin {
+            guard let e = saveTargets(vault, rpId: p.rpId, userName: "").first(where: { $0.id == target }), var l = e.item.login else {
+                throw VaultRepository.SaveChoiceChanged()
+            }
+            if has(e) { return .saved }
             var item = e.item
             l.passkeys.append(p)
             item.login = l

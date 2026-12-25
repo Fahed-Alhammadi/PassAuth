@@ -72,9 +72,18 @@ class LiveSyncProtocolTest {
 
     @Test
     fun socketUrls() {
-        assertEquals("wss://vault.example.com/api/ws?access_token=a%2Bb%3D", LiveSyncProtocol.socketUrl("https://vault.example.com", "a+b="))
-        assertEquals("ws://10.0.2.2:8091/api/ws?access_token=t", LiveSyncProtocol.socketUrl("http://10.0.2.2:8091", "t"))
-        assertEquals("wss://example.com/pass/api/ws?access_token=t", LiveSyncProtocol.socketUrl("https://example.com/pass", "t"))
+        assertEquals("wss://vault.example.com/api/ws", LiveSyncProtocol.socketUrl("https://vault.example.com"))
+        assertEquals("ws://10.0.2.2:8091/api/ws", LiveSyncProtocol.socketUrl("http://10.0.2.2:8091"))
+        assertEquals("wss://example.com/pass/api/ws", LiveSyncProtocol.socketUrl("https://example.com/pass"))
+    }
+
+    /** Proxies write addresses into their logs, never headers. */
+    @Test
+    fun theAccessTokenIsNotInTheAddress() {
+        val r = LiveSyncProtocol.request("https://vault.example.com", "secret-token")
+        assertEquals("Bearer secret-token", r.header("Authorization"))
+        assertEquals(null, r.url.query)
+        assertEquals(false, r.url.toString().contains("secret-token"))
     }
 
     @Test

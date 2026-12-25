@@ -140,6 +140,31 @@ public enum PinState: String, Equatable, Sendable {
     case emailConflict
 }
 
+/// What stands under a known person's pinned email, which stays their title: the address they signed
+/// as their new one ("now uses …"; nobody checked the mailbox, and nothing says so), or another one
+/// only the server claims. One rule for every app (web `listedAs`).
+public enum SecondLine: Equatable, Sendable {
+    case usesNow(String)
+    case listed(String)
+
+    public static func of(pinned: String?, listed: String?, moved: String?) -> SecondLine? {
+        let p = normalizeEmail(email: pinned ?? ""), l = normalizeEmail(email: listed ?? ""), m = normalizeEmail(email: moved ?? "")
+        guard !p.isEmpty, !l.isEmpty else { return nil }
+        if !m.isEmpty, m != p, l == m || l == p { return .usesNow(SharingText.shownEmail(m)) }
+        return l == p ? nil : .listed(SharingText.shownEmail(l))
+    }
+
+    var usesNow: String? { if case .usesNow(let e) = self { e } else { nil } }
+    var listed: String? { if case .listed(let e) = self { e } else { nil } }
+
+    public var text: String {
+        switch self {
+        case .usesNow(let e): SharingText.usesNow(e)
+        case .listed(let e): SharingText.listedAs(e)
+        }
+    }
+}
+
 /// Who signed a share (or an invitation), as the app shows it.
 public struct SignerInfo: Equatable, Sendable {
     public let userId: String
@@ -160,9 +185,11 @@ public struct SignerInfo: Equatable, Sendable {
     let identityHash: String
     /// Whether their pin is marked verified (an upgraded pin keeps it).
     let pinnedVerified: Bool
+    /// The address they signed as their new one, from the key pins (nil: none).
+    let movedEmail: String?
 
     public init(userId: String, email: String, name: String, fingerprint: String, deleted: Bool, pin: PinState, identity: String,
-                pinnedEmail: String? = nil, identityHash: String = "", pinnedVerified: Bool = false) {
+                pinnedEmail: String? = nil, identityHash: String = "", pinnedVerified: Bool = false, movedEmail: String? = nil) {
         self.userId = userId
         self.listedEmail = SharingIdentity.pinEmail(email)
         self.pinnedEmail = pinnedEmail.map(SharingIdentity.pinEmail)
@@ -173,6 +200,7 @@ public struct SignerInfo: Equatable, Sendable {
         self.identity = identity
         self.identityHash = identityHash
         self.pinnedVerified = pinnedVerified
+        self.movedEmail = movedEmail.map(SharingIdentity.pinEmail)
     }
 
     /// Whether they are in the account's key pins (their email there is the one shown first).
@@ -191,11 +219,15 @@ public struct SignerInfo: Equatable, Sendable {
         return SharingText.shownEmail(listedEmail)
     }
 
-    /// The server lists another email than the pinned one: shown as "listed by your server as …".
-    public var otherListedEmail: String? {
-        guard let p = pinnedEmail, !p.isEmpty, !listedEmail.isEmpty, normalizeEmail(email: p) != normalizeEmail(email: listedEmail) else { return nil }
-        return SharingText.shownEmail(listedEmail)
+    /// The second line under the pinned email (nil: none). A move counts only for the identity that
+    /// is pinned now.
+    public var secondLine: SecondLine? {
+        SecondLine.of(pinned: pinnedEmail, listed: listedEmail, moved: pin == .verified || pin == .unverified ? movedEmail : nil)
     }
+    /// The server lists another email than the pinned one: shown as "listed by your server as …".
+    public var otherListedEmail: String? { secondLine?.listed }
+    /// The address they signed as their new one: shown as "now uses …".
+    public var usesNow: String? { secondLine?.usesNow }
 
     /// Their email, else (not pinned yet) their name, else "the person who shared it".
     public var shownName: String {
@@ -698,47 +730,6 @@ public final class KeychainSharingMemory: SharingMemory, @unchecked Sendable {
     }
 }
 
-/// In memory only (tests); merges like the Keychain one. `failReads`/`failWrites` act like a
-/// Keychain that refuses reads or writes.
-public final class InMemorySharingMemory: SharingMemory, @unchecked Sendable {
-    private var records: [String: SharingMemoryRecord] = [:]
-    private let lock = NSLock()
-    public var failReads = false
-    public var failWrites = false
-
-    public init() {}
-
-    public func load(_ account: String) -> SharingMemoryRecord {
-        lock.lock()
-        defer { lock.unlock() }
-        if failReads { return .unreadableRecord }
-        return records[account] ?? SharingMemoryRecord()
-    }
-
-    @discardableResult
-    public func save(_ account: String, _ record: SharingMemoryRecord, resolve: SharingMemoryResolver?) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if failReads || failWrites { return false }
-        let have = records[account] ?? SharingMemoryRecord()
-        records[account] = have.merging(resolve?(have, record) ?? record)
-        return true
-    }
-
-    /// Replaces the record as it is (tests set up a device's memory with it).
-    public func put(_ account: String, _ record: SharingMemoryRecord) {
-        lock.lock()
-        records[account] = record
-        lock.unlock()
-    }
-
-    public func clear(_ account: String) {
-        lock.lock()
-        records[account] = nil
-        lock.unlock()
-    }
-}
-
 // MARK: Key pins
 
 /// A pinned identity as the app lists it (Settings → People you share with).
@@ -765,11 +756,17 @@ public enum KeyPinsReader {
         }.sorted { $0.email.localizedCaseInsensitiveCompare($1.email) == .orderedAscending } ?? []
     }
 
-    /// The pin for `userId` (raw: email as pinned, verified), else nil.
-    static func pin(_ pins: String?, _ userId: String) -> (email: String, verified: Bool, identity: String)? {
+    /// The pin for `userId` (raw: email as pinned, verified, the address they moved to), else nil.
+    static func pin(_ pins: String?, _ userId: String) -> (email: String, verified: Bool, identity: String, moved: String?)? {
         guard let pins, let j = try? JSON.parse(pins),
               let p = j["pins"]?.array.first(where: { $0.str("user_id") == userId }) else { return nil }
-        return (p.str("email"), p["verified"]?.bool ?? false, p.str("identity"))
+        return (p.str("email"), p["verified"]?.bool ?? false, p.str("identity"), p["moved"]?["email"]?.string)
+    }
+
+    /// Everyone pinned, with the number of the last address change noted for them (0: none).
+    static func moves(_ pins: String) -> [String: Int64] {
+        let list = (try? JSON.parse(pins))?["pins"]?.array ?? []
+        return Dictionary(list.map { ($0.str("user_id"), $0["moved"]?["seq"]?.number ?? 0) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// Whether the pin for `userId` is marked verified.
@@ -871,6 +868,38 @@ struct SharingOutputs: Sendable {
 }
 
 enum SignedSharing {
+    /// An address change a listed person signed: who, and the statement, as the core reads them.
+    struct EmailClaim: Sendable {
+        let userId: String
+        let seq: Int64
+        let identity: String
+        let statement: String
+    }
+
+    /// The `email_statement`s in a list of people (member rows, invitations' sharers).
+    static func emailClaims(_ rows: [JSON]) -> [EmailClaim] {
+        rows.compactMap { row in
+            guard let st = row["email_statement"], case .object = st, let seq = st["seq"]?.number, let identity = SharingIdentity.json(row) else { return nil }
+            return EmailClaim(userId: row["user_id"]?.string ?? row.str("id"), seq: seq, identity: identity, statement: st.text)
+        }
+    }
+
+    /// The key pins with the address changes in `claims` noted (`pinsNoteEmail`: only one signed by
+    /// exactly the pinned identity, never to an address that is someone else's here); nil when
+    /// nothing changed. For all rows of a list, before any of them is checked against the pins.
+    static func noteMoves(_ pins: String, _ claims: [EmailClaim]) -> String? {
+        guard !claims.isEmpty else { return nil }
+        var known = KeyPinsReader.moves(pins)
+        var out = pins
+        for c in claims {
+            guard let have = known[c.userId], have < c.seq, let next = try? pinsNoteEmail(pinsJson: out, identityJson: c.identity, statementJson: c.statement),
+                  let now = KeyPinsReader.moves(next)[c.userId], now > have else { continue }
+            out = next
+            known[c.userId] = now
+        }
+        return out == pins ? nil : out
+    }
+
     /// The outcome of checking one vault row.
     enum VaultCheck: Equatable {
         /// Usable: its trust, the roster to remember (nil: none) and the key pins with what this
@@ -1054,15 +1083,6 @@ enum SignedSharing {
         return (j["admission"], changed ? j["pins"].map(\.text) : pins)
     }
 
-    /// `pins_admit` for a row.
-    static func admit(_ pins: String?, vaultId: String, kind: String, epochPin: String?, rosterVersion: UInt64?, rosterHash: String? = nil,
-                      chainHashes: [String: String]? = nil, signedShare: Bool, paused: Bool) -> JSON? {
-        let o = observation(vaultId: vaultId, kind: kind, epochPin: epochPin, rosterVersion: rosterVersion, rosterHash: rosterHash,
-                            chainHashes: chainHashes, signedShare: signedShare, paused: paused)
-        guard let text = try? pinsAdmit(pinsJson: pins, observationJson: o) else { return nil }
-        return try? JSON.parse(text)
-    }
-
     /// The signer of a share against the key pins (read only: pinning happens once every check
     /// of the row passed): refused when their identity doesn't verify, stopped when it changed or
     /// their email is pinned for another account. This account itself is never pinned: a share it
@@ -1076,7 +1096,8 @@ enum SignedSharing {
         let pinned = KeyPinsReader.pin(pins, userId)
         func signer(_ pin: PinState) -> SignerInfo {
             SignerInfo(userId: userId, email: share.email, name: share.name, fingerprint: fingerprint, deleted: share.signerDeleted, pin: pin,
-                       identity: share.signer, pinnedEmail: pinned?.email, identityHash: info.str("hash"), pinnedVerified: pinned?.verified ?? false)
+                       identity: share.signer, pinnedEmail: pinned?.email, identityHash: info.str("hash"), pinnedVerified: pinned?.verified ?? false,
+                       movedEmail: pinned?.moved)
         }
         if userId == me.userId {
             guard let mine = me.signingHash, mine == info.str("hash") else { return .failure(.unverified) }
@@ -1173,6 +1194,8 @@ public struct ReviewPerson: Identifiable, Equatable, Sendable {
     public let listedEmail: String?
     /// `same`, `added`, `identity_changed`, `role_changed`.
     public let change: String
+    /// The address they signed as their new one (only while `pin` is `match`).
+    public var movedEmail: String?
 
     /// The pinned email, else the listed one, else "a member".
     public var shownEmail: String {
@@ -1181,17 +1204,15 @@ public struct ReviewPerson: Identifiable, Equatable, Sendable {
         return "a member"
     }
 
-    /// The server lists another email than the pinned one.
-    public var otherListedEmail: String? {
-        guard let p = pinnedEmail, !p.isEmpty, let l = listedEmail, !l.isEmpty, normalizeEmail(email: p) != normalizeEmail(email: l) else { return nil }
-        return l
-    }
+    /// The second line under the pinned email (nil: none), as `SignerInfo.secondLine`.
+    public var secondLine: SecondLine? { SecondLine.of(pinned: pinnedEmail, listed: listedEmail, moved: pin == "match" ? movedEmail : nil) }
 
-    /// "Verified", "Not verified", "New", "Keys changed"…
-    public var pinLabel: String {
+    /// "Verified", "Not verified", "New", "Keys changed"… nil: "Verified" never stands beside an
+    /// address only the server claims.
+    public var pinLabel: String? {
         if isSelf { return "You" }
         switch pin {
-        case "match": return verified ? SharingText.verified : SharingText.notVerified
+        case "match": return !verified ? SharingText.notVerified : secondLine?.listed == nil ? SharingText.verified : nil
         case "new": return "New: not verified"
         case "upgraded": return "New signing key: not verified"
         case "email_conflict": return "Another account with this email"
@@ -1223,7 +1244,7 @@ public struct MemberReview: Equatable, Sendable {
         let members = (j["members"]?.array ?? []).map { m in
             ReviewPerson(userId: m.str("user_id"), role: m.str("role"), fingerprint: m.str("fingerprint"), isSelf: m["is_self"]?.bool ?? false,
                          pin: m.str("pin"), verified: m["verified"]?.bool ?? false, pinnedEmail: clean(m["pinned_email"]),
-                         listedEmail: clean(m["listed_email"]), change: m.str("change"))
+                         listedEmail: clean(m["listed_email"]), change: m.str("change"), movedEmail: clean(m["moved_email"]))
         }
         let missing = (j["missing"]?.array ?? []).map { MissingPerson(userId: $0.str("user_id"), email: clean($0["pinned_email"])) }
         return MemberReview(vaultId: j.str("vault_id"), version: UInt64(max(0, version)), first: j["first"]?.bool ?? false,
@@ -1290,11 +1311,15 @@ public enum SharingText {
     /// pinned one.
     public static func listedAs(_ email: String) -> String { "Listed by your server as \(email)" }
 
-    /// The pin state as a short label (nil for this account).
+    /// "Now uses bob@new.example": the address a known person signed as their new one.
+    public static func usesNow(_ email: String) -> String { "Now uses \(email)" }
+
+    /// The pin state as a short label; nil for this account, and where "Verified" would stand
+    /// beside an address only the server claims.
     public static func pinLabel(_ s: SignerInfo) -> String? {
         switch s.pin {
         case .me: nil
-        case .verified: verified
+        case .verified: s.otherListedEmail == nil ? verified : nil
         case .new, .unverified, .upgraded: notVerified
         case .changed: "Keys changed"
         case .emailConflict: "Unknown account"
@@ -1472,7 +1497,7 @@ public enum SharingText {
     }
 
     public static func memberKeyChanged(_ who: String) -> String {
-        "\(who)'s keys changed. Compare their fingerprint with them before you continue. PassAuth didn't change the key."
+        "\(who)'s keys changed. PassAuth didn't change the vault's key. Compare their new fingerprint with them in the web vault or the desktop app, under the vault's members, and replace the key there."
     }
 
     public static let needsIdentity = "This vault's members are signed, and this device can't sign yet. Unlock PassAuth while it can reach your server, then try again."

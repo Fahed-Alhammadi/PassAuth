@@ -113,6 +113,16 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertNil(out[0].item)
     }
 
+    /// A create that was told to have failed before it waited may be there as well.
+    func testCreateWithAnEarlierTryThenTrashBecomesTrash() throws {
+        var c = change(.create)
+        c.tried = [OfflineQueue.mark("d")]
+        let out = try OfflineQueue.merge([c], change(.trash, at: 2))
+        XCTAssertEqual(out.map(\.kind), [.trash])
+        XCTAssertNil(out[0].baseRevision)
+        XCTAssertTrue(out[0].sentHere("d"))
+    }
+
     func testTrashedItemCantBeEditedOffline() {
         XCTAssertThrowsError(try OfflineQueue.merge([change(.trash)], change(.edit, at: 2))) {
             XCTAssertEqual($0 as? OfflineQueue.MergeError, .trashed)
@@ -158,6 +168,45 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertEqual(OfflineQueue.decide(change(.create), row: OfflineServerRow(revision: 1, data: "X", trashed: false), hold: nil), .newId)
     }
 
+    /// The one that lands may be an earlier try whose answer got lost, not the last one sent.
+    func testAnEarlierTryThatIsStoredIsTheChangesOwn() throws {
+        let earlier = OfflineServerRow(revision: 4, data: "try-1", trashed: false)
+        for kind in [OfflineKind.create, .edit] {
+            var c = change(kind, base: kind == .edit ? 3 : nil)
+            c.sending(OfflineSent(key: "k", data: "try-1", keyEpoch: nil))
+            c.sending(OfflineSent(key: "k", data: "B", keyEpoch: nil))
+            XCTAssertEqual(c.sent?.data, "B")
+            // Kept with the list, under names that say nothing.
+            let stored = OfflineChangeList(changes: [c]).encoded()
+            XCTAssertFalse(stored.contains("try-1"))
+            c = try OfflineChangeList.decode(stored).changes[0]
+            XCTAssertEqual(OfflineQueue.decide(c, row: earlier, hold: nil), .done)
+            XCTAssertEqual(OfflineQueue.decide(c, row: earlier, hold: nil, sentMatches: false), .edit(revision: 4))
+            XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 4, data: "C", trashed: false), hold: nil, sentMatches: false),
+                           kind == .create ? .newId : .conflict(.changed))
+        }
+        XCTAssertFalse(OfflineChangeList(changes: [change(.edit)]).encoded().contains("tried"))
+        // An older version's list has none.
+        XCTAssertNil(try OfflineChangeList.decode(OfflineChangeList(changes: [change(.edit)]).encoded()).changes[0].tried)
+    }
+
+    /// A save tried with the server before it joins a change that already waits (another process put
+    /// it there): its try may be the one that is stored.
+    func testAMergedSaveBringsItsTries() throws {
+        let out = try OfflineQueue.merge([change(.edit, base: 3)], change(.edit, base: 3, name: "B", sent: OfflineSent(key: "k", data: "B", keyEpoch: nil), at: 2))
+        XCTAssertEqual(OfflineQueue.decide(out[0], row: OfflineServerRow(revision: 4, data: "B", trashed: false), hold: nil), .done)
+    }
+
+    /// The server's item already says the same: nothing to ask, whoever wrote it.
+    func testTheSameContentIsNoConflict() {
+        let row = OfflineServerRow(revision: 9, data: "X", trashed: false)
+        for kind in [OfflineKind.create, .edit] {
+            XCTAssertEqual(OfflineQueue.decide(change(kind, base: 3), row: row, hold: nil, holds: true), .done)
+        }
+        XCTAssertEqual(OfflineQueue.decide(change(.trash, base: 3), row: row, hold: nil, holds: true), .conflict(.trash))
+        XCTAssertEqual(OfflineQueue.decide(change(.edit, base: 3), row: OfflineServerRow(revision: 9, data: "X", trashed: true), hold: nil, holds: true), .conflict(.trashed))
+    }
+
     // MARK: Sending: edit
 
     func testEditAtTheBaseRevisionIsSent() {
@@ -176,6 +225,19 @@ final class OfflineChangesTests: XCTestCase {
     func testEditOfAChangedItemIsAConflict() {
         XCTAssertEqual(OfflineQueue.decide(change(.edit, base: 3), row: OfflineServerRow(revision: 4, data: "X", trashed: false), hold: nil),
                        .conflict(.changed))
+    }
+
+    /// Never into the trash, also after an attempt that landed before the item was trashed.
+    func testEditOfATrashedItemIsAConflict() {
+        let row = OfflineServerRow(revision: 4, data: "D", trashed: true)
+        XCTAssertEqual(OfflineQueue.decide(change(.edit, base: 3), row: row, hold: nil), .conflict(.trashed))
+        XCTAssertEqual(OfflineQueue.decide(change(.edit, base: 4), row: row, hold: nil), .conflict(.trashed))
+        let sent = OfflineSent(key: "k", data: "D", keyEpoch: 1)
+        for kind in [OfflineKind.edit, .create] {
+            XCTAssertEqual(OfflineQueue.decide(change(kind, sent: sent), row: row, hold: nil), .done, "it had landed as it is")
+            XCTAssertEqual(OfflineQueue.decide(change(kind, sent: sent), row: row, hold: nil, sentMatches: false), .conflict(.trashed))
+        }
+        XCTAssertEqual(OfflineQueue.conflictReason(.trashed), OfflineText.trashedText)
     }
 
     // MARK: Sending: trash
@@ -254,6 +316,8 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertEqual(OfflineQueue.conflictKind(change(.edit), serverHasItem: true), .changed)
         XCTAssertEqual(OfflineQueue.conflictKind(change(.edit), serverHasItem: false), .deleted)
         XCTAssertEqual(OfflineQueue.conflictKind(change(.trash), serverHasItem: true), .trash)
+        XCTAssertEqual(OfflineQueue.conflictKind(change(.edit), serverHasItem: true, trashed: true), .trashed)
+        XCTAssertEqual(OfflineQueue.choices(.trashed), [.saveAsNew, .discardMine])
         XCTAssertEqual(OfflineQueue.choices(.changed), [.keepMine, .keepOther, .keepBoth])
         XCTAssertEqual(OfflineQueue.choices(.deleted), [.saveAsNew, .discardMine])
         XCTAssertEqual(OfflineQueue.choices(.trash), [.trashAnyway, .keepOther])

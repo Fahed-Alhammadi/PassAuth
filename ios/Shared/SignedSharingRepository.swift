@@ -153,6 +153,13 @@ extension VaultRepository {
         // already has memory of it.
         let keep = remembered || Self.showsSigning(snapshot) || ident.created || prepared.fetched || (featureListed && !ident.unsupported)
         if keep && prepared.unavailable == nil { memory.proven = true }
+        // Address changes that people who invite signed, before anyone is checked against the pins: a
+        // stranger at a known person's new address is then a conflict too.
+        if network, isApp, prepared.unavailable == nil, !prepared.identityMismatch,
+           let noted = Self.noting(SignedSharing.emailClaims(snapshot.invitations.compactMap { $0.invitedBy?.json }), in: pins, session) {
+            pins = noted
+            changed = true
+        }
         let sealedIds = snapshot.vaults.filter { !$0.keyKind.isEmpty && $0.keyKind != VaultInfo.accountKeyKind }.map(\.id)
         // The account's first signed sync (rules 1–3): only when the identity state is known, and
         // only the vault rows this device showed as usable before it generated the identity (the
@@ -309,6 +316,13 @@ extension VaultRepository {
         inputs.notice = SharingText.memoryUnreadable
         sharingNotice = SharingText.memoryUnreadable
         return inputs
+    }
+
+    /// `pins` with the address changes in `claims` (`SignedSharing.noteMoves`); nil when they say nothing
+    /// new, or when the pins have no room for them (an unsealable list would block every later write).
+    nonisolated static func noting(_ claims: [SignedSharing.EmailClaim], in pins: String?, _ session: Session) -> String? {
+        guard let pins, let next = SignedSharing.noteMoves(pins, claims), (try? session.account.sealKeyPins(pinsJson: next, seq: 1)) != nil else { return nil }
+        return next
     }
 
     /// Who this account is to the checks.
@@ -921,7 +935,14 @@ extension VaultRepository {
             guard SignedSharing.rosterEpoch(t) == epoch, (try? oldKey.matchesRoster(vaultId: vid, rosterJson: t)) == true else { throw unverified }
         }
         let onlyMe = members.map(\.userId) == [me]
-        let (pins, memory) = devicePins(id, session)
+        var (pins, memory) = devicePins(id, session)
+        // Address changes its members signed, before any of them is checked against the pins.
+        let claims = SignedSharing.emailClaims(answer["members"]?.array ?? [])
+        if !memory.unreadable, let noted = Self.noting(claims, in: pins, session) {
+            pins = noted
+            try? await updatePins(id, session) { Self.noting(claims, in: $0, session) }
+            memory = loadMemory(id, session)
+        }
         // Never reviewed without the account's key pins (review L3).
         if memory.unreadable { throw UserError(SharingText.memoryUnreadable) }
         if personalOnly {
@@ -930,6 +951,8 @@ extension VaultRepository {
                 && !memory.signed.contains(vid) && !KeyPinsReader.signedSince(pins, vid)
             guard personal else { return .shared(info.name) }
         }
+        // Before anyone is asked to check its members.
+        if Self.tooLargeToRekey(rows, limit: rekeyLimit) { return .tooLarge(info.name) }
         if trusted == nil && onlyMe { return try await rotatePlain(id, session, info, oldKey: oldKey, rows: rows, row: row) }
         guard let signing = session.signing else { throw UserError(session.signingPaused ? SharingText.paused : SharingText.needsIdentity) }
         let myPub = try signing.publicIdentityJson()

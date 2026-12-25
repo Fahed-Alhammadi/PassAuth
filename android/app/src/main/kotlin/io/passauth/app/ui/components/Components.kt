@@ -3,7 +3,6 @@ package io.passauth.app.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,10 +10,14 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Public
@@ -31,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -40,8 +44,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +56,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -125,7 +130,7 @@ fun GlobeGlyph(size: Dp) = Icon(Icons.Filled.Public, null, tint = PassAuthTheme.
 /** Site icon from the server, the item's first letter, or a globe for logins when icons are off ([siteTileContent]). */
 @Composable
 fun SiteIcon(host: String, name: String, server: String, enabled: Boolean, icons: IconLoader, size: Dp = 36.dp, login: Boolean = true) {
-    val bitmap by produceState<ImageBitmap?>(icons.cached(server, host)?.getOrNull(), host, server, enabled) {
+    val bitmap by produceState<ImageBitmap?>(icons.cached(server, host), host, server, enabled) {
         if (enabled && host.isNotEmpty() && server.isNotEmpty()) value = icons.load(server, host)
     }
     val shape = RoundedCornerShape(8.dp)
@@ -171,6 +176,16 @@ fun TotpRing(remaining: Int, period: Int, size: Dp = 30.dp) {
     }
 }
 
+/** Called on every change of a text field: typing doesn't reach the activity's onUserInteraction, but it is use of the app ("Lock after"). */
+val LocalOnTyping = staticCompositionLocalOf<() -> Unit> { {} }
+
+/**
+ * The keyboard's action key: [action] when there is one. Without it Compose's own behaviour (Next moves
+ * to the next field, Done closes the keyboard), which any handler, even an empty one, switches off.
+ */
+internal fun keyboardActions(action: (() -> Unit)?): KeyboardActions =
+    if (action == null) KeyboardActions.Default else KeyboardActions(onAny = { action() })
+
 @Composable
 fun PasswordField(
     value: String,
@@ -179,20 +194,22 @@ fun PasswordField(
     modifier: Modifier = Modifier,
     onGenerate: (() -> Unit)? = null,
     imeAction: androidx.compose.ui.text.input.ImeAction = androidx.compose.ui.text.input.ImeAction.Done,
-    onImeAction: () -> Unit = {},
+    onImeAction: (() -> Unit)? = null,
     mono: Boolean = false,
 ) {
-    var show by rememberSaveable { mutableStateOf(false) }
+    // Never saved: a restored "shown" could reveal another form's password.
+    var show by remember { mutableStateOf(false) }
+    val typing = LocalOnTyping.current
     OutlinedTextField(
         value = value,
-        onValueChange = onChange,
+        onValueChange = { typing(); onChange(it) },
         label = { Text(label) },
         singleLine = true,
         modifier = modifier.fillMaxWidth(),
         textStyle = if (mono) MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyLarge,
         visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = imeAction),
-        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onAny = { onImeAction() }),
+        keyboardActions = keyboardActions(onImeAction),
         trailingIcon = {
             Row {
                 if (onGenerate != null) {
@@ -222,24 +239,37 @@ fun TextInput(
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: androidx.compose.ui.text.input.ImeAction = androidx.compose.ui.text.input.ImeAction.Next,
     onImeAction: (() -> Unit)? = null,
+    /** What's wrong with this field, marked and said under it. */
+    problem: String? = null,
 ) {
+    val typing = LocalOnTyping.current
     OutlinedTextField(
         value = value,
-        onValueChange = onChange,
+        onValueChange = { typing(); onChange(it) },
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
+        isError = problem != null,
+        supportingText = problem?.let { { Text(it) } },
         singleLine = singleLine,
         minLines = minLines,
         modifier = modifier.fillMaxWidth(),
         textStyle = if (mono) MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyLarge,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false, imeAction = if (singleLine) imeAction else androidx.compose.ui.text.input.ImeAction.Default),
-        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onAny = { onImeAction?.invoke() }),
+        keyboardActions = keyboardActions(onImeAction),
     )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun <T> SelectField(label: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
+fun <T> SelectField(
+    label: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    /** A line under a choice in the open list (an example). */
+    hint: (T) -> String? = { null },
+) {
     var open by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }, modifier = modifier) {
         OutlinedTextField(
@@ -255,37 +285,66 @@ fun <T> SelectField(label: String, options: List<Pair<T, String>>, selected: T, 
         )
         ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { (v, text) ->
-                DropdownMenuItem(text = { Text(text) }, onClick = { onSelect(v); open = false })
+                DropdownMenuItem(
+                    text = {
+                        val line = hint(v)
+                        if (line == null) Text(text) else Column(Modifier.padding(vertical = 6.dp)) {
+                            Text(text)
+                            Text(line, style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
+                        }
+                    },
+                    onClick = { onSelect(v); open = false },
+                )
             }
         }
     }
 }
 
+/** Whole row, one control: screen readers hear the label, "switch" and its state. [enabled] false: shown, but off limits ([help] says why). */
 @Composable
-fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, help: String? = null) {
+fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, help: String? = null, enabled: Boolean = true) {
     Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 8.dp),
+        Modifier.fillMaxWidth().toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange).padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = if (enabled) Color.Unspecified else PassAuthTheme.colors.muted)
             if (help != null) Text(help, style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        // The row is the control; the switch keeps the height it has as one of its own.
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp))
     }
 }
 
 @Composable
 fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, help: String? = null, enabled: Boolean = true) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange).padding(vertical = 4.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Checkbox(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Checkbox(checked = checked, onCheckedChange = null, enabled = enabled) }
         Column(Modifier.weight(1f).padding(top = 12.dp)) {
             Text(label, style = MaterialTheme.typography.bodyLarge)
             if (help != null) Text(help, style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
+        }
+    }
+}
+
+/** One of several choices as a row with a radio mark; [reason]: why it can't be picked now (it stays visible). */
+@Composable
+fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit, reason: String? = null) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .selectable(selected = selected, enabled = reason == null, role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 4.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null, enabled = reason == null)
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = if (reason == null) Color.Unspecified else PassAuthTheme.colors.muted)
+            if (reason != null) Text(reason, style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
         }
     }
 }
@@ -304,8 +363,10 @@ fun Alert(text: String, kind: AlertKind = AlertKind.Info, modifier: Modifier = M
     }
 }
 
+/** What went wrong in a form, also said by screen readers ([Announcer]). */
 @Composable
 fun ErrorText(error: String?) {
+    Announce(error)
     if (error != null) Alert(error, AlertKind.Error)
 }
 

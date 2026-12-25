@@ -1,6 +1,6 @@
 import Foundation
 import PassAuthCore
-import PassAuthKit
+@testable import PassAuthKit
 import XCTest
 
 /// Sign in with another device against the scripted server (`ScriptedServer` in
@@ -113,10 +113,10 @@ final class DeviceLoginContractTests: XCTestCase {
         let step = try await repo.awaitDeviceLogin()
         XCTAssertEqual(step, .enterCode)
         // Nothing is kept before the code: no tokens, no Secret Key, still signed out.
-        XCTAssertTrue(repo.deviceCodePending)
+        XCTAssertNotNil(repo.approvedDevice)
         XCTAssertEqual(repo.state.status, .loggedOut)
         XCTAssertNil(repo.store.get().tokens("acc"))
-        XCTAssertNil(repo.store.get().secrets.secretKeys["a@example.com"])
+        XCTAssertNil(repo.store.get().secrets.secretKeys["\(server)|a@example.com"])
         do {
             try await repo.confirmDeviceLogin(code: wrong(approval.code))
             XCTFail("wrong code")
@@ -131,7 +131,7 @@ final class DeviceLoginContractTests: XCTestCase {
         }
         XCTAssertEqual(repo.state.status, .loggedOut)
         try await repo.confirmDeviceLogin(code: "\(approval.code.prefix(3))-\(approval.code.suffix(3))")
-        XCTAssertFalse(repo.deviceCodePending)
+        XCTAssertNil(repo.approvedDevice)
 
         let polls = ScriptedServer.recorded().filter { $0.path == "/api/auth/requests/\(requestId)" }
         XCTAssertEqual(polls.count, 2)
@@ -145,7 +145,7 @@ final class DeviceLoginContractTests: XCTestCase {
         XCTAssertEqual(repo.state.status, .unlocked)
         XCTAssertEqual(repo.state.email, "a@example.com")
         XCTAssertEqual(s.tokens("acc"), Tokens(access: "A2", refresh: "R2"))
-        XCTAssertEqual(s.secrets.secretKeys["a@example.com"], sk, "kept for unlocking with the master password later")
+        XCTAssertEqual(s.secrets.secretKeys["\(server)|a@example.com"], sk, "kept for unlocking with the master password later")
         XCTAssertEqual(s.secrets.rememberTokens["\(server)|a@example.com"], "REM2")
         XCTAssertNotNil(repo.vault, "synced and opened like a password sign-in")
 
@@ -181,7 +181,7 @@ final class DeviceLoginContractTests: XCTestCase {
         try await repo.confirmDeviceLogin(code: approval.code)
         XCTAssertEqual(repo.state.status, .unlocked)
         XCTAssertEqual(repo.store.get().secrets.rememberTokens["\(server)|a@example.com"], "REM")
-        XCTAssertNil(repo.store.get().secrets.secretKeys["a@example.com"], "no Secret Key came along")
+        XCTAssertNil(repo.store.get().secrets.secretKeys["\(server)|a@example.com"], "no Secret Key came along")
     }
 
     /// Two-step login with a security key (the browser key page): start, the page's answer
@@ -312,7 +312,7 @@ final class DeviceLoginContractTests: XCTestCase {
         } catch let e as DeviceLoginStopped {
             XCTAssertEqual(e.message, DeviceLogin.tooManyCodes)
         }
-        XCTAssertFalse(repo.deviceCodePending)
+        XCTAssertNil(repo.approvedDevice)
         let signedOut = await logoutSent(token: "A2")
         XCTAssertTrue(signedOut, "the new session is signed out")
         do {
@@ -322,18 +322,19 @@ final class DeviceLoginContractTests: XCTestCase {
         let s = repo.store.get()
         XCTAssertEqual(repo.state.status, .loggedOut)
         XCTAssertNil(s.tokens("acc"))
-        XCTAssertNil(s.secrets.secretKeys["a@example.com"])
+        XCTAssertNil(s.secrets.secretKeys["\(server)|a@example.com"])
         XCTAssertNil(s.secrets.rememberTokens["\(server)|a@example.com"])
     }
 
-    /// Client review F7: a received Secret Key is kept only for the email typed here, and never
-    /// replaces another one kept for it.
-    func testReceivedSecretKeyNeverReplacesAnotherOne() async throws {
+    /// A received Secret Key replaces another one kept for the account: that one may be out of date,
+    /// and the code proved the approval comes from the account's own device.
+    func testReceivedSecretKeyReplacesAnOutOfDateOne() async throws {
         let created = try createAccount(accountId: try newId(), password: password, withSecretKey: false)
         let sk = try XCTUnwrap(try createAccount(accountId: try newId(), password: password, withSecretKey: true).secretKey)
         ScriptedServer.syncBodies = [try syncBody(created)]
         ScriptedServer.answer("POST /api/auth/requests", 200, started())
-        let repo = repo { $0.secrets.secretKeys["a@example.com"] = "PA1-KEPT" }
+        let server = self.server
+        let repo = repo { $0.secrets.secretKeys["\(server)|a@example.com"] = "PA1-KEPT" }
         _ = try await repo.beginDeviceLogin(email: "a@example.com")
         let pub = try XCTUnwrap(ScriptedServer.recorded().first { $0.path == "/api/auth/requests" }?.body["public_key"] as? String)
         let approval = try approve(created, pub, secretKey: sk)
@@ -341,7 +342,7 @@ final class DeviceLoginContractTests: XCTestCase {
         _ = try await repo.awaitDeviceLogin()
         try await repo.confirmDeviceLogin(code: approval.code)
         XCTAssertEqual(repo.state.status, .unlocked)
-        XCTAssertEqual(repo.store.get().secrets.secretKeys["a@example.com"], "PA1-KEPT", "the one kept stays")
+        XCTAssertEqual(repo.store.get().secrets.secretKeys["\(server)|a@example.com"], sk)
     }
 
     /// An answer naming another account than the email typed: its Secret Key isn't kept for either.
@@ -358,9 +359,7 @@ final class DeviceLoginContractTests: XCTestCase {
         ScriptedServer.answer("GET /api/auth/requests/\(requestId)", 200, try session(created, sealed: approval.sealed))
         _ = try await repo.awaitDeviceLogin()
         try await repo.confirmDeviceLogin(code: approval.code)
-        let keys = repo.store.get().secrets.secretKeys
-        XCTAssertNil(keys["typed@example.com"])
-        XCTAssertNil(keys["a@example.com"])
+        XCTAssertTrue(repo.store.get().secrets.secretKeys.isEmpty)
     }
 
     /// Cancelling at the code step drops the approval and signs its session out.
@@ -374,7 +373,7 @@ final class DeviceLoginContractTests: XCTestCase {
         ScriptedServer.answer("GET /api/auth/requests/\(requestId)", 200, try session(created, sealed: approval.sealed))
         _ = try await repo.awaitDeviceLogin()
         repo.cancelDeviceLogin()
-        XCTAssertFalse(repo.deviceCodePending)
+        XCTAssertNil(repo.approvedDevice)
         let signedOut = await logoutSent(token: "A2")
         XCTAssertTrue(signedOut)
         do {
@@ -387,11 +386,15 @@ final class DeviceLoginContractTests: XCTestCase {
     func testFeatureOfferedByTheServer() async throws {
         let repo = repo()
         ScriptedServer.answer("GET /api/config", 200, #"{"name":"PassAuth","api":2,"features":["login_with_device"]}"#)
-        let offered = await repo.deviceLoginAvailable()
-        XCTAssertTrue(offered)
+        let offered = await repo.deviceLoginOffered()
+        XCTAssertEqual(offered, true)
         ScriptedServer.answer("GET /api/config", 200, #"{"name":"PassAuth","api":2,"features":["delta_sync"]}"#)
-        let older = await repo.deviceLoginAvailable()
-        XCTAssertFalse(older)
+        let older = await repo.deviceLoginOffered()
+        XCTAssertEqual(older, false)
+        // No readable answer: unknown, never "this server doesn't offer it".
+        ScriptedServer.answer("GET /api/config", 502, "<html>Bad gateway</html>")
+        let unknown = await repo.deviceLoginOffered()
+        XCTAssertNil(unknown)
     }
 
     /// The approving app: signed in, listed with the session, answered with the account's keys.

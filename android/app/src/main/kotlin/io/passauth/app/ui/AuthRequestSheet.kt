@@ -73,11 +73,12 @@ fun AuthRequestPrompt(ctx: UiCtx) {
     val inbox = ctx.graph.inbox
     val queue by inbox.queue.collectAsState()
     val notify by rememberUpdatedState(ctx.notify)
+    val warn by rememberUpdatedState(ctx.warn)
     LaunchedEffect(inbox) {
         inbox.notices.collect { n ->
             when (n) {
                 is InboxNotice.Text -> notify(n.text)
-                is InboxNotice.Failed -> notify(DeviceApprovals.errorMessage(n.error) ?: errorMessage(n.error))
+                is InboxNotice.Failed -> warn(DeviceApprovals.errorMessage(n.error) ?: errorMessage(n.error))
             }
         }
     }

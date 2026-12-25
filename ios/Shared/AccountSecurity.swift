@@ -271,6 +271,10 @@ public func securityErrorMessage(_ error: Error) -> String {
 /// A new Secret Key was sent and nothing says whether the server took it.
 let newKeyUnconfirmedMessage = "Your server didn't answer, so it isn't clear whether the change was made. PassAuth kept the new Secret Key: if your server uses it, PassAuth shows it after the next sync."
 
+/// The same for a change of the master password alone, and for turning the Secret Key off.
+let passwordUnconfirmedMessage = "Your server didn't answer, so it isn't clear whether your master password was changed. If the old one stops working, use the new one."
+let keyOffUnconfirmedMessage = "Your server didn't answer, so it isn't clear whether the change was made. If your old sign-in details stop working, use the new ones."
+
 /// A new Secret Key the server turned out to use, to be shown to the user.
 public struct RecoveredSecretKey: Equatable, Sendable {
     public let accountId: String
@@ -307,7 +311,8 @@ extension VaultRepository {
     }
 
     /// The part after re-authentication (`reauthToken` from the server); see `changeMasterPassword`.
-    public func changeKeys(reauthToken: String, newPassword: String, secretKeyChange: SecretKeyChange, typedSecretKey: String? = nil) async throws -> String? {
+    /// The tests' way in: a scripted server can't answer the re-authentication.
+    func changeKeys(reauthToken: String, newPassword: String, secretKeyChange: SecretKeyChange, typedSecretKey: String? = nil) async throws -> String? {
         try await lock.run {
             try requireOnline()
             return try await changeKeysLocked(activeId, reauthToken: reauthToken, newPassword: newPassword, typedSecretKey: typedSecretKey, change: secretKeyChange)
@@ -321,7 +326,7 @@ extension VaultRepository {
         let enabled = (try JSON.parse(bundle))["secret_key_enabled"]?.bool ?? false
         let email = a.email.lowercased()
         let typed = typedSecretKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let current = enabled ? ((typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKeys[email]) : nil
+        let current = enabled ? ((typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKey(server: a.server, email: email)) : nil
         let withKey: Bool = switch change {
         case .keep: enabled
         case .turnOn: true
@@ -345,14 +350,19 @@ extension VaultRepository {
         let newBundle = try JSON.parse(next.bundleJson)
         // Before the server is asked: from here on it may use the new Secret Key (`settlePendingKey`).
         let pending = next.secretKey.map { PendingSecretKey(key: $0, wrapped: newBundle.str("wrapped_account_key")) }
-        store.update { $0.secrets.setPending(pending, server: a.server, email: email) }
+        // Each write goes under the address the record has then: a sync elsewhere (the AutoFill
+        // extension) may move it meanwhile (`adoptEmail`).
+        func setPending(_ p: PendingSecretKey?) {
+            store.update { $0.secrets.setPending(p, server: a.server, email: $0.file.accounts[id]?.email ?? email) }
+        }
+        setPending(pending)
         keyChanges += 1
         defer { keyChanges -= 1 }
         do {
             _ = try await api.call(id, "/account/keys/finish", body: ["upload": .string(upload), "bundle": newBundle], headers: ["x-reauth-token": reauthToken])
         } catch let e as ApiError where e.status < 500 {
             // Refused: nothing changed.
-            store.update { $0.secrets.setPending(nil, server: a.server, email: email) }
+            setPending(nil)
             throw e
         } catch {
             // No answer (or a proxy's): the change may still have reached the server. If the server
@@ -361,7 +371,7 @@ extension VaultRepository {
             switch await serverHas(id, bundle: newBundle) {
             case true?: break
             case false?: throw error
-            case nil: throw pending == nil ? error : UserError(newKeyUnconfirmedMessage)
+            case nil: throw UserError(pending != nil ? newKeyUnconfirmedMessage : change == .turnOff ? keyOffUnconfirmedMessage : passwordUnconfirmedMessage)
             }
         }
         // Everything on this device that depends on the password: the bundle (unlock in the
@@ -370,16 +380,17 @@ extension VaultRepository {
         // change (only their wrapping), so the Face ID item and the "never" session bytes stay
         // valid: the session bytes are rewritten from the new session, the Face ID item is
         // left alone (replacing it deletes it first, and a failed add would lose it).
-        let sameEmailElsewhere = s.file.accounts.contains { $0.key != id && $0.value.email.lowercased() == email }
         let server = a.server
         store.update { st in
+            let email = (st.file.accounts[id]?.email ?? a.email).lowercased()
+            let others = st.others(id)
             st.file.accounts[id]?.bundle = next.bundleJson
             if let sk = next.secretKey {
-                st.secrets.secretKeys[email] = sk
+                st.secrets.keepSecretKey(sk, server: server, email: email, others: others)
             } else if withKey, let current {
-                st.secrets.secretKeys[email] = current
-            } else if !withKey, !sameEmailElsewhere {
-                st.secrets.secretKeys[email] = nil
+                st.secrets.keepSecretKey(current, server: server, email: email, others: others)
+            } else if !withKey {
+                st.secrets.forgetSecretKey(server: server, email: email, others: others)
             }
             st.secrets.rememberTokens["\(server)|\(email)"] = nil
         }
@@ -393,15 +404,22 @@ extension VaultRepository {
     /// one made with it): keep the key for sign-in, and have the app show it (`recoveredSecretKey`).
     func settlePendingKey(_ id: String, bundle: String) {
         let s = store.get()
-        guard let a = s.file.accounts[id], let p = s.secrets.pendingSecretKeys?["\(a.server)|\(a.email.lowercased())"],
+        guard let a = s.file.accounts[id], let p = s.secrets.pendingSecretKeys?[Secrets.accountKey(server: a.server, email: a.email)],
               let wrapped = (try? JSON.parse(bundle))?["wrapped_account_key"]?.string, !wrapped.isEmpty, wrapped == p.wrapped else { return }
-        if s.secrets.secretKeys[a.email.lowercased()] != p.key {
-            store.update { $0.secrets.secretKeys[a.email.lowercased()] = p.key }
+        if s.secrets.secretKeys[Secrets.accountKey(server: a.server, email: a.email)] != p.key {
+            store.update { $0.secrets.keepSecretKey(p.key, server: a.server, email: a.email, others: $0.others(id)) }
         }
+        rejectedSecretKeys.remove(id)
         // While the change itself runs, its own answer shows the key.
         if isApp, keyChanges == 0, recoveredSecretKey?.key != p.key {
             recoveredSecretKey = RecoveredSecretKey(accountId: id, key: p.key, email: a.email, server: a.server)
         }
+    }
+
+    /// The Emergency Kit offered with a recovered Secret Key names the account's address as it is now.
+    func followEmail(_ id: String) {
+        guard let r = recoveredSecretKey, r.accountId == id, let email = store.get().file.accounts[id]?.email, email != r.email else { return }
+        recoveredSecretKey = RecoveredSecretKey(accountId: id, key: r.key, email: email, server: r.server)
     }
 
     /// The user has saved the new Secret Key: it is no longer pending.

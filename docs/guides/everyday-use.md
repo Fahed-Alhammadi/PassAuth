@@ -131,9 +131,9 @@ the code PassAuth sends to the new address. If your server can't send email ther
 ## Emergency access
 
 You can let someone you trust, with an account on the same server, ask for view-only access to your personal vaults. You choose how
-many days they wait (1 to 90), and you can say no in that time. When someone asks, the web vault shows it above your items, and you get
-an email if your server is set up to send email. Without email, open the web vault more often than the waiting period is long. The
-waiting period is kept by the server, not by encryption.
+many days they wait (1 to 90), and you can say no in that time. When someone asks, the web vault and the phone apps, iPhone and
+Android, show it above your items, and you get an email if your server is set up to send email. Without email, open PassAuth more often
+than the waiting period is long. The waiting period is kept by the server, not by encryption.
 
 Before you confirm a contact, compare fingerprints: they read you **Your key fingerprint** from their own **Emergency access** page. The
 fingerprint on their Account page is a different one.
@@ -152,3 +152,9 @@ password, don't have the Secret Key, lost your second step, or never got the con
 
 The extension and the phone apps keep an encrypted copy of your vault on the device, and so does AutoFill on a Mac. You can unlock it and
 fill logins without the server. The web vault and the desktop app need the server.
+
+In the extension and the phone apps you can also add, change and delete items meanwhile. They say **Waiting to sync** and are sent when
+the server answers. If an item was changed on another device too, PassAuth asks you which version to keep.
+
+On a phone, changes that still wait are kept, encrypted, when PassAuth signs you out because the time is up, and are sent after you sign
+in again. When you sign out yourself, PassAuth first tells you how many changes would be lost.

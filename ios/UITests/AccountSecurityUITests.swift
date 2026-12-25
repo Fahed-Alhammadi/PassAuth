@@ -129,7 +129,7 @@ final class AccountSecurityUITests: UITestBase {
         let field = wait(app.secureTextFields["Master password"], 30)
         type(field, password)
         button("Unlock").tap()
-        wait(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Wrong master password'")).firstMatch, 60)
+        wait(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Check your master password'")).firstMatch, 60)
         shot("sec-06-old-password-rejected")
         replace(app.secureTextFields["Master password"], newPassword)
         button("Unlock").tap()
@@ -197,7 +197,7 @@ final class AccountSecurityUITests: UITestBase {
         let logout = app.buttons["logout"]
         scrollTo(logout)
         logout.tap()
-        confirm("Log out")
+        confirm("Sign out")
         wait(app.staticTexts["Sign in to PassAuth"], 30)
         // The sign-in screen remembers the last account's email.
         let emailField = wait(app.textFields["Email"])

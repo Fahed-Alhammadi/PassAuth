@@ -51,6 +51,8 @@ final class HealthUITests: UITestBase {
     private func openHealth() {
         show("Settings")
         let entry = app.buttons["settings.health"]
+        // Largest text: below the account card, loaded once scrolled to.
+        scrollTo(entry)
         wait(entry).tap()
         wait(app.navigationBars["Password health"])
     }

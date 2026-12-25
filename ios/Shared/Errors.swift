@@ -90,7 +90,28 @@ public struct ConflictError: Error, LocalizedError, Sendable {
     public var errorDescription: String? { "This item was changed on another device." }
 }
 
+/// "Keep my version" for an item another device moved to the trash: the editor asks what to do.
+public struct TrashedElsewhereError: Error, LocalizedError, Sendable {
+    public let itemId: String
+    public var errorDescription: String? { OfflineText.trashedText }
+}
+
 public let secretKeyRequiredMessage = "secret_key_required"
+
+/// No Secret Key was typed and the one kept on this device didn't open the account: the password
+/// is wrong, or the key is out of date (it was replaced on another device).
+public let storedSecretKeyRejectedMessage = "stored_secret_key_rejected"
+
+/// The screen has to show the Secret Key field: none is kept, or the one kept didn't work.
+public func needsTypedSecretKey(_ error: Error) -> Bool {
+    guard let m = (error as? UserError)?.message else { return false }
+    return m == secretKeyRequiredMessage || m == storedSecretKeyRejectedMessage
+}
+
+/// The server refuses the sign-in until the email address is confirmed.
+public func isEmailUnconfirmed(_ error: Error) -> Bool {
+    (error as? ApiError)?.hasCode("email_not_verified") ?? false
+}
 
 /// A request got no answer from the server (no network, DNS, refused or reset connection, TLS,
 /// timeout): the offline change list (`OfflineQueue.waits`) keeps a save for later on this text.
@@ -227,6 +248,9 @@ public func retryAfterSeconds(_ value: String?, now: Date = Date()) -> Int? {
 public func errorMessage(_ error: Error) -> String {
     if let e = error as? UserError {
         if e.message == secretKeyRequiredMessage { return "This account uses a Secret Key. Enter it from your Emergency Kit." }
+        if e.message == storedSecretKeyRejectedMessage {
+            return "That didn't work with the Secret Key kept on this device. Check your master password. If your Secret Key was changed, enter the new one too."
+        }
         if e.message == "email_not_verified" { return "Confirm your email address first, then sign in." }
         return e.message
     }

@@ -49,6 +49,9 @@ class UITestBase: XCTestCase {
         e.typeText(text)
     }
 
+    /// A shown secret as VoiceOver reads it, character by character (its label).
+    static func spelled(_ s: String) -> String { s.map(String.init).joined(separator: " ") }
+
     func button(_ label: String) -> XCUIElement { app.buttons[label].firstMatch }
 
     /// Tap the last hittable button with this label (confirmation dialogs repeat the label of the button that opened them).
@@ -300,6 +303,63 @@ final class PassAuthUITests: UITestBase {
         wait(app.staticTexts["GitHub Work"])
     }
 
+    /// The AutoFill page opened from the vault's notice, on a new account: its row "Account security"
+    /// opens the page where Face ID is turned on.
+    func testTheAutoFillNoticeLeadsToAccountSecurity() throws {
+        continueAfterFailure = false
+        app.launchArguments = ["-PAResetState"]
+        app.launch()
+        connect()
+        wait(app.staticTexts["Sign in to PassAuth"], 20)
+        register(email: "notice\(Int(Date().timeIntervalSince1970))@example.com", name: "Alex Morgan", secretKey: false)
+        wait(app.staticTexts["PassAuth can fill your passwords in Safari and other apps."], 20)
+        wait(button("AutoFill settings")).tap()
+        wait(app.navigationBars["AutoFill"])
+        let row = app.buttons["autofill.security"]
+        for _ in 0..<4 where !row.exists || !row.isHittable { app.swipeUp(velocity: .slow) }
+        wait(row).tap()
+        wait(app.navigationBars["Account security"], 10)
+        shot("26-autofill-notice-security")
+        app.navigationBars["Account security"].buttons.element(boundBy: 0).tap()
+        wait(app.navigationBars["AutoFill"])
+        wait(button("Done")).tap()
+        XCTAssertTrue(app.navigationBars["AutoFill"].waitForNonExistence(timeout: 10))
+        wait(app.navigationBars["Vault"])
+    }
+
+    /// Face ID after the lock time passed while the phone was away (with "Lock after: 1 minute"): the
+    /// prompt comes by itself, nothing on the screen is touched, and the vault stays open. Needs
+    /// PA_FACE_ID=1, an enrolled Face ID and the host sending matches (see testBiometricAndNever).
+    /// The simulator's prompt doesn't bring the relock back that a phone's can: the rule itself is
+    /// tested in `EmailMoveTests.testTheTimeStartsAgainWithAnUnlock`.
+    func testFaceIDAfterTheTimeIsUpKeepsTheVaultOpen() throws {
+        try XCTSkipUnless(env["PA_FACE_ID"] == "1", "PA_FACE_ID isn't set")
+        continueAfterFailure = false
+        app.launchArguments = ["-PAResetState"]
+        app.launch()
+        connect()
+        wait(app.staticTexts["Sign in to PassAuth"], 20)
+        register(email: "face\(Int(Date().timeIntervalSince1970))@example.com", name: "Alex Morgan", secretKey: false)
+        tab("Settings")
+        app.buttons["settings.security"].tap()
+        wait(app.switches["biometricToggle"]).coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        notice(contains: "unlock is on")
+        wait(app.buttons["vaultTimeout"]).tap()
+        wait(button("1 minute")).tap()
+        tab("Vault")
+        sleep(5)
+        XCUIDevice.shared.press(.home)
+        sleep(70)
+        app.activate()
+        wait(app.navigationBars["Vault"], 40)
+        for _ in 0..<10 {
+            sleep(1)
+            XCTAssertFalse(app.staticTexts["Unlock PassAuth"].exists, "locked again")
+            XCTAssertTrue(app.navigationBars["Vault"].exists)
+        }
+        shot("27-face-id-after-the-time")
+    }
+
     /// Run with the server stopped, after testFullFlow: the vault opens from the on-device copy.
     func testOfflineOpen() throws {
         continueAfterFailure = false
@@ -360,10 +420,10 @@ final class PassAuthUITests: UITestBase {
         back()
         wait(app.buttons["settings.account"]).tap()
         shot("25a-account")
-        // Log out is at the end of the Account page.
+        // Sign out is at the end of the Account page.
         for _ in 0..<6 where !app.buttons["logout"].exists || !app.buttons["logout"].isHittable { app.swipeUp(velocity: .slow) }
         wait(app.buttons["logout"]).tap()
-        confirm("Log out")
+        confirm("Sign out")
         // The other account remains and becomes active (locked after the restart).
         wait(app.staticTexts["Unlock PassAuth"], 20)
         shot("25b-after-logout")

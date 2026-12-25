@@ -13,7 +13,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -196,11 +195,12 @@ class AttachmentManager(private val context: Context, private val repo: VaultRep
             }
             patch(key) { it.copy(state = "saving", fraction = 1f) }
             val att = Attachment(done.id, task.name, task.size, done.key)
+            val listing = FileListing(repo)
             try {
-                listInItem(task.itemId, att)
+                listing.add(task.itemId, att)
             } catch (e: Exception) {
                 // The item doesn't list the file, so nobody could open it: delete it again.
-                runCatching { repo.deleteStoredAttachment(att.id) }
+                if (!listing.unsure) runCatching { repo.deleteStoredAttachment(att.id) }
                 throw e
             }
             drop(key)
@@ -217,34 +217,7 @@ class AttachmentManager(private val context: Context, private val repo: VaultRep
     }
 
     /** The item as last synced, or why it can't be changed. */
-    private fun currentEntry(itemId: String): Entry {
-        val v = repo.vault.value ?: throw UserException("The vault is locked. Unlock it and try again.")
-        return v.get(itemId) ?: throw UserException("This item is no longer in your vault. It may have been deleted on another device.")
-    }
-
-    /** Worth trying the save again after a sync: not an answer that will stay the same (a full storage, a gone item). */
-    private fun retrySave(e: Exception) = when {
-        // A vault held back for its manifest warning stays held until the user resolves it.
-        e is UserException && (e.message == Manifests.HELD || e.message == Manifests.UNCHECKED) -> false
-        else -> e !is ApiException || e.status == 409 || e.status == 429 || (e.status >= 500 && e.status != 507)
-    }
-
-    /** Save the item with [att] added to its list, starting from the item as last synced each try. */
-    private suspend fun listInItem(itemId: String, att: Attachment) {
-        var attempt = 1
-        while (true) {
-            val entry = currentEntry(itemId)
-            try {
-                repo.updateItem(entry, Attachments.add(entry.item, listOf(att)), queueable = false)
-                return
-            } catch (e: Exception) {
-                if (attempt >= 3 || !retrySave(e) || repo.vault.value == null) throw e
-                delay(1500L * attempt)
-                runCatching { repo.sync() }
-            }
-            attempt++
-        }
-    }
+    private fun currentEntry(itemId: String): Entry = FileListing.current(repo, itemId)
 
     /** Remove a file: the item is saved without it first, then the server deletes the file (a file already gone is fine). */
     suspend fun remove(itemId: String, attachmentId: String) {

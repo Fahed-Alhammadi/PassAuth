@@ -86,13 +86,15 @@ struct OfflineStatusSection: View {
         } else if let text = OfflineText.status(changes) {
             let conflicts = model.repo.offlineConflicts
             Section {
-                Button {
-                    if let first = conflicts.first { deciding = first }
-                } label: {
-                    Notice(text: text + (conflicts.isEmpty ? "." : ". Tap to decide."), kind: conflicts.isEmpty ? .info : .error)
+                // Only a decision can be tapped: a button that is off would fade the notice.
+                Group {
+                    if let first = conflicts.first {
+                        Button { deciding = first } label: { Notice(text: text + ". Tap to decide.", kind: .error) }
+                            .buttonStyle(.plain)
+                    } else {
+                        Notice(text: text + ".")
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(conflicts.isEmpty)
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .accessibilityIdentifier("offline.status")
             }
@@ -115,6 +117,9 @@ struct OfflineItemSection: View {
             Notice(text: explanation, kind: mark.state == .waiting ? .info : .error)
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .accessibilityIdentifier("offline.itemNotice")
+                // On one row, not on the section: a list gives a section's sheet to each of its
+                // rows, and with more than one of them it never opens.
+                .sheet(isPresented: $deciding) { OfflineConflictSheet(changeId: mark.changeId) }
             if mark.state == .conflict {
                 Button { deciding = true } label: { Label("Decide which version to keep", systemImage: "arrow.left.arrow.right") }
                     .paRow()
@@ -123,21 +128,20 @@ struct OfflineItemSection: View {
             Button(role: .destructive) { confirmDiscard = true } label: { Label(OfflineText.discard, systemImage: "arrow.uturn.backward").foregroundStyle(Color.paDanger) }
                 .paRow()
                 .accessibilityIdentifier("offline.discard")
-        }
-        .confirmationDialog(OfflineText.discardTitle, isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button(OfflineText.discard, role: .destructive) {
-                let created = mark.kind == .create
-                model.run {
-                    try await model.repo.discardOfflineChange(entry.id)
-                    model.notify("Change discarded.")
-                    if created { dismiss() }
+                .confirmationDialog(OfflineText.discardTitle, isPresented: $confirmDiscard, titleVisibility: .visible) {
+                    Button(OfflineText.discard, role: .destructive) {
+                        let created = mark.kind == .create
+                        model.run {
+                            try await model.repo.discardOfflineChange(entry.id)
+                            model.notify("Change discarded.")
+                            if created { dismiss() }
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(OfflineText.discardMessage)
                 }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(OfflineText.discardMessage)
         }
-        .sheet(isPresented: $deciding) { OfflineConflictSheet(changeId: mark.changeId) }
     }
 
     private var explanation: String {
@@ -154,8 +158,8 @@ struct OfflineItemSection: View {
     }
 }
 
-/// The decision sheet "Changed on another device": both versions with the fields that differ
-/// marked (passwords hidden until shown), then the choices the conflict allows.
+/// The decision sheet "Changed on another device": where the two versions differ (passwords hidden
+/// until shown), then the choices the conflict allows.
 struct OfflineConflictSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -179,21 +183,34 @@ struct OfflineConflictSheet: View {
     @ViewBuilder
     private func content(_ c: OfflineChange) -> some View {
         let other = model.repo.serverEntry(for: c)
-        let kind = OfflineQueue.conflictKind(c, serverHasItem: other != nil)
+        let kind = OfflineQueue.conflictKind(c, serverHasItem: other != nil, trashed: other?.deletedAt != nil)
         // A trash carries no item: the sheet shows the other device's version alone; an edit of
-        // a deleted item shows this device's alone.
+        // a deleted or trashed item shows this device's alone.
         let mine = c.kind == .trash ? other?.item : c.decodedItem
-        let fields = OfflineQueue.compare(mine: mine, theirs: c.kind == .trash ? mine : other?.item)
+        let all = OfflineQueue.compare(mine: mine, theirs: kind == .trash || kind == .trashed ? mine : other?.item)
+        // Two versions: only where they differ, so the answers below stay in sight.
+        let differing = kind == .changed ? all.filter(\.differs) : []
+        let fields = differing.isEmpty ? all : differing
         let choices = OfflineQueue.choices(kind)
+        // The item may have gone to the trash since an answer was picked.
+        let picked = choice.flatMap { choices.contains($0) ? $0 : nil }
+        // Attached files stay where they are: a new item can't take them along.
+        let leavesFiles = (picked == .keepBoth || picked == .saveAsNew) && mine.map { AttachmentList.any([$0]) } == true
         let name = (mine?.name).flatMap { $0.isEmpty ? nil : $0 } ?? other?.item.name ?? "Untitled"
         PromptScaffold(error: error) {
             Section {
-                PromptHeader(symbol: "arrow.triangle.branch", title: OfflineText.conflict, subtitle: subtitle(kind, name: name))
+                PromptHeader(symbol: "arrow.triangle.branch", title: kind == .trashed ? OfflineText.trashedElsewhere : OfflineText.conflict, subtitle: subtitle(kind, name: name))
                     .promptPlainRow()
             }
             if kind == .deleted {
                 Section {
                     Text("This item was deleted on another device after you changed it here. Save your version as a new item, or discard it.")
+                        .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
+                }
+                .paRow()
+            } else if kind == .trashed {
+                Section {
+                    Text("This item was moved to the trash on another device after you changed it here. Save your version as a new item, or discard it.")
                         .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
                 }
                 .paRow()
@@ -208,24 +225,24 @@ struct OfflineConflictSheet: View {
                 Section {
                     ForEach(fields) { f in fieldRow(f, kind: kind) }
                 } header: {
-                    Text(kind == .deleted ? "Your version" : kind == .trash ? "The other device's version" : "This device · Other device")
+                    Text(kind == .deleted || kind == .trashed ? "Your version" : kind == .trash ? "The other device's version" : "This device · Other device")
                 } footer: {
-                    if fields.contains(where: \.differs) && kind == .changed {
-                        Text("Fields marked with a dot differ.")
-                    }
+                    if !differing.isEmpty && differing.count < all.count { Text("Only the fields that differ are shown.") }
                 }
                 .paRow()
             }
             Section {
                 ForEach(choices, id: \.self) { ch in
-                    ChoiceRow(title: ch.title, detail: detail(ch), symbol: symbol(ch), selected: choice == ch) { choice = ch }
+                    ChoiceRow(title: ch.title, detail: detail(ch), symbol: symbol(ch), selected: picked == ch) { choice = ch }
                         .accessibilityIdentifier("offline.choice.\(ch.rawValue)")
                 }
+            } footer: {
+                if leavesFiles { Text(kind == .deleted ? OfflineText.filesGone : OfflineText.filesStay) }
             }
             .paRow()
         } actions: {
-            PrimaryButton(title: busy ? "Saving…" : (choice?.title ?? "Choose an option"), busy: busy, enabled: choice != nil,
-                          destructive: choice == .discardMine || choice == .trashAnyway, action: { apply(c) })
+            PrimaryButton(title: busy ? "Saving…" : (picked?.title ?? "Choose an option"), busy: busy, enabled: picked != nil,
+                          destructive: picked == .discardMine || picked == .trashAnyway, action: { apply(c, picked) })
                 .accessibilityIdentifier("offline.apply")
             QuietActions {
                 QuietButton(title: "Decide later") { dismiss() }.disabled(busy)
@@ -238,25 +255,21 @@ struct OfflineConflictSheet: View {
     private func fieldRow(_ f: OfflineField, kind: OfflineConflictKind) -> some View {
         let reveal = !f.secret || shown.contains(f.label)
         let hide = { (s: String) in s.isEmpty ? "—" : (reveal ? s : String(repeating: "•", count: 8)) }
+        let say = { (s: String) in s.isEmpty ? "none" : !f.secret ? s : reveal ? spelled(s) : "hidden" }
         HStack(alignment: .top, spacing: PA.Space.m) {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    if f.differs && kind == .changed {
-                        Circle().fill(Color.paAccent).frame(width: 7, height: 7).accessibilityHidden(true)
-                    }
-                    Text(f.label).font(.caption).foregroundStyle(f.differs && kind == .changed ? Color.paAccentInk : Color.paMuted)
-                }
+                Text(f.label).font(.caption).foregroundStyle(f.differs && kind == .changed ? Color.paAccentInk : Color.paMuted)
                 if kind != .changed {
-                    Text(hide(f.mine)).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
+                    Text(hide(f.mine)).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true).accessibilityLabel(say(f.mine))
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: PA.Space.m) {
-                            version("This device", hide(f.mine))
-                            version("Other device", hide(f.theirs))
+                            version("This device", hide(f.mine), say(f.mine))
+                            version("Other device", hide(f.theirs), say(f.theirs))
                         }
                         VStack(alignment: .leading, spacing: PA.Space.xs) {
-                            version("This device", hide(f.mine))
-                            version("Other device", hide(f.theirs))
+                            version("This device", hide(f.mine), say(f.mine))
+                            version("Other device", hide(f.theirs), say(f.theirs))
                         }
                     }
                 }
@@ -276,10 +289,10 @@ struct OfflineConflictSheet: View {
         .accessibilityValue(f.differs && kind == .changed ? "Differs" : "")
     }
 
-    private func version(_ label: String, _ value: String) -> some View {
+    private func version(_ label: String, _ value: String, _ spoken: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label).font(.caption2).foregroundStyle(Color.paMuted)
-            Text(value).font(.subheadline).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
+            Text(value).font(.subheadline).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true).accessibilityLabel(spoken)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -288,6 +301,7 @@ struct OfflineConflictSheet: View {
         switch kind {
         case .changed: "“\(name)” was changed here and on another device."
         case .deleted: "“\(name)” was deleted on another device."
+        case .trashed: "“\(name)” is in the trash now."
         case .trash: "“\(name)” was changed on another device."
         }
     }
@@ -314,7 +328,7 @@ struct OfflineConflictSheet: View {
         }
     }
 
-    private func apply(_ c: OfflineChange) {
+    private func apply(_ c: OfflineChange, _ choice: OfflineChoice?) {
         guard let choice, !busy else { return }
         busy = true
         error = nil

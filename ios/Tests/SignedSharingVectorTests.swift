@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PassAuthCore
 @testable import PassAuthKit
@@ -267,6 +268,63 @@ final class SignedSharingVectorTests: XCTestCase {
             let identity = try who(a, id[0] as? String ?? "", legacy: id[1] as? Bool ?? false)
             XCTAssertEqual(try rosterMemberRole(rosterJson: roster, identityJson: identity), c["member"] as? String, "member \(c)")
             XCTAssertEqual(try rosterSignerRole(rosterJson: roster, signerJson: identity), c["signer"] as? String, "signer \(c)")
+        }
+    }
+
+    /// Signed address changes (`emailMoves`): statements signed byte for byte, refused addresses,
+    /// noted moves, pin checks, a review and the merges, through this app's reading of them too.
+    func testEmailMoves() throws {
+        let a = try accounts()
+        let moves = try XCTUnwrap(v["emailMoves"] as? Object)
+        func cases(_ name: String) -> [Object] {
+            let list = moves[name] as? [Object] ?? []
+            XCTAssertFalse(list.isEmpty, "no \(name) vectors")
+            return list
+        }
+        for c in cases("statements") {
+            let signer = try XCTUnwrap(a[c["signer"] as? String ?? ""]).signing
+            let st = c["statement"] as? Object ?? [:]
+            let signed = try signer.signEmailJson(email: st["email"] as? String ?? "", seq: number(st["seq"]))
+            XCTAssertEqual(object(signed), st as NSDictionary)
+            // The signature is over exactly the bytes the vectors name.
+            let hex = Array(c["bytes"] as? String ?? "")
+            let bytes = Data(stride(from: 0, to: hex.count, by: 2).compactMap { UInt8(String(hex[$0...$0 + 1]), radix: 16) })
+            let raw = try XCTUnwrap(SharingIdentity.base64url(try JSON.parse(try signer.publicIdentityJson()).str("signing_key")))
+            let key = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
+            XCTAssertTrue(key.isValidSignature(try XCTUnwrap(SharingIdentity.base64url(st["signature"] as? String ?? "")), for: bytes), "\(c)")
+        }
+        for c in cases("refused") {
+            XCTAssertThrowsError(try XCTUnwrap(a["bob"]).signing.signEmailJson(email: c["email"] as? String ?? "", seq: number(c["seq"])), "\(c)")
+        }
+        func pins(_ name: String) throws -> String { try text(name == "pins" ? v["keyPins"] : (moves["pins"] as? Object)?[name]) }
+        for c in cases("notes") {
+            let base = try pins(c["pins"] as? String ?? "")
+            let identity = try who(a, c["identity"] as? String ?? "", legacy: false)
+            let statement = try text(c["statement"])
+            XCTAssertEqual(object(try pinsNoteEmail(pinsJson: base, identityJson: identity, statementJson: statement)), c["expected"] as? NSDictionary, "\(c["name"] ?? "")")
+            // The app's own way in: the row as the server lists it; nil when nothing changed.
+            guard case .object(var row) = try JSON.parse(identity), let st = try? JSON.parse(statement) else { continue }
+            row["email_statement"] = st
+            let noted = SignedSharing.noteMoves(base, SignedSharing.emailClaims([.object(row)]))
+            XCTAssertEqual(object(noted ?? base), c["expected"] as? NSDictionary, "app: \(c["name"] ?? "")")
+        }
+        let moved = try pins("emailMoved")
+        for c in cases("pinChecks") {
+            XCTAssertEqual(try pinCheck(pinsJson: moved, identityJson: try who(a, c["identity"] as? String ?? "", legacy: false), email: c["email"] as? String),
+                           c["expected"] as? String, "\(c)")
+        }
+        let review = moves["review"] as? Object ?? [:]
+        let got = try rosterReview(vaultId: vaultId, previous: nil, signerJson: try who(a, "alice", legacy: false), membersJson: try members(a, review["members"]),
+                                   pinsJson: moved)
+        XCTAssertEqual(object(got), review["expected"] as? NSDictionary)
+        let bob = try XCTUnwrap(MemberReview.read(got)?.members.first { !$0.isSelf })
+        XCTAssertEqual(bob.shownEmail, "bob@example.com", "the pinned address stays the name")
+        XCTAssertEqual(bob.secondLine, .usesNow("bob@new.example"))
+        XCTAssertEqual(bob.pinLabel, SharingText.verified)
+        for c in cases("merges") {
+            let base = try text(c["base"]), theirs = try text(c["other"])
+            XCTAssertEqual(object(try mergePins(baseJson: base, oursJson: theirs)), c["merge"] as? NSDictionary)
+            XCTAssertEqual(object(try pinsMergeLastKnown(serverJson: base, lastKnownJson: theirs)), c["lastKnown"] as? NSDictionary)
         }
     }
 

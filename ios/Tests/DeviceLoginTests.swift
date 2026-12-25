@@ -360,13 +360,12 @@ final class DeviceLoginTests: XCTestCase {
     // MARK: New device: what is kept
 
     /// Client review F7: a Secret Key that came with an approval is kept only for the email
-    /// typed on this device, and never replaces another one kept for it.
+    /// typed on this device.
     func testSecretKeyIsKeptOnlyForTheTypedEmail() {
-        XCTAssertTrue(DeviceLogin.keepsSecretKey(typedEmail: " A@Example.com ", sessionEmail: "a@example.com", stored: nil))
-        XCTAssertTrue(DeviceLogin.keepsSecretKey(typedEmail: "a@example.com", sessionEmail: "", stored: nil), "the answer doesn't name the account")
-        XCTAssertFalse(DeviceLogin.keepsSecretKey(typedEmail: "a@example.com", sessionEmail: "b@example.com", stored: nil), "another account than the one typed")
-        XCTAssertFalse(DeviceLogin.keepsSecretKey(typedEmail: "a@example.com", sessionEmail: "a@example.com", stored: "PA1-KEPT"), "the one kept stays")
-        XCTAssertFalse(DeviceLogin.keepsSecretKey(typedEmail: "  ", sessionEmail: "a@example.com", stored: nil))
+        XCTAssertTrue(DeviceLogin.keepsSecretKey(typedEmail: " A@Example.com ", sessionEmail: "a@example.com"))
+        XCTAssertTrue(DeviceLogin.keepsSecretKey(typedEmail: "a@example.com", sessionEmail: ""), "the answer doesn't name the account")
+        XCTAssertFalse(DeviceLogin.keepsSecretKey(typedEmail: "a@example.com", sessionEmail: "b@example.com"), "another account than the one typed")
+        XCTAssertFalse(DeviceLogin.keepsSecretKey(typedEmail: "  ", sessionEmail: "a@example.com"))
         XCTAssertEqual(DeviceLogin.wrongCode(left: 2), "That code doesn't match. 2 tries left.")
         XCTAssertEqual(DeviceLogin.wrongCode(left: 1), "That code doesn't match. 1 try left.")
         XCTAssertEqual(DeviceLogin.codePrompt, "Enter the 6-digit code shown on your other device.")

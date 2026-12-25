@@ -158,9 +158,6 @@ public enum Emergency {
     /// "1 day", "7 days".
     public static func daysText(_ days: Int) -> String { "\(days) \(days == 1 ? "day" : "days")" }
 
-    /// A waiting period the server accepts: a whole number of days from 1 to 90.
-    public static func validWait(_ days: Double) -> Bool { days == days.rounded() && days >= Double(minWaitDays) && days <= Double(maxWaitDays) }
-
     /// What a contact confirmed before emergency keys may still hold.
     public static func v1Warning(_ who: String) -> String {
         "\(who) was confirmed with an earlier version of PassAuth, which gave them your account key. Removing them can't take that back. If you no longer trust them, change the passwords that matter or move to a new account."
@@ -226,7 +223,7 @@ public enum Emergency {
         case .accepted:
             return ("Waiting", "Waiting for \(who) to confirm you.", .info)
         case .confirmed:
-            return ("Ready", "You can ask for access. \(who) is told at once and has \(daysText(g.waitDays)) to say no.", .ok)
+            return ("Ready", "You can ask for access. \(who) then has \(daysText(g.waitDays)) to say no.", .ok)
         case .requested:
             let text = g.autoApproveAt.map { "You asked for access. Unless \(who) rejects it, you can view their vaults from \(when($0))." }
                 ?? "You asked for access. Unless \(who) rejects it, you can view their vaults after \(daysText(g.waitDays))."
@@ -258,9 +255,39 @@ public enum Emergency {
         }
     }
 
-    /// Grants that want the account's answer.
-    public static func needsAnswer(asGrantor: [Grant], asGrantee: [Grant]) -> Int {
-        asGrantor.filter { $0.status == .accepted || $0.status == .requested }.count + asGrantee.filter { $0.status == .invited }.count
+    /// Requests for access waiting for the grantor's answer (without one, access is given when the
+    /// waiting period ends).
+    public static func requestsWaiting(_ asGrantor: [Grant]) -> Int { asGrantor.filter { $0.status == .requested }.count }
+
+    /// The vault list's notice about them; nil when none waits.
+    public static func waitingNotice(_ n: Int) -> String? {
+        guard n > 0 else { return nil }
+        return (n == 1 ? "An emergency contact asked" : "\(n) emergency contacts asked")
+            + " for access to your vaults. Unless you reject it, they can view your personal vaults when the waiting period ends."
+    }
+
+    public static func waitingAction(_ n: Int) -> String { n == 1 ? "Review the request" : "Review the requests" }
+
+    /// For the owner, on a server that sends no email.
+    public static let noEmailOwner = "This server doesn't send email. When a contact asks for access, only PassAuth tells you, with a notice in the app and in the web vault. If you don't open it before the waiting period ends, they get access without you knowing. Choose a period longer than you usually stay away."
+
+    /// Before asking `who` for access. `email`: whether the server sends email (nil: not known).
+    public static func requestMeaning(_ who: String, days: Int, email: Bool?) -> String {
+        let told = switch email {
+        case false?: "This server doesn't send email, so \(who) sees your request only when they open PassAuth. Tell them yourself too if you can."
+        case true?: "\(who) gets an email about it and sees it in PassAuth."
+        case nil: "\(who) sees your request in PassAuth."
+        }
+        return "\(told) Unless they reject it, you can view their own vaults in \(daysText(days)). Ask only if they really can't reach their vaults themselves."
+    }
+
+    /// The notice after asking (`emailed`: the server's `owner_emailed`; nil from older servers).
+    public static func requestSent(_ who: String, emailed: Bool?) -> String {
+        switch emailed {
+        case false?: "Request sent. This server doesn't send email, so tell \(who) about it yourself if you can."
+        case true?: "Request sent. \(who) gets an email about it."
+        case nil: "Request sent."
+        }
     }
 
     // MARK: The keys

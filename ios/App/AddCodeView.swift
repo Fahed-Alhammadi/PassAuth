@@ -1,13 +1,13 @@
 import PassAuthKit
 import SwiftUI
 
-/// An authenticator key opened from an otpauth link, shown as a sheet once the vault is unlocked.
+/// A setup key opened from an otpauth link, shown as a sheet once the vault is unlocked.
 struct PendingOtp: Identifiable {
     let id = UUID()
     let key: OtpKey
 }
 
-/// Adds an opened authenticator key to a login: an existing one (best name match first) or a new one.
+/// Adds an opened setup key to a login: an existing one (best name match first) or a new one.
 struct AddCodeSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -104,7 +104,7 @@ struct AddCodeSheet: View {
                 Button("Replace", role: .destructive) { target = .edit(s.id) }
                 Button("Cancel", role: .cancel) {}
             } message: { s in
-                Text("\(s.name) already has an authenticator key. Saving puts the new one in its place, and codes from the old one are gone.")
+                Text("\(s.name) already has a setup key. Saving puts the new one in its place, and codes from the old one are gone.")
             }
         }
     }

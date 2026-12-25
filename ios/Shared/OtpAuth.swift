@@ -1,6 +1,6 @@
 import Foundation
 
-/// An authenticator key ready for the item's `login.totp` field.
+/// A setup key ready for the item's `login.totp` field.
 public struct OtpKey: Equatable, Sendable {
     /// What is stored: the full `otpauth://totp/…` URI, or a bare base32 secret.
     public let value: String
@@ -35,7 +35,7 @@ public enum OtpParse: Equatable, Sendable {
     }
 }
 
-/// Reads authenticator keys from scanned QR codes, the clipboard or typing: `otpauth://totp/…` URIs (kept
+/// Reads setup keys from scanned QR codes, the clipboard or typing: `otpauth://totp/…` URIs (kept
 /// whole, as the web vault stores them) and plain base32 secrets. The checks mirror the
 /// core's TOTP parser (`crates/core/src/totp.rs`), so anything accepted here produces codes.
 public enum OtpAuth {
@@ -43,7 +43,7 @@ public enum OtpAuth {
 
     public static func parse(_ input: String) -> OtpParse {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { return .invalid("Enter or scan an authenticator key.") }
+        if text.isEmpty { return .invalid("Enter or scan a setup key.") }
         let lower = text.lowercased()
         if lower.hasPrefix("otpauth-migration:") {
             return .invalid("This is an authenticator app's export of several accounts. Scan the QR code a website shows when you set up two-step login.")
@@ -55,19 +55,13 @@ public enum OtpAuth {
             return parseUri(prefix + text.dropFirst(prefix.count))
         }
         if lower.contains("://") {
-            return .invalid("This isn't an authenticator key. Look for a QR code or key on the website's two-step login setup page.")
+            return .invalid("This isn't a setup key. Look for a QR code or key on the website's two-step login setup page.")
         }
         let secret = cleanBase32(text)
         if decodeBase32(secret) == nil {
-            return .invalid("That isn't a valid authenticator key. Keys use the letters A–Z and digits 2–7.")
+            return .invalid("That isn't a valid setup key. Keys use the letters A–Z and digits 2–7.")
         }
         return .valid(OtpKey(value: secret))
-    }
-
-    /// True when the stored value produces codes (empty counts as valid: no key).
-    public static func isUsable(_ value: String?) -> Bool {
-        guard let v = value, !v.trimmingCharacters(in: .whitespaces).isEmpty else { return true }
-        return parse(v).key != nil
     }
 
     /// A valid plain key is stored cleaned up (upper case, no spaces); URIs and anything else stay as typed.

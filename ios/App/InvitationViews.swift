@@ -85,8 +85,8 @@ private struct InvitationSection: View {
         let inv = invitation
         let fp = sharerFingerprint(inv)
         Section {
-            HStack(alignment: .top, spacing: PA.Space.m) {
-                Image(systemName: "person.2.fill").foregroundStyle(Color.paAccent).frame(width: 28).accessibilityHidden(true)
+            WrapRow(alignment: .top) {
+                Image(systemName: "person.2.fill").foregroundStyle(Color.paAccent).frame(minWidth: 28).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(inv.name ?? InvitationText.cantOpenTitle).font(.headline).foregroundStyle(Color.paInk)
                         .accessibilityAddTraits(.isHeader)
@@ -265,19 +265,32 @@ private struct InvitationSheet: View {
 
 /// What the vault list's notices open.
 enum VaultNoticeTarget: String, Identifiable {
-    case invitations, twoStep, changePassword, sharedVaults
+    case invitations, twoStep, changePassword, sharedVaults, emergency, autofill
     var id: String { rawValue }
 }
 
-/// Quiet notices at the top of the vault list: waiting invitations and what the server's
-/// policies ask the account to change. Each can be dismissed for this app run (until the set
-/// changes).
+/// Notices at the top of the vault list: an emergency contact's request for access, waiting
+/// invitations and what the server's policies ask the account to change. Each can be dismissed for
+/// this app run (until the set changes), but not a request for access: silence gives it.
 struct VaultNotices: View {
     @Environment(AppModel.self) private var model
     @Binding var target: VaultNoticeTarget?
+    /// iOS says PassAuth's AutoFill is off (false also while unknown).
+    var autofillOff = false
+    /// Dismissed for good, on this device.
+    @AppStorage("hint.autofill.done") private var autofillHintDone = false
 
     var body: some View {
         let s = model.state
+        let requests = model.repo.emergencyRequests
+        if let text = Emergency.waitingNotice(requests) {
+            Section {
+                NoticeRow(symbol: "lifepreserver.fill", text: text, action: Emergency.waitingAction(requests), identifier: "notice.emergency", urgent: true) {
+                    target = .emergency
+                }
+            }
+            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }
         let invitations = model.repo.vault?.invitations ?? []
         let invitationsKey = InvitationText.key(invitations)
         if let text = InvitationText.notice(invitations), model.dismissedInvitations[s.activeId] != invitationsKey {
@@ -322,42 +335,57 @@ struct VaultNotices: View {
             }
             .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
         }
+        // A hint, once: it only opens the settings page, where everything is the user's own choice.
+        if autofillOff && !autofillHintDone {
+            Section {
+                NoticeRow(symbol: "key.viewfinder", text: "PassAuth can fill your passwords in Safari and other apps.", action: "AutoFill settings", identifier: "notice.autofill") {
+                    target = .autofill
+                } dismiss: {
+                    autofillHintDone = true
+                }
+            }
+            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }
     }
 }
 
-/// A notice with an optional action and a dismiss button.
+/// A notice with an optional action and dismiss button; `urgent`: in the warning colours.
 private struct NoticeRow: View {
     let symbol: String
     let text: String
     let action: String?
     let identifier: String
+    var urgent = false
     let run: () -> Void
-    let dismiss: () -> Void
+    var dismiss: (() -> Void)?
 
     var body: some View {
+        let ink = urgent ? Color.paDanger : Color.paAccentInk
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(Color.paAccentInk).accessibilityHidden(true)
+            Image(systemName: symbol).foregroundStyle(ink).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
-                Text(text).font(.subheadline).foregroundStyle(Color.paAccentInk)
+                Text(text).font(.subheadline).foregroundStyle(ink)
                     .fixedSize(horizontal: false, vertical: true)
                 if let action {
-                    Button(action, action: run)
+                    Button(action: run) { Text(action).multilineTextAlignment(.leading) }
                         .font(.subheadline.weight(.semibold))
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("\(identifier).open")
                 }
             }
             Spacer(minLength: 0)
-            Button(action: dismiss) {
-                Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Color.paMuted)
-                    .iconTarget()
+            if let dismiss {
+                Button(action: dismiss) {
+                    Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Color.paMuted)
+                        .iconTarget()
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Dismiss")
+                .accessibilityIdentifier("\(identifier).dismiss")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Dismiss")
-            .accessibilityIdentifier("\(identifier).dismiss")
         }
         .padding(PA.Space.m)
-        .background(Color.paAccentSoft, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
+        .background(urgent ? Color.paDanger.opacity(0.12) : Color.paAccentSoft, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
@@ -378,8 +406,12 @@ struct VaultNoticeSheet: View {
                 case .twoStep: TwoStepPage()
                 case .changePassword: ChangePasswordPage(onBusy: { busy = $0 })
                 case .sharedVaults: SharedVaultsPage()
+                case .emergency: EmergencyPage()
+                case .autofill: SettingsPageView(page: .autofill)
                 }
             }
+            // A settings page links to others ("Account security" on the AutoFill page).
+            .navigationDestination(for: SettingsPage.self) { SettingsPageView(page: $0) }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy) }
             }

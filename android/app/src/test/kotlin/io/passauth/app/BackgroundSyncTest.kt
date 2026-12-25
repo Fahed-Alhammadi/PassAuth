@@ -21,7 +21,7 @@ class BackgroundSyncTest {
     private fun refresh(fetched: String, cached: String?): DeltaSync.CacheRefresh = runBlocking {
         DeltaSync.refresh(cached?.let { SyncSnapshot.decode(it) }, delta = false, trashSummary = true) { path ->
             assertEquals("/sync?trash=summary", path)
-            fetched
+            fetched.byteInputStream()
         }
     }
 

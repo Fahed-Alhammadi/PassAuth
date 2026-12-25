@@ -63,6 +63,8 @@ data class Grant(
     val missingVaults: List<String>,
     /** Confirmed before emergency keys, when the contact got the account key itself: they may keep it. */
     val v1Exposed: Boolean,
+    /** Only in the answer to asking for access: the server sends email, so the owner is told that way too; null from servers up to 0.22. */
+    val ownerEmailed: Boolean? = null,
 )
 
 /** `GET /emergency-access`: the accesses both ways, and the account's sealed roster with its sequence number. */
@@ -186,6 +188,7 @@ object Emergency {
             reconfirm = isTrue(g["reconfirm"]),
             missingVaults = strings(g["missing_vaults"]),
             v1Exposed = isTrue(g["v1_exposed"]),
+            ownerEmailed = g["owner_emailed"]?.let(::isTrue),
         )
     }
 
@@ -270,7 +273,7 @@ object Emergency {
         return when (g.status) {
             GrantStatus.Invited -> StatusText("Invitation", "$who named you as their emergency contact. Accept to be able to ask for access to their vaults if you ever need to.", Tone.Info)
             GrantStatus.Accepted -> StatusText("Waiting", "Waiting for $who to confirm you.", Tone.Info)
-            GrantStatus.Confirmed -> StatusText("Ready", "You can ask for access. $who is told at once and has ${daysText(g.waitDays)} to say no.", Tone.Ok)
+            GrantStatus.Confirmed -> StatusText("Ready", "You can ask for access. $who sees your request in PassAuth and has ${daysText(g.waitDays)} to say no.", Tone.Ok)
             GrantStatus.Requested -> StatusText(
                 "Requested",
                 if (g.autoApproveAt != null) "You asked for access. Unless $who rejects it, you can view their vaults from ${whenText(g.autoApproveAt)}."
@@ -282,6 +285,27 @@ object Emergency {
         }
     }
 
+    /** Said to the owner before naming or confirming a contact on a server that sends no email. */
+    const val NO_EMAIL = "Your server doesn't send email, so only PassAuth itself tells you when someone asks for access. " +
+        "Choose a waiting period longer than the time you go without opening it."
+
+    /** The vault notice while [count] contacts wait for the account's answer; null for none. */
+    fun waitingNotice(count: Int): String? = when {
+        count <= 0 -> null
+        count == 1 -> "An emergency contact asked for access. Unless you reject it, they can view your personal vaults when the waiting period ends."
+        else -> "$count emergency contacts asked for access. Unless you reject it, they can view your personal vaults when the waiting period ends."
+    }
+
+    /** Said to the contact after asking for access ([Grant.ownerEmailed]). */
+    fun requestedText(g: Grant): String {
+        val who = personName(g.grantor)
+        return when (g.ownerEmailed) {
+            true -> "Request sent. $who gets an email and sees it in PassAuth."
+            false -> "Request sent. Your server doesn't send email, so $who sees it when they open PassAuth."
+            null -> "Request sent. $who sees it in PassAuth."
+        }
+    }
+
     /** What the grantor can do now, most important first. */
     fun grantorActions(g: Grant): List<GrantorAction> = when (g.status) {
         GrantStatus.Accepted -> listOf(GrantorAction.Confirm, GrantorAction.Wait, GrantorAction.Remove)
@@ -290,6 +314,18 @@ object Emergency {
         else -> listOf(GrantorAction.Wait, GrantorAction.Remove)
     }
 
+    /**
+     * Whether the server still takes [a] while its admin has emergency access turned off: everything that only
+     * takes access away, and the waiting period. A request made before stays answerable.
+     */
+    fun worksWhileOff(a: GrantorAction): Boolean = a != GrantorAction.Confirm && a != GrantorAction.Approve
+
+    /** Said on the page while the admin has emergency access turned off; [named]: contacts are listed below it. */
+    fun offText(named: Boolean): String =
+        "Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. " +
+            (if (named) "You can still reject a request, end access and remove contacts. " else "") +
+            "Ask the server's admin if you need it."
+
     /** What the contact can do now, most important first. */
     fun granteeActions(g: Grant): List<GranteeAction> = when (g.status) {
         GrantStatus.Invited -> listOf(GranteeAction.Accept, GranteeAction.Decline)
@@ -297,10 +333,6 @@ object Emergency {
         GrantStatus.Approved -> listOf(GranteeAction.View, GranteeAction.Remove)
         else -> listOf(GranteeAction.Remove)
     }
-
-    /** Grants that want the account's answer: contacts to confirm, requests to answer, invitations to accept. */
-    fun needsAnswer(asGrantor: List<Grant>, asGrantee: List<Grant>): Int =
-        asGrantor.count { it.status == GrantStatus.Accepted || it.status == GrantStatus.Requested } + asGrantee.count { it.status == GrantStatus.Invited }
 
     // ------------------------------------------------------------ the keys
 

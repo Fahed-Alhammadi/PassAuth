@@ -60,7 +60,7 @@ struct EmergencyPage: View {
     @Environment(AppModel.self) private var model
     @State private var lists: GrantLists?
     @State private var roster: RosterState?
-    @State private var config: (enabled: Bool, keys: Bool)?
+    @State private var config: (enabled: Bool, keys: Bool, email: Bool?)?
     @State private var loadError: String?
     /// The server's settings couldn't be read: nothing says whether emergency access is on.
     @State private var configFailed = false
@@ -68,8 +68,8 @@ struct EmergencyPage: View {
     @State private var busy: String?
     @State private var viewing: Grant?
     @State private var rotating = false
-    /// Pending vaults found shared at the last try (a server without signed sharing): their keys
-    /// are replaced in the web vault or the desktop app.
+    /// Pending vaults found shared (a server without signed sharing) or too large at the last try:
+    /// their keys are replaced in the web vault or the desktop app.
     @State private var sharedPending = KeyReplacement()
     /// Signed sharing: vaults whose signed member list names people who left, waiting for the
     /// user to confirm before their keys are replaced without them.
@@ -83,7 +83,7 @@ struct EmergencyPage: View {
     var body: some View {
         List {
             Section {
-                Text("Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You're told at once and have the waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.")
+                Text("Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You then have the waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.")
                     .foregroundStyle(Color.paInk)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("The waiting period is a rule of your server, not of the encryption. Once someone has had access, they keep what they saw. If you stop trusting them, remove them: PassAuth then changes the keys of your personal vaults, so they can't read anything you add afterwards, unless your server is later compromised. Change the passwords that matter too.")
@@ -117,9 +117,13 @@ struct EmergencyPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .task { await load() }
+        // A request that arrives, or is answered on another device, while the page is open.
+        .onChange(of: model.repo.emergencyRequests) { _, n in
+            if let lists, Emergency.requestsWaiting(lists.asGrantor) != n { Task { await load() } }
+        }
         .refreshable { await load() }
         .sheet(item: $ask, onDismiss: { Task { await load() } }) { a in
-            EmergencySheet(ask: a)
+            EmergencySheet(ask: a, serverEmail: config?.email)
         }
         .navigationDestination(isPresented: Binding(get: { viewing != nil }, set: { if !$0 { viewing = nil } })) {
             if let g = viewing { GrantorVaultPage(grant: g) }
@@ -159,6 +163,14 @@ struct EmergencyPage: View {
         } else if config == nil, configFailed {
             ServerSettingsUnknown { Task { await load() } }
         }
+        if enabled, config?.email == false {
+            Section {
+                Notice(text: Emergency.noEmailOwner, kind: .error)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    .accessibilityIdentifier("emergency.noEmail")
+            }
+            .paRow()
+        }
         if let problem = roster?.problem {
             Section {
                 Notice(text: problem == .older ? EmergencyText.rolledBack : EmergencyText.unreadable, kind: .error)
@@ -170,14 +182,18 @@ struct EmergencyPage: View {
         }
         let pending = model.repo.pendingRotations
         if !pending.isEmpty {
-            let sharedIds = Set(sharedPending.shared.map(\.id))
-            let own = pending.filter { !sharedIds.contains($0.id) }
-            let shared = KeyReplacement(shared: pending.filter { sharedIds.contains($0.id) }.map { KeyReplacement.Shared(id: $0.id, name: $0.name) })
+            let sharedIds = Set(sharedPending.shared.map(\.id)), largeIds = Set(sharedPending.tooLarge.map(\.id))
+            let own = pending.filter { !sharedIds.contains($0.id) && !largeIds.contains($0.id) }
+            let shared = KeyReplacement(shared: pending.filter { sharedIds.contains($0.id) }.map { KeyReplacement.Shared(id: $0.id, name: $0.name) },
+                                        tooLarge: pending.filter { largeIds.contains($0.id) }.map { KeyReplacement.Shared(id: $0.id, name: $0.name) })
             Section {
                 Notice(text: "\(pending.map(\.name).joined(separator: ", ")) \(pending.count == 1 ? "needs" : "need") a new key: someone who may have kept the current one no longer has access.", kind: .error)
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 if let text = shared.sharedText {
                     Text(text).foregroundStyle(Color.paInk)
+                }
+                if let text = shared.tooLargeText(device: DeviceWord.current) {
+                    Text(text).foregroundStyle(Color.paInk).accessibilityIdentifier("emergency.tooLarge")
                 }
                 if !own.isEmpty {
                     Button(rotating ? "Replacing keys…" : "Replace the keys now") { rotate(own.map(\.id)) }
@@ -337,7 +353,9 @@ struct EmergencyPage: View {
                 if !done.confirm.isEmpty { confirming = KeyReplacement(confirm: done.confirm) }
                 if let first = done.review.first { reviewing = first }
                 for v in done.shared where !sharedPending.shared.contains(where: { $0.id == v.id }) { sharedPending.shared.append(v) }
-                if let text = done.sharedText {
+                for v in done.tooLarge where !sharedPending.tooLarge.contains(where: { $0.id == v.id }) { sharedPending.tooLarge.append(v) }
+                let text = [done.sharedText, done.tooLargeText(device: DeviceWord.current)].compactMap { $0 }.joined(separator: " ")
+                if !text.isEmpty {
                     model.notify(done.rotated.isEmpty ? text : "Vault keys replaced. \(text)")
                 } else if !done.rotated.isEmpty {
                     model.notify("Vault keys replaced.")
@@ -360,8 +378,8 @@ private struct GrantHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(name).font(.headline).foregroundStyle(Color.paInk).lineLimit(2)
+            WrapRow(alignment: .firstTextBaseline, spacing: PA.Space.s) {
+                Text(name).font(.headline).foregroundStyle(Color.paInk)
                 Spacer(minLength: 8)
                 Text(label)
                     .font(.footnote.weight(.semibold))
@@ -412,6 +430,8 @@ private struct EmergencySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let ask: EmergencyAsk
+    /// Whether the server sends email (nil: not known).
+    let serverEmail: Bool?
     @State private var email = ""
     @State private var days = Emergency.defaultWaitDays
     @State private var password = ""
@@ -463,7 +483,8 @@ private struct EmergencySheet: View {
                 Text("They need an account on this server. They accept, then you confirm them by checking their fingerprint together.")
             }
             .paRow()
-            Section { Notice(text: Emergency.confirmMeaning("Your contact")) }.promptPlainRow()
+            Section { Notice(text: Emergency.confirmMeaning("your contact")) }.promptPlainRow()
+            noEmailWarning
         case .confirm(let g, let again):
             let who = Emergency.personName(g.grantee)
             header(again ? "Confirm \(who) again?" : "Confirm \(who)?", g.grantee.email)
@@ -476,6 +497,7 @@ private struct EmergencySheet: View {
             }
             .paRow()
             if !again { Section { Notice(text: Emergency.confirmMeaning(who, v1Exposed: g.v1Exposed), kind: .error) }.promptPlainRow() }
+            noEmailWarning
             Section {
                 if let fp = safeFingerprint(g.grantee.publicKey) {
                     FingerprintRow(label: "\(who)'s key fingerprint", fingerprint: fp)
@@ -527,7 +549,7 @@ private struct EmergencySheet: View {
             let who = Emergency.personName(g.grantor)
             header("Ask for access to \(who)'s vaults?", g.grantor.email)
             Section {
-                Text("\(who) is emailed at once. Unless they reject it, you can view their own vaults in \(Emergency.daysText(g.waitDays)). Ask only if they really can't reach their vaults themselves.")
+                Text(Emergency.requestMeaning(who, days: g.waitDays, email: serverEmail))
                     .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
             }
             .paRow()
@@ -580,6 +602,12 @@ private struct EmergencySheet: View {
             .paRow()
             passwordSection
         }
+    }
+
+    /// Without email the owner hears of a request only by opening PassAuth.
+    @ViewBuilder
+    private var noEmailWarning: some View {
+        if serverEmail == false { Section { Notice(text: Emergency.noEmailOwner, kind: .error) }.promptPlainRow() }
     }
 
     @ViewBuilder
@@ -700,8 +728,8 @@ private struct EmergencySheet: View {
                                  : done.shared.map { "\(who) was removed. \($0)" }
                                  ?? (done.rotated > 0 ? "Emergency contact removed and vault keys changed." : "Emergency contact removed."))
                 case .request(let g):
-                    try await client.requestAccess(g.id)
-                    model.notify("\(Emergency.personName(g.grantor)) was told about your request.")
+                    let sent = try await client.requestAccess(g.id)
+                    model.notify(Emergency.requestSent(Emergency.personName(g.grantor), emailed: sent.ownerEmailed))
                 case .leave(let g, let decline):
                     try await client.leave(g.id)
                     model.notify(decline ? "Invitation declined." : "You're no longer their emergency contact.")
@@ -850,7 +878,7 @@ private struct ReadOnlyItemPage: View {
                 Section("Login credentials") {
                     if !l.username.isEmpty { FieldRow(label: "Username", value: l.username) }
                     if !l.password.isEmpty { FieldRow(label: "Password", value: l.password, mono: true, secret: true) }
-                    if let t = l.totp, !t.isEmpty { FieldRow(label: "Authenticator key", value: t, mono: true, secret: true) }
+                    if let t = l.totp, !t.isEmpty { FieldRow(label: "Setup key", value: t, mono: true, secret: true) }
                 }
                 let urls = l.urls.filter { !$0.url.isEmpty }
                 if !urls.isEmpty {
@@ -905,7 +933,7 @@ private struct ReadOnlyItemPage: View {
             if !files.isEmpty {
                 Section("Attachments (\(files.count))") {
                     ForEach(files) { f in
-                        FileRow(file: f, busy: downloading == f.id, download: { download(f) })
+                        FileRow(file: f, busy: downloading == f.id, view: { open(f, .view) }, share: { open(f, .share) })
                     }
                     ErrorText(text: error)
                 }
@@ -919,14 +947,14 @@ private struct ReadOnlyItemPage: View {
         .paNavBar()
     }
 
-    private func download(_ f: Attachment) {
+    private func open(_ f: Attachment, _ use: AttachmentDownloads.Use) {
         guard downloading == nil else { return }
         downloading = f.id
         error = nil
         let itemId = entry.id
         let path = VaultRepository.emergencyAttachmentPath(grant: grantId, attachment: f.id)
         let repo = model.repo
-        model.downloads.run(repo: repo, { try await repo.downloadAttachment(f, itemId: itemId, path: path) }) { problem in
+        model.downloads.run(use, repo: repo, { try await repo.downloadAttachment(f, itemId: itemId, path: path) }) { problem in
             downloading = nil
             if let problem { error = problem }
         }

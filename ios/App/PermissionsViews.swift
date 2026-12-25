@@ -23,7 +23,7 @@ final class PermissionCenter {
               let host = UrlMatcher.parse(origin)?.hostname,
               VaultRepository.isLocalHost(host), !VaultRepository.isLoopback(host) else { return true }
         if !recheck, repo.state.settings.permissions.localNetwork == .allowed { return true }
-        let status = await LocalNetworkProbe.run(promptExpected: true)
+        let status = await LocalNetworkProbe.run()
         await repo.updateSettings { $0.permissions.localNetwork = status }
         return status != .denied
     }
@@ -66,7 +66,7 @@ final class PermissionCenter {
 enum LocalNetworkProbe {
     static let serviceType = "_passauth._tcp"
 
-    static func run(promptExpected: Bool) async -> PermissionStatus {
+    static func run() async -> PermissionStatus {
         let box = EventBox()
         let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: NWParameters())
         browser.stateUpdateHandler = { state in
@@ -88,7 +88,7 @@ enum LocalNetworkProbe {
         let start = Date()
         // The prompt shows up a moment after the browse starts and makes the app inactive;
         // the answer counts once the app is active again.
-        let quiet: TimeInterval = promptExpected ? 2.5 : 1.5
+        let quiet: TimeInterval = 2.5
         var settled = false
         while Date().timeIntervalSince(start) < 60 {
             try? await Task.sleep(for: .milliseconds(250))

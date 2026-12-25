@@ -52,7 +52,7 @@ final class Phase3UITests: UITestBase {
         // Back to the category list if a page is still open.
         while !app.buttons["settings.\(id)"].exists && app.navigationBars.buttons.count > 0 && !app.navigationBars["Settings"].exists { back() }
         // The list may still be scrolled down from the last page: the account card is at the top.
-        for _ in 0..<6 where !app.buttons["settings.\(id)"].exists { app.swipeDown(velocity: .slow) }
+        for _ in 0..<6 where !app.buttons["settings.\(id)"].exists { app.swipeDown(velocity: .fast) }
         // Large text: the lower categories are only loaded once scrolled to.
         scrollTo(app.buttons["settings.\(id)"])
         wait(app.buttons["settings.\(id)"]).tap()
@@ -88,7 +88,7 @@ final class Phase3UITests: UITestBase {
         // The picker runs out of process (its contents aren't in the app's element tree):
         // wait for it to load, then tap the first cell (the newest photo, the QR code added
         // with simctl addmedia). Retried once if the library was still loading.
-        let added = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Authenticator key added'")).firstMatch
+        let added = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Setup key added'")).firstMatch
         for attempt in 0..<3 where !added.exists {
             sleep(attempt == 0 ? 8 : 5)
             if attempt == 0 { shot("p3-03-photos-picker") }
@@ -97,7 +97,7 @@ final class Phase3UITests: UITestBase {
             }
             _ = added.waitForExistence(timeout: 5)
         }
-        XCTAssertTrue(added.exists || (app.textFields["edit.totp"].value as? String ?? "").hasPrefix("otpauth://"), "key read from the QR image")
+        XCTAssertTrue(added.exists, "key read from the QR image")
         shot("p3-04-edit-totp")
         app.buttons["edit.save"].tap()
         wait(app.navigationBars["View login"], 30)
@@ -113,10 +113,10 @@ final class Phase3UITests: UITestBase {
         shot("p3-05-item-history-row")
         wait(history).tap()
         wait(app.navigationBars["Password history"])
-        XCTAssertFalse(app.staticTexts["first-Pass-111"].exists)
+        XCTAssertFalse(app.staticTexts[Self.spelled("first-Pass-111")].exists)
         shot("p3-06-password-history")
         button("Show password 1").tap()
-        wait(app.staticTexts["first-Pass-111"])
+        wait(app.staticTexts[Self.spelled("first-Pass-111")])
         button("Copy password 1").tap()
         notice(contains: "Previous password copied")
         shot("p3-07-password-history-revealed")
@@ -195,7 +195,7 @@ final class Phase3UITests: UITestBase {
 
         // Web vault shortcuts open the server in Safari with path routes.
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        for (page, title, path) in [("vault", "Vaults & sharing", "/settings/vaults"), ("vault", "Import items", "/import"), ("vault", "Open web vault", "/vault")] {
+        for (page, title, path) in [("vault", "Vaults", "/settings/vaults"), ("vault", "Import items", "/import"), ("vault", "Open web vault", "/vault")] {
             settingsPage(page)
             let link = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
             scrollTo(link)
@@ -302,7 +302,7 @@ final class Phase3UITests: UITestBase {
         app.swipeDown(velocity: .fast)
         app.swipeDown(velocity: .fast)
         wait(button("Edit")).tap()
-        let totp = app.textFields["edit.totp"]
+        let totp = app.secureTextFields["edit.totp"]
         scrollTo(totp, max: 6)
         app.swipeUp(velocity: .slow)
         shot("big-06-edit-totp")

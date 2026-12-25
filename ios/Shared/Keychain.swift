@@ -207,10 +207,10 @@ public enum Keychain {
     }
 
     /// Read the session bytes: shows the Face ID / Touch ID prompt. Blocks; call off the main thread.
-    public static func readBiometric(_ account: String, reason: String) -> BiometricResult {
+    public static func readBiometric(_ account: String, reason: String, cancelTitle: String) -> BiometricResult {
         let context = LAContext()
         context.localizedReason = reason
-        context.localizedCancelTitle = "Use master password"
+        context.localizedCancelTitle = cancelTitle
         var q = base(biometricService, account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -255,7 +255,7 @@ public enum BiometryKind: Sendable {
         let c = LAContext()
         var error: NSError?
         guard !c.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error),
-              PermissionRules.biometrics(canEvaluate: false, errorCode: error?.code, hasHardware: c.biometryType != .none, allowedBefore: false) == .denied else { return nil }
+              PermissionRules.biometrics(canEvaluate: false, errorCode: error?.code, hasHardware: c.biometryType != .none) == .denied else { return nil }
         switch c.biometryType {
         case .faceID: return .faceID
         case .touchID: return .touchID

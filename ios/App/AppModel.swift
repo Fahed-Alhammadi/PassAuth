@@ -55,14 +55,42 @@ final class AppModel {
         unsavedSecret = nil
     }
 
+    /// What an open item editor holds, kept sealed over a lock (`Drafts.swift`).
+    @ObservationIgnored let drafts = DraftKeeper()
+
+    /// A tapped sign-in request may be for another account of this device: offer to switch.
+    var signInElsewhere: SignInElsewhere?
+    /// When a sign-in request notification was tapped and not looked into yet (locked, say).
+    @ObservationIgnored private var requestTapped: Date?
+
+    /// A sign-in request notification was tapped.
+    func signInRequestTapped() { requestTapped = Date() }
+
+    /// List the active account's open sign-in requests; after a tap that finds none, ask whether
+    /// one is open for another account.
+    func askForSignInRequests() async {
+        let id = state.activeId
+        let asked = await authRequests.refresh()
+        guard let at = requestTapped, state.activeId == id, state.status == .unlocked, !state.twoStepRequired else { return }
+        requestTapped = nil
+        // A request is open for 15 minutes.
+        guard authRequests.shown == nil, Date().timeIntervalSince(at) < 900 else { return }
+        var found = await SignInElsewhere.find(repo)
+        found.activeAsked = asked
+        guard authRequests.shown == nil, state.activeId == id, state.status == .unlocked else { return }
+        if found.message == nil { notify(found.notice) } else { signInElsewhere = found }
+    }
+
     /// Forget what the account's screens had under way (signed out, deleted).
     func forgetUnfinished(_ accountId: String) {
         if unsavedSecret?.accountId == accountId { unsavedSecret = nil }
         totpSetups[accountId] = nil
         emailCodesSent[accountId] = nil
+        drafts.forget(accountId)
     }
 
-    /// An authenticator key from an opened otpauth link, waiting for the vault to be unlocked.
+    /// A setup key from an opened otpauth link, waiting for the vault to be unlocked: the setup,
+    /// sign-in and unlock screens say so (`PendingCodeNote`).
     var pendingOtp: PendingOtp?
 
     /// Notices dismissed in this app run, per account: the invitations (`InvitationText.key`)
@@ -80,7 +108,6 @@ final class AppModel {
         switch OtpAuth.parse(text) {
         case .valid(let key):
             pendingOtp = PendingOtp(key: key)
-            if state.status != .unlocked { notify("Unlock PassAuth to save the verification code.") }
         case .invalid(let problem):
             notify(problem)
         }
@@ -123,25 +150,31 @@ final class AppModel {
         AttachmentTransfer.cleanUp()
         // Locked or signed out: uploads and downloads stop, a share sheet (a decrypted file, a Send
         // link) closes, and decrypted files go (after what password health clears).
+        repo.onVaultClosing = { [weak repo, drafts] id in
+            guard let repo else { return }
+            drafts.seal(id) { try repo.sealForLock($0, account: id) }
+        }
+        lockManager.onSignOut = { [drafts] in drafts.forgetAll() }
         let healthClosed = repo.onVaultClosed
         repo.onVaultClosed = { [uploads, downloads] in
             healthClosed?()
             uploads.cancelAll()
             downloads.cancelAll()
             ShareSheet.dismissAll()
+            FilePreview.dismiss()
             AttachmentTransfer.cleanUp()
         }
         push.attach(repo)
+        repo.onSessionReplaced = { [push] id in push.registerAgain(id) }
     }
 
     var state: AppState { repo.state }
 
-    /// Log out of the active account (Log out buttons): its server forgets this device's
-    /// notification token first (best effort; the server also drops it with the session).
-    func logOut() async {
+    /// Sign out of the active account: this device forgets it at once. Its server ends the session
+    /// in the background and drops this device's notification token with it.
+    func logOut(forgetSecretKey: Bool = false) async {
         let id = state.activeId
-        await push.unregister(id)
-        await repo.logout(only: id)
+        await repo.logout(only: id, forgetSecretKey: forgetSecretKey)
         forgetUnfinished(id)
     }
 
@@ -150,7 +183,7 @@ final class AppModel {
         notice = text
         UIAccessibility.post(notification: .announcement, argument: text)
         noticeTask = Task {
-            try? await Task.sleep(for: .seconds(3.5))
+            try? await Task.sleep(for: .seconds(NoticeTime.seconds(text, voiceOver: UIAccessibility.isVoiceOverRunning)))
             if !Task.isCancelled { notice = nil }
         }
     }
@@ -171,7 +204,7 @@ final class AppModel {
 
     func copyTotp(_ secret: String) {
         guard let c = try? totpCode(secret: secret, unixSeconds: UInt64(Date().timeIntervalSince1970)) else {
-            notify("This item's authenticator key isn't valid.")
+            notify("This item's setup key isn't valid.")
             return
         }
         copy(c.code, "Verification code")
@@ -240,20 +273,29 @@ final class IconLoader {
     }
 }
 
-/// Vault timeout, like the extension and the Android app: lock (or log out) every account
+/// "Lock after", like the extension and the Android app: lock (or sign out of) every account
 /// after the chosen minutes without use, as soon as the app leaves the screen
 /// ("Immediately"), only when the app process restarts, or never.
 @MainActor
 final class LockManager {
     private let repo: VaultRepository
-    private var lastActivity = LockManager.now()
+    /// Continuous clock (keeps counting while the device sleeps), nanoseconds; tests set it.
+    private let now: @MainActor () -> UInt64
+    private var lastActivity: UInt64
     private var lastScheduled: UInt64 = 0
     private var timer: Task<Void, Never>?
 
-    init(repo: VaultRepository) { self.repo = repo }
+    /// Every account was signed out because the time was up.
+    var onSignOut: (@MainActor () -> Void)?
 
-    /// Continuous clock (keeps counting while the device sleeps), nanoseconds.
-    private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
+    init(repo: VaultRepository, now: @escaping @MainActor () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) }) {
+        self.repo = repo
+        self.now = now
+        lastActivity = now()
+        // An unlock with Face ID touches nothing on the screen: without this the time would still be
+        // up from before, and the vault would lock again as the prompt closes.
+        repo.onUserPresent = { [weak self] in self?.touch() }
+    }
 
     private var minutes: Int? {
         guard let m = repo.state.settings.vaultTimeout.minutes, m > 0 else { return nil }
@@ -262,7 +304,7 @@ final class LockManager {
 
     /// Call on user interaction.
     func touch() {
-        lastActivity = Self.now()
+        lastActivity = now()
         // Touches come in bursts: reschedule at most once a second.
         if lastActivity - lastScheduled > 1_000_000_000 { schedule() }
     }
@@ -272,7 +314,7 @@ final class LockManager {
         case .active:
             if expired() { fire() } else { schedule() }
         case .background:
-            if repo.state.settings.vaultTimeout == .immediately { fire() } else { schedule() }
+            if repo.state.settings.vaultTimeout == .immediately { fire(leaving: true) } else { schedule() }
         default:
             break
         }
@@ -280,20 +322,20 @@ final class LockManager {
 
     /// Settings changed: start over with the new timeout.
     func settingsChanged() {
-        lastActivity = Self.now()
+        lastActivity = now()
         schedule()
     }
 
     private func expired() -> Bool {
         guard let m = minutes else { return false }
-        return Self.now() - lastActivity >= UInt64(m) * 60_000_000_000
+        return now() - lastActivity >= UInt64(m) * 60_000_000_000
     }
 
     private func schedule() {
         timer?.cancel()
-        lastScheduled = Self.now()
+        lastScheduled = now()
         guard let m = minutes else { return }
-        let elapsed = Self.now() - lastActivity
+        let elapsed = now() - lastActivity
         let total = UInt64(m) * 60_000_000_000
         let wait = total > elapsed ? total - elapsed : 0
         timer = Task { [weak self] in
@@ -307,12 +349,21 @@ final class LockManager {
         if expired() { fire() } else { schedule() }
     }
 
-    private func fire() {
+    private func fire(leaving: Bool = false) {
         timer?.cancel()
-        guard repo.anyUnlocked else { return }
+        // Also a sign-in or an unlock still under way: it ends locked. When the time is up, not one
+        // that waits for Face ID: nothing opens before the user is back (and with "Sign out" an
+        // unanswered prompt would sign every account out).
+        guard repo.anyUnlocked || (leaving ? repo.isOpening : repo.opensUnattended) else { return }
         let action = repo.state.settings.timeoutAction
         Task {
-            if action == .logout { await repo.logoutAll() } else { await repo.lockAll() }
+            if action == .logout {
+                onSignOut?()
+                await repo.logoutAll()
+                onSignOut?()
+            } else {
+                await repo.lockAll()
+            }
         }
     }
 }

@@ -22,16 +22,20 @@ final class SendsTests: XCTestCase {
         XCTAssertEqual(SendRules.masked("https://vault.example.com/send/x"), "https://vault.example.com/send/x")
     }
 
-    func testMeasuresTheEncryptedTextAsTheServerDoes() {
-        XCTAssertEqual(SendRules.encryptedFieldLength(0), Int((Double(41 * 4) / 3).rounded(.up)))
-        XCTAssertEqual(SendRules.encryptedFieldLength(5), Int((Double(46 * 4) / 3).rounded(.up)))
+    /// Characters of the encrypted field (unpadded base64url) for `plainBytes` bytes of text: what the
+    /// core adds (a version byte, the 24-byte nonce, the 16-byte tag; a marker byte for v2) and base64.
+    private func encryptedFieldLength(_ plainBytes: Int, v2: Bool = false) -> Int {
+        ((plainBytes + 41 + (v2 ? 1 : 0)) * 4 + 2) / 3
+    }
+
+    func testMeasuresTheTextInBytes() {
         XCTAssertEqual(SendRules.utf8Length("héllo"), 6)
     }
 
     func testKnowsTheMostTextThatFits() {
         let max = SendRules.maxTextBytes(SendRules.defaultMaxBytes)
-        XCTAssertLessThanOrEqual(SendRules.encryptedFieldLength(max, v2: true), SendRules.defaultMaxBytes)
-        XCTAssertGreaterThan(SendRules.encryptedFieldLength(max + 1, v2: true), SendRules.defaultMaxBytes)
+        XCTAssertLessThanOrEqual(encryptedFieldLength(max, v2: true), SendRules.defaultMaxBytes)
+        XCTAssertGreaterThan(encryptedFieldLength(max + 1, v2: true), SendRules.defaultMaxBytes)
         XCTAssertEqual(SendRules.maxTextBytes(10), 0)
     }
 
@@ -147,6 +151,6 @@ final class SendsTests: XCTestCase {
         let enc = try sendEncrypt(key: key, field: "data", plaintext: "hello")
         XCTAssertEqual(try sendDecrypt(key: key, field: "data", ciphertext: enc), "hello")
         XCTAssertThrowsError(try sendDecrypt(key: key, field: "name", ciphertext: enc))
-        XCTAssertEqual(enc.count, SendRules.encryptedFieldLength(5))
+        XCTAssertEqual(enc.count, encryptedFieldLength(5))
     }
 }

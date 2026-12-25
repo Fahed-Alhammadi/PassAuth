@@ -25,10 +25,13 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
     /// manifest chain, its log): asked after the queued answers and before the defaults; nil
     /// from it: not its request.
     nonisolated(unsafe) static var handler: ((Request) -> (status: Int, body: Data)?)?
+    /// Answers to this path come after a while (the server has already done its part).
+    nonisolated(unsafe) static var delay: (path: String, seconds: TimeInterval)?
     private static let lock = NSLock()
 
     static func reset() {
         lock.lock()
+        delay = nil
         syncBodies = []
         answers = [:]
         requests = []
@@ -40,6 +43,31 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
     static func answer(_ key: String, _ status: Int, _ body: String, headers: [String: String] = [:]) {
         lock.lock()
         answers[key, default: []].append((status, body, headers))
+        lock.unlock()
+    }
+
+    /// From now on `/api/sync` starts from `body` and has every item saved since, each save with
+    /// the next revision.
+    static func keepSaves(_ body: Data) {
+        var state = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        var items = state["items"] as? [[String: Any]] ?? []
+        var revision = (state["revision"] as? NSNumber)?.int64Value ?? 0
+        let live: (Request) -> (status: Int, body: Data)? = { r in
+            if r.method == "GET", r.path == "/api/sync" {
+                state["items"] = items
+                state["revision"] = revision
+                return (try? JSONSerialization.data(withJSONObject: state)).map { (200, $0) }
+            }
+            guard r.method == "POST" || r.method == "PUT", r.path.hasPrefix("/api/items"), let id = r.body["id"] as? String else { return nil }
+            revision += 1
+            let old = items.first { $0["id"] as? String == id }
+            items.removeAll { $0["id"] as? String == id }
+            items.append(["id": id, "vault_id": r.body["vault_id"] ?? old?["vault_id"] ?? "", "item_key": r.body["key"] ?? "",
+                          "data": r.body["data"] ?? "", "revision": revision, "deleted_at": NSNull()])
+            return (200, Data(#"{"revision":\#(revision)}"#.utf8))
+        }
+        lock.lock()
+        handler = live
         lock.unlock()
     }
 
@@ -77,7 +105,21 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
         } else if path == "/api/config", let config = Self.config {
             body = Data(config.utf8)
         }
+        let wait = Self.delay?.path == path ? Self.delay?.seconds ?? 0 : 0
         Self.lock.unlock()
+        // Other requests are answered meanwhile.
+        if wait > 0 {
+            return Thread.detachNewThread { [self, status, body, headers] in
+                Thread.sleep(forTimeInterval: wait)
+                finish(status, body, headers)
+            }
+        }
+        finish(status, body, headers)
+    }
+
+    private func finish(_ status: Int, _ body: Data, _ headers: [String: String]) {
+        // 0: the connection broke before the answer came.
+        if status == 0 { return client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) ?? () }
         let res = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
@@ -587,7 +629,8 @@ final class ContractTests: XCTestCase {
         // The copy on the device carries the cursor and numbers with its items.
         let disk = SecureStore(directory: dir, role: .app)
         disk.load()
-        let copy = try XCTUnwrap(disk.readCache("acc").flatMap(SyncSnapshot.decode))
+        let onDisk1 = await disk.readCacheInBackground("acc")
+        let copy = try XCTUnwrap(onDisk1.flatMap(SyncSnapshot.decode))
         XCTAssertEqual(copy.cursor, "c3")
         XCTAssertEqual(copy.items.map(\.id), [noteId])
         XCTAssertEqual(copy.vaults.first?.seq, 5)
@@ -779,7 +822,8 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(repo.vault?.invitations, [], "not the app: nothing opened")
         let disk = SecureStore(directory: dir, role: .app)
         disk.load()
-        XCTAssertEqual(disk.readCache("acc").flatMap(SyncSnapshot.decode)?.invitations.map(\.vaultId), ["V9"], "kept with the copy")
+        let onDisk2 = await disk.readCacheInBackground("acc")
+        XCTAssertEqual(onDisk2.flatMap(SyncSnapshot.decode)?.invitations.map(\.vaultId), ["V9"], "kept with the copy")
 
         repo.isApp = true
         try await repo.sync()
@@ -1019,7 +1063,8 @@ extension ContractTests {
         let store = SecureStore(directory: dir, role: .app)
         store.load()
         XCTAssertEqual(store.readItemRevs("acc"), [f.itemId: 2])
-        let cached = try XCTUnwrap(store.readCache("acc").flatMap(SyncSnapshot.decode))
+        let onDisk3 = await store.readCacheInBackground("acc")
+        let cached = try XCTUnwrap(onDisk3.flatMap(SyncSnapshot.decode))
         XCTAssertEqual(cached.items.first?.data, newer.data)
         // An edit of the kept copy counts on from it (rev 3) at the server's revision.
         var edit = shown.item

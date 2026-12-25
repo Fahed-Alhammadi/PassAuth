@@ -52,12 +52,7 @@ public enum TwoStepNext: Equatable, Sendable {
 
 extension VaultRepository {
     /// Whether the active record's server offers signing in with another device (`/api/config`
-    /// `features` has `login_with_device`); false when it can't be asked.
-    public func deviceLoginAvailable() async -> Bool {
-        await publicConfig()?.features.contains(DeviceLogin.feature) ?? false
-    }
-
-    /// Like `deviceLoginAvailable`, but nil when the server can't be asked, so the sign-in screen
+    /// `features` has `login_with_device`); nil when the server can't be asked, so the sign-in screen
     /// says "this server doesn't offer it" only when the server really answered without it.
     public func deviceLoginOffered() async -> Bool? {
         await publicConfig()?.features.contains(DeviceLogin.feature)
@@ -120,15 +115,12 @@ extension VaultRepository {
         dropDeviceLogin()
     }
 
-    /// Whether an approval waits for its code (`confirmDeviceLogin`).
-    public var deviceCodePending: Bool { approvedDevice != nil }
-
     /// Check the code the other device shows. Right: unlocked and signed in like a password
     /// sign-in. Wrong: a `UserError` with the tries left. The third wrong code (or an approval
     /// that turns out unusable) ends it all: the session is signed out, the keys are dropped, and
     /// `DeviceLoginStopped` says why (the start screen shows it).
     public func confirmDeviceLogin(code: String) async throws {
-        try await lock.run {
+        try await opening {
             guard let a = approvedDevice else { throw DeviceLoginStopped(DeviceLogin.gone) }
             do {
                 try a.approved.confirm(code: code)
@@ -201,7 +193,8 @@ extension VaultRepository {
 
     /// After the code was confirmed: unlock the bundle without the master password and finish as
     /// a password sign-in does. A Secret Key that came along is kept only for the email typed
-    /// here, and never in place of another one kept for it (`DeviceLogin.keepsSecretKey`).
+    /// here (`DeviceLogin.keepsSecretKey`); it replaces another one kept for it, which may be out
+    /// of date (the code proved the approval comes from the account's own device).
     /// Callers hold the repository's lock.
     private func finishDeviceLogin(_ a: ApprovedDeviceLogin) async throws {
         let p = a.request, result = a.session
@@ -217,14 +210,16 @@ extension VaultRepository {
         let server = store.get().file.accounts[p.record]?.server ?? ""
         let typed = p.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let answered = result.str("email")
+        var newKey = false
         store.update { s in
             if let t = result["remember_token"]?.string, !t.isEmpty { s.secrets.rememberTokens[Self.rememberKey(server: server, email: typed)] = t }
-            if let sk = opened.1, DeviceLogin.keepsSecretKey(typedEmail: typed, sessionEmail: answered, stored: s.secrets.secretKeys[typed]) {
-                s.secrets.secretKeys[typed] = sk
+            if let sk = opened.1, DeviceLogin.keepsSecretKey(typedEmail: typed, sessionEmail: answered) {
+                s.secrets.keepSecretKey(sk, server: server, email: typed, others: s.others(p.record))
+                newKey = true
             }
         }
-        finishSession(p.record, account: opened.0, result)
-        try? await syncLocked()
+        finishSession(p.record, account: opened.0, result, newKey: newKey)
+        await firstSync()
         afterOpen()
     }
 
@@ -265,7 +260,7 @@ extension VaultRepository: AuthRequestSource {
         let id = activeId
         guard let session = sessions[id] else { throw UserError("Unlock your vault first.") }
         let s = store.get()
-        let secretKey = s.file.accounts[id].flatMap { s.secrets.secretKeys[$0.email.lowercased()] }
+        let secretKey = s.file.accounts[id].flatMap { s.secrets.secretKey(server: $0.server, email: $0.email) }
         let crypto = AccountApprovalCrypto(account: session.account)
         let answer = try await core { try DeviceApprovals.approval(r, phrase: phrase, crypto: crypto, secretKey: secretKey) }
         guard activeId == id, sessions[id] != nil else { throw UserError("Unlock your vault first.") }
@@ -316,14 +311,17 @@ public final class AuthRequestInbox {
     public var shown: ShownApproval? { queue.shown }
 
     /// Ask the server again; nothing to ask (locked, no feature) empties the list, an error keeps it.
-    public func refresh() async {
-        guard let source else { return }
+    /// False when the server couldn't be asked.
+    @discardableResult
+    public func refresh() async -> Bool {
+        guard let source else { return true }
         let started = generation
         do {
             let fresh = try await source.listAuthRequests()
-            guard started == generation else { return }
+            guard started == generation else { return true }
             if let fresh { queue.listed(fresh, now: now(), choices: makeChoices) } else { queue.clear() }
-        } catch {}
+            return true
+        } catch { return false }
     }
 
     /// Answered on another device (live sync).

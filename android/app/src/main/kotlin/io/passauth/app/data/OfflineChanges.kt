@@ -1,8 +1,12 @@
 package io.passauth.app.data
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /*
  * Offline changes (ARCHITECTURE "Offline changes (waiting to sync)"): an item created, edited or
@@ -17,7 +21,15 @@ data class SentBody(
     val key: String,
     val data: String,
     @SerialName("key_epoch") val keyEpoch: Long? = null,
-)
+) {
+    /** The hash of [data], for telling later whether the server has it. */
+    val hash: String get() = hashOf(data)
+
+    companion object {
+        fun hashOf(data: String): String =
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(data.encodeToByteArray()))
+    }
+}
 
 @Serializable
 enum class ChangeKind {
@@ -46,7 +58,12 @@ data class OfflineChange(
     @SerialName("created_at") val createdAt: Long,
     val state: ChangeState = ChangeState.Waiting,
     val reason: String? = null,
-)
+    /** The hashes ([SentBody.hash]) of attempts before [sent]: any of them may have reached the server, also late. */
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER) val earlier: Set<String> = emptySet(),
+) {
+    /** Whether the server's [data] is what this phone sent for the change, in any attempt. */
+    fun hasSent(data: String): Boolean = data == sent?.data || (earlier.isNotEmpty() && SentBody.hashOf(data) in earlier)
+}
 
 /** The list of one account, as sealed: `{"version": 1, "changes": [...]}`. */
 @Serializable
@@ -111,11 +128,16 @@ object OfflineChanges {
     /** Retries of a send that met `revision_conflict` (then a conflict) or a manifest/key change (then held). */
     const val ATTEMPTS = 3
 
+    private const val MAX_ATTEMPTS_KNOWN = 100
+
     const val TOO_MANY = "Too many changes are waiting. Connect to the internet before making more."
     const val NEEDS_CONNECTION = "You're offline. This needs a connection."
     const val HAS_WAITING_CHANGE = "This item has a change waiting to sync. Try again once it's sent."
     const val TRASHED_OFFLINE = "This item is in the trash. Restoring it needs a connection."
     const val UNREADABLE = "PassAuth couldn't read the changes waiting on this device. Try again once you're online."
+    const val SIGN_IN_STOPPED = "You weren't signed in. The waiting changes are still on this phone."
+    const val FILES_STAY = "The attached files stay with the original item. The new item doesn't have them."
+    const val FILES_GONE = "The attached files were deleted with the item. The new item doesn't have them."
     const val WAITING = "Waiting to sync"
     const val CONFLICT = "Changed on another device"
     const val DISCARD = "Discard this change"
@@ -150,6 +172,18 @@ object OfflineChanges {
         else -> "$count changes haven't been sent and will be lost."
     }
 
+    /** Change server on the sign-in page: nothing is deleted yet, and the same account finds its changes again. */
+    fun changeServerWarning(count: Int): String? = when {
+        count <= 0 -> null
+        count == 1 -> "1 change hasn't been sent. It's kept only if you sign in to the same account again."
+        else -> "$count changes haven't been sent. They're kept only if you sign in to the same account again."
+    }
+
+    /** Whose the changes are that signing in to another account would delete. */
+    fun othersChanges(count: Int): String =
+        if (count == 1) "It belongs to another account that was signed in on this phone. To send it, sign in to that account instead."
+        else "They belong to another account that was signed in on this phone. To send them, sign in to that account instead."
+
     /**
      * Does a write that failed with [e] wait in the list? Only when the server didn't answer (no
      * network, DNS, refused or reset connection, TLS, timeout: [UnreachableException]) or answered
@@ -168,11 +202,11 @@ object OfflineChanges {
             return list.copy(changes = list.changes + next)
         }
         val old = list.changes[at]
-        val merged: OfflineChange? = when (old.kind) {
+        val one: OfflineChange? = when (old.kind) {
             ChangeKind.Create -> when (next.kind) {
                 ChangeKind.Create, ChangeKind.Edit -> old.copy(item = next.item, state = ChangeState.Waiting, reason = null)
                 // Nothing reached the server: nothing to send. Maybe it did: a trash of what may be there.
-                ChangeKind.Trash -> if (old.sent == null) null else old.copy(kind = ChangeKind.Trash, baseRevision = null, item = null, state = ChangeState.Waiting, reason = null)
+                ChangeKind.Trash -> if (old.sent == null && old.earlier.isEmpty()) null else old.copy(kind = ChangeKind.Trash, baseRevision = null, item = null, state = ChangeState.Waiting, reason = null)
             }
             ChangeKind.Edit -> when (next.kind) {
                 // A decision that stands stays to be made; anything else is decided again.
@@ -184,6 +218,8 @@ object OfflineChanges {
                 else -> throw UserException(TRASHED_OFFLINE)
             }
         }
+        // Tries sent before either of them stay known.
+        val merged = one?.copy(earlier = one.earlier + next.earlier)
         return list.copy(changes = if (merged == null) list.changes.filterIndexed { i, _ -> i != at } else list.changes.mapIndexed { i, c -> if (i == at) merged else c })
     }
 
@@ -197,22 +233,27 @@ object OfflineChanges {
 
     /**
      * What to do with [c] against the server's row of its item ([row] null: the server has no such
-     * item). [sentMatches]: the change's item equals the server's decrypted item (ignoring `rev` and
-     * `format`, see [sameContent]); only looked at when the row holds what an earlier attempt sent.
-     * An attempt that landed is done only when no later save was merged into the change since.
+     * item). [same]: the change's item equals the server's decrypted item (ignoring `rev` and
+     * `format`, see [sameContent]), so there is nothing left to send, whoever encrypted it (a new vault
+     * key encrypts everything again). A row that holds what any attempt sent ([OfflineChange.hasSent]) is
+     * this phone's own: a later save merged into the change goes on top of it.
      */
-    fun decide(c: OfflineChange, row: ServerRow?, sentMatches: Boolean = true): SendDecision {
-        val landed = row != null && c.sent != null && row.data != null && row.data == c.sent.data
+    fun decide(c: OfflineChange, row: ServerRow?, same: Boolean = false): SendDecision {
+        val landed = row?.data != null && c.hasSent(row.data)
         return when (c.kind) {
             ChangeKind.Create -> when {
                 row == null -> SendDecision.Send
-                landed -> if (sentMatches) SendDecision.Done else SendDecision.EditOver
+                same -> SendDecision.Done
+                // It arrived, and another device moved it to the trash; what was typed here since isn't lost without asking.
+                landed && row.trashed -> SendDecision.Conflict(deleted = true)
+                landed -> SendDecision.EditOver
                 else -> SendDecision.NewId
             }
             ChangeKind.Edit -> when {
                 // Deleted for good on another device; one in the trash is treated alike (this app has no trash to edit in).
                 row == null || row.trashed -> SendDecision.Conflict(deleted = true)
-                landed -> if (sentMatches) SendDecision.Done else SendDecision.EditOver
+                same -> SendDecision.Done
+                landed -> SendDecision.EditOver
                 row.revision != null && row.revision == c.baseRevision -> SendDecision.Send
                 else -> SendDecision.Conflict(deleted = false)
             }
@@ -262,15 +303,54 @@ object OfflineChanges {
         return SendFailure.Held(words(e))
     }
 
-    /** "Keep both" / "Save mine as a new item": this phone's version as a new item in the same vault. */
+    /**
+     * "Keep both" / "Save mine as a new item": this phone's version as a new item in the same vault, without the
+     * attached files: they are encrypted for the original item, and removing one from a copy would delete it there.
+     */
     fun asNew(c: OfflineChange, newItemId: String, newChangeId: String, rename: (JsonObject) -> JsonObject): OfflineChange = c.copy(
         id = newChangeId, kind = ChangeKind.Create, itemId = newItemId, baseRevision = null,
-        item = c.item?.let(rename), sent = null, state = ChangeState.Waiting, reason = null,
+        item = c.item?.let { JsonObject(rename(it) - "attachments") }, sent = null, earlier = emptySet(), state = ChangeState.Waiting, reason = null,
     )
+
+    /** [c] about to be sent as [body]; the attempts before it stay known (the newest [MAX_ATTEMPTS_KNOWN]). */
+    fun sending(c: OfflineChange, body: SentBody): OfflineChange =
+        c.copy(sent = body, earlier = (c.earlier + listOfNotNull(c.sent?.hash)).toList().takeLast(MAX_ATTEMPTS_KNOWN).toSet())
+
+    /**
+     * [c] with the file list of the server's item as it is now ([server] null: not there, or it can't be read): files are
+     * added and removed only online, so an offline change never has a newer list than the server's.
+     */
+    fun withServerFiles(c: OfflineChange, server: Item?): OfflineChange {
+        val item = c.item ?: return c
+        server ?: return c
+        val files = server.extra["attachments"]
+        if (files == item["attachments"]) return c
+        return c.copy(item = JsonObject(if (files == null) item - "attachments" else item + ("attachments" to files)))
+    }
+
+    /**
+     * The list kept on a signed-out record ([moved]) joined to [list] when the same account signs in on another one. An
+     * item changed in both keeps the change of [list]; the other one becomes a new item (ids from [newIds]: item, change).
+     */
+    fun joined(list: OfflineList, moved: List<OfflineChange>, newIds: (OfflineChange) -> Pair<String, String>): OfflineList {
+        var out = list
+        for (c in moved) {
+            // Moved already: the app was ended before the old record went.
+            if (out.changes.any { it.id == c.id }) continue
+            val both = out.of(c.itemId) != null
+            if (both && c.item == null) continue
+            val (item, change) = newIds(c)
+            out = out.copy(changes = out.changes + if (!both) c else asNew(c, item, change) { o -> JsonObject(o + ("name" to JsonPrimitive(name(o) + COPY_SUFFIX))) })
+        }
+        return out
+    }
+
+    /** The item's name in its JSON ("" when it has none). */
+    fun name(item: JsonObject): String = (item["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
     /** "Keep mine" / "Move to trash anyway": the change again, now over the server's [revision]. */
     fun over(c: OfflineChange, revision: Long?): OfflineChange =
-        c.copy(baseRevision = revision, sent = null, state = ChangeState.Waiting, reason = null)
+        c.copy(baseRevision = revision, sent = null, earlier = c.earlier + listOfNotNull(c.sent?.hash), state = ChangeState.Waiting, reason = null)
 
     /** The conflict sheet's rows: every field either version has, in the editor's order. */
     fun differences(mine: Item, theirs: Item): List<FieldDiff> {
@@ -286,7 +366,7 @@ object OfflineChanges {
             add("Username", ml?.username.orEmpty(), tl?.username.orEmpty())
             add("Password", ml?.password.orEmpty(), tl?.password.orEmpty(), secret = true)
             add("Websites", ml?.urls.orEmpty().joinToString("\n") { it.url }, tl?.urls.orEmpty().joinToString("\n") { it.url })
-            add("Authenticator key", ml?.totp.orEmpty(), tl?.totp.orEmpty(), secret = true)
+            add("Setup key", ml?.totp.orEmpty(), tl?.totp.orEmpty(), secret = true)
             val mp = ml?.passkeys.orEmpty().size
             val tp = tl?.passkeys.orEmpty().size
             if (mp + tp > 0) add("Passkeys", mp.toString(), tp.toString())
@@ -352,5 +432,5 @@ object OfflineChanges {
     }
 }
 
-/** No answer from the server (network, DNS, connection, TLS, timeout). */
-class UnreachableException : UserException(UNREACHABLE)
+/** No answer from the server (network, DNS, connection, TLS, timeout); [reason]: which of them, as far as it is known. */
+class UnreachableException(val reason: Unreachable = Unreachable.Other) : UserException(UNREACHABLE)

@@ -8,14 +8,16 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - Logins with several websites, verification codes and passkeys; secure notes, cards, identities and SSH keys
 - Custom fields, folders, favorites and trash
 - Move, restore or delete several items at once, and rename folders, in the web vault and the desktop app
-- File attachments, encrypted on your device before they are uploaded (up to 100 MB each, unless the admin changes it)
+- File attachments, encrypted on your device before they are uploaded (up to 100 MB each, unless the admin changes it). On iPhone and iPad they
+  open inside the app
 - Item history: earlier versions of an item, 10 by default, to look back at an old password and restore it in the web vault
+- An edit you didn't finish comes back after PassAuth locked (iPhone and iPad, for 10 minutes)
 - A generator for passwords and passphrases in every app, with the EFF word list. The browser extension also lists the ones you
   used lately until it locks
 - A profile picture that is encrypted like your items, so the server can't see it
 - Unlock the browser extension with your computer's fingerprint, face or device PIN check, if you turn it on (Chrome, Edge and Brave;
   Firefox and Safari don't offer it to extensions, a PIN works there)
-- Several accounts in the extension and the phone apps, up to five, on the same or different servers
+- Several accounts in the extension and the phone apps, up to five, on the same or different servers. AutoFill on iPhone and iPad uses the account that is active in the app
 
 ## Filling and saving
 
@@ -38,14 +40,15 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - Fingerprints to confirm who you share with
 - **Send:** a text through an encrypted link that expires, with a password if you like
 - **Emergency access:** view-only access to your personal vaults for a person you trust, after a waiting period you choose. The web
-  vault shows a waiting request above your items; the phone apps don't yet
+  vault and the phone apps, iPhone and Android, show a waiting request above your items
 
 ## Checking and getting back in
 
 - **Password health:** weak and reused passwords, found on your device
 - **Breach check** against Have I Been Pwned, which gets only the first five characters of each password's hash
 - **Duplicate logins** can be combined in the web vault and the desktop app
-- **Emergency Kit** to print, with your server's address, your email and your Secret Key
+- **Emergency Kit** to print, with your server's address, your email and your Secret Key; you can save it again in the web vault and on
+  iPhone and iPad
 - **Sign in with another device:** approve a new device from one you're signed in on, with a matching phrase and a code
 - Change your email address: PassAuth sends a code to the new one, tells the old one, and people you share vaults with see that you moved
 - Two-step login with an authenticator app, an email code, a security key or a passkey, and recovery codes

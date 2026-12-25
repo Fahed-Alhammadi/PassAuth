@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PassAuthCore
 
@@ -58,9 +59,16 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
     public var state: OfflineState
     /// The text shown for `held` / `conflict`, else nil.
     public var reason: String?
+    /// Earlier tries (`OfflineQueue.mark` of what each sent): one whose answer got lost may be
+    /// stored all the same, also after a later one went out. nil: none.
+    public var tried: [String]?
+    /// The id of the new item "Keep both" or "Save mine as a new item" makes, once chosen: choosing
+    /// again after an answer got lost finishes that item instead of making a second one.
+    public var copyId: String?
 
     public init(id: String = UUID().uuidString.lowercased(), kind: OfflineKind, vaultId: String, itemId: String, baseRevision: Int64? = nil,
-                item: JSON? = nil, sent: OfflineSent? = nil, createdAt: Int64, state: OfflineState = .waiting, reason: String? = nil) {
+                item: JSON? = nil, sent: OfflineSent? = nil, createdAt: Int64, state: OfflineState = .waiting, reason: String? = nil,
+                tried: [String]? = nil) {
         self.id = id
         self.kind = kind
         self.vaultId = vaultId
@@ -71,10 +79,12 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         self.createdAt = createdAt
         self.state = state
         self.reason = reason
+        self.tried = tried?.isEmpty == false ? tried : nil
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, item, sent, state, reason
+        case id, kind, item, sent, state, reason, tried
+        case copyId = "copy_id"
         case vaultId = "vault_id", itemId = "item_id", baseRevision = "base_revision", createdAt = "created_at"
     }
 
@@ -91,6 +101,8 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         createdAt = try c.decode(Int64.self, forKey: .createdAt)
         state = (try? c.decode(OfflineState.self, forKey: .state)) ?? .waiting
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        tried = (try? c.decodeIfPresent([String].self, forKey: .tried)) ?? nil
+        copyId = (try? c.decodeIfPresent(String.self, forKey: .copyId)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -105,6 +117,27 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(state, forKey: .state)
         try c.encode(reason, forKey: .reason)
+        try c.encodeIfPresent(tried, forKey: .tried)
+        try c.encodeIfPresent(copyId, forKey: .copyId)
+    }
+
+    /// `body` goes out now: what was sent before is an earlier try.
+    mutating func sending(_ body: OfflineSent?) {
+        if let old = sent, old.data != body?.data { addTried([OfflineQueue.mark(old.data)]) }
+        sent = body
+    }
+
+    /// The newest few are kept: enough for a change that keeps losing its answer.
+    mutating func addTried(_ marks: [String]) {
+        var all = tried ?? []
+        for m in marks where !all.contains(m) { all.append(m) }
+        tried = all.isEmpty ? nil : Array(all.suffix(16))
+    }
+
+    /// The server's row is one this device sent for this change, whichever try it was.
+    func sentHere(_ data: String?) -> Bool {
+        guard let data else { return false }
+        return sent?.data == data || (tried.map { $0.contains(OfflineQueue.mark(data)) } ?? false)
     }
 
     /// The item as saved (create/edit), nil when it can't be read.
@@ -134,6 +167,20 @@ public struct OfflineChangeList: Codable, Equatable, Sendable {
     }
 }
 
+/// What one open editor (or one attachment's save) sent for its item so far. A save whose answer
+/// got lost may be stored all the same: the item then has a newer revision that is its own and no
+/// other device's change.
+@MainActor
+public final class OwnTries {
+    /// `OfflineQueue.mark` of each.
+    public private(set) var marks: [String] = []
+
+    public init(_ marks: [String] = []) { self.marks = marks }
+
+    func add(_ data: String) { if !has(data) { marks = Array((marks + [OfflineQueue.mark(data)]).suffix(16)) } }
+    func has(_ data: String) -> Bool { !data.isEmpty && marks.contains(OfflineQueue.mark(data)) }
+}
+
 /// A write's request that may have reached the server (`VaultRepository.lastAttempt`).
 public struct OfflineAttempt: Equatable, Sendable {
     public var itemId: String
@@ -160,7 +207,7 @@ public struct OfflineMark: Equatable, Sendable {
         switch state {
         case .waiting: OfflineText.waiting
         case .held: OfflineText.held(reason)
-        case .conflict: OfflineText.conflict
+        case .conflict: reason == OfflineText.trashedText ? OfflineText.trashedElsewhere : OfflineText.conflict
         }
     }
 }
@@ -168,6 +215,7 @@ public struct OfflineMark: Equatable, Sendable {
 public enum OfflineText {
     public static let waiting = "Waiting to sync"
     public static let conflict = "Changed on another device"
+    public static let trashedElsewhere = "Moved to the trash on another device"
     public static func held(_ reason: String?) -> String { "Not sent: " + (reason.flatMap { $0.isEmpty ? nil : $0 } ?? "try again later.") }
     public static let tooMany = "Too many changes are waiting. Connect to the internet before making more."
     public static let needsConnection = "You're offline. This needs a connection."
@@ -185,6 +233,10 @@ public enum OfflineText {
     public static let trashedWaiting = "Moved to trash on this device. It will sync when you're back online."
     public static let changedText = "This item was changed on another device."
     public static let deletedText = "This item was deleted on another device."
+    public static let trashedText = "This item was moved to the trash on another device."
+    /// Under "Keep both" / "Save mine as a new item" for an item with files.
+    public static let filesStay = "The attached files stay with the original item. The new item doesn't have them."
+    public static let filesGone = "The attached files were deleted with the item. The new item doesn't have them."
     public static let offlineCopySuffix = " (offline copy)"
     public static let goneVault = "This vault is gone, or you can no longer change it."
     public static let readOnly = "You can only view items in this vault now."
@@ -201,7 +253,7 @@ public enum OfflineText {
         return n == 1 ? "1 change waiting to sync" : "\(n) changes waiting to sync"
     }
 
-    /// The warning before Log out, Change server, removing the account or deleting it.
+    /// The warning before Sign out, Change server, removing the account or deleting it.
     public static func lost(_ n: Int) -> String? {
         guard n > 0 else { return nil }
         return n == 1 ? "1 change hasn't been sent and will be lost." : "\(n) changes haven't been sent and will be lost."
@@ -214,6 +266,8 @@ public enum OfflineConflictKind: Equatable, Sendable {
     case changed
     /// An edit of an item deleted for good on another device.
     case deleted
+    /// An edit of an item moved to the trash on another device.
+    case trashed
     /// Moving to the trash an item changed on another device.
     case trash
 }
@@ -324,7 +378,7 @@ public enum OfflineQueue {
     /// `list` with `new` added: one change per item, a new change merged into the item's
     /// existing one (create + edit = create with the new item; edit + edit = edit with the first
     /// `base_revision` and the newest item; edit + trash = trash with the first `base_revision`;
-    /// create + trash = removed, or a trash with `base_revision` null when `sent` is set). A
+    /// create + trash = removed, or a trash with `base_revision` null when any try went out). A
     /// merged change waits again. A trashed item can't be edited. At most `limit` changes.
     public static func merge(_ list: [OfflineChange], _ new: OfflineChange) throws -> [OfflineChange] {
         guard let i = list.firstIndex(where: { $0.itemId == new.itemId }) else {
@@ -336,8 +390,11 @@ public enum OfflineQueue {
         switch (old.kind, new.kind) {
         case (.create, .create), (.create, .edit), (.edit, .edit), (.edit, .create):
             old.item = new.item
+            // It was tried with the server before it came here (this device didn't know that a
+            // change waited): that try may be stored.
+            if let sent = new.sent { old.sending(sent) }
         case (.create, .trash):
-            guard old.sent != nil else {
+            guard old.sent != nil || old.tried != nil || new.tried != nil else {
                 out.remove(at: i)
                 return out
             }
@@ -352,8 +409,11 @@ public enum OfflineQueue {
         case (.trash, _):
             throw MergeError.trashed
         }
+        old.addTried(new.tried ?? [])
         old.state = .waiting
         old.reason = nil
+        // Another content: a copy made of the earlier one isn't this change's.
+        old.copyId = nil
         out[i] = old
         return out
     }
@@ -374,18 +434,23 @@ public enum OfflineQueue {
     /// What to send for `c` given the server's row of its item (nil: none) and why its vault is
     /// held (`hold`). `sentMatches`: the item the server holds is the change's own item (the
     /// last attempt landed with the content saved now); a change edited again after an attempt
-    /// that landed goes on as an edit of the landed row.
-    public static func decide(_ c: OfflineChange, row: OfflineServerRow?, hold: String?, sentMatches: Bool = true) -> OfflineStep {
+    /// that landed goes on as an edit of the landed row. `holds`: the server's item says exactly what
+    /// the change does, whoever wrote it: nothing is left to send or to decide.
+    public static func decide(_ c: OfflineChange, row: OfflineServerRow?, hold: String?, sentMatches: Bool = true, holds: Bool = false) -> OfflineStep {
         if let hold { return .hold(hold) }
-        let landed = row.map { r in c.sent != nil && r.data != nil && r.data == c.sent?.data } ?? false
+        if holds, let row, !row.trashed, c.kind != .trash { return .done }
+        let landed = c.sentHere(row?.data)
         switch c.kind {
         case .create:
             guard let row else { return .post }
-            if landed { return sentMatches ? .done : .edit(revision: row.revision) }
+            if landed { return sentMatches ? .done : row.trashed ? .conflict(.trashed) : .edit(revision: row.revision) }
             return .newId
         case .edit:
             guard let row else { return .conflict(.deleted) }
-            if landed { return sentMatches ? .done : .edit(revision: row.revision) }
+            if landed, sentMatches { return .done }
+            // An edit never goes into the trash, where the user wouldn't see it again.
+            if row.trashed { return .conflict(.trashed) }
+            if landed { return .edit(revision: row.revision) }
             if row.revision == c.baseRevision { return .edit(revision: row.revision) }
             return .conflict(.changed)
         case .trash:
@@ -393,6 +458,20 @@ public enum OfflineQueue {
             if row.revision == c.baseRevision || landed { return .trash(revision: row.revision) }
             return .conflict(.trash)
         }
+    }
+
+    /// The user's decision on a conflict is on the server already, only its answer got lost (or
+    /// another device did the same): nothing is left to ask. `theirs`: the server's item, `copyThere`:
+    /// the item `copyId` names is there.
+    static func settled(_ c: OfflineChange, row: OfflineServerRow?, theirs: Item?, copyThere: Bool) -> Bool {
+        if copyThere { return true }
+        if c.kind == .trash { return row?.trashed ?? true }
+        guard let row, !row.trashed, let theirs, var mine = c.decodedItem else { return false }
+        if holds(mine, theirs) { return true }
+        // "Keep mine" went out with the other version's files, and its password in the history.
+        guard c.sentHere(row.data) else { return false }
+        mine.passwordHistory = theirs.passwordHistory
+        return holds(AttachmentList.withAttachments(of: theirs, mine), theirs)
     }
 
     /// After a failed request (`tries`: requests of this kind so far for the change).
@@ -408,32 +487,43 @@ public enum OfflineQueue {
     }
 
     /// The conflict's kind as the decision sheet shows it: an edit whose item is gone from the
-    /// server is about a deleted item.
-    public static func conflictKind(_ c: OfflineChange, serverHasItem: Bool) -> OfflineConflictKind {
+    /// server is about a deleted item, one whose item is in the trash there about a trashed one.
+    public static func conflictKind(_ c: OfflineChange, serverHasItem: Bool, trashed: Bool = false) -> OfflineConflictKind {
         switch c.kind {
         case .trash: .trash
-        case .create, .edit: serverHasItem ? .changed : .deleted
+        case .create, .edit: !serverHasItem ? .deleted : trashed ? .trashed : .changed
         }
     }
 
     public static func choices(_ kind: OfflineConflictKind) -> [OfflineChoice] {
         switch kind {
         case .changed: [.keepMine, .keepOther, .keepBoth]
-        case .deleted: [.saveAsNew, .discardMine]
+        case .deleted, .trashed: [.saveAsNew, .discardMine]
         case .trash: [.trashAnyway, .keepOther]
         }
     }
 
     /// The text a conflict is held with.
     public static func conflictReason(_ kind: OfflineConflictKind) -> String {
-        kind == .deleted ? OfflineText.deletedText : OfflineText.changedText
+        switch kind {
+        case .deleted: OfflineText.deletedText
+        case .trashed: OfflineText.trashedText
+        case .changed, .trash: OfflineText.changedText
+        }
     }
 
-    /// "Keep both": this device's version as a new item, named so the two can be told apart.
-    public static func copyItem(_ item: Item) -> Item {
-        var i = item
-        i.name = (i.name.isEmpty ? "Untitled" : i.name) + OfflineText.offlineCopySuffix
+    /// "Save mine as a new item": without the file list. Files are encrypted for the original
+    /// item's id and stay with it (removing one from a copy would delete the original's).
+    public static func newItem(_ item: Item) -> Item {
+        var i = AttachmentList.strip(item)
         i.rev = 0
+        return i
+    }
+
+    /// "Keep both": the same, named so the two can be told apart.
+    public static func copyItem(_ item: Item) -> Item {
+        var i = newItem(item)
+        i.name = (i.name.isEmpty ? "Untitled" : i.name) + OfflineText.offlineCopySuffix
         return i
     }
 
@@ -446,6 +536,19 @@ public enum OfflineQueue {
         x.format = nil
         y.format = nil
         return x == y
+    }
+
+    /// The same item for the user, whenever each was saved (every try to save sets the time anew).
+    public static func holds(_ a: Item, _ b: Item) -> Bool {
+        var x = a, y = b
+        x.updatedAt = 0
+        y.updatedAt = 0
+        return sameContent(x, y)
+    }
+
+    /// Names what a request sent (`tried`, `OwnTries`) without keeping it.
+    public static func mark(_ data: String) -> String {
+        Data(SHA256.hash(data: Data(data.utf8))).base64EncodedString()
     }
 
     /// Both versions field by field (rows where both are empty left out).

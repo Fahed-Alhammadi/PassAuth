@@ -211,6 +211,119 @@ final class OfflineQueueRepoTests: XCTestCase {
         XCTAssertEqual(try decrypt(f, put).notes, "offline edit")
     }
 
+    // MARK: A server that fails while live sync stays connected
+
+    /// Runs the app's retry loop without its real pauses until `done`; returns the pauses it asked for.
+    @discardableResult
+    private func retrying(_ repo: VaultRepository, _ what: String, _ done: @escaping @MainActor () -> Bool) async throws -> [Int64] {
+        let pauses = Pauses()
+        let loop = Task { @MainActor in
+            await repo.retryWhileOpen { ms in
+                await pauses.add(ms)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        defer { loop.cancel() }
+        try await until(what, done)
+        return await pauses.all
+    }
+
+    private actor Pauses {
+        private(set) var all: [Int64] = []
+        func add(_ ms: Int64) { all.append(ms) }
+    }
+
+    /// (a) A save whose request got a 5xx or no answer: the socket is still connected and says
+    /// nothing, so only this device can send it.
+    func testASaveTheServerDidntTakeIsSentAgainByItself() async throws {
+        for status in [500, 502, 503] {
+            ScriptedServer.reset()
+            SecureStore.wipeAll(directory: dir)
+            let f = try fixture()
+            ScriptedServer.syncBodies = [try syncBody(f)]
+            let repo = try await repo(f)
+            repo.networkAvailable = true
+            let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+            var mine = e.item
+            mine.notes = "sent later"
+            ScriptedServer.answer("PUT /api/items/\(f.itemId)", 503, "{}")
+            try await repo.updateItem(e, mine)
+            XCTAssertTrue(repo.lastWriteQueued)
+            // The sender's own first try fails too: with a 500 the change is held, not only waiting.
+            ScriptedServer.answer("PUT /api/items/\(f.itemId)", status, "{}")
+            try await retrying(repo, "sent after \(status)") { repo.offlineChanges.isEmpty }
+            XCTAssertEqual(try decrypt(f, try XCTUnwrap(writes("PUT").last)).notes, "sent later")
+            XCTAssertGreaterThanOrEqual(writes("PUT").count, 3)
+            try await until("quiet") { !repo.sendingOffline && !repo.needsServer }
+        }
+    }
+
+    /// (c) A save made beside a failing sync, and an edit that joins a change already waiting.
+    func testASaveBesideAFailingSyncIsSentByItself() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var mine = e.item
+        mine.notes = "one"
+        try await repo.updateItem(e, mine)
+        repo.networkAvailable = true
+        for _ in 0..<4 { ScriptedServer.answer("GET /api/sync", 503, "{}") }
+        async let failing: Void? = try? await repo.sync()
+        let waiting = try XCTUnwrap(repo.vault?.get(f.itemId))
+        mine.notes = "two"
+        try await repo.updateItem(waiting, mine)
+        _ = await failing
+        XCTAssertTrue(repo.needsServer)
+        try await retrying(repo, "sent") { repo.offlineChanges.isEmpty }
+        XCTAssertEqual(try decrypt(f, try XCTUnwrap(writes("PUT").last)).notes, "two")
+    }
+
+    /// A sync that failed is tried again: the live message that asked for it doesn't come twice.
+    func testAFailedSyncIsTriedAgainWithGrowingPauses() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        XCTAssertFalse(repo.needsServer)
+        var newer = f.item
+        newer.notes = "from elsewhere"
+        ScriptedServer.syncBodies = [try syncBody(f, item: newer, revision: 8)]
+        for _ in 0..<3 { ScriptedServer.answer("GET /api/sync", 500, "{}") }
+        try? await repo.sync()
+        let pauses = try await retrying(repo, "synced") { repo.vault?.get(f.itemId)?.item.notes == "from elsewhere" }
+        XCTAssertFalse(repo.needsServer)
+        XCTAssertEqual(pauses.prefix(3).map { $0 / 5000 }, [1, 2, 4], "5, 10, 20 seconds (plus jitter)")
+        XCTAssertEqual(LiveSyncProtocol.retryMillis(attempt: 30), 60_000)
+    }
+
+    /// What asking again can't help, or must not: a decision the user has to make, a refusal, a full
+    /// disk, no network, a locked vault.
+    func testNothingIsAskedAgainWithoutNeed() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        for status in [400, 403, 404, 413, 507] { XCTAssertFalse(VaultRepository.worthRetrying(ApiError(status: status, code: "x", message: "")), "\(status)") }
+        for status in [429, 500, 502, 503, 504] { XCTAssertTrue(VaultRepository.worthRetrying(ApiError(status: status, code: "x", message: "")), "\(status)") }
+        ScriptedServer.answer("PUT /api/items/\(f.itemId)", 503, "{}")
+        let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var mine = e.item
+        mine.notes = "x"
+        ScriptedServer.answer("PUT /api/items/\(f.itemId)", 403, #"{"error":"quota_exceeded","message":"x"}"#)
+        try await repo.updateItem(e, mine)
+        try? await repo.sync()
+        try await until("held") { repo.offlineChanges.first?.state == .held && !repo.sendingOffline }
+        XCTAssertFalse(repo.needsServer, "held for good until something changes")
+        ScriptedServer.answer("GET /api/sync", 503, "{}")
+        try? await repo.sync()
+        XCTAssertTrue(repo.needsServer)
+        repo.networkAvailable = false
+        XCTAssertFalse(repo.needsServer, "the network's return syncs")
+        repo.networkAvailable = true
+        await repo.lockActive()
+        XCTAssertFalse(repo.needsServer)
+    }
+
     /// Trash while offline shows the item in the trash and is sent later; a trash of an item
     /// changed meanwhile asks, and "Move to trash anyway" trashes it.
     func testTrashWaitsAndIsSent() async throws {
@@ -267,6 +380,321 @@ final class OfflineQueueRepoTests: XCTestCase {
         XCTAssertNotEqual(post.body["id"] as? String, f.itemId)
     }
 
+    private static let fileA = "11111111-1111-4111-8111-111111111111", fileB = "22222222-2222-4222-8222-222222222222"
+
+    private func listing(_ item: Item, _ id: String) -> Item {
+        AttachmentList.set(item, [["id": .string(id), "name": "scan.pdf", "size": 10, "key": "k"]])
+    }
+
+    /// An edit made offline, then `theirs` on the server at another revision: the conflict.
+    private func conflict(_ f: Fixture, mine: (inout Item) -> Void, theirs: Item, trashed: Bool = false) async throws -> (VaultRepository, OfflineChange) {
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var item = e.item
+        mine(&item)
+        try await repo.updateItem(e, item)
+        ScriptedServer.syncBodies = [try syncBody(f, item: theirs, revision: 6, trashed: trashed)]
+        repo.networkAvailable = true
+        try await repo.sync()
+        try await until("conflict") { repo.offlineChanges.first?.state == .conflict }
+        return (repo, try XCTUnwrap(repo.offlineChanges.first))
+    }
+
+    /// Files belong to the original: "Keep both" leaves them out, "Keep mine" keeps the list the
+    /// item has now, and the password the other device set goes into the history.
+    func testConflictAnswersKeepFilesAndPasswordsRight() async throws {
+        let f = try fixture()
+        for choice in [OfflineChoice.keepBoth, .keepMine] {
+            ScriptedServer.reset()
+            ScriptedServer.syncBodies = [try syncBody(f, item: listing(f.item, Self.fileA))]
+            var theirs = listing(f.item, Self.fileB)
+            theirs.login?.password = "pw-2"
+            theirs.passwordHistory = [PasswordChange(password: "pw-1", changedAt: 5)]
+            let (repo, c) = try await conflict(f, mine: { $0.notes = "mine" }, theirs: theirs)
+            try await repo.resolveOffline(c.id, choice)
+            let sent = try decrypt(f, try XCTUnwrap(writes(choice == .keepBoth ? "POST" : "PUT").first))
+            XCTAssertEqual(sent.notes, "mine")
+            if choice == .keepBoth {
+                XCTAssertTrue(AttachmentList.read(sent).isEmpty)
+            } else {
+                XCTAssertEqual(AttachmentList.read(sent).map(\.id), [Self.fileB])
+                XCTAssertEqual(sent.login?.password, "pw-1")
+                XCTAssertEqual(sent.passwordHistory.map(\.password), ["pw-2", "pw-1"])
+            }
+            SecureStore.wipeAll(directory: dir)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+    }
+
+    /// An edit of an item another device moved to the trash is never saved into the trash.
+    func testEditOfATrashedItem() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f, item: listing(f.item, Self.fileA))]
+        let (repo, c) = try await conflict(f, mine: { $0.notes = "keep me" }, theirs: listing(f.item, Self.fileA), trashed: true)
+        XCTAssertEqual(c.reason, OfflineText.trashedText)
+        XCTAssertEqual(repo.vault?.get(f.itemId)?.pending?.label, "Moved to the trash on another device")
+        do {
+            try await repo.resolveOffline(c.id, .keepMine)
+            XCTFail("refused")
+        } catch {
+            XCTAssertEqual(errorMessage(error), OfflineText.trashedText)
+        }
+        XCTAssertTrue(writes().isEmpty)
+        try await repo.resolveOffline(c.id, .saveAsNew)
+        let post = try XCTUnwrap(writes("POST").first)
+        XCTAssertNotEqual(post.body["id"] as? String, f.itemId)
+        XCTAssertEqual(try decrypt(f, post).notes, "keep me")
+        XCTAssertTrue(AttachmentList.read(try decrypt(f, post)).isEmpty)
+        XCTAssertTrue(repo.offlineChanges.isEmpty)
+    }
+
+    /// The editor's "Keep my version": the other device's password is in the history; an item in
+    /// the trash isn't written to.
+    func testOverwriteFromTheEditor() async throws {
+        let f = try fixture()
+        var theirs = f.item
+        theirs.login?.password = "pw-2"
+        theirs.passwordHistory = [PasswordChange(password: "pw-1", changedAt: 5)]
+        ScriptedServer.syncBodies = [try syncBody(f), try syncBody(f, item: theirs, revision: 6), try syncBody(f, item: theirs, revision: 6, trashed: true)]
+        let repo = try await repo(f)
+        var mine = f.item
+        mine.notes = "mine"
+        try await repo.overwriteItem(f.itemId, with: mine)
+        let put = try decrypt(f, try XCTUnwrap(writes("PUT").first))
+        XCTAssertEqual(put.notes, "mine")
+        XCTAssertEqual(put.login?.password, "pw-1")
+        XCTAssertEqual(put.passwordHistory.map(\.password), ["pw-2", "pw-1"])
+        do {
+            try await repo.overwriteItem(f.itemId, with: mine)
+            XCTFail("refused")
+        } catch is TrashedElsewhereError {}
+        XCTAssertEqual(writes("PUT").count, 1)
+        let trashed = await repo.trashedElsewhere(f.itemId)
+        XCTAssertTrue(trashed)
+    }
+
+    /// AutoFill saves a new password for a login that is open in the editor, without a connection
+    /// (`reload`: the app came back to the front in between; else it stayed there, as beside Safari
+    /// on an iPad). The editor's save must ask, and keeping its version keeps the password.
+    func testAPasswordAutoFillSavedMeanwhileIsNotLostToAnOpenEditor() async throws {
+        for (reload, waiting) in [(true, false), (false, false), (true, true), (false, true)] {
+            let what = "reload \(reload), waiting before \(waiting)"
+            ScriptedServer.reset()
+            SecureStore.wipeAll(directory: dir)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let f = try fixture()
+            ScriptedServer.syncBodies = [try syncBody(f)]
+            let repo = try await repo(f)
+            repo.networkAvailable = false
+            if waiting {
+                let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+                var first = e.item
+                first.notes = "first"
+                try await repo.updateItem(e, first)
+            }
+            let editor = try XCTUnwrap(repo.vault?.get(f.itemId))
+            // Nobody answers from here on.
+            ScriptedServer.handler = { r in r.path.hasPrefix("/api/sync") ? (503, Data("{}".utf8)) : nil }
+
+            // The extension: another process with the same files.
+            let store = SecureStore(directory: dir, role: .appExtension)
+            store.load()
+            let fill = VaultRepository(store: store, api: ApiClient(store: store) { $0.protocolClasses = [ScriptedServer.self] }).allowingOlderServers()
+            try await fill.unlock(password: password, secretKey: nil)
+            fill.networkAvailable = false
+            let there = try XCTUnwrap(fill.vault?.get(f.itemId))
+            var changed = there.item
+            changed.login?.password = "from-autofill"
+            try await fill.updateItem(there, changed)
+
+            if reload { await repo.refreshIfStale() }
+            var mine = editor.item
+            mine.login?.username = "bob"
+            do {
+                try await repo.updateItem(editor, mine)
+                XCTFail("expected the question: \(what)")
+            } catch { XCTAssertTrue(error is ConflictError, "\(what): \(error)") }
+            XCTAssertTrue(repo.changeWaitsHere(f.itemId), what)
+            XCTAssertEqual(repo.vault?.get(f.itemId)?.item.login?.password, "from-autofill", what)
+            let gone = await repo.trashedElsewhere(f.itemId)
+            XCTAssertFalse(gone, what)
+
+            // "Keep my version", still without a connection.
+            try await repo.overwriteItem(f.itemId, with: mine)
+            XCTAssertTrue(repo.lastWriteQueued, what)
+            XCTAssertEqual(repo.offlineChanges.count, 1, what)
+            let kept = try XCTUnwrap(repo.vault?.get(f.itemId)?.item)
+            XCTAssertEqual(kept.login?.username, "bob", what)
+            XCTAssertEqual(kept.login?.password, "pw-1", what)
+            XCTAssertEqual(kept.passwordHistory.first?.password, "from-autofill", what)
+            ScriptedServer.handler = nil
+            repo.networkAvailable = true
+            try await repo.sync()
+            try await until("sent") { repo.offlineChanges.isEmpty }
+            XCTAssertEqual(try decrypt(f, try XCTUnwrap(writes("PUT").last)).passwordHistory.first?.password, "from-autofill", what)
+        }
+    }
+
+    /// The star on a screen that didn't show AutoFill's save yet goes on top of it.
+    func testAFavoriteGoesOnTopOfAWaitingChange() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let shown = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var item = shown.item
+        item.login?.password = "pw-2"
+        try await repo.updateItem(shown, item)
+        try await repo.setFavorite(shown, true)
+        let now = try XCTUnwrap(repo.vault?.get(f.itemId)?.item)
+        XCTAssertTrue(now.favorite)
+        XCTAssertEqual(now.login?.password, "pw-2")
+    }
+
+    /// An editor opened on an item that waited, while its change went out: Save goes on from the row
+    /// that landed. No second item for a new one, no question about the user's own change.
+    func testAnEditorOpenedOnAWaitingChangeSavesAfterItWasSent() async throws {
+        let f = try fixture()
+        ScriptedServer.keepSaves(try syncBody(f))
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let id = try await repo.createItem(Item(name: "Note"), vaultId: nil)
+        let old = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var first = old.item
+        first.notes = "first"
+        try await repo.updateItem(old, first)
+        // Both editors open now; the draft kept over a lock knows no mark (`EditDraft.entry`).
+        let made = try XCTUnwrap(repo.vault?.get(id)), edited = try XCTUnwrap(repo.vault?.get(f.itemId))
+        let fromDraft = Entry(id: id, item: made.item, vaultId: made.vaultId, revision: made.revision, enc: made.enc, deletedAt: nil)
+        XCTAssertNotNil(made.pending)
+        XCTAssertNotNil(edited.pending)
+
+        repo.networkAvailable = true
+        try await repo.sync()
+        try await until("sent") { repo.offlineChanges.isEmpty && !repo.sendingOffline }
+        XCTAssertEqual(writes("POST").count, 1)
+        XCTAssertEqual(writes("PUT").count, 1)
+
+        var second = edited.item
+        second.notes = "second"
+        try await repo.updateItem(edited, second)
+        XCTAssertFalse(repo.lastWriteQueued, "sent, nothing waits")
+        XCTAssertEqual(try decrypt(f, try XCTUnwrap(writes("PUT").last)).notes, "second")
+
+        var named = made.item
+        named.name = "Note 2"
+        try await repo.updateItem(made, named)
+        XCTAssertEqual(writes("PUT").last?.path, "/api/items/\(id)")
+        // The same from a restored draft, whose version is now older than the item: it asks.
+        do {
+            try await repo.updateItem(fromDraft, named)
+            XCTFail("the item changed since")
+        } catch is ConflictError {}
+        try await until("idle") { !repo.sendingOffline }
+        XCTAssertTrue(repo.offlineChanges.isEmpty)
+        XCTAssertEqual(writes("POST").count, 1, "the new item isn't added twice")
+        XCTAssertEqual(writes("PUT").count, 3)
+    }
+
+    /// The same, but another device changed the item after the waiting change went out: it asks.
+    func testAnEditorOpenedOnAWaitingChangeStillAsksAboutAnotherDevice() async throws {
+        let f = try fixture()
+        ScriptedServer.keepSaves(try syncBody(f))
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let old = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var first = old.item
+        first.notes = "first"
+        try await repo.updateItem(old, first)
+        let edited = try XCTUnwrap(repo.vault?.get(f.itemId))
+        repo.networkAvailable = true
+        try await repo.sync()
+        try await until("sent") { repo.offlineChanges.isEmpty && !repo.sendingOffline }
+        // The other device's save, on top of the row that landed.
+        var theirs = f.item
+        theirs.notes = "theirs"
+        let landed = try XCTUnwrap(repo.vault?.get(f.itemId)?.enc)
+        let enc = try f.key.updateItem(encrypted: landed, itemJson: ItemCodec.encode(theirs))
+        var body = try XCTUnwrap(try JSONSerialization.jsonObject(with: syncBody(f, revision: 50)) as? [String: Any])
+        var rows = try XCTUnwrap(body["items"] as? [[String: Any]])
+        rows[0]["item_key"] = enc.key
+        rows[0]["data"] = enc.data
+        body["items"] = rows
+        ScriptedServer.keepSaves(try JSONSerialization.data(withJSONObject: body))
+        try await repo.sync()
+        XCTAssertEqual(repo.vault?.get(f.itemId)?.item.notes, "theirs")
+        var second = edited.item
+        second.notes = "second"
+        do {
+            try await repo.updateItem(edited, second)
+            XCTFail("asks first")
+        } catch is ConflictError {}
+        XCTAssertTrue(repo.offlineChanges.isEmpty)
+        XCTAssertEqual(writes("PUT").count, 1)
+    }
+
+    func testPasswordHistoryRules() {
+        func login(_ p: String, _ history: [String]) -> Item {
+            var i = Item(name: "x", login: Login(password: p))
+            i.passwordHistory = history.map { PasswordChange(password: $0, changedAt: 1) }
+            return i
+        }
+        // Equal histories, and a password that is on top already.
+        var a = login("new", ["older"])
+        a.keepPassword(of: login("old", ["older"]), at: 9)
+        XCTAssertEqual(a.passwordHistory.map(\.password), ["old", "older"])
+        a.keepPassword(of: login("old", ["older"]), at: 9)
+        XCTAssertEqual(a.passwordHistory.map(\.password), ["old", "older"], "not twice")
+        // Over another version with the same history, then saved: added once.
+        var b = login("mine", ["older"]).replacing(login("theirs", ["older"]), at: 9)
+        b.keepPassword(of: login("theirs", ["older"]), at: 9)
+        XCTAssertEqual(b.passwordHistory.map(\.password), ["theirs", "older"])
+        let many = login("mine", (0..<20).map { "m\($0)" }).replacing(login("theirs", (0..<20).map { "t\($0)" }), at: 9)
+        XCTAssertEqual(many.passwordHistory.count, 20)
+        XCTAssertEqual(many.passwordHistory.first?.password, "theirs")
+    }
+
+    /// Removing a file needs a connection and no waiting change, and deletes only a file the
+    /// server keeps for this item.
+    func testRemovingAFile() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f, item: listing(f.item, Self.fileA))]
+        let repo = try await repo(f)
+        let deletes = { ScriptedServer.recorded().filter { $0.method == "DELETE" && $0.path.hasPrefix("/api/attachments") }.count }
+        repo.networkAvailable = false
+        do {
+            try await repo.removeAttachment(Self.fileA, from: f.itemId)
+            XCTFail("needs a connection")
+        } catch { XCTAssertEqual(errorMessage(error), OfflineText.needsConnection) }
+        XCTAssertTrue(repo.offlineChanges.isEmpty)
+        repo.networkAvailable = true
+
+        // The connection goes between the two: the edit waits, the file stays.
+        let path = "/api/items/\(f.itemId)/attachments"
+        let kept = #"{"attachments":[{"id":"\#(Self.fileA)","size":26,"state":"ready","created_at":1}]}"#
+        ScriptedServer.answer("GET \(path)", 200, kept)
+        ScriptedServer.answer("PUT /api/items/\(f.itemId)", 503, "")
+        try await repo.removeAttachment(Self.fileA, from: f.itemId)
+        XCTAssertTrue(repo.lastWriteQueued)
+        XCTAssertEqual(deletes(), 0)
+        do {
+            try await repo.removeAttachment(Self.fileA, from: f.itemId)
+            XCTFail("a change waits")
+        } catch {}
+        try await repo.discardOfflineChange(f.itemId)
+        try await repo.sync()
+
+        // A copy made by an earlier version lists the original's file: only the entry goes.
+        ScriptedServer.answer("GET \(path)", 200, #"{"attachments":[]}"#)
+        try await repo.removeAttachment(Self.fileA, from: f.itemId)
+        XCTAssertEqual(deletes(), 0)
+        try await repo.sync()
+        ScriptedServer.answer("GET \(path)", 200, kept)
+        try await repo.removeAttachment(Self.fileA, from: f.itemId)
+        XCTAssertEqual(deletes(), 1)
+    }
+
     /// "Discard this change" removes it; restoring an item trashed offline drops that change.
     func testDiscardAndRestore() async throws {
         let f = try fixture()
@@ -320,6 +748,43 @@ final class OfflineQueueRepoTests: XCTestCase {
         ScriptedServer.answer("GET /api/sync/revision", 503, "")
         await app.refreshIfStale()
         XCTAssertEqual(app.offlineChanges.map { $0.decodedItem?.name }, ["From AutoFill"])
+    }
+
+    /// A vault that leaves an AutoFill extension too little memory: what a background refresh kept is
+    /// left to the app, and a save waits for the app instead of a sync that iOS would end.
+    func testAutoFillWithoutTheMemoryForASyncLeavesItToTheApp() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let app = try await repo(f)
+        try await until("synced") { app.vault?.offline == false }
+        var newer = f.item
+        newer.notes = "from elsewhere"
+        await app.store.writeRefreshedInBackground("acc", try syncBody(f, item: newer, revision: 9))
+        let copy = app.store.cacheSize("acc")
+        XCTAssertGreaterThan(copy, 500)
+        await app.lockActive()
+
+        let store = SecureStore(directory: dir, role: .appExtension)
+        store.load()
+        let autofill = VaultRepository(store: store, api: ApiClient(store: store) { $0.protocolClasses = [ScriptedServer.self] }).allowingOlderServers()
+        autofill.preferCache = true
+        autofill.availableMemory = { AutofillRoom.margin + copy * 5 - 1 }
+        XCTAssertTrue(autofill.copyTooLargeForAutofill)
+        autofill.availableMemory = { AutofillRoom.margin + copy * 5 }
+        XCTAssertFalse(autofill.copyTooLargeForAutofill)
+        try await autofill.unlock(password: password, secretKey: nil)
+        XCTAssertEqual(autofill.vault?.get(f.itemId)?.item.notes, "")
+        XCTAssertTrue(store.hasRefreshed("acc"), "still there for the app")
+        ScriptedServer.requests = []
+        let outcome = try await autofill.saveLogin(page: "https://new.example.com", username: "bob", password: "pw", target: SaveLogic.newLogin)
+        XCTAssertEqual(outcome, .created)
+        XCTAssertTrue(autofill.lastWriteQueued)
+        XCTAssertTrue(ScriptedServer.recorded().isEmpty)
+        // Without a limit (the app itself, a Mac) nothing is held back.
+        autofill.availableMemory = { nil }
+        XCTAssertFalse(autofill.copyTooLargeForAutofill || autofill.noRoomToSync)
+        app.availableMemory = { 0 }
+        XCTAssertFalse(app.copyTooLargeForAutofill)
     }
 
     /// A save that can't be written on this device fails; it isn't reported as saved.

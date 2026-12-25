@@ -113,9 +113,15 @@ extension View {
     }
     #endif
 
-    /// Lists and forms on the brand background.
+    /// Lists and forms on the brand background, at a readable width on iPad.
     func paList() -> some View {
+        #if os(iOS)
+        scrollContentBackground(.hidden).modifier(ReadableWidth())
+            // Also behind the keyboard: what it covered stayed white after it went.
+            .background { Color.paBackground.ignoresSafeArea() }
+        #else
         scrollContentBackground(.hidden).background(Color.paBackground)
+        #endif
     }
 
     /// A row (or a section's rows) on a card. Section titles keep their sentence case on the
@@ -130,6 +136,37 @@ extension View {
         frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 }
+
+#if os(iOS)
+/// Keeps a list or form at about 640 pt in wide iPad windows: a value stays near its label and its
+/// buttons. Narrower ones, and iPhones, keep the list's own margins.
+struct ReadableWidth: ViewModifier {
+    static let content: CGFloat = 640
+
+    /// The part of the list that can be seen, and what lies beside it (the vault list next to an item).
+    private struct Room: Equatable {
+        var width: CGFloat = 0
+        var leading: CGFloat = 0
+        var trailing: CGFloat = 0
+    }
+
+    @State private var room = Room()
+
+    /// The margin on each side; nil: the list's own.
+    static func margin(_ width: CGFloat, pad: Bool) -> CGFloat? { pad && width > content + 80 ? (width - content) / 2 : nil }
+
+    func body(content: Content) -> some View {
+        // Content margins count from the list's edge, which can lie under the column beside it.
+        let margin = Self.margin(room.width, pad: UIDevice.current.userInterfaceIdiom == .pad)
+        content
+            .contentMargins(.leading, margin.map { $0 + room.leading }, for: .scrollContent)
+            .contentMargins(.trailing, margin.map { $0 + room.trailing }, for: .scrollContent)
+            .onGeometryChange(for: Room.self) { g in
+                Room(width: g.size.width, leading: g.safeAreaInsets.leading, trailing: g.safeAreaInsets.trailing)
+            } action: { room = $0 }
+    }
+}
+#endif
 
 // MARK: Logo
 
@@ -412,6 +449,9 @@ struct LabeledInput: View {
     var plain: Bool { mono || keyboard == .URL || keyboard == .emailAddress || content == .username }
     var multiline = false
     var identifier: String? = nil
+    /// Lets the screen put the keyboard focus here.
+    var focus: FocusState<Bool>.Binding? = nil
+    @FocusState private var ownFocus: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -428,6 +468,7 @@ struct LabeledInput: View {
             .textContentType(content)
             .textInputAutocapitalization(autocap)
             .autocorrectionDisabled(plain)
+            .focused(focus ?? $ownFocus)
             .accessibilityLabel(label)
             .accessibilityIdentifier(identifier ?? label)
         }
@@ -447,8 +488,12 @@ struct SecretInput: View {
     var submit: (() -> Void)? = nil
     /// Lets the screen put the keyboard focus here.
     var focus: FocusState<Bool>.Binding? = nil
-    @State private var reveal = false
+    /// Starts readable (a field that is typed in for the first time).
+    var startRevealed = false
+    @State private var revealed: Bool?
     @FocusState private var ownFocus: Bool
+
+    private var reveal: Bool { revealed ?? startRevealed }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -470,7 +515,7 @@ struct SecretInput: View {
                 .onSubmit { submit?() }
                 .accessibilityLabel(label)
                 .accessibilityIdentifier(identifier ?? label)
-                Button { reveal.toggle() } label: {
+                Button { revealed = !reveal } label: {
                     Image(systemName: reveal ? "eye.slash" : "eye").iconTarget()
                 }
                 .buttonStyle(.borderless)
@@ -486,7 +531,11 @@ struct SecretInput: View {
     }
 }
 
-/// A boxed input for the sign-in screens (outside of forms).
+/// The fields of the sign-in screens, for the keyboard focus.
+enum AuthFocus: Hashable { case email, name, password, confirm, secretKey }
+
+/// A boxed input for the sign-in screens (outside of forms). The Return key says what it does:
+/// "next" moves on to the next field, "go" does the screen's action.
 struct AuthField: View {
     let label: String
     @Binding var text: String
@@ -496,6 +545,10 @@ struct AuthField: View {
     var content: UITextContentType? = nil
     var prompt: String? = nil
     var submit: (() -> Void)? = nil
+    /// This field in the screen's focus, and the one Return moves on to (nil: Return submits).
+    var focus: FocusState<AuthFocus?>.Binding? = nil
+    var field: AuthFocus? = nil
+    var next: AuthFocus? = nil
     @State private var reveal = false
 
     var body: some View {
@@ -514,8 +567,9 @@ struct AuthField: View {
                 .textContentType(content)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .submitLabel(.go)
-                .onSubmit { submit?() }
+                .submitLabel(next != nil ? .next : submit != nil ? .go : .done)
+                .onSubmit { if let next { focus?.wrappedValue = next } else { submit?() } }
+                .modifier(FieldFocus(focus: focus, field: field))
                 .accessibilityLabel(label)
                 .accessibilityIdentifier(label)
                 if secure {
@@ -528,6 +582,17 @@ struct AuthField: View {
             .background(Color.paSurface, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous).stroke(Color.paLine))
         }
+    }
+}
+
+/// Ties a field to its screen's focus, where the screen has one.
+private struct FieldFocus: ViewModifier {
+    let focus: FocusState<AuthFocus?>.Binding?
+    let field: AuthFocus?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let focus, let field { content.focused(focus, equals: field) } else { content }
     }
 }
 
@@ -597,15 +662,26 @@ struct WarningNote: View {
     }
 }
 
-/// Error text under a form.
+/// Error text under a form. VoiceOver speaks it when it appears and when it changes: screens
+/// that show their error here announce nothing themselves.
 struct ErrorText: View {
     let text: String?
     var body: some View {
         if let text {
             Text(text).font(.subheadline).foregroundStyle(Color.paDanger).frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("error")
+                .onAppear { announce(text) }
+                .onChange(of: text) { _, now in announce(now) }
         }
     }
+}
+
+/// Have VoiceOver say `text` now, without another announcement cutting it off.
+@MainActor
+func announce(_ text: String) {
+    var spoken = AttributedString(text)
+    spoken.accessibilitySpeechAnnouncementPriority = .high
+    AccessibilityNotification.Announcement(spoken).post()
 }
 
 func hostOf(_ server: String) -> String { UrlMatcher.parse(server)?.host ?? server }

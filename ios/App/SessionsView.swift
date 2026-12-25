@@ -32,7 +32,7 @@ struct SessionsPage: View {
     var body: some View {
         Form {
             Section {
-                Text(SessionText.intro(canForget: list?.canForget ?? false))
+                Text(SessionText.intro)
                     .foregroundStyle(Color.paInk)
             }
             .paRow()
@@ -50,7 +50,7 @@ struct SessionsPage: View {
                     if list.others.isEmpty { Text("You're not signed in anywhere else.") }
                 }
                 .paRow()
-                if list.canRevokeOthers && !list.others.isEmpty {
+                if !list.others.isEmpty {
                     Section {
                         Button(role: .destructive) { confirming = .others(list.others.count) } label: {
                             Label("Sign out other sessions", systemImage: "rectangle.portrait.and.arrow.right")
@@ -112,8 +112,8 @@ private struct SessionRow: View {
     var forget: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: sessionSymbol(session)).foregroundStyle(Color.paAccent).frame(width: 28).accessibilityHidden(true)
+        WrapRow {
+            Image(systemName: sessionSymbol(session)).foregroundStyle(Color.paAccent).frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.deviceName.isEmpty ? "Unknown device" : session.deviceName).foregroundStyle(Color.paInk)
                 Text(SessionText.app(session)).font(.subheadline).foregroundStyle(Color.paInk)

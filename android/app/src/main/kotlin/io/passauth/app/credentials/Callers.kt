@@ -23,7 +23,11 @@ import kotlinx.serialization.json.contentOrNull
  * Edge, Brave, Samsung Internet, Vivaldi, Opera, DuckDuckGo and others.
  */
 object PrivilegedApps {
-    /** package name → allowed signing-certificate fingerprints ("AB:CD:…", upper case). */
+    /**
+     * package name → allowed signing-certificate fingerprints ("AB:CD:…", upper case). Only
+     * certificates of release builds: the list also names "userdebug" ones (meant for development
+     * phones), some of them public test keys anybody can sign an app with.
+     */
     fun parse(json: String): Map<String, Set<String>> {
         val apps = runCatching { (AppJson.parseToJsonElement(json) as JsonObject)["apps"] as JsonArray }.getOrNull() ?: return emptyMap()
         val out = mutableMapOf<String, MutableSet<String>>()
@@ -33,7 +37,9 @@ object PrivilegedApps {
             val info = o["info"] as? JsonObject ?: continue
             val pkg = (info["package_name"] as? JsonPrimitive)?.contentOrNull ?: continue
             val sigs = (info["signatures"] as? JsonArray).orEmpty().mapNotNull {
-                ((it as? JsonObject)?.get("cert_fingerprint_sha256") as? JsonPrimitive)?.contentOrNull?.uppercase(Locale.ROOT)
+                val sig = it as? JsonObject ?: return@mapNotNull null
+                if ((sig["build"] as? JsonPrimitive)?.contentOrNull != "release") return@mapNotNull null
+                (sig["cert_fingerprint_sha256"] as? JsonPrimitive)?.contentOrNull?.uppercase(Locale.ROOT)
             }
             out.getOrPut(pkg) { mutableSetOf() } += sigs
         }
@@ -70,8 +76,12 @@ object PrivilegedApps {
     fun all(context: Context): Map<String, Set<String>> = parsed ?: parse(json(context)).also { parsed = it }
 
     /** Is [packageName], signed with one of [certFingerprints], a listed browser? */
-    fun isTrusted(context: Context, packageName: String, certFingerprints: List<String>): Boolean {
-        val allowed = all(context)[packageName] ?: return false
+    fun isTrusted(context: Context, packageName: String, certFingerprints: List<String>): Boolean =
+        isTrusted(all(context), packageName, certFingerprints)
+
+    /** [isTrusted] by the parsed list [apps]. */
+    fun isTrusted(apps: Map<String, Set<String>>, packageName: String, certFingerprints: List<String>): Boolean {
+        val allowed = apps[packageName] ?: return false
         return certFingerprints.any { it.uppercase(Locale.ROOT) in allowed }
     }
 }
