@@ -286,7 +286,7 @@ object OfflineChanges {
             add("Username", ml?.username.orEmpty(), tl?.username.orEmpty())
             add("Password", ml?.password.orEmpty(), tl?.password.orEmpty(), secret = true)
             add("Websites", ml?.urls.orEmpty().joinToString("\n") { it.url }, tl?.urls.orEmpty().joinToString("\n") { it.url })
-            add("Authenticator key", ml?.totp.orEmpty(), tl?.totp.orEmpty(), secret = true)
+            add("Setup key", ml?.totp.orEmpty(), tl?.totp.orEmpty(), secret = true)
             val mp = ml?.passkeys.orEmpty().size
             val tp = tl?.passkeys.orEmpty().size
             if (mp + tp > 0) add("Passkeys", mp.toString(), tp.toString())
@@ -352,5 +352,5 @@ object OfflineChanges {
     }
 }
 
-/** No answer from the server (network, DNS, connection, TLS, timeout). */
-class UnreachableException : UserException(UNREACHABLE)
+/** No answer from the server (network, DNS, connection, TLS, timeout); [reason]: which of them, as far as it is known. */
+class UnreachableException(val reason: Unreachable = Unreachable.Other) : UserException(UNREACHABLE)

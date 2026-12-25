@@ -1,6 +1,7 @@
 package io.passauth.app.push
 
 import io.passauth.app.data.SecurityTransport
+import io.passauth.app.ui.ServerFeatureText
 import io.passauth.app.ui.permissions.Access
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -54,12 +55,9 @@ object PushRules {
      */
     fun active(available: Boolean, enabled: Boolean, granted: Boolean): Boolean = available && enabled && granted
 
-    /**
-     * The one-time vault card: only while notifications can work here, Android hasn't asked yet,
-     * it wasn't dismissed, and the account's server sends these notifications.
-     */
-    fun showOffer(available: Boolean, permission: Access, dismissed: Boolean, offered: Boolean): Boolean =
-        available && permission == Access.NotAsked && !dismissed && offered
+    /** Why the Settings switch can't be turned on: no Google Play services ([available]), or what the server said ([offered]); null when it can. */
+    fun offReason(available: Boolean, offered: Boolean?): String? =
+        if (!available) ServerFeatureText.NO_PLAY_SERVICES else ServerFeatureText.reason(offered, ServerFeatureText.PUSH)
 
     /** The Settings switch: on while wanted and allowed by Android. */
     fun switchOn(enabled: Boolean, permission: Access): Boolean = enabled && permission == Access.On

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import io.passauth.app.ui.ServerFeatureText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -55,19 +56,17 @@ class PushTest {
     }
 
     @Test
-    fun activeOfferAndSwitch() {
+    fun activeReasonAndSwitch() {
         assertTrue(PushRules.active(available = true, enabled = true, granted = true))
         assertFalse(PushRules.active(available = false, enabled = true, granted = true))
         assertFalse(PushRules.active(available = true, enabled = false, granted = true))
         assertFalse(PushRules.active(available = true, enabled = true, granted = false))
 
-        assertTrue(PushRules.showOffer(available = true, permission = Access.NotAsked, dismissed = false, offered = true))
-        assertFalse(PushRules.showOffer(available = false, permission = Access.NotAsked, dismissed = false, offered = true))
-        assertFalse(PushRules.showOffer(available = true, permission = Access.NotAsked, dismissed = true, offered = true))
-        assertFalse(PushRules.showOffer(available = true, permission = Access.NotAsked, dismissed = false, offered = false))
-        assertFalse(PushRules.showOffer(available = true, permission = Access.On, dismissed = false, offered = true))
-        assertFalse(PushRules.showOffer(available = true, permission = Access.Off, dismissed = false, offered = true))
-        assertFalse(PushRules.showOffer(available = true, permission = Access.Blocked, dismissed = false, offered = true))
+        // The switch stays in Settings, off with the reason; never hidden and never offered anywhere else.
+        assertNull(PushRules.offReason(available = true, offered = true))
+        assertEquals(ServerFeatureText.PUSH, PushRules.offReason(available = true, offered = false))
+        assertEquals(ServerFeatureText.UNKNOWN, PushRules.offReason(available = true, offered = null))
+        assertEquals(ServerFeatureText.NO_PLAY_SERVICES, PushRules.offReason(available = false, offered = true))
 
         assertTrue(PushRules.switchOn(enabled = true, permission = Access.On))
         assertFalse(PushRules.switchOn(enabled = false, permission = Access.On))

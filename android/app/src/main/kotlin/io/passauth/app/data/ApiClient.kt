@@ -328,7 +328,7 @@ class ApiClient(private val store: SecureStore) {
     } catch (e: IOException) {
         // A failure while sending a body that the app made (an upload) keeps its own reason.
         (e.cause as? BodyFailure)?.let { throw it.cause ?: it }
-        throw UnreachableException()
+        throw UnreachableException(Unreachable.of(e))
     }
 
     private suspend fun parse(res: Response): JsonElement = withContext(Dispatchers.IO) {

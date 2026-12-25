@@ -33,19 +33,19 @@ object OtpAuth {
 
     fun parse(input: String): OtpParse {
         val text = input.trim()
-        if (text.isEmpty()) return OtpParse.Invalid("Enter or scan an authenticator key.")
+        if (text.isEmpty()) return OtpParse.Invalid("Enter or scan a setup key.")
         val lower = text.lowercase()
         return when {
             lower.startsWith("otpauth-migration:") -> OtpParse.Invalid(
                 "This is an authenticator app's export of several accounts. Scan the QR code a website shows when you set up two-step login.",
             )
-            lower.startsWith("otpauth://hotp/") -> OtpParse.Invalid("This is a counter-based (HOTP) key. PassAuth supports time-based (TOTP) keys only.")
+            lower.startsWith("otpauth://hotp/") -> OtpParse.Invalid("This key makes counter-based codes (HOTP). PassAuth supports only codes that change with time.")
             lower.startsWith(PREFIX) -> parseUri(PREFIX + text.substring(PREFIX.length))
-            lower.contains("://") -> OtpParse.Invalid("This isn't an authenticator key. Look for a QR code or key on the website's two-step login setup page.")
+            lower.contains("://") -> OtpParse.Invalid("This isn't a setup key. Look for a QR code or key on the website's two-step login setup page.")
             else -> {
                 val secret = cleanBase32(text)
                 if (decodeBase32(secret) == null) {
-                    OtpParse.Invalid("That isn't a valid authenticator key. Keys use the letters A–Z and digits 2–7.")
+                    OtpParse.Invalid("That isn't a valid setup key. Keys use the letters A–Z and digits 2–7.")
                 } else {
                     OtpParse.Valid(OtpKey(secret))
                 }
