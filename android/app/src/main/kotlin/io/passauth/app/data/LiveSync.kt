@@ -1,6 +1,5 @@
 package io.passauth.app.data
 
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -13,6 +12,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -100,15 +100,18 @@ object LiveSyncProtocol {
         LiveMessage.TwoStepRequired -> LiveAction.TwoStepRequired
     }
 
-    /** `ws(s)://server/api/ws?access_token=…` (browsers can't send headers on sockets; the server accepts the query). */
-    fun socketUrl(server: String, accessToken: String): String {
+    /** `ws(s)://server/api/ws`; the access token goes in the request's `Authorization` header, never in the address, which proxies log. */
+    fun socketUrl(server: String): String {
         val base = when {
             server.startsWith("https://") -> "wss://" + server.removePrefix("https://")
             server.startsWith("http://") -> "ws://" + server.removePrefix("http://")
             else -> server
         }
-        return "$base/api/ws?access_token=" + URLEncoder.encode(accessToken, Charsets.UTF_8)
+        return "$base/api/ws"
     }
+
+    fun request(server: String, accessToken: String): Request =
+        serverRequest(socketUrl(server)).header("Authorization", "Bearer $accessToken").build()
 
     /** Reconnect delay: 1 s, 2 s, 4 s … up to a minute, plus up to 20% jitter. */
     fun backoffMillis(attempt: Int, jitter: Double = 0.0): Long {
@@ -174,7 +177,7 @@ class LiveSync(private val repo: VaultRepository, private val store: SecureStore
         val a = store.get().accounts[id] ?: return End.Failed
         val tokens = a.tokens ?: return End.Failed
         val events = Channel<Event>(Channel.UNLIMITED)
-        val request = serverRequest(LiveSyncProtocol.socketUrl(a.server, tokens.access)).build()
+        val request = LiveSyncProtocol.request(a.server, tokens.access)
         val socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 events.trySend(Event.Opened)
