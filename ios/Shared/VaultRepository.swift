@@ -2795,10 +2795,7 @@ public final class VaultRepository {
         var v = ready.vault
         var next = item
         next.updatedAt = now
-        let old = base.item.login?.password ?? ""
-        if next.login != nil, !old.isEmpty, old != next.login?.password, next.passwordHistory == base.item.passwordHistory {
-            next.passwordHistory = Array(([PasswordChange(password: old, changedAt: now)] + next.passwordHistory).prefix(20))
-        }
+        next.keepPassword(of: base.item, at: now)
         let json = ItemCodec.encode(next)
         var entry = base
         if ready.synced {
@@ -3042,6 +3039,29 @@ public final class VaultRepository {
     /// items the server's retention has run out for in vaults with a manifest (the server no
     /// longer deletes there by itself). One attempt each; every failure is left to the next sync.
     ///
+    /// "Keep my version" after a conflict: `item` over the item as the server has it now, with the
+    /// password the other device set in its history and the files the item has now. Throws
+    /// `TrashedElsewhereError` when the item is in the trash there: an edit is never saved into
+    /// the trash, where the user wouldn't see it again.
+    public func overwriteItem(_ id: String, with item: Item) async throws {
+        try await sync()
+        guard let fresh = vault?.get(id) else { throw UserError(OfflineText.deletedText) }
+        if fresh.deletedAt != nil { throw TrashedElsewhereError(itemId: id) }
+        try await updateItem(fresh, AttachmentList.withAttachments(of: fresh.item, item.replacing(fresh.item, at: now)))
+    }
+
+    /// "Save mine as a new item": a copy with an id of its own. Files stay with the original.
+    public func saveAsNewItem(_ item: Item, vaultId: String, id: String) async throws -> String {
+        try await createItem(OfflineQueue.newItem(item), vaultId: vaultId, id: id)
+    }
+
+    /// After a `ConflictError`: whether the item is in the trash on the server now (the editor then
+    /// asks another question). Unknown without a connection: no.
+    public func trashedElsewhere(_ id: String) async -> Bool {
+        try? await sync()
+        return served?.get(id)?.deletedAt != nil
+    }
+
     /// Old trash is bounded by what this device saw (`VaultManifest.dueTrash`): the server's
     /// clock, retention and `deleted_at`s aren't covered by the manifest, so an item goes only
     /// after this device itself saw it in the trash for the retention period, with the two

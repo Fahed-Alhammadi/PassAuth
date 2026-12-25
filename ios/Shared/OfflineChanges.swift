@@ -160,7 +160,7 @@ public struct OfflineMark: Equatable, Sendable {
         switch state {
         case .waiting: OfflineText.waiting
         case .held: OfflineText.held(reason)
-        case .conflict: OfflineText.conflict
+        case .conflict: reason == OfflineText.trashedText ? OfflineText.trashedElsewhere : OfflineText.conflict
         }
     }
 }
@@ -168,6 +168,7 @@ public struct OfflineMark: Equatable, Sendable {
 public enum OfflineText {
     public static let waiting = "Waiting to sync"
     public static let conflict = "Changed on another device"
+    public static let trashedElsewhere = "Moved to the trash on another device"
     public static func held(_ reason: String?) -> String { "Not sent: " + (reason.flatMap { $0.isEmpty ? nil : $0 } ?? "try again later.") }
     public static let tooMany = "Too many changes are waiting. Connect to the internet before making more."
     public static let needsConnection = "You're offline. This needs a connection."
@@ -185,6 +186,10 @@ public enum OfflineText {
     public static let trashedWaiting = "Moved to trash on this device. It will sync when you're back online."
     public static let changedText = "This item was changed on another device."
     public static let deletedText = "This item was deleted on another device."
+    public static let trashedText = "This item was moved to the trash on another device."
+    /// Under "Keep both" / "Save mine as a new item" for an item with files.
+    public static let filesStay = "The attached files stay with the original item. The new item doesn't have them."
+    public static let filesGone = "The attached files were deleted with the item. The new item doesn't have them."
     public static let offlineCopySuffix = " (offline copy)"
     public static let goneVault = "This vault is gone, or you can no longer change it."
     public static let readOnly = "You can only view items in this vault now."
@@ -214,6 +219,8 @@ public enum OfflineConflictKind: Equatable, Sendable {
     case changed
     /// An edit of an item deleted for good on another device.
     case deleted
+    /// An edit of an item moved to the trash on another device.
+    case trashed
     /// Moving to the trash an item changed on another device.
     case trash
 }
@@ -381,11 +388,14 @@ public enum OfflineQueue {
         switch c.kind {
         case .create:
             guard let row else { return .post }
-            if landed { return sentMatches ? .done : .edit(revision: row.revision) }
+            if landed { return sentMatches ? .done : row.trashed ? .conflict(.trashed) : .edit(revision: row.revision) }
             return .newId
         case .edit:
             guard let row else { return .conflict(.deleted) }
-            if landed { return sentMatches ? .done : .edit(revision: row.revision) }
+            if landed, sentMatches { return .done }
+            // An edit never goes into the trash, where the user wouldn't see it again.
+            if row.trashed { return .conflict(.trashed) }
+            if landed { return .edit(revision: row.revision) }
             if row.revision == c.baseRevision { return .edit(revision: row.revision) }
             return .conflict(.changed)
         case .trash:
@@ -408,32 +418,43 @@ public enum OfflineQueue {
     }
 
     /// The conflict's kind as the decision sheet shows it: an edit whose item is gone from the
-    /// server is about a deleted item.
-    public static func conflictKind(_ c: OfflineChange, serverHasItem: Bool) -> OfflineConflictKind {
+    /// server is about a deleted item, one whose item is in the trash there about a trashed one.
+    public static func conflictKind(_ c: OfflineChange, serverHasItem: Bool, trashed: Bool = false) -> OfflineConflictKind {
         switch c.kind {
         case .trash: .trash
-        case .create, .edit: serverHasItem ? .changed : .deleted
+        case .create, .edit: !serverHasItem ? .deleted : trashed ? .trashed : .changed
         }
     }
 
     public static func choices(_ kind: OfflineConflictKind) -> [OfflineChoice] {
         switch kind {
         case .changed: [.keepMine, .keepOther, .keepBoth]
-        case .deleted: [.saveAsNew, .discardMine]
+        case .deleted, .trashed: [.saveAsNew, .discardMine]
         case .trash: [.trashAnyway, .keepOther]
         }
     }
 
     /// The text a conflict is held with.
     public static func conflictReason(_ kind: OfflineConflictKind) -> String {
-        kind == .deleted ? OfflineText.deletedText : OfflineText.changedText
+        switch kind {
+        case .deleted: OfflineText.deletedText
+        case .trashed: OfflineText.trashedText
+        case .changed, .trash: OfflineText.changedText
+        }
     }
 
-    /// "Keep both": this device's version as a new item, named so the two can be told apart.
-    public static func copyItem(_ item: Item) -> Item {
-        var i = item
-        i.name = (i.name.isEmpty ? "Untitled" : i.name) + OfflineText.offlineCopySuffix
+    /// "Save mine as a new item": without the file list. Files are encrypted for the original
+    /// item's id and stay with it (removing one from a copy would delete the original's).
+    public static func newItem(_ item: Item) -> Item {
+        var i = AttachmentList.strip(item)
         i.rev = 0
+        return i
+    }
+
+    /// "Keep both": the same, named so the two can be told apart.
+    public static func copyItem(_ item: Item) -> Item {
+        var i = newItem(item)
+        i.name = (i.name.isEmpty ? "Untitled" : i.name) + OfflineText.offlineCopySuffix
         return i
     }
 

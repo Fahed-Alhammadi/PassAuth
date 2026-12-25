@@ -467,6 +467,31 @@ public struct Field: Codable, Equatable, Sendable {
     }
 }
 
+extension Item {
+    /// Entries kept in the password history.
+    static let historyLimit = 20
+
+    /// Saving this over `old` with another password: the old one goes on top of the history, unless
+    /// it is there already.
+    mutating func keepPassword(of old: Item, at now: Int64) {
+        let was = old.login?.password ?? ""
+        guard login != nil, !was.isEmpty, was != login?.password, passwordHistory.first?.password != was else { return }
+        passwordHistory = Array(([PasswordChange(password: was, changedAt: now)] + passwordHistory).prefix(Self.historyLimit))
+    }
+
+    /// This version saved over `fresh`, which another device changed meanwhile ("Keep mine"): no
+    /// password of either is lost. The one replaced now comes first, then the other version's
+    /// history, then this one's, each password once.
+    func replacing(_ fresh: Item, at now: Int64) -> Item {
+        var out = self
+        var all = fresh.passwordHistory + passwordHistory
+        if let was = fresh.login?.password, !was.isEmpty, was != login?.password { all.insert(PasswordChange(password: was, changedAt: now), at: 0) }
+        var seen = Set<String>()
+        out.passwordHistory = Array(all.filter { seen.insert($0.password).inserted }.prefix(Self.historyLimit))
+        return out
+    }
+}
+
 public struct PasswordChange: Codable, Equatable, Sendable {
     public var password = ""
     public var changedAt: Int64 = 0

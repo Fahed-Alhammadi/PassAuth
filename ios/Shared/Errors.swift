@@ -90,6 +90,12 @@ public struct ConflictError: Error, LocalizedError, Sendable {
     public var errorDescription: String? { "This item was changed on another device." }
 }
 
+/// "Keep my version" for an item another device moved to the trash: the editor asks what to do.
+public struct TrashedElsewhereError: Error, LocalizedError, Sendable {
+    public let itemId: String
+    public var errorDescription: String? { OfflineText.trashedText }
+}
+
 public let secretKeyRequiredMessage = "secret_key_required"
 
 /// A request got no answer from the server (no network, DNS, refused or reset connection, TLS,

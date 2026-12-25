@@ -585,11 +585,26 @@ extension VaultRepository {
     }
 
     /// Remove a file: the item is saved without it first, then the server deletes the file (a file
-    /// already gone is fine).
+    /// already gone is fine). Needs a connection and no change waiting on the item: an edit that
+    /// waits can still be dropped, and its file must not be gone by then. Only a file the server
+    /// keeps for this item is deleted: copies made by earlier versions list the original's files.
     public func removeAttachment(_ attachmentId: String, from itemId: String) async throws {
         let entry = try attachmentEntry(itemId)
+        if entry.pending != nil { throw UserError(OfflineText.pendingFirst) }
+        if knownOffline { throw UserError(OfflineText.needsConnection) }
+        let account = activeId
+        let own: Bool
+        do {
+            own = try await storedAttachments(itemId).contains { AttachmentList.sameId($0.id, attachmentId) }
+        } catch is ApiError {
+            // The server doesn't say whose file it is: only the item's entry goes.
+            own = false
+        }
+        guard activeId == account else { throw UserError("The vault is locked. Unlock it and try again.") }
         try await updateItem(entry, AttachmentList.remove(entry.item, attachmentId))
-        try? await deleteStoredAttachment(attachmentId, account: activeId)
+        // The connection went meanwhile and the edit waits: the file stays as an unlisted upload.
+        if lastWriteQueued { return }
+        if own { try? await deleteStoredAttachment(attachmentId, account: account) }
     }
 
     /// Delete a file on the server (one no item lists any more). Already gone counts as done.

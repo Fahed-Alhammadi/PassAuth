@@ -171,10 +171,7 @@ extension VaultRepository {
         }
         var next = item
         next.updatedAt = now
-        let old = entry.item.login?.password ?? ""
-        if next.login != nil, !old.isEmpty, old != next.login?.password, next.passwordHistory == entry.item.passwordHistory {
-            next.passwordHistory = Array(([PasswordChange(password: old, changedAt: now)] + next.passwordHistory).prefix(20))
-        }
+        next.keepPassword(of: entry.item, at: now)
         let attempt = lastAttempt.flatMap { $0.itemId == entry.id ? $0.sent : nil }
         let kind: OfflineKind = entry.pending?.kind == .create ? .create : .edit
         try addOffline(OfflineChange(kind: kind, vaultId: entry.vaultId, itemId: entry.id, baseRevision: kind == .create ? nil : entry.revision,
@@ -232,14 +229,15 @@ extension VaultRepository {
             switch choice {
             case .keepMine:
                 guard let entry = served?.get(c.itemId), let item = c.decodedItem else { throw UserError(OfflineText.deletedText) }
-                try await updateLocked(entry, item, targetVaultId: nil)
+                // Never into the trash, where the user wouldn't see it again.
+                if entry.deletedAt != nil { throw UserError(OfflineText.trashedText) }
+                try await updateLocked(entry, AttachmentList.withAttachments(of: entry.item, item.replacing(entry.item, at: now)), targetVaultId: nil)
             case .keepBoth:
                 guard let item = c.decodedItem else { throw UserError(OfflineText.unreadable) }
                 _ = try await createLocked(OfflineQueue.copyItem(item), vaultId: c.vaultId, id: nil)
             case .saveAsNew:
-                guard var item = c.decodedItem else { throw UserError(OfflineText.unreadable) }
-                item.rev = 0
-                _ = try await createLocked(item, vaultId: c.vaultId, id: nil)
+                guard let item = c.decodedItem else { throw UserError(OfflineText.unreadable) }
+                _ = try await createLocked(OfflineQueue.newItem(item), vaultId: c.vaultId, id: nil)
             case .trashAnyway:
                 guard let entry = served?.get(c.itemId) else { break }
                 try await changeState(entry, .trash)

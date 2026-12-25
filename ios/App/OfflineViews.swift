@@ -179,21 +179,31 @@ struct OfflineConflictSheet: View {
     @ViewBuilder
     private func content(_ c: OfflineChange) -> some View {
         let other = model.repo.serverEntry(for: c)
-        let kind = OfflineQueue.conflictKind(c, serverHasItem: other != nil)
+        let kind = OfflineQueue.conflictKind(c, serverHasItem: other != nil, trashed: other?.deletedAt != nil)
         // A trash carries no item: the sheet shows the other device's version alone; an edit of
-        // a deleted item shows this device's alone.
+        // a deleted or trashed item shows this device's alone.
         let mine = c.kind == .trash ? other?.item : c.decodedItem
-        let fields = OfflineQueue.compare(mine: mine, theirs: c.kind == .trash ? mine : other?.item)
+        let fields = OfflineQueue.compare(mine: mine, theirs: kind == .trash || kind == .trashed ? mine : other?.item)
         let choices = OfflineQueue.choices(kind)
+        // The item may have gone to the trash since an answer was picked.
+        let picked = choice.flatMap { choices.contains($0) ? $0 : nil }
+        // Attached files stay where they are: a new item can't take them along.
+        let leavesFiles = (picked == .keepBoth || picked == .saveAsNew) && mine.map { AttachmentList.any([$0]) } == true
         let name = (mine?.name).flatMap { $0.isEmpty ? nil : $0 } ?? other?.item.name ?? "Untitled"
         PromptScaffold(error: error) {
             Section {
-                PromptHeader(symbol: "arrow.triangle.branch", title: OfflineText.conflict, subtitle: subtitle(kind, name: name))
+                PromptHeader(symbol: "arrow.triangle.branch", title: kind == .trashed ? OfflineText.trashedElsewhere : OfflineText.conflict, subtitle: subtitle(kind, name: name))
                     .promptPlainRow()
             }
             if kind == .deleted {
                 Section {
                     Text("This item was deleted on another device after you changed it here. Save your version as a new item, or discard it.")
+                        .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
+                }
+                .paRow()
+            } else if kind == .trashed {
+                Section {
+                    Text("This item was moved to the trash on another device after you changed it here. Save your version as a new item, or discard it.")
                         .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
                 }
                 .paRow()
@@ -208,7 +218,7 @@ struct OfflineConflictSheet: View {
                 Section {
                     ForEach(fields) { f in fieldRow(f, kind: kind) }
                 } header: {
-                    Text(kind == .deleted ? "Your version" : kind == .trash ? "The other device's version" : "This device · Other device")
+                    Text(kind == .deleted || kind == .trashed ? "Your version" : kind == .trash ? "The other device's version" : "This device · Other device")
                 } footer: {
                     if fields.contains(where: \.differs) && kind == .changed {
                         Text("Fields marked with a dot differ.")
@@ -218,14 +228,16 @@ struct OfflineConflictSheet: View {
             }
             Section {
                 ForEach(choices, id: \.self) { ch in
-                    ChoiceRow(title: ch.title, detail: detail(ch), symbol: symbol(ch), selected: choice == ch) { choice = ch }
+                    ChoiceRow(title: ch.title, detail: detail(ch), symbol: symbol(ch), selected: picked == ch) { choice = ch }
                         .accessibilityIdentifier("offline.choice.\(ch.rawValue)")
                 }
+            } footer: {
+                if leavesFiles { Text(kind == .deleted ? OfflineText.filesGone : OfflineText.filesStay) }
             }
             .paRow()
         } actions: {
-            PrimaryButton(title: busy ? "Saving…" : (choice?.title ?? "Choose an option"), busy: busy, enabled: choice != nil,
-                          destructive: choice == .discardMine || choice == .trashAnyway, action: { apply(c) })
+            PrimaryButton(title: busy ? "Saving…" : (picked?.title ?? "Choose an option"), busy: busy, enabled: picked != nil,
+                          destructive: picked == .discardMine || picked == .trashAnyway, action: { apply(c, picked) })
                 .accessibilityIdentifier("offline.apply")
             QuietActions {
                 QuietButton(title: "Decide later") { dismiss() }.disabled(busy)
@@ -288,6 +300,7 @@ struct OfflineConflictSheet: View {
         switch kind {
         case .changed: "“\(name)” was changed here and on another device."
         case .deleted: "“\(name)” was deleted on another device."
+        case .trashed: "“\(name)” is in the trash now."
         case .trash: "“\(name)” was changed on another device."
         }
     }
@@ -314,7 +327,7 @@ struct OfflineConflictSheet: View {
         }
     }
 
-    private func apply(_ c: OfflineChange) {
+    private func apply(_ c: OfflineChange, _ choice: OfflineChoice?) {
         guard let choice, !busy else { return }
         busy = true
         error = nil
