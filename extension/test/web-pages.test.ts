@@ -26,6 +26,8 @@ const h = vi.hoisted(() => {
     login: (): unknown => ({ done: true }),
     members: [] as Record<string, unknown>[],
     removal: null as unknown,
+    /** What an email for two-step login waits for. */
+    mail: null as Promise<void> | null,
     /** The pin of every other person. */
     pin: "match",
   };
@@ -65,7 +67,10 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     lastEmail: () => "sam@example.test",
     usesKeptKey: () => false,
     rememberedSecretKey: () => null,
-    sendTwoFactorEmail: (token: string) => failing(`mail ${token}`),
+    sendTwoFactorEmail: async (token: string) => {
+      h.calls.push(`mail ${token}`);
+      await h.mail;
+    },
     verifyTwoFactor: async (_token: string, provider: string, code: string) => {
       h.calls.push(`verify ${provider} ${code}`);
       return "done";
@@ -73,7 +78,7 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     signsSharing: () => true,
     personState: () => ({ status: h.pin, verified: false, signing: true, fingerprint: "bob-fingerprint", hash: "h", pinnedEmail: "bob@example.test" }),
     loadMembers: async () => ({ members: h.members, keyEpoch: 0, roster: null, rosterSeq: 1 }),
-    shareVault: (vaultId: string, who: { user_id: string }, role: string) => failing(`share ${vaultId} ${who.user_id} ${role}`),
+    shareVault: (vaultId: string, who: { user_id: string }, role: string, opts: { existing?: boolean }) => failing(`share ${vaultId} ${who.user_id} ${role}${opts.existing ? " existing" : ""}`),
     removeMember: (vaultId: string, user: string) => failing(`remove ${vaultId} ${user}`, h.removal),
     removeMemberKeepKey: (vaultId: string, user: string) => failing(`drop ${vaultId} ${user}`),
   };
@@ -104,7 +109,7 @@ beforeEach(() => {
   initSync({ module: readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../web/src/wasm/passauth_core_bg.wasm")) });
   localStorage.clear();
   sessionStorage.clear();
-  Object.assign(h, { calls: [], api: [], answers: {}, members: [], removal: null, pin: "match", login: () => ({ done: true }) });
+  Object.assign(h, { calls: [], api: [], answers: {}, members: [], removal: null, mail: null, pin: "match", login: () => ({ done: true }) });
   h.config = { features: ["signed_sharing", "emergency_access"], email_enabled: true, signups_allowed: true };
   h.state = {
     status: "unlocked",
@@ -225,6 +230,26 @@ test("the email code: asking for it is the first step, once, and then the field 
   expect(h.calls.at(-1)).toBe("verify email 123456");
 });
 
+test("an email asked for by a sign-in that was left doesn't count for the next one", async () => {
+  h.login = () => ({ done: false, twoFactorToken: "one", providers: ["email", "recovery"] });
+  let arrive = () => {};
+  h.mail = new Promise<void>((r) => {
+    arrive = r;
+  });
+  await signIn();
+  await click("Email me a code");
+  await click("Use a different account");
+  h.login = () => ({ done: false, twoFactorToken: "two", providers: ["email", "recovery"] });
+  await put(field("input[type=password]"), "wrong horse");
+  await click("Sign in");
+  await act(async () => arrive());
+  expect(text()).not.toContain("We sent a code");
+  h.mail = null;
+  await click("Email me a code");
+  expect(h.calls).toEqual(["mail one", "mail two"]);
+  expect(text()).toContain("We sent a code");
+});
+
 // ------------------------------------------------------- emergency access
 
 const person = (id: string) => ({ id, email: `${id}@example.test`, name: "", public_key: `key-${id}` });
@@ -300,6 +325,11 @@ test("the lock time follows the choice, and the server's limit wins", async () =
   await open("/settings/preferences");
   expect(select().value).toBe("3");
   expect([...select().options].map((o) => o.value)).toEqual(["1", "3"]);
+  // Ten minutes were chosen as the server's limit, which is gone now: the list shows the lock that is in force.
+  localStorage.setItem("passauth.lockMinutes", "10");
+  h.config = { ...h.config, policies: {} };
+  await open("/settings/preferences");
+  expect(select().value).toBe("10");
 });
 
 test("the Account page says that the address can't be changed", async () => {
@@ -323,7 +353,7 @@ test("a member's access is changed in the list, after a question; never the owne
   expect(text("dialog")).toContain("bob-fingerprint");
   expect(h.calls).toEqual([]);
   await click("Change access");
-  expect(h.calls).toEqual(["share fam bob write"]);
+  expect(h.calls).toEqual(["share fam bob write existing"]);
   h.pin = "changed";
   await manage();
   expect(roles()[0].disabled).toBe(true);
@@ -540,11 +570,11 @@ test("Overview: the setup list, hidden for good on request; open sign-ups are st
 test("Overview: a plain-text admin token and a missing folder for files are said, only when they apply", async () => {
   await admin("/admin/overview", { config: { admin_login: "token", attachments_storage: false } });
   expect(text()).toContain("stored as plain text");
-  expect(text()).toContain("no folder for attachment files");
+  expect(text()).toContain("no folder it can write attachment files to");
   await admin("/admin/overview", { config: { admin_login: "token", admin_token_hashed: true } });
   expect(text()).toContain("You sign in with ADMIN_TOKEN");
   expect(text()).not.toContain("plain text");
   await admin("/admin/overview");
   expect(text()).not.toContain("ADMIN_TOKEN");
-  expect(text()).not.toContain("no folder for attachment files");
+  expect(text()).not.toContain("attachment files");
 });

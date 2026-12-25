@@ -676,6 +676,19 @@ describe("signed sharing in the vault", () => {
     expect(getState().pendingRotations).toEqual([]);
   });
 
+  it("a change of access never invites someone again who was removed since the list was shown", async () => {
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "read", { confirmed: c }));
+    const bob = id("bob");
+    const posts = () => w.calls.filter((c) => c.method === "POST" && c.path === `/vaults/${vid()}/members`).length;
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c, existing: true }));
+    expect([w.vault.members.get(bob)!.role, posts()]).toEqual(["write", 2]);
+    // Another admin removed Bob meanwhile, and this page still lists him.
+    w.vault.members.delete(bob);
+    await expect(shareVault(vid(), found("bob"), "admin", { existing: true })).rejects.toThrow("isn't in the vault any more");
+    expect([w.vault.members.has(bob), posts()]).toEqual([false, 2]);
+  });
+
   it("never opens a vault whose share doesn't match its row, and shows why", async () => {
     await signIn("alice");
     await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));

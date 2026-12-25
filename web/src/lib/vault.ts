@@ -3795,6 +3795,14 @@ async function membersChangedError(e: unknown, vaultId: string, rows: readonly {
 /** Options of a signed change: `confirmed` once the user confirmed the member review (`ReviewNeededError`). */
 export interface ChangeOptions {
   confirmed?: Confirmation;
+  /** `shareVault`: only change the access of someone who is in the vault. Without it, a person removed meanwhile would be invited again. */
+  existing?: boolean;
+}
+
+/** A change of access for someone who left the vault, or was removed, since the list was shown. */
+const NOT_A_MEMBER = "This person isn't in the vault any more, so nothing was changed.";
+function requireMember(members: readonly { user_id: string }[], userId: string, opts: ChangeOptions) {
+  if (opts.existing && !members.some((m) => m.user_id === userId)) throw new Error(NOT_A_MEMBER);
 }
 
 /**
@@ -3811,6 +3819,8 @@ export async function shareVault(
 ): Promise<"invited" | "active" | null> {
   if (typeof user.user_id !== "string" || typeof user.public_key !== "string" || !user.public_key) throw new Error(UNEXPECTED_RESPONSE);
   requireWritableServer();
+  // Signed sharing checks this on the member lists it signs from.
+  if (opts.existing && !signedSharingOn()) requireMember((await loadMembers(vaultId)).members, user.user_id, opts);
   const r = signedSharingOn()
     ? await signedShare(vaultId, { ...identityOf({ signing_key: null, identity_signature: null, x25519_signature: null, ...user }), email: cleanText(user.email) }, role, opts)
     : await withCurrentKey(() => {
@@ -3847,6 +3857,7 @@ async function signedShare(vaultId: string, recipient: PublicIdentity & { email:
   for (let attempt = 1; ; attempt++) {
     try {
       const answer = await loadMembers(vaultId);
+      requireMember(answer.members, recipient.user_id, opts);
       const v = vaultFor(vaultId);
       if (v.epoch === undefined) throw new RaceError();
       const change = { user: recipient, role };
@@ -3864,6 +3875,7 @@ async function signedShare(vaultId: string, recipient: PublicIdentity & { email:
       const share = signed.sealAndSign(v.key, vaultId, recipient, role, v.epoch);
       // Fetched again right before signing: the roster must list exactly what was reviewed.
       const again = await loadMembers(vaultId);
+      requireMember(again.members, recipient.user_id, opts);
       const now = vaultFor(vaultId);
       if (again.keyEpoch !== v.epoch || now.epoch !== v.epoch || again.rosterSeq !== answer.rosterSeq) throw new RaceError();
       const roster = signed.signRosterFor(now.key, vaultId, plan, v.epoch, rowsOf(again.members, change));
@@ -4023,7 +4035,7 @@ export const removalTooLarge = (e: unknown): boolean => e instanceof ApiError &&
 
 /** What to do about a vault whose items don't fit in one request: its key can't be replaced until it is smaller. */
 const TOO_LARGE_TO_REKEY =
-  "This vault is too large for its key to be replaced. Empty the trash, delete large items or move them to another vault, then replace the key.";
+  "This vault is too large for its key to be replaced. Empty the trash, delete large items or move them to another vault, then replace the key. If the vault is small, a proxy in front of the server may refuse large requests: ask the server's admin.";
 
 /**
  * Take a member's access away and leave the key as it is: only the explicit second step after `removalTooLarge`, never

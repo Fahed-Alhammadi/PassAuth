@@ -584,7 +584,7 @@ function WebLockCard() {
         title="Lock the vault after"
         control={
           <select className="select" value={String(minutes)} onChange={(e) => setLockMinutes(Number(e.target.value))}>
-            {webLockOptions(max).map(([v, label]) => (
+            {webLockOptions(max, minutes).map(([v, label]) => (
               <option key={String(v)} value={String(v)}>
                 {label}
               </option>
@@ -2249,9 +2249,13 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
   async function changeRole(who: Member, role: Role, confirmed?: Confirmation) {
     const shown = memberTitle(who);
     try {
-      await shareVault(vault.id, who, role, { confirmed });
+      await shareVault(vault.id, who, role, { confirmed, existing: true });
     } catch (e) {
-      if (!(e instanceof ReviewNeededError)) throw e;
+      if (!(e instanceof ReviewNeededError)) {
+        // They may have left or been removed meanwhile: the list behind the question shows who is there now.
+        void reloadMembers();
+        throw e;
+      }
       setChanging(null);
       setReview({ review: e.review, title: `Change ${shown}'s access?`, action: "Change access", run: (c) => changeRole(who, role, c) });
       return;
@@ -2465,7 +2469,7 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
           </div>
           <p className="card-text">
             To replace the key afterwards, make the vault smaller: empty the trash, delete large items or move them to another vault. Then choose Replace vault
-            key here.
+            key here. If the vault is small, a proxy in front of the server may refuse large requests: ask the server's admin.
           </p>
         </ConfirmDialog>
       )}

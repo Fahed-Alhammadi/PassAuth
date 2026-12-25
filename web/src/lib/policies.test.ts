@@ -210,6 +210,10 @@ describe("vault timeout", () => {
     expect(minutes(240)).toEqual([1, 5, 15]);
     expect(minutes(10)).toEqual([1, 5, 10]);
     expect(minutes(1)).toEqual([1]);
+    // Chosen while the limit was 10: still the lock in force after the limit went, so it has to be in the list.
+    expect(webLockMinutes(0, 10)).toBe(10);
+    expect(webLockOptions(0, 10).map(([v]) => v)).toEqual([1, 5, 10, 15]);
+    expect(webLockOptions(3, 10).map(([v]) => v)).toEqual([1, 3]);
   });
 });
 

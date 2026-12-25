@@ -133,9 +133,14 @@ const webLockLimit = (maxMinutes: number): number => (maxMinutes > 0 ? Math.min(
 /** The web vault's idle lock in minutes: the one chosen in this browser, never above `webLockLimit`. */
 export const webLockMinutes = (maxMinutes: number, chosen = WEB_LOCK_MINUTES): number => Math.min(chosen, webLockLimit(maxMinutes));
 
-/** The idle locks to choose from in the web vault, under the server's longest timeout. */
-export const webLockOptions = (maxMinutes: number): [VaultTimeout, string][] =>
-  timeoutOptions([1, 5, WEB_LOCK_MINUTES].map((m) => [m, minutesLabel(m)]), webLockLimit(maxMinutes));
+/**
+ * The idle locks to choose from in the web vault, under the server's longest timeout. `current`, the one in force, is
+ * always listed: a limit chosen earlier (10 minutes, say) stays the choice after the server's limit changed.
+ */
+export const webLockOptions = (maxMinutes: number, current = WEB_LOCK_MINUTES): [VaultTimeout, string][] => {
+  const choices = [...new Set([1, 5, WEB_LOCK_MINUTES, webLockMinutes(maxMinutes, current)])].sort((a, b) => a - b);
+  return timeoutOptions(choices.map((m) => [m, minutesLabel(m)]), webLockLimit(maxMinutes));
+};
 
 // --------------------------------------------------------------- violations
 

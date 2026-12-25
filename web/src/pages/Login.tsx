@@ -101,6 +101,8 @@ export function LoginPage() {
   /** Two-step codes by email: when the last one was sent (null: none yet), and whether one is on its way. */
   const [mailedAt, setMailedAt] = useState<number | null>(null);
   const [mailing, setMailing] = useState(false);
+  /** The two-step sign-in on screen: an email asked for by an earlier one says nothing about it. */
+  const mailFor = useRef<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   /** Signing in with another device's approval: where the request stands (null: the master password form). */
   const [device, setDevice] = useState<DeviceLoginState | null>(null);
@@ -138,6 +140,8 @@ export function LoginPage() {
     setTwoFactor({ token, providers: usable });
     setProvider(usable[0] ?? "recovery");
     setMailedAt(null);
+    setMailing(false);
+    mailFor.current = token;
     setHint(
       providers.includes("passkey") && !usable.includes("passkey") && usable.every((p) => p === "recovery")
         ? "This account uses a security key for two-step login, which this app doesn't support yet. Use a recovery code, or sign in with the web vault in a browser."
@@ -243,15 +247,17 @@ export function LoginPage() {
 
   async function emailCode() {
     if (!twoFactor || mailing) return;
+    const { token } = twoFactor;
+    const current = () => mailFor.current === token;
     setMailing(true);
     setError(null);
     try {
-      await sendTwoFactorEmail(twoFactor.token);
-      setMailedAt(Date.now());
+      await sendTwoFactorEmail(token);
+      if (current()) setMailedAt(Date.now());
     } catch (err) {
-      setError(friendlyError(err));
+      if (current()) setError(friendlyError(err));
     } finally {
-      setMailing(false);
+      if (current()) setMailing(false);
     }
   }
 
@@ -298,6 +304,7 @@ export function LoginPage() {
 
   const pickProvider = (p: string) => (keyPageWaiter.cancel(), setProvider(p), setCode(""), setError(null));
   const startOver = () => {
+    mailFor.current = null;
     keyPageWaiter.cancel();
     if (device) return stopDevice();
     setTwoFactor(null);
@@ -536,7 +543,10 @@ function SignInHelp({ canUseDevice, onClose }: { canUseDevice: boolean; onClose:
         </section>
         <section className="stack-s">
           <h3>You don't have your Secret Key</h3>
-          <p className="card-text">It is in the Emergency Kit you saved. The server doesn't have it.</p>
+          <p className="card-text">
+            It is in the Emergency Kit you saved. The server doesn't have it. A browser or computer where you're still signed in may have it too: open Settings
+            there, under Password and keys, and save the kit again.
+          </p>
         </section>
         <section className="stack-s">
           <h3>You lost your second step</h3>

@@ -791,7 +791,8 @@ function OverviewCard({ o, twoStep }: { o: Overview; twoStep: boolean }) {
       )}
       {!c.attachments_storage && (
         <div className="alert alert-info" role="note">
-          This server has no folder for attachment files, so nobody can add files to items. Set ATTACHMENTS_DIR in the server's .env file to a folder on its data
+          This server has no folder it can write attachment files to, so nobody can add files to items. The server's log says why. Check that its data volume is
+          mounted and writable, or set ATTACHMENTS_DIR in the server's .env file to a folder on its data
           volume, for example <code className="mono">/data/attachments</code>, and run <code className="mono">docker compose up -d</code>.
         </div>
       )}
