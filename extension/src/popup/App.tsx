@@ -399,6 +399,11 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote
           // Signed in (or nothing left to wait for): the popup shows what is there now.
           if (!s) return onDone();
           if (s.challenge) showChallenge(s.challenge, { provider: "passkey" });
+          else {
+            // Locked meanwhile: there is no second step left to go on with.
+            setChallenge(null);
+            setPassword("");
+          }
           setError(s.error ?? null);
         },
         () => {},

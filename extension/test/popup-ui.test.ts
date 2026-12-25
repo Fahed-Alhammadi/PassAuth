@@ -194,6 +194,24 @@ test("a sign-in that is gone falls back to the form with the reason", async () =
   expect(text()).toContain("Sign-in expired. Start again.");
 });
 
+test("a lock while the security key window waits: the open popup goes back to the form with the reason", async () => {
+  signedOut();
+  const withKey = { ...challenge, providers: ["passkey"], keyPage: true };
+  let now: unknown = null;
+  answers["twoStepKey:status"] = () => now;
+  answers.login = () => ({ twoFactor: withKey });
+  await open();
+  await signIn();
+  now = { status: "waiting", email: "alex@example.com", challenge: withKey };
+  await click("Use security key");
+  expect(text()).toContain("Waiting for your security key");
+  now = { status: "failed", email: "alex@example.com", error: "Sign-in expired. Start again." };
+  await vi.waitFor(() => expect(text()).toContain("Sign-in expired. Start again."), { timeout: 3000 });
+  expect(button("Use security key")).toBeFalsy();
+  expect(button("Sign in")).toBeTruthy();
+  expect((document.querySelector('input[type="password"]') as HTMLInputElement).value).toBe("");
+});
+
 test("Open in a window takes the email along, never the password", async () => {
   signedOut();
   const create = vi.spyOn(fake.chrome.windows, "create");
