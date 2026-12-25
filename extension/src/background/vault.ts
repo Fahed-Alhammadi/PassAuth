@@ -680,7 +680,7 @@ export async function login(email: string, password: string, secretKey?: string)
   return { done: true };
 }
 
-/** `remember`: keep a "remember this device" token, so this browser skips the two-step code for 30 days. */
+/** `remember`: keep a "remember this device" token, so this browser skips the two-step code for the days the server allows (30 by default). */
 export async function verifyTwoFactor(token: string, provider: string, code: string, remember: boolean) {
   pendingFor(token);
   const result = await api<LoginFinishResponse>("/auth/2fa/verify", { body: { two_factor_token: token, provider, code, remember }, auth: false });

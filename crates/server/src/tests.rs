@@ -2835,6 +2835,7 @@ async fn config_lists_the_api_version_and_features() {
         ])
     );
     assert_eq!(v["trash_days"], 0);
+    assert_eq!(v["remember_device_days"], 30);
     assert_eq!(
         v["limits"],
         json!({

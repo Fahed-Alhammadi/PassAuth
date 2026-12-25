@@ -328,7 +328,7 @@ const CODE_TEXT = new Map<string, string>([
   ["quota_exceeded", QUOTA_EXCEEDED],
   ["insufficient_storage", OUT_OF_STORAGE],
   ["expired", "This took too long and expired. Start again."],
-  ["invalid_code", "That code didn't work. Enter the code that's showing now and try again."],
+  ["invalid_code", "That code didn't work. Enter the newest code and try again."],
   ["invalid_credentials", "That master password is wrong. Check it and try again."],
   ["unauthorized", "You're signed out. Sign in again, then try again."],
   ["session_expired", "Your session has ended. Sign in again."],
@@ -461,6 +461,8 @@ export interface PublicConfig {
   features?: string[];
   /** Days items stay in the trash before the server deletes them; 0 = never (servers with `trash_retention`). */
   trash_days?: number;
+  /** Days "Don't ask again on this device" skips two-step login; older servers omit it. */
+  remember_device_days?: number;
   /**
    * What the server takes (older servers omit it): items per import request, KiB per encrypted item, the longest a
    * Send stays and its largest encrypted text, the largest attachment (encrypted, in MB).
