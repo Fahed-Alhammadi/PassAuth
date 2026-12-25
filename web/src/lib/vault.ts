@@ -298,6 +298,8 @@ export interface State {
   policyViolations: Violation[];
   /** Emergency access: why PassAuth left the contacts' keys alone (the server's list of them looked rolled back). */
   emergencyNotice: string | null;
+  /** Emergency access requests waiting for this account's answer: without one, access is given when the waiting period ends. */
+  emergencyWaiting: number;
   /** Signed sharing: vaults that failed their check (empty while locked or without the feature). */
   blockedVaults: BlockedVault[];
   /** Signed sharing: sealed vaults the server lists that the account never accepted (Accept / Decline, like invitations). */
@@ -353,6 +355,7 @@ const initial: State = {
   invitations: [],
   policyViolations: [],
   emergencyNotice: null,
+  emergencyWaiting: 0,
   blockedVaults: [],
   consents: [],
   keyChanges: [],
@@ -781,7 +784,7 @@ function dropKeys() {
   if (state.lockedReason) set({ lockedReason: null });
   liveTries = 0;
   if (old.length || state.items.length || state.invitations.length || state.blockedVaults.length || state.consents.length || state.unopenable.length || state.deviceRecordUnreadable)
-    set({ vaults: [], items: [], invitations: [], blockedVaults: [], consents: [], keyChanges: [], signingNotice: null, unopenable: [], deviceRecordUnreadable: false });
+    set({ vaults: [], items: [], invitations: [], emergencyWaiting: 0, blockedVaults: [], consents: [], keyChanges: [], signingNotice: null, unopenable: [], deviceRecordUnreadable: false });
   old.forEach((v) => v.key.free());
 }
 
@@ -1317,7 +1320,7 @@ export async function reauth(password: string): Promise<string> {
 /** Lock this tab; `everywhere` also locks the vault in this browser's other tabs. */
 export function lock(everywhere = true) {
   dropKeys();
-  set({ status: "locked", vaults: [], items: [], revision: 0, warnings: [], invitations: [], emergencyNotice: null, blockedVaults: [], consents: [], keyChanges: [], signingNotice: null });
+  set({ status: "locked", vaults: [], items: [], revision: 0, warnings: [], invitations: [], emergencyNotice: null, emergencyWaiting: 0, blockedVaults: [], consents: [], keyChanges: [], signingNotice: null });
   if (everywhere) channel?.postMessage({ type: "lock" });
 }
 
@@ -2115,6 +2118,7 @@ function materialize(snap: Snapshot): void {
     revision: snap.revision,
     warnings,
     invitations,
+    emergencyWaiting: snap.emergencyWaiting ?? 0,
     blockedVaults: blocked,
     consents,
     keyChanges: [...changedKeys.values()],
@@ -4014,6 +4018,29 @@ export async function removeMember(vaultId: string, userId: string, opts: Rotati
   vaultKeysChanged();
 }
 
+/** The combined request of `removeMember` is larger than the server (or a proxy in front of it) takes: nobody was removed. */
+export const removalTooLarge = (e: unknown): boolean => e instanceof ApiError && e.status === 413;
+
+/** What to do about a vault whose items don't fit in one request: its key can't be replaced until it is smaller. */
+const TOO_LARGE_TO_REKEY =
+  "This vault is too large for its key to be replaced. Empty the trash, delete large items or move them to another vault, then replace the key.";
+
+/**
+ * Take a member's access away and leave the key as it is: only the explicit second step after `removalTooLarge`, never
+ * a silent fallback, since the old key works until it is replaced. The server marks the vault (`rotation_pending`), so
+ * every manager's app asks for the new key. Already gone counts as done.
+ */
+export async function removeMemberKeepKey(vaultId: string, userId: string) {
+  requireWritableServer();
+  try {
+    await api(`/vaults/${vaultId}/members/${userId}`, { method: "DELETE" });
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) throw e;
+  }
+  // They are out: a sync that fails now comes later, and doesn't make this a failure.
+  await sync().catch(() => {});
+}
+
 /** Replace a vault's key and re-encrypt its items (finishes a member removal). */
 export async function rotateVaultKey(vaultId: string, opts: RotationOptions = {}) {
   await sendRotation(vaultId, `/vaults/${vaultId}/rotate`, undefined, opts);
@@ -4094,7 +4121,7 @@ async function sendRotation(vaultId: string, path: string, without?: string, opt
     }
     if (gen !== generation || !account) throw new Error(LOCKED_DURING);
     if (opts.expectMembers && !sameSet(answer.members.map((m) => m.user_id), opts.expectMembers))
-      throw new Error("This vault's members changed just now, so PassAuth didn't replace its key automatically. Check the vault in Settings, Vaults & sharing.");
+      throw new Error("This vault's members changed just now, so PassAuth didn't replace its key automatically. Check the vault in Settings, under Vaults.");
     const members = answer.members.filter((m) => m.user_id !== without);
     // The vault as this sync verified it: its key handle, epoch, items and name, looked up after the request.
     const v = state.vaults.find((x) => x.id === vaultId);
@@ -4184,6 +4211,7 @@ async function sendRotation(vaultId: string, path: string, without?: string, opt
         if (hasErrorCode(e, "update_required")) throw new Error(MEMBERS_SIGNED_UPDATE);
         // 30 key replacements per vault and hour (signed sharing's retired key ids stay bounded).
         if (hasErrorCode(e, "rate_limited") || (e instanceof ApiError && e.status === 429)) throw new Error(KEY_REPLACEMENTS_LIMIT);
+        if (!without && removalTooLarge(e)) throw new Error(TOO_LARGE_TO_REKEY);
         if (!keyChanged(e)) throw e;
         // Someone else replaced the key after our sync, and nothing was changed. Show the vault as it is now and let
         // the user decide again. Their new key also finishes a removal this browser still had to secure.

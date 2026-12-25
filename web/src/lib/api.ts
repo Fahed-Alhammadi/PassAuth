@@ -389,6 +389,10 @@ const MESSAGE_TEXT = new Map<string, string>([
   ["the owner cannot be removed", "The owner of a vault can't be removed."],
   ["invalid email address", "Enter a valid email address."],
   ["name too long", "That name is too long. Shorten it and try again."],
+  [
+    "this person has too many invitations waiting; ask them to accept or decline some first",
+    "This person has too many invitations waiting. Ask them to accept or decline some, then try again.",
+  ],
 ]);
 
 /**

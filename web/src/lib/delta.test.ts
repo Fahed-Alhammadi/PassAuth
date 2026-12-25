@@ -330,3 +330,12 @@ describe("sameCiphertext", () => {
     expect(sameCiphertext(a, { ...a, vault_id: "B" })).toBe(false);
   });
 });
+
+describe("emergency access requests waiting for the account", () => {
+  it("every answer says how many, a delta too; nothing or anything else counts as none", () => {
+    const first = snap({ ...full([vault("v", 1)], []), emergency_waiting: 2 });
+    expect(first.emergencyWaiting).toBe(2);
+    expect(merge(first, { ...delta([vault("v", 1)], []), emergency_waiting: 1 }).snapshot.emergencyWaiting).toBe(1);
+    for (const value of [undefined, 0, "3", -1, 1.5]) expect(merge(first, { ...delta([vault("v", 1)], []), emergency_waiting: value }).snapshot.emergencyWaiting).toBeUndefined();
+  });
+});

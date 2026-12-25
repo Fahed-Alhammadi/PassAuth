@@ -18,7 +18,7 @@
  */
 import { checkView } from "./manifest";
 import * as core from "../wasm/passauth_core";
-import { ApiError, UnreachableError, api, friendlyError, hasErrorCode, hasFeature, knownPublicConfig, loadPublicConfig } from "./api";
+import { ApiError, UnreachableError, api, friendlyError, hasErrorCode, hasFeature, knownPublicConfig, loadPublicConfig, serverTooOld } from "./api";
 import {
   EMPTY_ROSTER,
   KEY_VERSION,
@@ -77,13 +77,13 @@ function grantOf(value: unknown): Grant {
 export const listGrants = async (): Promise<GrantLists> => readGrants(await api("/emergency-access"));
 
 /**
- * Throws unless the server gives contacts emergency keys (v2): an older one would store this app's sealed key as an
- * account key and hand out vault keys this app can't open.
+ * Throws unless the server is known to be one this app works with (`serverTooOld`): all of those give contacts emergency
+ * keys (v2). An older one would store this app's sealed key as an account key.
  */
 async function requireEmergencyKeys(): Promise<void> {
   const config = knownPublicConfig() ?? (await loadPublicConfig());
   if (!config) throw new UnreachableError();
-  if (!hasFeature(config, "emergency_vault_keys")) throw new Error(SERVER_TOO_OLD);
+  if (serverTooOld(config)) throw new Error(SERVER_TOO_OLD);
 }
 
 /** Name a trusted contact (an account on this server with a verified email address). */
@@ -503,7 +503,7 @@ let fillAgain = false;
 
 async function fillOnce() {
   const config = knownPublicConfig() ?? (await loadPublicConfig());
-  if (!hasFeature(config, "emergency_access") || !hasFeature(config, "emergency_vault_keys")) return;
+  if (!hasFeature(config, "emergency_access")) return;
   if (getState().status !== "unlocked") return;
   const lists = await listGrants();
   const opened = openRoster(lists);
@@ -562,10 +562,21 @@ const reauthHeader = async (password: string) => ({ "x-reauth-token": await reau
 export const changeWait = async (id: string, waitDays: number, password?: string) =>
   grantOf(await api(path(id), { method: "PUT", body: { wait_days: waitDays }, headers: password ? await reauthHeader(password) : undefined }));
 export const acceptGrant = async (id: string) => grantOf(await api(path(id, "/accept"), { method: "POST" }));
-export const requestAccess = async (id: string) => grantOf(await api(path(id, "/request"), { method: "POST" }));
+/** Ask for access. `ownerEmailed`: whether the server can email them about it; null when it doesn't say (older servers). */
+export async function requestAccess(id: string): Promise<{ ownerEmailed: boolean | null }> {
+  const answer = await api<{ owner_emailed?: unknown } | null>(path(id, "/request"), { method: "POST" });
+  grantOf(answer);
+  return { ownerEmailed: typeof answer?.owner_emailed === "boolean" ? answer.owner_emailed : null };
+}
+/** After an answer to a request: the notice about waiting requests follows the next sync. */
+const answered = (g: Grant): Grant => {
+  void sync().catch(() => {});
+  return g;
+};
 /** Approve a request now; needs the master password. */
-export const approveGrant = async (id: string, password: string) => grantOf(await api(path(id, "/approve"), { method: "POST", headers: await reauthHeader(password) }));
-export const rejectGrant = async (id: string) => grantOf(await api(path(id, "/reject"), { method: "POST" }));
+export const approveGrant = async (id: string, password: string) =>
+  answered(grantOf(await api(path(id, "/approve"), { method: "POST", headers: await reauthHeader(password) })));
+export const rejectGrant = async (id: string) => answered(grantOf(await api(path(id, "/reject"), { method: "POST" })));
 
 /** What removing a contact did about vault keys: how many were replaced, and why the rest wasn't (null: all done). */
 export interface Removal {

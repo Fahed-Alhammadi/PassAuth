@@ -1,6 +1,6 @@
 import { ManifestNotices } from "./Shell";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent, type ReactNode } from "react";
-import { setShowIcons, setTheme, useShowIcons, useTheme, type Theme } from "../lib/prefs";
+import { setLockMinutes, setShowIcons, setTheme, useLockMinutes, useShowIcons, useTheme, type Theme } from "../lib/prefs";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import type { VaultSettingsState } from "../lib/routes";
 import QRCode from "qrcode";
@@ -14,7 +14,7 @@ import { ATTACHMENT_QUOTA_EXCEEDED, ApiError, api, friendlyError, hasErrorCode, 
 import { clientInfo, deviceKindInfo } from "../lib/clients";
 import { sharerListedAs, sharerName, sharerShortName, type Invitation } from "../lib/invitations";
 import { clientName, getDesktop, isDesktop, type DesktopAppHook, type DesktopHooks, type TimeoutSettings, type VaultTimeoutHook } from "../lib/platform";
-import { MIN_MASTER_PASSWORD, clampTimeout, minPasswordLength, minutesLabel, newKeysMeetKdf, timeoutOptions } from "../lib/policies";
+import { MIN_MASTER_PASSWORD, clampTimeout, minPasswordLength, minutesLabel, newKeysMeetKdf, timeoutOptions, webLockMinutes, webLockOptions } from "../lib/policies";
 import { server } from "../lib/server";
 import { UNEXPECTED_RESPONSE, isTrashed, readRecoveryCodes, type Role } from "../lib/types";
 import {
@@ -73,7 +73,9 @@ import {
   notePolicyViolations,
   reauth,
   rememberedSecretKey,
+  removalTooLarge,
   removeMember,
+  removeMemberKeepKey,
   renameVault,
   rotateVaultKey,
   sealAvatar,
@@ -159,6 +161,8 @@ const GROUPS = ["You", "Security", "Sharing", "About"] as const;
 const UNTITLED_GROUPS: readonly string[] = ["About"];
 type TabKey = (typeof TABS)[number]["key"];
 
+/** The access people can be given (a vault keeps its one owner). */
+const GRANTABLE: Role[] = ["read", "write", "admin"];
 const ROLE_LABEL: Record<Role, string> = { owner: "Owner", admin: "Admin", write: "Can edit", read: "Can view" };
 
 // ---------------------------------------------------------------- helpers
@@ -204,7 +208,8 @@ export function SettingsPage() {
   const config = usePublicConfig();
   const activityLog = config !== null;
   const emergency = hasFeature(config, "emergency_access");
-  const waiting = useVault().invitations.length;
+  const { invitations, emergencyWaiting } = useVault();
+  const waiting = invitations.length;
 
   const reload = useCallback(async () => {
     try {
@@ -252,7 +257,7 @@ export function SettingsPage() {
       </>
     );
 
-  const shown = TABS.filter((t) => (t.key !== "activity" || activityLog || current === t.key) && (t.key !== "emergency" || emergency || current === t.key));
+  const shown = TABS.filter((t) => (t.key !== "activity" || activityLog || current === t.key) && (t.key !== "emergency" || emergency || emergencyWaiting > 0 || current === t.key));
   /** What the rail says next to a section, at a glance. */
   const status = (key: TabKey): ReactNode => {
     if (key === "two-step" && account) {
@@ -269,6 +274,16 @@ export function SettingsPage() {
             {waiting}
           </span>
           <span className="sr-only">, {waiting === 1 ? "1 invitation" : `${waiting} invitations`}</span>
+        </>
+      );
+    }
+    if (key === "emergency" && emergencyWaiting > 0) {
+      return (
+        <>
+          <span className="rail-status is-count" aria-hidden="true">
+            {emergencyWaiting}
+          </span>
+          <span className="sr-only">, {emergencyWaiting === 1 ? "1 request" : `${emergencyWaiting} requests`} waiting for your answer</span>
         </>
       );
     }
@@ -466,6 +481,7 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
           {!account.email_verified && (
             <span className="field-hint">Others can't share vaults with you until you verify your email. Check your inbox for the verification link.</span>
           )}
+          <span className="field-hint">The address of an account can't be changed yet.</span>
         </div>
       </section>
 
@@ -547,9 +563,39 @@ function PreferencesTab() {
         </Setting>
       </section>
 
-      {desktop?.vaultTimeout && <VaultTimeoutCard hook={desktop.vaultTimeout} />}
+      {desktop?.vaultTimeout ? <VaultTimeoutCard hook={desktop.vaultTimeout} /> : <WebLockCard />}
       {desktop && <DesktopAppCard desktop={desktop} hook={desktop.app} />}
     </>
+  );
+}
+
+/**
+ * The web vault's idle lock, for this browser: at most 15 minutes, and never longer than the server's longest vault
+ * timeout (policy), which also shortens an earlier choice.
+ */
+function WebLockCard() {
+  const max = usePolicies().maxVaultTimeoutMinutes;
+  const minutes = webLockMinutes(max, useLockMinutes());
+  return (
+    <section className="card" aria-labelledby="lock-title">
+      <h2 id="lock-title">Vault timeout</h2>
+      <Setting
+        as="label"
+        title="Lock the vault after"
+        control={
+          <select className="select" value={String(minutes)} onChange={(e) => setLockMinutes(Number(e.target.value))}>
+            {webLockOptions(max).map(([v, label]) => (
+              <option key={String(v)} value={String(v)}>
+                {label}
+              </option>
+            ))}
+          </select>
+        }
+      >
+        Counted from the last click or key press in this tab. Reloading or closing the page locks it at once. Applies to this browser.
+      </Setting>
+      {max > 0 && <p className="small muted">Your server's admin allows a vault timeout of at most {minutesLabel(max)}.</p>}
+    </section>
   );
 }
 
@@ -2138,6 +2184,9 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
   const [unsigned, setUnsigned] = useState(false);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
+  /** The vault is too large to be sent whole: nobody was removed, and the user decides about the second step. */
+  const [tooLarge, setTooLarge] = useState<Member | null>(null);
+  const [changing, setChanging] = useState<{ member: Member; role: Role } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const reloadMembers = useCallback(async () => {
@@ -2177,6 +2226,10 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
     try {
       await removeMember(vault.id, who.user_id, { confirmed });
     } catch (e) {
+      if (removalTooLarge(e)) {
+        setRemoving(null);
+        return setTooLarge(who);
+      }
       if (!(e instanceof ReviewNeededError)) throw e;
       setRemoving(null);
       setReview({
@@ -2189,6 +2242,22 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
     }
     toast(who.status === "invited" ? "Invitation cancelled" : `${shown} removed`);
     setRemoving(null);
+    await reloadMembers();
+  }
+
+  /** A member's new access, through the same signed change (and its review) as sharing. */
+  async function changeRole(who: Member, role: Role, confirmed?: Confirmation) {
+    const shown = memberTitle(who);
+    try {
+      await shareVault(vault.id, who, role, { confirmed });
+    } catch (e) {
+      if (!(e instanceof ReviewNeededError)) throw e;
+      setChanging(null);
+      setReview({ review: e.review, title: `Change ${shown}'s access?`, action: "Change access", run: (c) => changeRole(who, role, c) });
+      return;
+    }
+    toast(who.status === "invited" ? `Invitation for ${shown} changed` : `${shown}'s access changed`);
+    setChanging(null);
     await reloadMembers();
   }
 
@@ -2248,6 +2317,9 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
             {members.map((m) => {
               const invited = m.status === "invited";
               const self = m.user_id === userId;
+              // As the server allows it: only people below one's own role, and never the owner.
+              const canChange = !self && m.role !== "owner" && (vault.role === "owner" || m.role !== "admin");
+              const trouble = signing && !self && ["changed", "email_conflict", "invalid"].includes(personState(m, m.email).status);
               // A known person is called by the email pinned for them; the server's only as "listed by your server as …".
               const label = signing && !self ? personLabel(personState(m, m.email).pinnedEmail, m.email, m.name) : personLabel(null, m.email, m.name);
               return (
@@ -2282,7 +2354,25 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
                     )}
                   </span>
                   {invited && <span className="badge">Invited</span>}
-                  <span className="badge">{ROLE_LABEL[m.role] ?? m.role}</span>
+                  {canChange ? (
+                    <select
+                      className="select member-role"
+                      aria-label={`Access of ${label.title}`}
+                      value={m.role}
+                      // Their keys have to be compared first (the badge beside them).
+                      disabled={trouble}
+                      title={trouble ? "Their keys changed. Compare and trust them first." : undefined}
+                      onChange={(e) => setChanging({ member: m, role: e.target.value as Role })}
+                    >
+                      {GRANTABLE.map((r) => (
+                        <option key={r} value={r}>
+                          {ROLE_LABEL[r]}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="badge">{ROLE_LABEL[m.role] ?? m.role}</span>
+                  )}
                   {m.role !== "owner" && !self && (
                     <button
                       type="button"
@@ -2351,6 +2441,45 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
         </ConfirmDialog>
       )}
 
+      {tooLarge && (
+        <ConfirmDialog
+          title={tooLarge.status === "invited" ? "Cancel the invitation now, replace the key later?" : "Remove access now, replace the key later?"}
+          subtitle={`${memberTitle(tooLarge)}, ${vault.name}`}
+          icon="person"
+          action={tooLarge.status === "invited" ? "Cancel invitation, keep the key" : "Remove access, keep the key"}
+          busyAction="Removing…"
+          onConfirm={async () => {
+            await removeMemberKeepKey(vault.id, tooLarge.user_id);
+            setTooLarge(null);
+            toast("Access removed. The vault still needs a new key.");
+            await reloadMembers();
+          }}
+          onClose={() => setTooLarge(null)}
+        >
+          <p className="card-text">
+            This vault is too large to be encrypted again in one step, so nobody was removed. You can take their access away now, without a new key.
+          </p>
+          <div className="alert alert-warn small" role="note">
+            They may have kept the vault's key, and it works until it is replaced: they could still read items added from now on if they got hold of the
+            server's data.
+          </div>
+          <p className="card-text">
+            To replace the key afterwards, make the vault smaller: empty the trash, delete large items or move them to another vault. Then choose Replace vault
+            key here.
+          </p>
+        </ConfirmDialog>
+      )}
+      {changing && (
+        <ChangeRoleDialog
+          member={changing.member}
+          role={changing.role}
+          vaultName={vault.name}
+          signing={signing}
+          onConfirm={() => changeRole(changing.member, changing.role)}
+          onClose={() => setChanging(null)}
+        />
+      )}
+
       {review && (
         <ReviewDialog
           review={review.review}
@@ -2383,6 +2512,55 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
         </ConfirmDialog>
       )}
     </div>
+  );
+}
+
+/** What the change means, with the person's fingerprint: the vault's key is sealed to exactly these keys again. */
+function ChangeRoleDialog({
+  member: m,
+  role,
+  vaultName,
+  signing,
+  onConfirm,
+  onClose,
+}: {
+  member: Member;
+  role: Role;
+  vaultName: string;
+  signing: boolean;
+  onConfirm: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const person = signing ? personState(m, m.email) : null;
+  const who = memberTitle(m);
+  return (
+    <ConfirmDialog
+      title={`Change ${who}'s access?`}
+      subtitle={vaultName}
+      icon="person"
+      danger={false}
+      action="Change access"
+      busyAction="Changing…"
+      onConfirm={onConfirm}
+      onClose={onClose}
+    >
+      <p className="card-text">
+        From "{ROLE_LABEL[m.role] ?? m.role}" to "{ROLE_LABEL[role]}".{" "}
+        {role === "read" ? "They can view its items, not change them." : role === "write" ? "They can view and edit its items." : "They can edit its items and share the vault."}
+      </p>
+      <div className="field">
+        <span>{person?.signing ? "Their identity fingerprint" : "Their key fingerprint"}</span>
+        <div className="fingerprint">{person ? (person.fingerprint ?? "Unavailable") : safeFingerprint(m.public_key)}</div>
+        {person && (
+          <div className="row row-wrap">
+            <PinBadge pin={person.status} verified={person.verified} />
+          </div>
+        )}
+        {(!person || !person.verified) && (
+          <span className="field-hint">If you never compared it with them, ask them to read it to you from Settings, under Account. It must match exactly.</span>
+        )}
+      </div>
+    </ConfirmDialog>
   );
 }
 
@@ -2454,7 +2632,6 @@ function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[
 
   const existing = found && members.find((m) => m.user_id === found.user_id);
   const foundLabel = found ? personLabel(person?.pinnedEmail ?? null, found.email, found.name) : null;
-  const roles: Role[] = ["read", "write", "admin"];
 
   return (
     <div className="stack-s">
@@ -2559,7 +2736,7 @@ function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[
           <label className="field">
             <span>Access</span>
             <select className="select" value={role} onChange={(e) => setRole(e.target.value as Role)}>
-              {roles.map((r) => (
+              {GRANTABLE.map((r) => (
                 <option key={r} value={r}>
                   {r === "read" ? "Can view" : r === "write" ? "Can edit" : "Admin (can edit and share)"}
                 </option>

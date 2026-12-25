@@ -212,7 +212,7 @@ export function granteeStatus(g: Grant, when: (seconds: number) => string): { la
     case "accepted":
       return { label: "Waiting", text: `Waiting for ${who} to confirm you.`, tone: "info" };
     case "confirmed":
-      return { label: "Ready", text: `You can ask for access. ${who} is told at once and has ${daysText(g.waitDays)} to say no.`, tone: "ok" };
+      return { label: "Ready", text: `You can ask for access. ${who} then has ${daysText(g.waitDays)} to say no.`, tone: "ok" };
     case "requested":
       return {
         label: "Requested",

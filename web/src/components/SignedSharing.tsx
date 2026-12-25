@@ -184,7 +184,7 @@ export function SignerTrust({ signer }: { signer: SignerView }) {
         )}
       </div>
       {(signer.pin === "new" || signer.pin === "upgraded") && (
-        <span className="field-hint">First time PassAuth sees {signer.label}: compare this fingerprint with them before you accept. After you accept, you can mark them as verified in Settings, Vaults & sharing.</span>
+        <span className="field-hint">First time PassAuth sees {signer.label}: compare this fingerprint with them before you accept. After you accept, you can mark them as verified in Settings, under Vaults.</span>
       )}
       {asking && (
         <VerifyDialog identity={signer.identity} label={signer.label} fingerprint={signer.fingerprint} hash={signer.hash} changed={false} onClose={() => setAsking(false)} />
@@ -310,7 +310,7 @@ function KeyChangeRow({ change }: { change: KeyChange }) {
 
 /**
  * Vaults and invitations signed sharing refused, people whose keys changed, vaults waiting for consent, and sharing
- * paused on this device: for the notices above the item list (`link`) and Settings → Vaults & sharing.
+ * paused on this device: for the notices above the item list (`link`) and Settings → Vaults.
  */
 export function SigningNotices({ link = false }: { link?: boolean }) {
   const { blockedVaults, keyChanges, signingNotice, consents } = useVault();
@@ -341,7 +341,7 @@ export function SigningNotices({ link = false }: { link?: boolean }) {
         )}
         {link && (
           <div className="row">
-            <Link to="/settings/vaults">Vaults & sharing</Link>
+            <Link to="/settings/vaults">Open Settings, Vaults</Link>
           </div>
         )}
       </div>

@@ -59,11 +59,19 @@ function useCounts() {
 }
 
 export function Shell() {
-  const { vaults, invitations } = useVault();
+  const { vaults, invitations, emergencyWaiting } = useVault();
   const { counts, folders } = useCounts();
   const lockShortcut = getDesktop()?.lockShortcut;
   const canExport = exportAllowed(usePolicies());
   const sends = hasFeature(usePublicConfig(), "sends");
+  /** What waits for an answer in Settings. */
+  const waiting = invitations.length + emergencyWaiting;
+  const waitingText = [
+    invitations.length > 0 && (invitations.length === 1 ? "1 vault invitation" : `${invitations.length} vault invitations`),
+    emergencyWaiting > 0 && (emergencyWaiting === 1 ? "1 request for emergency access" : `${emergencyWaiting} requests for emergency access`),
+  ]
+    .filter(Boolean)
+    .join(", ");
   const [folder, setFolder] = useState<string | null>(null);
   // A prepared edit lives only while its item's route is open.
   const { pathname } = useLocation();
@@ -148,10 +156,10 @@ export function Shell() {
         <nav className="nav sidebar-foot" aria-label="Account">
           <NavLink to="/settings">
             <Icon name="settings" /> <span className="label">Settings</span>
-            {invitations.length > 0 && (
-              <span className="count" title={invitations.length === 1 ? "1 vault invitation" : `${invitations.length} vault invitations`}>
-                {invitations.length}
-                <span className="sr-only"> {invitations.length === 1 ? "invitation" : "invitations"}</span>
+            {waiting > 0 && (
+              <span className="count" title={waitingText}>
+                {waiting}
+                <span className="sr-only"> waiting for you: {waitingText}</span>
               </span>
             )}
           </NavLink>
@@ -421,7 +429,7 @@ export function ImportRunNotice({ onImportPage = false }: { onImportPage?: boole
 
 /** Account and vault notices shown above the item list, in the page flow (never over the toolbar). */
 export function Notices() {
-  const { email, emailVerified, warnings, pendingRotations, vaults, invitations, policyViolations, emergencyNotice, serverOutdated } = useVault();
+  const { email, emailVerified, warnings, pendingRotations, vaults, invitations, policyViolations, emergencyNotice, emergencyWaiting, serverOutdated } = useVault();
   const policies = usePolicies();
   const [hideVerify, setHideVerify] = useState(() => readSession(VERIFY_DISMISSED) === "1");
   const [invitesDismissed, setInvitesDismissed] = useState(() => readSession(INVITATIONS_DISMISSED));
@@ -455,6 +463,20 @@ export function Notices() {
         <div className="alert alert-warn small notice" role="alert" data-server-outdated>
           <div className="grow">
             <span>{SERVER_UPDATE_NEEDED} Changes aren't saved or synced until then.</span>
+          </div>
+        </div>
+      )}
+      {/* Not dismissible: silence gives the access. */}
+      {emergencyWaiting > 0 && (
+        <div className="alert alert-warn small notice" role="alert" data-emergency-waiting>
+          <div className="grow">
+            <span>
+              {emergencyWaiting === 1 ? "An emergency contact asked" : `${emergencyWaiting} emergency contacts asked`} for access to your vaults. Unless you
+              reject it, they can view your personal vaults when the waiting period ends.
+            </span>
+            <div className="row">
+              <Link to="/settings/emergency">{emergencyWaiting === 1 ? "Review the request" : "Review the requests"}</Link>
+            </div>
           </div>
         </div>
       )}
@@ -575,7 +597,7 @@ export function Notices() {
               ))}
             </ul>
             <div className="row">
-              <Link to="/settings/vaults">Vaults & sharing</Link>
+              <Link to="/settings/vaults">Open Settings, Vaults</Link>
             </div>
           </div>
           <button type="button" className="btn btn-icon" aria-label="Dismiss" onClick={dismissWarnings}>

@@ -127,7 +127,7 @@ describe("status in words", () => {
   it("tells the contact what each step means", () => {
     expect(granteeStatus(grant("invited"), when).text).toContain("Sam Lee named you as their emergency contact");
     expect(granteeStatus(grant("accepted"), when).text).toBe("Waiting for Sam Lee to confirm you.");
-    expect(granteeStatus(grant("confirmed"), when).text).toContain("Sam Lee is told at once and has 7 days to say no");
+    expect(granteeStatus(grant("confirmed"), when).text).toContain("Sam Lee then has 7 days to say no");
     expect(granteeStatus(grant("requested", { auto_approve_at: 5000 }), when).text).toContain("you can view their vaults from t5000");
     expect(granteeStatus(grant("approved"), when)).toMatchObject({ label: "Access granted", tone: "ok" });
     expect(granteeStatus(grant("rejected"), when).text).toContain("You can ask again");

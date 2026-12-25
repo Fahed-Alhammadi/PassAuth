@@ -25,6 +25,8 @@ export interface Snapshot {
   items: Map<string, SyncItemRow>;
   /** Vaults shared with the account and not accepted yet: every answer, full or delta, lists them all (none from older servers). */
   invitations: SyncInvitation[];
+  /** Emergency access requests waiting for this account's answer, as every answer counts them (0 from older servers). */
+  emergencyWaiting?: number;
   /**
    * This client's own writes shown without asking the server (`applyOwnWrite`), as each vault's number after them.
    * The cursor stays behind them, so the next delta sends those rows again and they are merged over what was shown.
@@ -116,6 +118,7 @@ export function mergeSync(prev: Snapshot | null, resp: SyncResponse): Merged | n
       items,
       // Not a change since the cursor: the whole list, every time (an accepted vault then arrives whole, as `reset`).
       invitations: readInvitations(resp.invitations),
+      ...(wholeNumber(resp.emergency_waiting) && resp.emergency_waiting > 0 ? { emergencyWaiting: resp.emergency_waiting } : {}),
       own: {},
       ...(wholeNumber(resp.server_time) ? { serverTime: resp.server_time } : {}),
       ...(wholeNumber(resp.trash_days) ? { trashDays: resp.trash_days } : {}),
