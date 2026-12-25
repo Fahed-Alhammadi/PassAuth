@@ -59,6 +59,9 @@ object StructureParser {
      *   is the address bar: never a login field. Its domain is the page's only when no web content
      *   reported one, and only when every such address bar agrees; the page's fields then are the
      *   ones without a domain of their own.
+     * - Web content that names no site (a sandboxed frame, a `data:` page) can be anybody's, so its
+     *   fields are left out: without a domain they would pass for the app's own screen. Only pages
+     *   opened from the phone's files (scheme "file": older hybrid apps show theirs so) stay.
      */
     fun <T> collect(roots: List<StructureNode<T>>): Collected<T> {
         val found = mutableListOf<Pair<FieldInfo<T>, String?>>()
@@ -67,6 +70,7 @@ object StructureParser {
         var focusedDomain: String? = null
         var focusedScheme: String? = null
         val urlBars = mutableListOf<Pair<String, String?>>()
+        val nameless = mutableSetOf<FieldInfo<T>>()
 
         fun visit(node: StructureNode<T>, parentDomain: String?, parentScheme: String?) {
             if (!node.visible) return
@@ -79,13 +83,14 @@ object StructureParser {
                 return
             }
             val nodeDomain = own ?: parentDomain
-            val nodeScheme = if (own != null) node.webScheme else parentScheme
+            val nodeScheme = if (own != null) node.webScheme else parentScheme ?: node.webScheme
             if (nodeDomain != null && domain == null) {
                 domain = nodeDomain
                 scheme = nodeScheme
             }
             if (f != null) {
                 found += f to nodeDomain
+                if (f.htmlTag != null && nodeDomain == null && !nodeScheme.equals("file", ignoreCase = true)) nameless += f
                 if (f.focused && nodeDomain != null) {
                     focusedDomain = nodeDomain
                     focusedScheme = nodeScheme
@@ -105,7 +110,7 @@ object StructureParser {
             return Collected(urlBars.first().first, barScheme, found.map { it.first })
         }
         // Address bars that disagree: no domain, so a browser gets nothing.
-        return Collected(null, null, found.map { it.first })
+        return Collected(null, null, found.map { it.first }.filter { it !in nameless })
     }
 
     /** An [AssistStructure.ViewNode] as a [StructureNode]. */
