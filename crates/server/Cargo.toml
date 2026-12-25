@@ -41,5 +41,6 @@ libc = "0.2.191"
 [dev-dependencies]
 passauth-core = { path = "../core", features = ["insecure-test-kdf"] }
 tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1.54.1", features = ["test-util"] }
 tokio-tungstenite = "0.30.0"
 flate2 = "1.1"

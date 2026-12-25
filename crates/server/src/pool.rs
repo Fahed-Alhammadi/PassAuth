@@ -25,9 +25,11 @@ use sqlx::pool::PoolConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Either, Error, Execute, Executor, SqlStr, Transaction};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// How long a write waits for its turn: below the 30 s the apps give a request, so an
-/// app gets an answer and knows that nothing was written.
-const WRITE_WAIT: Duration = Duration::from_secs(20);
+/// How long a write waits for its turn: well below what the apps give a request (the
+/// extension 15 s, a refresh on the iPhone 20 s, the others 30 s), so an app gets the
+/// answer. A refresh written after its app gave up would leave the app with the token
+/// before it, which ends the session once [`crate::auth::REFRESH_RETRY_SECS`] are over.
+const WRITE_WAIT: Duration = Duration::from_secs(10);
 /// How long a write waits that may be left out ([`Db::execute_if_free`]).
 const SHORT_WAIT: Duration = Duration::from_millis(250);
 
@@ -316,6 +318,17 @@ impl<'p> Executor<'p> for &'_ Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The extension waits 15 s for an answer, the shortest of all apps.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_is_refused_before_the_apps_give_up() {
+        sqlx::any::install_default_drivers();
+        let db = Db::new(AnyPool::connect_lazy("sqlite::memory:").unwrap(), true);
+        let _long_write = db.turn(WRITE_WAIT).await.unwrap();
+        let began = tokio::time::Instant::now();
+        assert!(is_busy(&db.begin().await.unwrap_err()));
+        assert!(began.elapsed() <= Duration::from_secs(12));
+    }
 
     #[test]
     fn only_a_select_reads() {
