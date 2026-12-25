@@ -121,7 +121,7 @@ test("a browser copy promises no clearing; what couldn't be cleared is tried aga
   };
   vi.stubGlobal("navigator", { clipboard, permissions: { query: async () => ({ state }) } });
   show(createElement(ToastHost));
-  // Real time, not only turns of the event loop: the copy is remembered as a hash, and WebCrypto works on another thread.
+  // The copy is remembered as a hash, and WebCrypto works on another thread: that takes real time, not a number of turns.
   const realTimeout = globalThis.setTimeout;
   const settle = () => new Promise<void>((r) => realTimeout(r, 100));
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
