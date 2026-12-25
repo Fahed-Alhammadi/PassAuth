@@ -9,6 +9,18 @@ export const SIGN_IN_PATH = "/";
 /** Where sign-in goes when no page asked for it. */
 export const HOME_PATH = "/vault";
 
+/** The vault page showing `filter`: `all`, `favorites`, `trash`, an item kind, `vault:<id>` or `folder:<name>`. */
+export const filterPath = (filter: string) => `/vault/${encodeURIComponent(filter)}`;
+
+/** Where vaults are created and shared. The router state opens the right part: the new vault's name, or a vault's members. */
+export const VAULT_SETTINGS = "/settings/vaults";
+export interface VaultSettingsState {
+  newVault?: boolean;
+  manageVault?: string;
+}
+export const NEW_VAULT: VaultSettingsState = { newVault: true };
+export const manageVault = (vaultId: string): VaultSettingsState => ({ manageVault: vaultId });
+
 /** The router state a signed-out visit to `pathname` carries to the sign-in page: where to return to. */
 export const signedOutState = (pathname: string): { from: string } => ({ from: pathname });
 

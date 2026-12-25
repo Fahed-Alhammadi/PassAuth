@@ -3,8 +3,8 @@ import type { Item } from "./types";
 
 /**
  * A change prepared outside the vault page, opened in the item editor for the user to review and save
- * (nothing is saved on its own). The desktop app uses it for verification codes from otpauth links;
- * the browser and the extension never open one.
+ * (nothing is saved on its own). The desktop app uses it for verification codes from otpauth links, the
+ * Generator page for "Save as new login"; the extension never opens one.
  */
 export interface ItemDraft {
   /** The route's item: an existing item's id, or `new-<kind>` for a new item. */
