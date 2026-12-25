@@ -120,7 +120,8 @@ fingerprint on their Account page is a different one.
 
 ## Lock and unlock
 
-Unlock with the master password, or with Touch ID, Face ID, a fingerprint or a PIN where the app offers it. How long the vault stays
+Unlock with the master password, or with Touch ID, Face ID, a fingerprint or a PIN where the app offers it. The browser extension can
+use your computer's own check in Chrome, Edge and Brave (see [Apps](apps.md#browser-extension)). How long the vault stays
 open is in each app's settings. In the web vault it is in **Settings → Preferences**: 1, 5 or 15 minutes without activity, or less if
 the server's admin set a shorter limit.
 
