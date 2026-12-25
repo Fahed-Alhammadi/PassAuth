@@ -61,8 +61,7 @@ class AvatarsTest {
             val a = c.read("a")!!
             assertEquals(7, a.seq)
             assertArrayEquals(jpeg, a.jpeg)
-            assertTrue(a.hasPicture)
-            assertFalse(c.read("b")!!.hasPicture)
+            assertEquals(0, c.read("b")!!.jpeg.size)
             assertEquals(2, c.read("b")!!.seq)
             // Sealed on disk, never the plain JPEG.
             assertFalse(dir.resolve("a.bin").readBytes().copyOfRange(0, 8).contentEquals(java.nio.ByteBuffer.allocate(8).putLong(7).array()))

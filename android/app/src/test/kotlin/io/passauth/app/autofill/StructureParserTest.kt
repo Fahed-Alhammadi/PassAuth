@@ -73,6 +73,22 @@ class StructureParserTest {
         assertEquals(listOf("u", "p"), c.fields.map { it.id })
     }
 
+    /** A sandboxed frame of a foreign page inside an app reports no site: it must not pass for the app's own screen. */
+    @Test
+    fun webContentWithoutASiteIsNotTheAppsOwnScreen() {
+        val form = listOf(web("u", "type" to "email"), web("p", "type" to "password"))
+        fun ids(vararg nodes: N) = StructureParser.collect(listOf(N(children = nodes.toList()))).let { c ->
+            assertNull(c.webDomain)
+            c.fields.map { it.id }
+        }
+        assertEquals(emptyList<String>(), ids(N(children = form)))
+        assertEquals(emptyList<String>(), ids(N(webDomain = "", webScheme = "data", children = form)))
+        // The app's own fields on the same screen stay.
+        assertEquals(listOf("mine"), ids(native("mine", password), N(children = form)))
+        // Pages packed in an app and opened as files are the app's own.
+        assertEquals(listOf("u", "p"), ids(N(webDomain = "", webScheme = "file", children = form)))
+    }
+
     @Test
     fun addressBarIdsAreNeverLoginFields() {
         assertEquals(FieldKind.Other, FieldClassifier.classify(FieldInfo("b", inputType = text, idEntry = "url_bar", hint = "Search or type web address")))

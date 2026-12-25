@@ -46,6 +46,17 @@ class IdentifierFirstTest {
         assertEquals("bob", IdentifierFirst.username("bob", earlier, "example.com", "example.com"))
     }
 
+    /** The response after an unlock must keep the flow of the one it replaces. */
+    @Test
+    fun theResponseKeepsTheFlow() {
+        val user = LoginForm(field("u"), emptyList(), null)
+        val password = LoginForm(null, listOf(field("p")), null)
+        assertEquals(IdentifierFirst.Response(usernameStep = true, afterUsername = false, carry = "example.com"), IdentifierFirst.response(user, null, "example.com", offerSave = true))
+        assertEquals(IdentifierFirst.Response(usernameStep = false, afterUsername = true, carry = "example.com"), IdentifierFirst.response(password, "example.com", "example.com", offerSave = true))
+        assertEquals(IdentifierFirst.Response(usernameStep = false, afterUsername = false, carry = null), IdentifierFirst.response(password, "other.com", "example.com", offerSave = true))
+        assertEquals(IdentifierFirst.Response(usernameStep = false, afterUsername = false, carry = null), IdentifierFirst.response(user, null, "example.com", offerSave = false))
+    }
+
     @Test
     fun continuesOnlyTheSamePlace() {
         assertTrue(IdentifierFirst.continues("androidapp://com.example", "androidapp://com.example"))

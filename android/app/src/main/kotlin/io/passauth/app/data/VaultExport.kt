@@ -6,10 +6,10 @@ import io.passauth.core.exportVaultJson
 import java.time.LocalDate
 
 /** Export formats; the files themselves come from the Rust core (shared with the web vault). */
-enum class ExportFormat(val label: String, val mime: String) {
-    Encrypted("Encrypted JSON (recommended)", "application/json"),
-    Json("JSON (not encrypted)", "application/json"),
-    Csv("CSV (not encrypted)", "text/csv"),
+enum class ExportFormat(val label: String) {
+    Encrypted("Encrypted JSON (recommended)"),
+    Json("JSON (not encrypted)"),
+    Csv("CSV (not encrypted)"),
     ;
 
     val encrypted: Boolean get() = this == Encrypted

@@ -11,6 +11,7 @@ import android.service.autofill.SaveRequest
 import android.util.Log
 import android.widget.Toast
 import io.passauth.app.autofill.AutofillResponses.Companion.addAll
+import io.passauth.app.autofill.AutofillResponses.Companion.addSave
 import io.passauth.app.data.Status
 import io.passauth.app.graph
 import kotlinx.coroutines.CancellationException
@@ -57,44 +58,33 @@ class PassAuthAutofillService : AutofillService() {
         val found = engine.target(parsed) ?: return null
         val state = graph.loadedState()
         if (state.status == Status.Setup || state.status == Status.LoggedOut) return null
-        val ids = (form.fillIds + listOfNotNull(form.otp?.id)).distinct()
-        val offerSave = engine.offerSave(found)
-        // Identifier-first: this screen follows a user-name screen of the same place (Android gave its state back).
-        val place = AutofillMatcher.neverSaveKey(found)
-        val afterUsername = IdentifierFirst.continues(request.clientState?.getString(IdentifierFirst.STATE_KEY), place)
-        val usernameStep = offerSave && IdentifierFirst.isUsernameStep(form)
-        // With the vault open, Android's save dialog can say whether a saved login gets updated (not when
-        // the user name was typed on an earlier screen: the line is chosen by this screen's fields).
-        fun saveInfo(vault: io.passauth.app.data.VaultData?, target: FillTarget) = if (!offerSave) null else if (usernameStep) AutofillResponses.usernameStepSaveInfo(form) else AutofillResponses.saveInfo(
-            this, form,
-            AutofillAuthActivity.sender(this, AutofillAuthActivity.MODE_NEVER, key = AutofillMatcher.neverSaveKey(target)),
-            vault?.takeIf { !afterUsername || form.username != null }?.let { engine.saveHint(it, target) },
-            afterUsernameStep = afterUsername,
-        )
-        // The place carried to the next screen (a user-name screen), or on to the save request (its password screen).
-        val carry = if (usernameStep || afterUsername) android.os.Bundle().apply { putString(IdentifierFirst.STATE_KEY, place) } else null
+        // Identifier-first: this screen may follow a user-name screen of the same place (Android gives its state back).
+        val carried = request.clientState?.getString(IdentifierFirst.STATE_KEY)
         val ui = AutofillResponses(this, request.inlineSuggestionsRequest)
         // Whatever is left of the time budget; if the vault isn't ready by then, offer the unlock entry
         // (its activity returns the logins straight away when the vault turns out to be unlocked).
         val left = (VAULT_DEADLINE_MS - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(MIN_VAULT_WAIT_MS)
         val vault = withTimeoutOrNull(left) { graph.awaitVault() }
         // An app: also the websites that vouch for it (asset links), within what is left of the budget.
-        val target = if (vault == null) found else engine.linked(found, vault, (LINK_DEADLINE_MS - (SystemClock.elapsedRealtime() - started)).coerceIn(0, MAX_LINK_WAIT_MS))
-        val save = saveInfo(vault, target)
+        val target = engine.linked(found, vault, (LINK_DEADLINE_MS - (SystemClock.elapsedRealtime() - started)).coerceIn(0, MAX_LINK_WAIT_MS))
         val b = FillResponse.Builder()
+        val saves = b.addSave(this, engine, form, target, vault, carried)
         if (vault == null) {
             // Locked: the user unlocks in PassAuth, which then returns the matching logins.
-            b.setAuthentication(ids.toTypedArray(), AutofillAuthActivity.sender(this, AutofillAuthActivity.MODE_UNLOCK), ui.lockedPresentations(state.email))
-        } else {
-            val datasets = AutofillAuthActivity.buildDatasets(this, ui, engine, vault, target, form, state.settings, AddSite.allowed(target, parsed.webDomain))
-            // Only "Open PassAuth" and nothing to save: stay out of the way.
-            if (datasets.size <= 1 && save == null && form.password == null) return null
-            // A user-name screen with no login to fill: only kept for the save that follows, nothing shown.
-            if (!(datasets.size <= 1 && usernameStep)) b.addAll(datasets)
+            val unlock = AutofillAuthActivity.sender(this, AutofillAuthActivity.MODE_UNLOCK, key = carried)
+            b.setAuthentication(form.ids.toTypedArray(), unlock, ui.lockedPresentations(state.email))
+            return b.build()
         }
-        save?.let(b::setSaveInfo)
-        carry?.let(b::setClientState)
-        return b.build()
+        val shown = AutofillAuthActivity.buildDatasets(this, ui, engine, vault, target, form, state.settings)
+        if (shown.logins == 0 && !shown.addSite) {
+            // Somebody else's page inside an app: no login belongs there, so PassAuth stays away.
+            if (!AutofillMatcher.mayCreate(target) && !shown.matched) return null
+            // Only "Open PassAuth" and nothing to save: stay out of the way.
+            if (!saves && form.password == null) return null
+            // A user-name screen with no login to fill: only kept for the save that follows, nothing shown.
+            if (saves && IdentifierFirst.isUsernameStep(form)) return b.build()
+        }
+        return b.addAll(shown.datasets).build()
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
@@ -104,8 +94,8 @@ class PassAuthAutofillService : AutofillService() {
         graph.scope.launch {
             try {
                 val found = engine.target(parsed)
-                val typed = engine.submitted(parsed.form)
-                if (found == null || typed == null || !engine.offerSave(found)) return@launch callback.onSuccess()
+                val typed = parsed.form.submitted()
+                if (found == null || typed == null || !engine.savingOn(found)) return@launch callback.onSuccess()
                 // Identifier-first: the user name typed on an earlier screen of the same place.
                 val place = AutofillMatcher.neverSaveKey(found)
                 val earlier = if (typed.first.isNotBlank() || !IdentifierFirst.continues(carried, place)) emptyList() else screens.dropLast(1).map { st ->
@@ -115,7 +105,7 @@ class PassAuthAutofillService : AutofillService() {
                 val label = (found as? FillTarget.App)?.let { engine.appLabel(it.packageName) ?: parsed.windowTitle }
                 val vault = graph.awaitVault()
                 // An app: also the logins of websites that vouch for it (asset links).
-                val target = if (vault == null) found else engine.linked(found, vault)
+                val target = engine.linked(found, vault)
                 val account = graph.repo.state.value.activeId
                 // Through PassAuth's own sheet (the typed login stays in memory, never in the intent).
                 fun askInSheet() {
@@ -136,7 +126,7 @@ class PassAuthAutofillService : AutofillService() {
                 // offers to add this place to that login instead (never chosen without the user).
                 if (engine.sameAccountElsewhere(vault, target, creds.first, creds.second).isNotEmpty()) return@launch askInSheet()
                 callback.onSuccess()
-                engine.applySave(vault, target, creds.first, creds.second, label, plan)?.let { toast(it) }
+                (engine.notSaved(vault, target, creds.first, creds.second) ?: engine.applySave(vault, target, creds.first, creds.second, label, plan))?.let { toast(it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -171,7 +161,7 @@ class PassAuthAutofillService : AutofillService() {
             try {
                 val target = engine.linked(p.target, vault)
                 val plan = SaveRule.withoutSheet(engine.planSave(vault, target, p.username, p.password))
-                engine.applySave(vault, target, p.username, p.password, p.appLabel, plan)?.let { toast(it) }
+                (engine.notSaved(vault, target, p.username, p.password) ?: engine.applySave(vault, target, p.username, p.password, p.appLabel, plan))?.let { toast(it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

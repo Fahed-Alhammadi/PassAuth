@@ -164,12 +164,6 @@ class EmergencyTest {
         assertEquals(listOf(GranteeAction.Request, GranteeAction.Remove), Emergency.granteeActions(grant("rejected")))
     }
 
-    @Test
-    fun countsWhatWaitsForAnAnswer() {
-        assertEquals(3, Emergency.needsAnswer(listOf(grant("accepted"), grant("requested"), grant("approved")), listOf(grant("invited"), grant("confirmed"))))
-        assertEquals(0, Emergency.needsAnswer(emptyList(), emptyList()))
-    }
-
     // ----------------------------------------------- what is said about keys
 
     @Test

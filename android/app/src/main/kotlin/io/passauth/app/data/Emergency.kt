@@ -322,10 +322,6 @@ object Emergency {
         else -> listOf(GranteeAction.Remove)
     }
 
-    /** Grants that want the account's answer: contacts to confirm, requests to answer, invitations to accept. */
-    fun needsAnswer(asGrantor: List<Grant>, asGrantee: List<Grant>): Int =
-        asGrantor.count { it.status == GrantStatus.Accepted || it.status == GrantStatus.Requested } + asGrantee.count { it.status == GrantStatus.Invited }
-
     // ------------------------------------------------------------ the keys
 
     /**

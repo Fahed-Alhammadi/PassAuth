@@ -117,6 +117,10 @@ switch too: the same page has a button for it. Updates come through Google Play.
   longer fits, a field for the new one appears.
 - **Emergency access:** when a contact asks for access, a notice stays above your items until you answer it.
 
+When an app shows a web page inside itself, PassAuth offers the app's login there only if the page is on the app's own website, or if the
+login is saved for that website too. On other pages it stays quiet, so a link opened in an app can't ask for that app's password. If
+PassAuth stays quiet on an app's real sign-in page, add the page's website to that login.
+
 ## iPhone and iPad
 
 The app isn't in the App Store yet. To use it now, [join the beta on TestFlight](https://testflight.apple.com/join/MGBhGbhp); updates

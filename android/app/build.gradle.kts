@@ -49,6 +49,8 @@ android {
     defaultConfig {
         applicationId = "io.passauth.app"
         minSdk = 34
+        // Moving to 37: Android 17 then enforces ACCESS_LOCAL_NETWORK (servers on a home network). With 36 the
+        // INTERNET permission still grants it; from 37 on, declare it and ask when connecting to a local address.
         targetSdk = 36
         versionName = appVersion.name
         versionCode = appVersion.code

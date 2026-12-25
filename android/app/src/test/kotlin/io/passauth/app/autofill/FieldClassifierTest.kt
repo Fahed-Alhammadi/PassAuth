@@ -100,4 +100,85 @@ class FieldClassifierTest {
         assertEquals(listOf("p1", "p2"), form.passwords.map { it.id })
         assertEquals("u", form.username?.id)
     }
+
+    private fun <T> FieldInfo<T>.typed(v: String) = copy(value = v)
+    private fun <T> FieldInfo<T>.focused() = copy(focused = true)
+
+    @Test
+    fun aSavedPasswordNeverGoesIntoANewPasswordField() {
+        fun fills(vararg f: FieldInfo<String>) = FieldClassifier.parse(f.toList()).fillIds
+        val now = web("now", "type" to "password")
+        val new = web("new", "type" to "password")
+        val again = web("again", "type" to "password")
+        // Unmarked: the first is the current password.
+        assertEquals(listOf("now"), fills(now, new))
+        assertEquals(listOf("now"), fills(now, new, again))
+        // Marked, by HTML autocomplete or an Android hint, in any order.
+        assertEquals(listOf("now"), fills(web("new", "type" to "password", "autocomplete" to "new-password"), web("now", "type" to "password", "autocomplete" to "section-a current-password")))
+        assertEquals(listOf("u"), fills(native("u", email), native("p1", password, hints = listOf("newPassword")), native("p2", password)))
+        assertEquals(listOf("u", "p"), fills(native("u", email), native("p", password, hints = listOf("password"))))
+    }
+
+    @Test
+    fun theSubmittedPasswordIsTheNewOne() {
+        fun submitted(vararg f: FieldInfo<String>) = FieldClassifier.parse(f.toList()).submitted()?.second
+        fun pw(id: String, value: String, mark: String = "") = web(id, "type" to "password", "autocomplete" to mark).typed(value)
+        assertEquals("secret", submitted(pw("p", "secret")))
+        assertEquals("secret", submitted(pw("p", "secret", "current-password")))
+        assertEquals("new", submitted(pw("a", "old"), pw("b", "new")))
+        assertEquals("new", submitted(pw("a", "old"), pw("b", "new"), pw("c", "new")))
+        assertEquals("new", submitted(pw("b", "new", "new-password"), pw("a", "old", "current-password")))
+        assertEquals("new", submitted(pw("b", "new"), pw("a", "old", "current-password")))
+        assertEquals("old", submitted(pw("a", "old"), pw("b", "")))
+        assertNull(submitted(pw("a", ""), pw("b", "")))
+    }
+
+    /** A shop's account page: sign in on the left, register on the right. */
+    @Test
+    fun signInAndRegisterOnOnePageAreTwoForms() {
+        val user = web("user", "type" to "email", "name" to "login_email")
+        val pw = web("pw", "type" to "password")
+        val mail = web("mail", "type" to "email", "name" to "register_email")
+        val p1 = web("p1", "type" to "password")
+        val p2 = web("p2", "type" to "password")
+
+        val signIn = FieldClassifier.parse(listOf(user.focused(), pw, mail, p1, p2))
+        assertEquals(listOf("user", "pw"), signIn.fillIds)
+        assertEquals("pw", signIn.savePassword?.id)
+        assertEquals(listOf("user", "pw"), signIn.ids)
+        assertEquals(listOf("pw", "p1", "p2"), signIn.passwords.map { it.id })
+        // Nothing focused: the first form.
+        assertEquals("pw", FieldClassifier.parse(listOf(user, pw, mail, p1, p2)).savePassword?.id)
+
+        val register = FieldClassifier.parse(listOf(user, pw, mail.focused(), p1, p2))
+        assertEquals("mail", register.username?.id)
+        assertEquals("p1", register.savePassword?.id)
+        assertEquals("p2", FieldClassifier.parse(listOf(user, pw, mail, p1, p2.focused())).savePassword?.id)
+
+        // What was typed is read from the form it was typed in, wherever the focus is by then.
+        assertEquals("me" to "one", FieldClassifier.parse(listOf(user.typed("me"), pw.typed("one"), mail, p1, p2)).submitted())
+        assertEquals("new@x" to "two", FieldClassifier.parse(listOf(user, pw, mail.typed("new@x"), p1.typed("two"), p2.typed("two"))).submitted())
+    }
+
+    @Test
+    fun aCodeIsSpreadOverItsBoxes() {
+        fun box(id: String, vararg attrs: Pair<String, String>) = web(id, "type" to "tel", *attrs).copy(maxLength = 1)
+        val named = FieldClassifier.parse((1..6).map { box("otp$it", "name" to "otp$it") })
+        assertEquals((1..6).map { "otp$it" }, named.codeIds)
+        assertEquals(named.codeIds, named.ids)
+        assertTrue(named.codeOnly)
+        assertEquals("123456".mapIndexed { i, c -> "otp${i + 1}" to "$c" }, named.codeValues("123456"))
+        // Another length than the code: all of it in the first field, as for a single field.
+        assertEquals(listOf("otp1" to "12345678"), named.codeValues("12345678"))
+
+        // Boxes that don't say what they are for, in web pages and apps.
+        assertEquals(6, FieldClassifier.parse((1..6).map { box("d$it", "name" to "d$it") }).codeIds.size)
+        val apps = FieldClassifier.parse((1..6).map { FieldInfo("n$it", inputType = number, maxLength = 1) })
+        assertEquals(6, apps.codeValues("123456").size)
+        // Too few to be a code.
+        assertTrue(FieldClassifier.parse((1..3).map { box("d$it", "name" to "d$it") }).isEmpty)
+        // An ordinary field is still filled whole.
+        val one = FieldClassifier.parse(listOf(web("o", "type" to "text", "autocomplete" to "one-time-code").copy(maxLength = 6)))
+        assertEquals(listOf("o" to "123456"), one.codeValues("123456"))
+    }
 }

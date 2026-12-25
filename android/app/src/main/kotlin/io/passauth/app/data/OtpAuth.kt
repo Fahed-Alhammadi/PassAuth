@@ -53,9 +53,6 @@ object OtpAuth {
         }
     }
 
-    /** True when the stored value produces codes (empty counts as valid: no key). */
-    fun isUsable(value: String?): Boolean = value.isNullOrBlank() || parse(value) is OtpParse.Valid
-
     private fun parseUri(uri: String): OtpParse {
         val rest = uri.substring(PREFIX.length)
         val path = rest.substringBefore('?')

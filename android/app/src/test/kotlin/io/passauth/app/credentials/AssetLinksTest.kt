@@ -56,6 +56,22 @@ class AssetLinksTest {
         assertTrue(PrivilegedApps.parse("{}").isEmpty())
     }
 
+    /** "userdebug" certificates are for development phones; Samsung Internet's is Android's public test key. */
+    @Test
+    fun onlyReleaseCertificatesAreTrusted() {
+        val list = File("src/main/res/raw/privileged_allowlist.json").readText()
+        val apps = PrivilegedApps.parse(list)
+        val test = Regex("\"C8:A2:E9:BC:CF:59:7C:2F[0-9A-F:]*\"").find(list)!!.value.trim('"')
+        val release = Regex("\"34:DF:0E:7A:9F:1C:F1:89[0-9A-F:]*\"").find(list)!!.value.trim('"')
+        for (pkg in listOf("com.sec.android.app.sbrowser", "com.sec.android.app.sbrowser.beta")) {
+            assertEquals(setOf(release), apps[pkg])
+            assertFalse(PrivilegedApps.isTrusted(apps, pkg, listOf(test)))
+            assertTrue(PrivilegedApps.isTrusted(apps, pkg, listOf(release)))
+        }
+        assertFalse(apps.values.any { test in it })
+        assertTrue(PrivilegedApps.parse("""{"apps":[{"type":"android","info":{"package_name":"a","signatures":[{"cert_fingerprint_sha256":"AA"}]}}]}""")["a"].isNullOrEmpty())
+    }
+
     @Test
     fun debugTestBrowserMergesIntoItsPackageEntry() {
         val base = """{"apps":[{"type":"android","info":{"package_name":"org.chromium.chrome","signatures":[{"build":"release","cert_fingerprint_sha256":"AA:BB"}]}}]}"""

@@ -31,9 +31,9 @@ enum class SecretKeyAsk {
     }
 }
 
-/** The Secret Key field of such a form; nothing while it isn't asked. */
+/** The Secret Key field of such a form; nothing while it isn't asked. [onDone]: what the keyboard's Done does (null: it closes the keyboard). */
 @Composable
-fun SecretKeyField(ask: SecretKeyAsk, value: String, onChange: (String) -> Unit, onDone: () -> Unit) {
+fun SecretKeyField(ask: SecretKeyAsk, value: String, onChange: (String) -> Unit, onDone: (() -> Unit)?) {
     if (ask == SecretKeyAsk.No) return
     val changed = ask == SecretKeyAsk.Changed
     TextInput(

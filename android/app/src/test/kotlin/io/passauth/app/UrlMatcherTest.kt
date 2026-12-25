@@ -50,17 +50,21 @@ class UrlMatcherTest {
         assertEquals("nas.myfritz.net", UrlMatcher.baseDomain("x.nas.myfritz.net"))
     }
 
+    /** A login matches a page when any of its websites does (as autofill asks). */
+    private fun matchesAny(page: String, login: Login, fallback: UrlMatch = UrlMatch.Domain) =
+        io.passauth.app.autofill.AutofillMatcher.matches(UrlMatcher.parse(page)!!.let { io.passauth.app.autofill.FillTarget.Web(it.scheme, it.host) }, login, fallback, allowRegex = true)
+
     @Test
     fun anyWebsiteOfALogin() {
         val login = Login(urls = listOf(LoginUrl("androidapp://com.example.app"), LoginUrl("https://example.org"), LoginUrl("https://example.com", UrlMatch.Host)))
-        assertTrue(UrlMatcher.matchesAny("https://example.com/login", login))
-        assertFalse(UrlMatcher.matchesAny("https://www.example.com/login", login))
+        assertTrue(matchesAny("https://example.com/login", login))
+        assertFalse(matchesAny("https://www.example.com/login", login))
         val byDefault = Login(urls = listOf(LoginUrl("https://example.com")))
-        assertTrue(UrlMatcher.matchesAny("https://www.example.com/", byDefault, UrlMatch.Domain))
-        assertFalse(UrlMatcher.matchesAny("https://www.example.com/", byDefault, UrlMatch.Host))
-        assertFalse(UrlMatcher.matchesAny("https://example.com/", Login()))
+        assertTrue(matchesAny("https://www.example.com/", byDefault, UrlMatch.Domain))
+        assertFalse(matchesAny("https://www.example.com/", byDefault, UrlMatch.Host))
+        assertFalse(matchesAny("https://example.com/", Login()))
         // An app address is never a website, whatever its labels.
-        assertFalse(UrlMatcher.matchesAny("https://com.example.app/", Login(urls = listOf(LoginUrl("androidapp://com.example.app", UrlMatch.Host)))))
+        assertFalse(matchesAny("https://com.example.app/", Login(urls = listOf(LoginUrl("androidapp://com.example.app", UrlMatch.Host)))))
     }
 
     @Test

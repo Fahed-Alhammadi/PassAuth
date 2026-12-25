@@ -1,7 +1,5 @@
 package io.passauth.app.data
 
-import io.passauth.core.SavedUrl
-import io.passauth.core.matchUrls
 import io.passauth.core.matchesUrl
 import io.passauth.core.normalizeHost
 import java.net.URI
@@ -88,10 +86,6 @@ object UrlMatcher {
      */
     fun matches(page: String, item: LoginUrl, fallback: UrlMatch = UrlMatch.Domain, allowRegex: Boolean = true): Boolean =
         matchesUrl(page, item.url, item.match.wire, fallback.wire, allowRegex)
-
-    /** Any of the login's websites matches the page ([allowRegex]: see [matches]); one call into the core. */
-    fun matchesAny(page: String, login: Login, fallback: UrlMatch = UrlMatch.Domain, allowRegex: Boolean = true): Boolean =
-        login.urls.isNotEmpty() && matchUrls(page, fallback.wire, login.urls.map { SavedUrl(it.url, it.match.wire, allowRegex) }).any { it }
 
     /** Refuse to send a secret saved for an https site to an http page (localhost excepted). `fallback` as in [matches]. */
     fun downgrade(page: String, item: LoginUrl, fallback: UrlMatch = UrlMatch.Domain): Boolean =

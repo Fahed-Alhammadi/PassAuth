@@ -674,7 +674,7 @@ private fun WaitSheet(ctx: UiCtx, g: Grant, close: () -> Unit, saved: () -> Unit
         )
         if (shorter) {
             PasswordField(password, { password = it }, "Master password")
-            SecretKeyField(key.ask, key.value, { key.value = it }) {}
+            SecretKeyField(key.ask, key.value, { key.value = it }, onDone = null)
             Muted("A shorter waiting period lets $who in sooner, so it needs your master password.")
         }
     }
