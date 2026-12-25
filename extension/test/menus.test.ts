@@ -497,3 +497,21 @@ test("'Fill a strong password' is right after switching between two tabs of one 
   await front(other.id);
   expect(fake.menus.get(STRONG_ID)?.visible).toBe(false);
 });
+
+test("'Unlock PassAuth' in the inline menu fills after the unlock on a login field only; '⋯ → Open PassAuth' never does (ux-ext-8)", async () => {
+  const { openFromMenu, openInline, unlockFromMenu } = await import("../src/background/inline-menu");
+  const field = { id: "x", origin: "https://example.com", url: TAB.url, frameId: 0, documentId: "d", tab: { id: TAB.id, url: TAB.url } } as chrome.runtime.MessageSender;
+  const frame = { ...field, frameId: 9, documentId: "menu" } as chrome.runtime.MessageSender;
+  const run = async (kind: "login" | "card" | "otp" | "new-password", how: typeof unlockFromMenu) => {
+    await signedIn([["i1", "https://example.com", "Example"]], false);
+    await how(frame, (await openInline(field, { kind })) as string);
+    expect(fake.action.popupOpened).toBe(1);
+    await vault.unlock("pw");
+    return { ...(await afterUnlock()), fills: fills() };
+  };
+  const login = await run("login", unlockFromMenu);
+  expect(login.filled).toBe(true);
+  expect(login.fills[0]).toMatchObject({ options: { frameId: 0 }, message: { password: "pw-Example" } });
+  for (const kind of ["card", "otp", "new-password"] as const) expect(await run(kind, unlockFromMenu), kind).toStrictEqual({ filled: false, fills: [] });
+  expect(await run("login", openFromMenu)).toStrictEqual({ filled: false, fills: [] });
+});

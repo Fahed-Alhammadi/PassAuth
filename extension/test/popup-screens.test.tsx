@@ -1,0 +1,149 @@
+// @vitest-environment happy-dom
+// The popup's new screens drawn for real (React in happy-dom), with the background's answers scripted: the loading text
+// instead of an empty popup, the offer of a login typed while locked, the choice after a refused save, and the passkey
+// window's unlock step going on to the confirmation in the same window.
+
+import { emptyItem } from "@web/lib/types";
+import type { ReactNode } from "react";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "../src/popup/App";
+import type { Ctx } from "../src/popup/ctx";
+import { EditPage } from "../src/popup/editor";
+import { PasskeyConfirm } from "../src/popup/Passkey";
+import { SaveOffer } from "../src/popup/save-offer";
+import { type FakeChrome, installChrome } from "./chrome";
+
+vi.mock("../src/popup/core", () => ({ popupCore: () => new Promise(() => {}) }));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let fake: FakeChrome;
+let root: Root;
+let answers: Record<string, (msg: any) => unknown>;
+let sent: any[];
+
+const pause = (ms = 20) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
+const draw = async (node: ReactNode) => {
+  act(() => root.render(node));
+  await pause();
+};
+const text = () => document.body.textContent ?? "";
+const button = (name: string) => [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)?.trim() === name)!;
+const click = async (name: string) => {
+  act(() => button(name).click());
+  await pause();
+};
+const type = (selector: string, value: string) =>
+  act(() => {
+    const el = document.querySelector<HTMLInputElement>(selector)!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+beforeEach(() => {
+  fake = installChrome();
+  document.body.innerHTML = '<div id="root"></div>';
+  root = createRoot(document.getElementById("root")!);
+  sent = [];
+  answers = {};
+  fake.chrome.runtime.sendMessage = (async (msg: any) => {
+    sent.push(msg);
+    const answer = answers[msg.type];
+    if (!answer) return { ok: false, code: "error", message: `no answer for ${msg.type}` };
+    try {
+      return { ok: true, data: await answer(msg) };
+    } catch (e) {
+      return { ok: false, code: (e as { code?: string }).code ?? "error", message: (e as Error).message };
+    }
+  }) as never;
+});
+afterEach(() => act(() => root.unmount()));
+
+test("the popup says it is opening while its state takes a moment, not at once", async () => {
+  answers.state = () => new Promise(() => {});
+  await draw(<App />);
+  expect(text()).toBe("");
+  await pause(350);
+  expect(text()).toBe("Opening PassAuth…");
+});
+
+test("a login typed while PassAuth was locked: offered by its site, saved where the user says", async () => {
+  let left = true;
+  answers["saves:offer"] = () => (left ? { id: "s1", whileLocked: true, host: "www.example.com", username: "alex", targets: [{ id: "t1", name: "Example", username: "alex" }], selected: "t1" } : null);
+  answers["saves:answer"] = () => {
+    left = false;
+    return { done: "updated" };
+  };
+  const notes: string[] = [];
+  await draw(<SaveOffer tabId={1} notify={(t) => notes.push(t)} />);
+  expect(text()).toContain("You signed in on example.com while PassAuth was locked. Save the login?");
+  await click("Save…");
+  expect(text()).toContain("Updates the password for alex.");
+  await click("Update login");
+  expect(sent.at(-2)).toStrictEqual({ type: "saves:answer", id: "s1", accept: "save", target: "t1" });
+  expect(notes).toStrictEqual(["Login updated for example.com."]);
+  expect(text()).toBe("");
+});
+
+test("a refused save keeps the editor open and asks: the newer version, or the user's own over exactly that one", async () => {
+  const item = { ...emptyItem("login"), name: "Bank", notes: "old" };
+  const newer = { ...item, notes: "from the phone" };
+  let now = { item, stamp: "v1" };
+  answers.editorInfo = () => ({ vaults: [], defaultVault: "v", folders: [] });
+  answers.item = () => ({ ...now, vaultName: "Personal", vaultId: "v", canWrite: true, weakPassword: false });
+  answers.updateItem = (m) => {
+    if (m.base !== now.stamp) throw Object.assign(new Error("changed"), { code: "revision_conflict" });
+  };
+  const notes: string[] = [];
+  const routes: unknown[] = [];
+  const ctx = { state: { settings: { defaultMatch: "domain" } }, notify: (t: string) => notes.push(t), go: (r: unknown) => routes.push(r) } as unknown as Ctx;
+  await draw(<EditPage id="i1" ctx={ctx} />);
+  now = { item: newer, stamp: "v2" };
+  const save = async () => {
+    act(() => document.querySelector("form")!.requestSubmit());
+    await pause();
+  };
+  await save();
+  expect(text()).toContain("This item changed on another device");
+  expect(text()).toContain("The two versions differ in: notes.");
+  expect(routes).toHaveLength(0);
+  await click("Keep editing");
+  expect(button("Save changes").disabled).toBe(false);
+  expect(text()).toContain("Not saved: this item changed on another device.");
+  await save();
+  // Loading the newer version: the editor has it, and its save is an ordinary one.
+  await click("Load the newer version");
+  expect([...document.querySelectorAll("textarea")].map((t) => t.value)).toContain("from the phone");
+  now = { item, stamp: "v3" };
+  await save();
+  await click("Save mine as the newest");
+  expect(sent.filter((m) => m.type === "updateItem").map((m) => m.base)).toStrictEqual(["v1", "v1", "v2", "v3"]);
+  expect(notes).toStrictEqual(["Changes saved."]);
+  expect(routes).toStrictEqual([{ tab: "vault", page: "item", id: "i1" }]);
+});
+
+test("the passkey window: unlock first, then the confirmation in the same window; the browser instead is one click", async () => {
+  const base = { kind: "get", origin: "https://example.com", rpId: "example.com", userName: "", candidates: [], needsPassword: false, server: "", showIcons: false };
+  answers["passkey:pending"] = () => ({ ...base, unlock: { email: "alex@example.com", pin: true, secretKey: false } });
+  answers["pin:unlock"] = (m) => (m.pin === "123456" ? { unlocked: true } : { unlocked: false, triesLeft: 4 });
+  answers["passkey:unlocked"] = () => ({ ...base, candidates: [{ credentialId: "c1", userName: "alex", itemName: "Example" }] });
+  answers["passkey:decide"] = () => undefined;
+  await draw(<PasskeyConfirm requestId="r1" />);
+  expect(text()).toContain("example.com asks for a passkey.");
+  expect(text()).not.toContain("Sign in with a passkey");
+  type("input", "999999");
+  await click("Unlock");
+  expect(text()).toContain("Wrong PIN. 4 tries left.");
+  type("input", "123456");
+  await click("Unlock");
+  expect(text()).toContain("Sign in with a passkey");
+  expect(text()).toContain("alex");
+  // A click that was on its way when the confirmation appeared doesn't confirm it.
+  await click("Sign in");
+  expect(sent.some((m) => m.type === "passkey:decide")).toBe(false);
+
+  await draw(<PasskeyConfirm key="again" requestId="r2" />);
+  await click("Use the browser instead");
+  expect(sent.at(-1)).toStrictEqual({ type: "passkey:decide", requestId: "r2", accept: false, fallback: true });
+});

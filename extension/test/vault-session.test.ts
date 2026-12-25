@@ -192,3 +192,28 @@ test("logout: switching accounts while the server answers signs out only the acc
   expect(await offlineChanges.get("b1"), "B's unsent edit stays").toStrictEqual({ sealed: "b-edit", count: 1 });
   expect((fake.local.data.get("secretKeys") as Record<string, string>)[`${server.base}|sam@example.com`]).toBe("sk-b");
 });
+
+test("a lock wins over a restore that starts while it runs, whatever the moment, also with several accounts and the timeout 'never' (ext-bg-13)", async () => {
+  for (const vaultTimeout of [15, "never"]) {
+    for (let ticks = 0; ticks < 14; ticks++) {
+      fake = installChrome();
+      vi.stubGlobal("fetch", fakeServer().fetch);
+      const record = (email: string) => ({ ...accountRecord("https://vault.test", email), ...(vaultTimeout === "never" ? { persistedKeys: sessionKeys() } : {}) });
+      // The active account is the last in the list.
+      await fake.local.set({ accounts: { a1: record("a@example.com"), a2: record("b@example.com"), a3: record("c@example.com") }, active: "a3", settings: { vaultTimeout } });
+      await fake.session.set({ "unlocked:a1": sessionKeys(), "unlocked:a2": sessionKeys(), "unlocked:a3": sessionKeys() });
+      const locking = vault.lockAll();
+      for (let i = 0; i < ticks; i++) await new Promise((r) => setTimeout(r, 0));
+      const restoring = vault.ensureUnlocked().catch(() => false);
+      await locking;
+      await restoring;
+      const at = `${vaultTimeout}, ${ticks} ticks`;
+      expect(vault.owner().id, at).toBe("");
+      expect(await vault.lockStatus(), at).toBe("locked");
+      expect(
+        [...fake.session.data.keys()].filter((k) => k.startsWith("unlocked:")),
+        at,
+      ).toStrictEqual([]);
+    }
+  }
+});

@@ -9,6 +9,14 @@
  * keyboard focus only after a keyboard submit. A password PassAuth generated ("Use a strong password", inline
  * menu) is kept as a pending save from the moment it is filled (`rememberGenerated`, 10 minutes), so its prompt
  * follows the sign-up even when PassAuth doesn't see the submit.
+ *
+ * The popup offers what no page can (`popupOffer`, `answerFromPopup`), always naming the site it was typed on, and the
+ * toolbar icon shows a dot meanwhile (`saveWaiting`):
+ * - a login whose tab went on to another site (the prompt only ever shows on the site it was typed on);
+ * - a login typed while PassAuth was locked. Nothing in the page tells (a page must not learn the lock state): it stays
+ *   in this worker's memory only, for at most SAVE_MS, bound to the account, and is offered after the unlock. Sign-out,
+ *   an account switch or another server drop it; a lock doesn't (it was typed while locked). Whether the vault has it
+ *   already is only looked up after the unlock.
  */
 
 import { siteHost } from "@web/lib/types";
@@ -17,7 +25,7 @@ import { credentialsFit, MAX_USERNAME } from "../shared/limits";
 import { log, logged, loggedAs } from "../shared/log";
 import { hostText, pageText } from "../shared/page-text";
 import { clampPromptHeight, promptHeight } from "../shared/save-layout";
-import type { AddSiteTarget, SaveAnswer, SaveDetails, SaveEdits, SaveOffer, SavePrompt } from "../shared/types";
+import type { AddSiteTarget, PopupSave, PopupSaveAnswer, SaveAnswer, SaveDetails, SaveEdits, SaveOffer, SavePrompt } from "../shared/types";
 import { touch } from "./activity";
 import { siteOrigin, withSite } from "./add-site";
 import { QUOTA_TEXT, STORAGE_TEXT } from "./api";
@@ -67,10 +75,83 @@ const GENERATED_MS = 10 * 60_000;
 const saves = store<PendingSave>("save:");
 const lastUsers = store<{ site: string; username: string } & Expiring>("user:");
 
+/** Told when a login starts or stops waiting (main.ts: the toolbar icon). */
+let savesChanged: () => void = () => {};
+export function setSavesChangedHandler(fn: () => void) {
+  savesChanged = fn;
+}
+
+/** A login typed while PassAuth was locked. `plan`: what the popup was shown for it, after the unlock. */
+interface LockedSave extends Expiring {
+  id: string;
+  accountId: string;
+  url: string;
+  username: string;
+  password: string;
+  plan?: Pick<PendingSave, "target" | "targets" | "addTo">;
+}
+
+/** At most this many logins typed while locked are kept (the oldest goes first). */
+const MAX_LOCKED = 5;
+/** Oldest first; in memory only, never in any storage. */
+let lockedSaves: LockedSave[] = [];
+let lockedTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** The ones still waiting (what ran out is forgotten, with its password). */
+function liveLocked(): LockedSave[] {
+  const now = Date.now();
+  lockedSaves = lockedSaves.filter((s) => s.expires > now);
+  return lockedSaves;
+}
+
+function removeLocked(id?: string) {
+  lockedSaves = id === undefined ? [] : lockedSaves.filter((s) => s.id !== id);
+  savesChanged();
+}
+
+/**
+ * While something waits: drop it on time, and keep the worker running until then (Chrome stops an idle worker after 30 s,
+ * and the memory goes with it; calling an extension API counts as activity). Ends by itself after SAVE_MS.
+ */
+function watchLocked() {
+  clearTimeout(lockedTimer);
+  const next = Math.min(...liveLocked().map((s) => s.expires - Date.now()), KEEP_AWAKE_MS);
+  if (!lockedSaves.length) return savesChanged();
+  lockedTimer = setTimeout(() => {
+    void chrome.runtime.getPlatformInfo().catch(() => {});
+    watchLocked();
+  }, next);
+}
+const KEEP_AWAKE_MS = 20_000;
+
+/** Keep what was typed while PassAuth was locked, for the offer after the unlock. */
+function keepLocked(s: Pick<LockedSave, "accountId" | "url" | "username" | "password">) {
+  const site = baseDomain(parse(s.url)?.hostname ?? "");
+  // The same user name on the same site again (a wrong password first): only the last one counts.
+  const others = liveLocked().filter((o) => o.accountId !== s.accountId || o.username !== s.username || baseDomain(parse(o.url)?.hostname ?? "") !== site);
+  lockedSaves = [...others, { ...s, id: crypto.randomUUID(), expires: Date.now() + SAVE_MS }].slice(-MAX_LOCKED);
+  savesChanged();
+  watchLocked();
+}
+
+/**
+ * Whether a login waits for the popup, for the toolbar icon: one typed while locked (whatever the tab), or a pending save
+ * of tab `tabId`. Only for the account active now, `accountId`.
+ */
+export async function saveWaiting(accountId: string, tabId?: number): Promise<boolean> {
+  if (!accountId) return false;
+  if (liveLocked().some((s) => s.accountId === accountId)) return true;
+  return tabId !== undefined && (await saves.get(tabId))?.accountId === accountId;
+}
+
 const closePrompt = (tabId: number) => toTabQuietly(tabId, { type: "save:close" }, TOP_FRAME);
 
-/** Lock, sign-out, account switch: what was typed and not yet saved is forgotten, and open prompts close. */
-export async function dropSaves() {
+/**
+ * Lock, sign-out, account switch: what was typed and not yet saved is forgotten, and open prompts close. `why` "lock":
+ * logins typed while PassAuth was locked stay for the next unlock (see the file comment).
+ */
+export async function dropSaves(why?: "lock") {
+  if (why !== "lock") removeLocked();
   for (const tabId of await saves.clear()) void closePrompt(Number(tabId));
 }
 
@@ -147,9 +228,9 @@ export async function onSubmitted(sender: Sender, username: string, password: st
   const tabId = sender.tab?.id;
   const page = senderUrl(frame);
   if (tabId === undefined || !page || !credentialsFit(username, password) || !sameSiteAsTab(frame)) return false;
-  if (!(await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault for a save")))) return false;
+  const unlocked = await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault for a save"));
   const host = page.hostname;
-  const { neverSave, settings, activeId } = await local.get();
+  const { neverSave, settings, activeId, tokens } = await local.get();
   if (!settings.askToSave || !host || neverSave.includes(baseDomain(host))) return false;
   let user = username;
   if (!user) {
@@ -158,6 +239,12 @@ export async function onSubmitted(sender: Sender, username: string, password: st
     if (last && last.site === baseDomain(host)) user = last.username;
   }
   user = user.trim();
+  if (!unlocked) {
+    // Signed in but locked: offered in the popup after the unlock. The page gets the answer it gets when there is
+    // nothing to offer.
+    if (tokens && activeId) keepLocked({ accountId: activeId, url: page.href, username: user, password });
+    return false;
+  }
   // Update a login the vault already has for this site instead of saving a second one.
   const plan = await planFor(page.href, user, password);
   if (!plan) return false;
@@ -211,25 +298,23 @@ export async function rememberGenerated(tabId: number, url: string, username: st
 /** What the page side gets: the nonce for the prompt frame, a first height for it and whether it takes the focus. Nothing from the vault. */
 const promptOf = (p: PendingSave): SavePrompt => ({ nonce: p.nonce, height: promptHeight(p.targets.length + (p.addTo?.length ?? 0)), ...(p.keyboard ? { focus: true } : {}) });
 
-/** What the prompt frame shows. */
-async function offerOf(p: PendingSave): Promise<SaveOffer> {
-  const { theme } = await getSettings();
+/** What is asked about `p`, wherever it is shown. */
+function offerFields(p: Pick<PendingSave, "url" | "username" | "target" | "targets" | "addTo" | "generated">): Omit<SaveOffer, "theme"> {
   return {
     host: parse(p.url)?.hostname ?? "",
     username: p.username,
     targets: p.targets,
     ...(p.addTo?.length ? { addTo: p.addTo } : {}),
     selected: p.target,
-    theme,
     ...(p.generated ? { generated: true } : {}),
   };
 }
 
-/**
- * The pending save of tab `tabId`, if it belongs to the account that is active now and the tab's top page
- * (`tabUrl`) is still on the site the login was typed on.
- */
-async function pendingFor(tabId: number | undefined, tabUrl: string | undefined): Promise<PendingSave | undefined> {
+/** What the prompt frame shows. */
+const offerOf = async (p: PendingSave): Promise<SaveOffer> => ({ ...offerFields(p), theme: (await getSettings()).theme });
+
+/** The pending save of tab `tabId`, if it belongs to the account that is active now. */
+async function pendingOf(tabId: number | undefined): Promise<PendingSave | undefined> {
   if (tabId === undefined) return undefined;
   const p = await saves.get(tabId);
   if (!p) return undefined;
@@ -238,6 +323,13 @@ async function pendingFor(tabId: number | undefined, tabUrl: string | undefined)
     await saves.remove(tabId);
     return undefined;
   }
+  return p;
+}
+
+/** The same for the page: only while the tab's top page (`tabUrl`) is still on the site the login was typed on. */
+async function pendingFor(tabId: number | undefined, tabUrl: string | undefined): Promise<PendingSave | undefined> {
+  const p = await pendingOf(tabId);
+  if (!p) return undefined;
   const top = parse(tabUrl ?? "")?.hostname ?? "";
   return top && baseDomain(top) === baseDomain(parse(p.url)?.hostname ?? "") ? p : undefined;
 }
@@ -325,46 +417,62 @@ export async function touched(sender: Sender, nonce: string) {
   await toTabQuietly(tabId, { type: "save:touch", nonce: p.nonce }, TOP_FRAME);
 }
 
-/** Saves being written right now, by nonce: a second click can't apply one twice. */
+/** Saves being written right now, by nonce (or a locked one's id): a second click can't apply one twice. */
 const applying = new Set<string>();
 
+/** What applying an answer needs of a waiting login, wherever it is kept and asked about. */
+interface Waiting {
+  /** For `applying`. */
+  key: string;
+  itemId: string;
+  p: Pick<PendingSave, "url" | "username" | "password" | "target" | "targets" | "addTo" | "generated">;
+  /** Nothing to ask any more. */
+  remove(): Promise<void>;
+  /** The choices changed: keep these for the next answer. */
+  replan(plan: Pick<PendingSave, "target" | "targets" | "addTo">): Promise<void>;
+}
+
+/** How applying ended; `again`: with the new choices, which `replan` stored. */
+type Applied = { done: "saved" | "updated" | "added" | "none" } | { error: string; retry: boolean } | { again: Waiting["p"]; notice: string };
+
 /**
- * save:answer: the user's answer in the prompt. What is applied is the target the prompt
- * displayed (`target`, which must be one this pending save offered); the
- * pending save is removed on every way out except a failure the user can retry.
+ * Apply the user's answer. What is saved is the target that was displayed (`target`, which must be one this save
+ * offered); the waiting login is removed on every way out except a failure the user can retry.
  */
-export async function answer(sender: Sender, nonce: string, accept: "save" | "never" | "dismiss", target: string | undefined, edits?: SaveEdits): Promise<SaveAnswer> {
-  const { tabId, p: pending } = await promptSave(sender, nonce);
+async function apply(w: Waiting, accept: "save" | "never" | "dismiss", target: string | undefined, edits?: SaveEdits): Promise<Applied> {
   // "Edit": what the user changed in the prompt replaces what was typed (for this save only; nothing is stored).
-  const p: PendingSave = edits && accept === "save" ? { ...pending, username: edits.username, password: edits.password } : pending;
-  const host = (parse(p.url)?.hostname ?? "").replace(/^www\./, "");
-  const finish = async (saved?: "saved" | "updated"): Promise<SaveAnswer> => {
-    await saves.remove(tabId);
-    forgetNonce(p.nonce);
-    await closePrompt(tabId);
-    // Inside the page the confirmation names the site the login was typed on (the page's own address), never the vault item.
-    if (saved === "updated") await notifyTab(tabId, pageText`Login updated for ${hostText(host)}.`);
-    if (saved === "saved") await notifyTab(tabId, pageText`Login saved for ${hostText(host)}.`);
-    return { done: true };
+  const p = edits && accept === "save" ? { ...w.p, username: edits.username, password: edits.password } : w.p;
+  const host = siteOf(p.url);
+  const finish = async (done: "saved" | "updated" | "added" | "none"): Promise<Applied> => {
+    await w.remove();
+    return { done };
+  };
+  /** Work the choices out again and ask again (or finish: nothing is left to offer). */
+  const again = async (notice: string): Promise<Applied> => {
+    const next = await planFor(w.p.url, w.p.username, w.p.password);
+    if (!next) return finish("none");
+    await w.replan(next);
+    const { addTo: _old, ...rest } = w.p;
+    return { again: { ...rest, ...next }, notice };
   };
   if (accept === "never") {
     const site = baseDomain(parse(p.url)?.hostname ?? "");
     await local.update((l) => ({ neverSave: [...new Set([...l.neverSave, site])] }));
-    return finish();
+    return finish("none");
   }
-  if (accept !== "save") return finish();
+  if (accept !== "save") return finish("none");
   const addTo = typeof target === "string" ? p.addTo?.find((t) => t.id === target) : undefined;
   const choice = addTo ? addTo.id : chosenTarget(p, target);
   // Adding this site to a login changes nothing typed: the prompt offers no "Edit" for it.
   if (choice === null || (addTo && edits)) {
-    await finish();
+    await finish("none");
     throw notAllowed();
   }
-  if (applying.has(p.nonce)) return { error: "Saving…", retry: true };
-  applying.add(p.nonce);
+  if (applying.has(w.key)) return { error: "Saving…", retry: true };
+  applying.add(w.key);
   try {
     if (!(await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault for a save")))) {
-      await saves.remove(tabId);
+      await w.remove();
       return { error: "PassAuth is locked, so the login wasn't saved. Unlock PassAuth, then sign in on the site again.", retry: false };
     }
     // Saving is the user at work in PassAuth: it restarts the vault timeout.
@@ -374,38 +482,22 @@ export async function answer(sender: Sender, nonce: string, accept: "save" | "ne
       const origin = siteOrigin(p.url);
       // Still the same account (nothing changed it since the prompt was shown); otherwise ask again.
       if (!origin || !existing?.item.login || !vault.canWrite(existing) || existing.item.login.password !== p.password) {
-        const next = await planFor(pending.url, pending.username, pending.password);
-        if (!next) return finish();
-        const again: PendingSave = { ...pending, ...next };
-        if (!next.addTo) delete again.addTo;
-        await saves.put(tabId, again);
-        return { again: await offerOf(again), notice: "That login changed. Check where to save, then try again." };
+        return await again("That login changed. Check where to save, then try again.");
       }
       await vault.updateItem(existing, withSite(existing.item, origin));
-      await saves.remove(tabId);
-      forgetNonce(p.nonce);
-      await closePrompt(tabId);
-      // The page learns only that its own site was added, never which login it went to.
-      await notifyTab(tabId, pageText`${hostText(host)} added to your login.`);
-      return { done: true };
+      return await finish("added");
     }
     if (choice !== NEW_LOGIN) {
       const existing = vault.getEntry(choice);
-      if (!existing?.item.login || !vault.canWrite(existing)) {
-        // The login the prompt showed was removed or became read-only (a sync in between). Never save
-        // somewhere the user didn't see: work the choices out again and ask again.
-        const next = await planFor(pending.url, pending.username, pending.password);
-        if (!next) return finish();
-        const again: PendingSave = { ...pending, ...next };
-        await saves.put(tabId, again);
-        return { again: await offerOf(again), notice: "That login isn't in your vault any more. Check where to save, then try again." };
-      }
+      // The login the prompt showed was removed or became read-only (a sync in between). Never save
+      // somewhere the user didn't see: work the choices out again and ask again.
+      if (!existing?.item.login || !vault.canWrite(existing)) return await again("That login isn't in your vault any more. Check where to save, then try again.");
       // updateItem moves the old password into the history; everything but the password (and a typed user name) stays.
       await vault.updateItem(existing, { ...existing.item, login: applyToLogin(existing.item.login, p.username, p.password) });
-      return finish("updated");
+      return await finish("updated");
     }
     const origin = parse(p.url)?.origin;
-    if (!origin) return finish();
+    if (!origin) return await finish("none");
     // Same id on every try from this prompt: one that timed out but reached the server isn't saved twice.
     await vault.createItem(
       {
@@ -424,19 +516,100 @@ export async function answer(sender: Sender, nonce: string, accept: "save" | "ne
         updated_at: 0,
       },
       undefined,
-      p.itemId,
+      w.itemId,
     );
-    return finish("saved");
+    return await finish("saved");
   } catch (e) {
-    // The pending save stays, so the user can try again from the same prompt; the reason is shown in the prompt (an extension frame), not in the page.
+    // The waiting login stays, so the user can try again from the same prompt; the reason is shown there (in PassAuth's own frame or popup), not in the page.
     log.warn("Saving a login failed:", e);
     // The server's storage limit, or its disk running out, in the words every PassAuth app uses (deleting items, then Save again, works).
     const code = codeOf(e);
     return { error: code === QUOTA_EXCEEDED ? QUOTA_TEXT : code === INSUFFICIENT_STORAGE ? STORAGE_TEXT : `PassAuth couldn't save this login. ${messageOf(e)}`, retry: true };
   } finally {
-    applying.delete(p.nonce);
+    applying.delete(w.key);
   }
 }
 
+/** The host a login was typed on, as it is named to the user. */
+const siteOf = (url: string) => (parse(url)?.hostname ?? "").replace(/^www\./, "");
+
+/** The pending save of a tab, for `apply`. */
+const inTab = (tabId: number, p: PendingSave): Waiting => ({
+  key: p.nonce,
+  itemId: p.itemId,
+  p,
+  async remove() {
+    await saves.remove(tabId);
+    forgetNonce(p.nonce);
+    await closePrompt(tabId);
+  },
+  async replan(plan) {
+    const { addTo: _old, ...rest } = p;
+    await saves.put(tabId, { ...rest, ...plan });
+  },
+});
+
+/** save:answer: the user's answer in the prompt frame. */
+export async function answer(sender: Sender, nonce: string, accept: "save" | "never" | "dismiss", target: string | undefined, edits?: SaveEdits): Promise<SaveAnswer> {
+  const { tabId, p } = await promptSave(sender, nonce);
+  const r = await apply(inTab(tabId, p), accept, target, edits);
+  if ("error" in r) return r;
+  if ("again" in r) return { again: { ...offerFields(r.again), theme: (await getSettings()).theme }, notice: r.notice };
+  // Inside the page the confirmation names the site the login was typed on (the page's own address), never the vault item.
+  const host = hostText(siteOf(p.url));
+  if (r.done === "updated") await notifyTab(tabId, pageText`Login updated for ${host}.`);
+  if (r.done === "saved") await notifyTab(tabId, pageText`Login saved for ${host}.`);
+  if (r.done === "added") await notifyTab(tabId, pageText`${host} added to your login.`);
+  return { done: true };
+}
+
+// ------------------------------------------------------------------ the popup's offer
+
+const lockedOffer = (s: LockedSave, plan: NonNullable<LockedSave["plan"]>): PopupSave => ({ id: s.id, whileLocked: true, ...offerFields({ ...s, ...plan }) });
+
+/** saves:offer: the login that waits for an answer in the popup (the vault is open): tab `tabId`'s own first, then the newest one typed while locked. */
+export async function popupOffer(tabId?: number): Promise<PopupSave | null> {
+  const p = await pendingOf(tabId);
+  if (p) return { id: p.itemId, ...offerFields(p) };
+  const { activeId } = await local.get();
+  for (const s of [...liveLocked()].reverse()) {
+    if (s.accountId !== activeId) continue;
+    const plan = await planFor(s.url, s.username, s.password);
+    if (plan) {
+      s.plan = plan;
+      return lockedOffer(s, plan);
+    }
+    // The vault has exactly this login already: nothing to ask.
+    removeLocked(s.id);
+  }
+  return null;
+}
+
+/** saves:answer: the user's answer to `popupOffer`. Nothing is said inside the page: the tab may be on another site by now. */
+export async function answerFromPopup(id: string, accept: "save" | "never" | "dismiss", target?: string): Promise<PopupSaveAnswer> {
+  const { activeId } = await local.get();
+  const s = liveLocked().find((x) => x.id === id && x.accountId === activeId);
+  let w: Waiting | undefined;
+  if (s?.plan) {
+    w = {
+      key: s.id,
+      itemId: s.id,
+      p: { ...s, ...s.plan },
+      async remove() {
+        removeLocked(s.id);
+      },
+      async replan(plan) {
+        s.plan = plan;
+      },
+    };
+  } else {
+    const found = (await saves.all()).find(([, p]) => p.itemId === id && p.accountId === activeId);
+    if (found) w = inTab(Number(found[0]), found[1]);
+  }
+  if (!w) throw new AppError(EXPIRED, "This login waited too long, so it wasn't saved. Sign in on the site again.");
+  const r = await apply(w, accept, target);
+  return "again" in r ? { again: { id, ...(s ? { whileLocked: true } : {}), ...offerFields(r.again) }, notice: r.notice } : r;
+}
+
 /** Log a failure to drop pending saves (they expire after two minutes anyway). */
-export const dropSavesLogged = () => void dropSaves().catch(logged("Dropping pending saves"));
+export const dropSavesLogged = (why?: "lock") => void dropSaves(why).catch(logged("Dropping pending saves"));

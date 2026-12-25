@@ -3,13 +3,14 @@
  * confirmation window). Extension pages are PassAuth's own code, so their messages arrive typed (no `parse`).
  */
 import type { LoginUrl } from "@web/lib/types";
-import { AppError, NOT_FOUND } from "../../shared/errors";
+import { AppError, NOT_FOUND, REVISION_CONFLICT } from "../../shared/errors";
 import { logged, loggedAs } from "../../shared/log";
 import type { PasskeyWindowApi, PopupApi } from "../../shared/protocol";
-import type { Settings } from "../../shared/types";
+import { STATE_CHANGED_KEY, TIMEOUT_REPLACED_KEY } from "../../shared/storage-keys";
+import type { PopupState, Settings } from "../../shared/types";
 import { touch } from "../activity";
 import { addSite, addSiteTargets } from "../add-site";
-import { SERVER_UPDATE_TEXT } from "../api";
+import { forgetFailure, SERVER_UPDATE_TEXT } from "../api";
 import { fileAccess, keptFiles, missingFiles, withoutFiles } from "../attachments";
 import { fromBase64 } from "../avatar";
 import { copy } from "../clipboard";
@@ -18,16 +19,18 @@ import { createDeviceRequest, discardDeviceSession, keyDeviceTwoStep, pollDevice
 import { fill } from "../fill";
 import { fillProblem } from "../fill-problems";
 import { ROLLBACK_ITEM_TEXT } from "../item-revs";
+import { contentStamp } from "../item-stamp";
 import { markUsed } from "../last-used";
 import { ensureLive } from "../live-sync";
-import { decide, pendingRequest } from "../passkey-handler";
+import { decide, pendingRequest, unlockedRequest } from "../passkey-handler";
 import { removePin, setPin, unlockWithPin } from "../pin";
-import { accountNotices, allowedTimeout, enforceTimeoutPolicy, TIMEOUT_LOWERED_KEY } from "../policies";
+import { accountNotices, allowedTimeout, enforceTimeoutPolicy, type PolicySource, TIMEOUT_LOWERED_KEY } from "../policies";
 import type { Handlers } from "../router";
+import { answerFromPopup, popupOffer } from "../save-prompt";
 import type { SenderKind } from "../senders";
 import { answerSignIn, refreshSignInRequests, signInRequests } from "../sign-in-requests";
 import { regexError } from "../site";
-import { activeId, getSettings, local } from "../storage";
+import { activeId, getSettings, local, scratch } from "../storage";
 import { cancelKeySignIn, keyPageOffered, keySignInStatus, startKeySignIn } from "../two-step-key";
 import * as vault from "../vault";
 
@@ -53,23 +56,44 @@ const entry = (id: string) => {
   return e;
 };
 
+/** The servers' longest vault timeout: a saved choice above it is lowered now (and the timer follows). */
+async function applyTimeoutPolicy(source: PolicySource) {
+  if (!(await enforceTimeoutPolicy(source).catch(loggedAs(false, "Applying the vault timeout policy")))) return;
+  await vault.persistForNever();
+  await touch(true);
+}
+
+/** What the popup's state leaves out so it never waits: open the vault, and ask the servers for their policies and for changes. */
+async function askServers() {
+  const open = await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault"));
+  await applyTimeoutPolicy("ask");
+  if (!open) return;
+  await vault.refreshIfStale().catch(logged("Checking for changes"));
+  // Back to a live-sync socket if it was lost (cheap when it is up).
+  void ensureLive().catch(logged("Starting live sync"));
+  // Sign-ins waiting for approval (at most every 30 s; the socket says when one arrives).
+  void refreshSignInRequests().catch(logged("Listing sign-in requests"));
+}
+
+/** Ask the servers after the popup got `shown`; when that changed something it shows, tell it (STATE_CHANGED_KEY). */
+async function followUp(shown: PopupState) {
+  const seen = async (state: PopupState) => JSON.stringify([state, await vault.serverNeedsUpdate()]);
+  const before = await seen(shown);
+  await askServers();
+  if ((await seen(await vault.state())) !== before) await scratch.set(STATE_CHANGED_KEY, Date.now());
+}
+
 export const popupHandlers = {
   state: {
     from: POPUP,
-    async run() {
-      // The servers' longest vault timeout: a saved choice above it is lowered now (and the timer follows).
-      if (await enforceTimeoutPolicy().catch(loggedAs(false, "Applying the vault timeout policy"))) {
-        await vault.persistForNever();
-        await touch(true);
-      }
-      if (await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault"))) {
-        await vault.refreshIfStale().catch(logged("Checking for changes"));
-        // Back to a live-sync socket if it was lost (cheap when it is up).
-        void ensureLive().catch(logged("Starting live sync"));
-        // Sign-ins waiting for approval (at most every 30 s; the socket says when one arrives).
-        void refreshSignInRequests().catch(logged("Listing sign-in requests"));
-      }
-      return vault.state();
+    async run({ check }) {
+      // Answered from what this browser knows: a server that doesn't answer (a home server without the VPN) must never
+      // leave the popup empty.
+      await applyTimeoutPolicy("known");
+      if (check === "wait") await askServers();
+      const state = await vault.state();
+      if (check === undefined) void followUp(state).catch(logged("Asking the server for changes"));
+      return state;
     },
   },
   setServer: { from: POPUP, run: ({ url }) => vault.setServer(url) },
@@ -83,7 +107,15 @@ export const popupHandlers = {
   // Every account, like the vault timeout.
   lock: { from: POPUP, run: () => vault.lock() },
   logout: { from: POPUP, run: () => vault.logout() },
-  sync: { from: POPUP, activity: "restart", run: () => vault.sync() },
+  sync: {
+    from: POPUP,
+    activity: "restart",
+    async run() {
+      // Asked for by hand: the server is asked now, also if it didn't answer a moment ago.
+      forgetFailure((await local.account()).data?.server);
+      await vault.sync();
+    },
+  },
   items: {
     from: POPUP,
     unlock: true,
@@ -126,6 +158,7 @@ export const popupHandlers = {
       const errors = refusedPatterns(e.item.login?.urls ?? [], (await getSettings()).defaultMatch);
       return {
         item: e.item,
+        stamp: await contentStamp(e.item),
         vaultName: vault.vaultName(e.vaultId),
         vaultId: e.vaultId,
         ...vault.vaultTrust(e.vaultId),
@@ -156,9 +189,24 @@ export const popupHandlers = {
     from: POPUP,
     unlock: true,
     activity: "restart",
-    run({ id, item }) {
+    async run({ id, item, base }) {
       const e = entry(id);
+      // The item as the editor loaded it, not merely the newest copy: a change that arrived since is never overwritten
+      // unseen. (From here on the server's own revision check covers the rest.)
+      if ((await contentStamp(e.item)) !== base) {
+        throw new AppError(REVISION_CONFLICT, "This item was changed on another device while you were editing it.");
+      }
       return vault.updateItem(e, keptFiles(item, e.item));
+    },
+  },
+  // The star: only the flag, on the item as it is now.
+  favorite: {
+    from: POPUP,
+    unlock: true,
+    activity: "restart",
+    run({ id, favorite }) {
+      const e = entry(id);
+      return vault.updateItem(e, { ...e.item, favorite: favorite === true });
     },
   },
   "addSite:targets": { from: POPUP, unlock: true, run: ({ url }) => addSiteTargets(url) },
@@ -173,7 +221,7 @@ export const popupHandlers = {
       if (patch.vaultTimeout !== undefined) {
         // A choice the servers' policies allow (the popup offers only those), and the note about a lowered one goes.
         patch = { ...patch, vaultTimeout: await allowedTimeout(patch.vaultTimeout) };
-        await chrome.storage.local.remove(TIMEOUT_LOWERED_KEY);
+        await chrome.storage.local.remove([TIMEOUT_LOWERED_KEY, TIMEOUT_REPLACED_KEY]);
       }
       const written = await local.update((l) => ({ settings: { ...l.settings, ...patch } }));
       // Again after saving: a new timeout length applies from now.
@@ -218,6 +266,9 @@ export const popupHandlers = {
       await local.update((l) => (l.hiddenSites.includes(domain) ? { hiddenSites: l.hiddenSites.filter((d) => d !== domain) } : null));
     },
   },
+  // Logins the page couldn't offer to save: typed while PassAuth was locked, or on a site the tab has left since.
+  "saves:offer": { from: POPUP, unlock: true, run: ({ tabId }) => popupOffer(tabId) },
+  "saves:answer": { from: POPUP, unlock: true, activity: "restart", run: ({ id, accept, target }) => answerFromPopup(String(id), accept, target) },
   afterUnlock: { from: POPUP, unlock: true, run: () => afterUnlock() },
   // Unlocking with a PIN is an unlock (the timer restarts at once); setting one needs the master password in the same request.
   "pin:set": { from: POPUP, unlock: true, activity: "force", run: ({ pin, password }) => setPin(pin, password) },
@@ -271,6 +322,8 @@ export const popupHandlers = {
 /** The passkey confirmation window (popup.html#passkey=<id>): the same page, so the same sender. */
 export const passkeyWindowHandlers = {
   "passkey:pending": { from: POPUP, run: ({ requestId }) => pendingRequest(requestId) },
+  // The window's unlock step went through: the request goes on, in the same window.
+  "passkey:unlocked": { from: POPUP, unlock: true, run: ({ requestId }) => unlockedRequest(requestId) },
   "passkey:decide": {
     from: POPUP,
     activity: "restart",

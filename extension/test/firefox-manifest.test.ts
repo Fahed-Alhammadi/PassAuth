@@ -28,6 +28,9 @@ test("Firefox: the same version, scripts, permissions and commands as Chrome; th
   expect(firefox.version).toBe(chrome.version);
   expect(firefox.content_scripts).toEqual(chrome.content_scripts);
   expect(firefox.permissions).toEqual(chrome.permissions.filter((p: string) => p !== "offscreen"));
+  // Asked for only when the user turns their setting on.
+  expect(chrome.optional_permissions).toEqual(["privacy", "clipboardRead"]);
+  expect(firefox.optional_permissions).toEqual(chrome.optional_permissions);
   expect(firefox.host_permissions).toEqual(chrome.host_permissions);
   expect(firefox.commands).toEqual(chrome.commands);
   expect(chrome.background.service_worker).toBe("background.js");

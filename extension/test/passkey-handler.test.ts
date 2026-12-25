@@ -11,10 +11,11 @@ import { installedChrome } from "./chrome";
 import { fromB64u } from "./helpers";
 
 const v = vi.hoisted(() => {
-  const data = { verified: false, generation: 1, created: [] as any[], quota: false, entries: [] as any[] };
+  const data = { open: true, status: "locked", verified: false, generation: 1, created: [] as any[], quota: false, entries: [] as any[] };
   return {
     data,
-    ensureUnlocked: async () => true,
+    ensureUnlocked: async () => data.open,
+    lockStatus: async () => (data.open ? "unlocked" : data.status),
     allEntries: () => data.entries,
     getEntry: () => undefined,
     canWrite: () => true,
@@ -46,7 +47,9 @@ vi.mock("../src/shared/windows", () => ({
   },
 }));
 
-const { BACKOFF_MS, backedOff, cancelPasskey, cancelPasskeysInTab, decide, handlePasskey, pendingRequest, timeoutOf, MAX_TIMEOUT_MS } = await import("../src/background/passkey-handler");
+const { BACKOFF_MS, backedOff, cancelPasskey, cancelPasskeysInTab, decide, handlePasskey, pendingRequest, timeoutOf, unlockedRequest, MAX_TIMEOUT_MS } = await import(
+  "../src/background/passkey-handler"
+);
 
 const ORIGIN = "https://login.example.com";
 const createOptions = (uv?: string, extra: Record<string, unknown> = {}) => ({
@@ -76,6 +79,7 @@ const flags = (reply: PasskeyRuntimeReply) => {
 const UV = 0x04;
 
 beforeEach(() => {
+  v.data.open = true;
   v.data.verified = false;
   v.data.generation = 1;
   v.data.created = [];
@@ -381,4 +385,165 @@ test("sign-in with one passkey: never marked last used (nothing to choose)", asy
   expect((await pendingRequest(r.id!))?.candidates.map((c) => c.lastUsed ?? false)).toStrictEqual([false]);
   await decide(r.id!, false);
   await r.reply;
+});
+
+// ------------------------------------------------------------------ one window per tab, from the first moment (ext-bg-12)
+
+const getOptions = (extra: Record<string, unknown> = {}) => ({ challenge: b64uEncode(crypto.getRandomValues(new Uint8Array(32))), rpId: "example.com", ...extra }) as unknown as GetRequest;
+const get = (t: number, over: Partial<Parameters<typeof handlePasskey>[0]> = {}) =>
+  handlePasskey({ type: "passkey:get", options: getOptions(), origin: ORIGIN, topLevel: true, tabId: t, frameId: 0, bridgeId: "g", activated: true, documentId: "doc-1", ...over });
+const BUSY = { error: { name: "NotAllowedError", message: "Another passkey request is already open in this tab." } };
+const settle = () => new Promise((r) => setTimeout(r, 40));
+const idOf = (url: string | undefined) => /#passkey=(.+)$/.exec(url ?? "")![1]!;
+
+test("sign-in requests that arrive together open one window; the others are refused", async () => {
+  await withPasskey();
+  const t = ++tab;
+  const before = w.opened.length;
+  const all = [1, 2, 3, 4, 5].map((n) => get(t, { bridgeId: `g${n}` }));
+  await settle();
+  expect(w.opened.length).toBe(before + 1);
+  await decide(idOf(w.opened.at(-1)), false);
+  const replies = await Promise.all(all);
+  expect(replies.filter((r) => JSON.stringify(r) === JSON.stringify(BUSY))).toHaveLength(4);
+  // The tab is free again.
+  const again = await signIn(t, true);
+  expect(again.id).not.toBeNull();
+  await decide(again.id!, false);
+  await again.reply;
+});
+
+test("a new page's request replaces one that hasn't opened its window yet: only the new one opens", async () => {
+  await withPasskey();
+  const t = ++tab;
+  const before = w.opened.length;
+  const [first, second] = [get(t, { documentId: "doc-1" }), get(t, { documentId: "doc-2", bridgeId: "g2" })];
+  expect(await first).toStrictEqual(CANCELLED);
+  await settle();
+  expect(w.opened.length).toBe(before + 1);
+  // The first one's end didn't free the tab for a third.
+  expect(await get(t, { documentId: "doc-2", bridgeId: "g3" })).toStrictEqual(BUSY);
+  await decide(idOf(w.opened.at(-1)), true);
+  expect("result" in (await second)).toBe(true);
+});
+
+test("a page that aborts before the window opened gets no window", async () => {
+  await withPasskey();
+  const t = ++tab;
+  const before = w.opened.length;
+  const reply = get(t);
+  let answered = false;
+  void reply.then(() => (answered = true));
+  // At every moment before the window: the one that counts is after the request was taken up.
+  for (let i = 0; i < 200 && !answered && w.opened.length === before; i++) {
+    cancelPasskey(t, 0, "g");
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  expect(await reply).toStrictEqual(CANCELLED);
+  expect(w.opened.length).toBe(before);
+});
+
+// ------------------------------------------------------------------ locked: an unlock step first (ext-bg-6)
+
+/** PassAuth is locked, with an account signed in. */
+async function lock(status: "locked" | "signed-out" = "locked") {
+  v.data.open = false;
+  v.data.status = status;
+  await chrome.storage.local.set({
+    accounts: { a1: { server: "https://vault.test", email: "alex@example.com", name: "", tokens: { access: "a", refresh: "r" }, lastSync: 0, persistedKeys: null } },
+    active: "a1",
+  });
+}
+const unlock = () => (v.data.open = true);
+
+test("locked, with a user gesture: the unlock step says nothing about the vault, then the same window goes on", async () => {
+  await withPasskey();
+  await lock();
+  const { id, reply } = await signIn(++tab, true);
+  const opened = w.opened.length;
+  const info = await pendingRequest(id!);
+  expect(info).toStrictEqual({
+    kind: "get",
+    origin: ORIGIN,
+    rpId: "example.com",
+    userName: "",
+    candidates: [],
+    needsPassword: false,
+    server: "https://vault.test",
+    showIcons: false,
+    unlock: { email: "alex@example.com", pin: false, secretKey: false },
+  });
+  // Agreeing isn't possible before the unlock.
+  expect(codeOf(await decide(id!, true).catch((e) => e))).toBe("locked");
+  unlock();
+  const next = await unlockedRequest(id!);
+  expect(next).toMatchObject({ kind: "get", candidates: [{ userName: "alex@example.com" }] });
+  expect(next?.unlock).toBeUndefined();
+  expect(w.opened.length, "no second window").toBe(opened);
+  await decide(id!, true);
+  expect("result" in (await reply)).toBe(true);
+});
+
+test("locked: without a passkey for the site the unlock step is the same, and the browser takes over after it", async () => {
+  await withPasskey();
+  await lock();
+  const withOne = await signIn(++tab, true);
+  const a = await pendingRequest(withOne.id!);
+  v.data.entries = [];
+  const without = await signIn(++tab, true);
+  expect(await pendingRequest(without.id!)).toStrictEqual(a);
+  await decide(withOne.id!, false);
+  unlock();
+  expect(await unlockedRequest(without.id!)).toBe(null);
+  expect(await without.reply).toStrictEqual({ fallback: true });
+});
+
+test("locked: 'Use the browser instead' hands it over, Cancel refuses and holds the tab; no window without a gesture or an account", async () => {
+  await lock();
+  let r = await signIn(++tab, true);
+  await decide(r.id!, false, undefined, true);
+  expect(await r.reply).toStrictEqual({ fallback: true });
+  expect(backedOff(tab)).toBe(false);
+  r = await signIn(++tab, true);
+  await decide(r.id!, false);
+  expect(await r.reply).toStrictEqual(CANCELLED);
+  expect(backedOff(tab)).toBe(true);
+  r = await signIn(++tab, false);
+  expect([r.id, await r.reply]).toStrictEqual([null, { fallback: true }]);
+  await lock("signed-out");
+  r = await signIn(++tab, true);
+  expect([r.id, await r.reply]).toStrictEqual([null, { fallback: true }]);
+});
+
+test("locked: creating goes on to 'Save in'; a PIN unlock is no user verification, so a site that requires it asks for the master password", async () => {
+  await lock();
+  const { id, reply } = await start(createOptions("required"));
+  expect(await pendingRequest(id)).toMatchObject({ kind: "create", userName: "", unlock: {} });
+  unlock(); // with a PIN: `passkeyVerified` stays false
+  expect(await unlockedRequest(id)).toMatchObject({ kind: "create", userName: "alex@example.com", needsPassword: true });
+  expect(codeOf(await decide(id, true, "new").catch((e) => e))).toBe(PASSWORD_REQUIRED);
+  await decide(id, true, "new", undefined, "pw");
+  expect(flags(await reply) & UV).toBe(UV);
+});
+
+test("a window that unlocked PassAuth stays open until the passkey is saved (closing it locks again with the timeout 'Immediately')", async () => {
+  await lock();
+  const removed = vi.spyOn(chrome.windows, "remove");
+  const { id, reply } = await start(createOptions());
+  unlock();
+  await unlockedRequest(id);
+  const create = v.createItem;
+  let closedBefore = -1;
+  v.createItem = async (item: any) => {
+    closedBefore = removed.mock.calls.length;
+    return create(item);
+  };
+  try {
+    await decide(id, true, "new");
+    expect("result" in (await reply)).toBe(true);
+  } finally {
+    v.createItem = create;
+  }
+  expect(closedBefore).toBe(0);
+  expect(removed).toHaveBeenCalledTimes(1);
 });

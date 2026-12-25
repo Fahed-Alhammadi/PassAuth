@@ -12,7 +12,7 @@
   },
   "background": { "service_worker": "background.js", "type": "module" },
   "permissions": ["storage", "alarms", "idle", "contextMenus", "clipboardWrite", "offscreen"],
-  "optional_permissions": ["privacy"],
+  "optional_permissions": ["privacy", "clipboardRead"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "content_scripts": [
     {

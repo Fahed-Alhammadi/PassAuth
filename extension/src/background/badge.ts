@@ -4,13 +4,15 @@
  * Counted from the match index (match-index.ts) when there is one, so a worker restart doesn't decrypt the vault for
  * it. While a sign-in on another device waits for this account's approval (sign-in-requests.ts), the badge is a dot
  * in the warning colour instead of the count, and the title says why: nothing opens by itself, nothing shows in pages.
+ * A login waiting to be saved that the popup offers (save-prompt.ts `saveWaiting`) shows as a dot in the normal colour.
  * main.ts calls `refreshBadge` on tab, window and storage changes (`pageStateChanged`).
  */
 import { log } from "../shared/log";
 import { initCore } from "./core";
 import { countMatching } from "./matching";
+import { saveWaiting } from "./save-prompt";
 import { SIGN_IN_REQUESTS_PREFIX, signInWaiting } from "./sign-in-requests";
-import { getSettings } from "./storage";
+import { activeId, getSettings } from "./storage";
 import * as vault from "./vault";
 
 const COLOR = "#0866ED";
@@ -18,7 +20,13 @@ const COLOR = "#0866ED";
 const WAITING_COLOR = "#965A00";
 /** A badge with a space draws as a small dot. */
 const DOT = " ";
-const TITLES = { locked: "PassAuth is locked", waiting: "PassAuth: a sign-in on another device is waiting for your approval", normal: "PassAuth" } as const;
+const TITLES = {
+  locked: "PassAuth is locked",
+  waiting: "PassAuth: a sign-in on another device is waiting for your approval",
+  save: "PassAuth: a login is waiting to be saved",
+  lockedSave: "PassAuth is locked. Unlock it to save the login you just used",
+  normal: "PassAuth",
+} as const;
 const SIZES = [16, 32] as const;
 
 /** Colours, once per worker start. */
@@ -105,14 +113,18 @@ async function updateBadge() {
   const status = await vault.lockStatus();
   await updateIcon(status === "locked");
   const waiting = status === "unlocked" && (await signInWaiting());
-  await updateTitle(status === "locked" ? "locked" : waiting ? "waiting" : "normal");
+  const id = status === "signed-out" ? "" : await activeId();
+  // Typed while locked: whatever tab is open.
+  const typed = await saveWaiting(id);
+  await updateTitle(status === "locked" ? (typed ? "lockedSave" : "locked") : waiting ? "waiting" : typed ? "save" : "normal");
   const { badge } = await getSettings();
   for (const tab of await chrome.tabs.query({ active: true })) {
     if (tab.id === undefined) continue;
     const n = !waiting && badge && status === "unlocked" && tab.url?.startsWith("http") ? ((await countMatching(tab.url)) ?? 0) : 0;
+    const save = !waiting && (typed || (status === "unlocked" && (await saveWaiting(id, tab.id))));
     // The tab may have closed meanwhile: nothing to show then.
     await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: waiting ? WAITING_COLOR : COLOR }).catch(() => {});
-    await chrome.action.setBadgeText({ tabId: tab.id, text: waiting ? DOT : n ? String(Math.min(n, 99)) : "" }).catch(() => {});
+    await chrome.action.setBadgeText({ tabId: tab.id, text: waiting || save ? DOT : n ? String(Math.min(n, 99)) : "" }).catch(() => {});
   }
 }
 
@@ -135,6 +147,6 @@ const LOCAL_KEYS = new Set(["accounts", "active", "settings", "hiddenSites"]);
 export function pageStateChanged(changes: Record<string, unknown>, area: string): boolean {
   const keys = Object.keys(changes);
   if (area === "local") return keys.some((k) => LOCAL_KEYS.has(k) || k.startsWith("lastUsed:"));
-  if (area === "session") return keys.some((k) => k.startsWith("unlocked:") || k.startsWith("index:") || k.startsWith(SIGN_IN_REQUESTS_PREFIX));
+  if (area === "session") return keys.some((k) => k.startsWith("unlocked:") || k.startsWith("index:") || k.startsWith("save:") || k.startsWith(SIGN_IN_REQUESTS_PREFIX));
   return false;
 }

@@ -15,6 +15,7 @@ import { AddSiteConfirm } from "./add-site";
 import { activeTab, type Ctx, hostOf, msg } from "./ctx";
 import { Notices } from "./notices";
 import { OfflineBadge } from "./offline";
+import { SaveOffer } from "./save-offer";
 import { searchItems } from "./search";
 import { Account, Menu, MenuItem, Page, PopOut } from "./shell";
 import { type ListFilter, NO_FILTER } from "./view-state";
@@ -387,6 +388,7 @@ export function VaultList({
           {SITE_ACCESS_TEXT}
         </div>
       )}
+      {data && <SaveOffer tabId={tabId} notify={ctx.notify} />}
       <Notices ctx={ctx} data={data} tabId={tabId} />
       {adding && pageUrl && (
         <AddSiteConfirm
@@ -582,8 +584,7 @@ function ItemRow({ row, ctx, tabStop, onFocusRow, onFill }: { row: Row; ctx: Ctx
         <MenuItem
           onClick={async () => {
             try {
-              const r = await callPopup("item", { id: i.id });
-              await callPopup("updateItem", { id: i.id, item: { ...r.item, favorite: !i.favorite } });
+              await callPopup("favorite", { id: i.id, favorite: !i.favorite });
               ctx.notify(i.favorite ? "Removed from favorites." : "Added to favorites.");
               ctx.go({ tab: "vault", page: "list" });
             } catch (e) {

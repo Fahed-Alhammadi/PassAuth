@@ -21,15 +21,18 @@
  * - signed sharing (background/signed-sharing.ts): shared vaults that failed a check and aren't used, a person whose
  *   keys changed (with their new fingerprint and "Trust the new key" once the user compared it), account-wide warnings,
  *   and invitations that can't be accepted as they are.
+ * - "On system lock" was replaced by a timed vault timeout, because this browser can't do it (background/policies.ts;
+ *   gone for good when dismissed).
  * The policy, invitation, older-version and sharing notices can be dismissed for this browser session; they come back when their set
  * changes.
  */
 import { ConfirmDialog, Icon } from "@web/components/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { callPopup } from "../shared/protocol";
-import { DISMISSED_KEY, FILL_PROBLEM_PREFIX } from "../shared/storage-keys";
+import { DISMISSED_KEY, FILL_PROBLEM_PREFIX, TIMEOUT_REPLACED_KEY } from "../shared/storage-keys";
 import type { ItemList, PolicyNotices, SharingNotice } from "../shared/types";
 import type { Ctx } from "./ctx";
+import { timeoutReplacedText } from "./settings";
 
 type Dismissed = { policy?: string; invitations?: string; sharing?: string; rollback?: string; offline?: string };
 
@@ -301,9 +304,21 @@ export function Notices({ ctx, data, tabId }: { ctx: Ctx; data: ItemList | null;
   const offline = data?.offline;
   const offlineNotice = data?.offlineNotice && data.offlineNotice.key !== dismissed.offline ? data.offlineNotice : null;
   const refresh = () => ctx.go({ tab: "vault", page: "list" });
-  if (!problem && !policyShown && !invitesShown && !signIns && !sharingShown && !rollbackShown && !manifest && !memory && !notChecked && !serverProblem && !offline && !offlineNotice) return null;
+  const replaced = ctx.state.timeoutReplaced === true;
+  if (!replaced && !problem && !policyShown && !invitesShown && !signIns && !sharingShown && !rollbackShown && !manifest && !memory && !notChecked && !serverProblem && !offline && !offlineNotice)
+    return null;
   return (
     <div className="notices">
+      {replaced && (
+        <Notice tone="info" onDismiss={() => void chrome.storage.local.remove(TIMEOUT_REPLACED_KEY).then(ctx.reload, () => {})}>
+          <span>
+            {timeoutReplacedText(ctx.state.settings.vaultTimeout)}{" "}
+            <button type="button" className="link" onClick={() => ctx.go({ tab: "settings", section: "security" })}>
+              Change
+            </button>
+          </span>
+        </Notice>
+      )}
       {offlineNotice &&
         (offlineNotice.key === null ? (
           // Not dismissible: the list is kept as it is and no change can wait on this device until it can be read.

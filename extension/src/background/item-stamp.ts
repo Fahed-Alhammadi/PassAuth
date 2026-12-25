@@ -1,0 +1,26 @@
+/**
+ * What an editor saw of an item (the popup's editor, popup/editor.tsx): a digest of the content its save would overwrite.
+ * It goes to the editor with the item and comes back with the save; when the item has other content by then (another
+ * device changed it, and live sync brought that in), the save is refused instead of silently replacing it.
+ */
+import { stripAttachments } from "@web/lib/attachments";
+import type { Item } from "@web/lib/types";
+
+/** JSON with the keys in order: the same content gives the same text. */
+export function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(",")}]`;
+  if (v && typeof v === "object") {
+    return `{${Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+
+/** The digest of `item`, without what a save doesn't take from the editor: the format, the edit counter, the time of the change and the file list. */
+export async function contentStamp(item: Item): Promise<string> {
+  const { format: _f, rev: _r, updated_at: _u, ...rest } = stripAttachments(item) as Item & { rev?: unknown };
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stableJson(rest))));
+  return Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+}

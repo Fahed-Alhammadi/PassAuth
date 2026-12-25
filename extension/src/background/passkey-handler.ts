@@ -15,9 +15,16 @@
  * press are refused at once for a while (30 s, doubling with every further
  * cancel up to 10 minutes; `backedOff`). A request that comes with a gesture
  * always opens the window.
+ *
+ * While PassAuth is locked (an account is signed in), a request that comes with a user gesture opens the same window
+ * with an unlock step first: the master password or the PIN, or "Use the browser instead". Until then the window knows
+ * and says nothing about the vault, not whether it has a passkey for the site. After the unlock the request goes on in
+ * that window, or to the browser when there is nothing for the site here. A PIN unlock is no user verification, so a
+ * site that requires it still gets the master-password field. Without a gesture a locked vault stays out of it: the
+ * browser answers. One request at a time per tab, from the moment it is taken up (`slots`).
  */
 import type { Item, Passkey } from "@web/lib/types";
-import { AppError, codeOf, EXPIRED, INSUFFICIENT_STORAGE, PASSWORD_REQUIRED, QUOTA_EXCEEDED } from "../shared/errors";
+import { AppError, codeOf, EXPIRED, INSUFFICIENT_STORAGE, lockedError, PASSWORD_REQUIRED, QUOTA_EXCEEDED } from "../shared/errors";
 import { capPasskeyNames, PASSKEY_SEARCH_FROM } from "../shared/limits";
 import { log, logged, loggedAs } from "../shared/log";
 import { pageText } from "../shared/page-text";
@@ -40,10 +47,25 @@ import {
   userVerification,
 } from "./passkeys";
 import { NEW_LOGIN, type PasskeyTarget, passkeyDefaultTarget, passkeySaveTargets } from "./site";
-import { local } from "./storage";
+import { accountKey, local, pinCopies } from "./storage";
 import { notifyTab } from "./toast";
 import { isKeyPageRequest } from "./two-step-key";
-import { allEntries, canWrite, createItem, type Entry, ensureUnlocked, getEntry, isPersonal, owner, passkeyVerified, stillOwner, updateItem, vaultName, verifyMasterPassword } from "./vault";
+import {
+  allEntries,
+  canWrite,
+  createItem,
+  type Entry,
+  ensureUnlocked,
+  getEntry,
+  isPersonal,
+  lockStatus,
+  owner,
+  passkeyVerified,
+  stillOwner,
+  updateItem,
+  vaultName,
+  verifyMasterPassword,
+} from "./vault";
 
 /** The confirmation window has closed by the time the passkey is saved: the storage limit is said inside the page (PassAuth's own words, no vault data). */
 const QUOTA_NOTE = pageText`PassAuth couldn't save the passkey. You've reached this server's storage limit. Delete items or ask the server's admin.`;
@@ -86,6 +108,8 @@ export interface PasskeyMessage {
 }
 
 interface Pending {
+  /** The unlock step: accepting it is only possible through `unlockedRequest`. */
+  unlock?: true;
   kind: "create" | "get";
   origin: string;
   rpId: string;
@@ -118,6 +142,35 @@ const MIN_TIMEOUT_MS = 10_000;
 export const MAX_TIMEOUT_MS = 240_000;
 
 const pending = new Map<string, Pending>();
+
+/** The request a tab is busy with, from the check until its answer (its window may not be open yet). */
+interface Slot {
+  documentId?: string | undefined;
+  frameId: number;
+  bridgeId: string;
+  /** It ended before its window opened: another document's request took its place, the page aborted it, or the tab closed. */
+  over?: true;
+}
+const slots = new Map<number, Slot>();
+
+/** One request's window, kept from the unlock step to the confirmation. */
+interface RequestWindow {
+  /** The request's id in the window's address. */
+  id: string;
+  winId?: number | undefined;
+  /** The user closed it, or it couldn't be opened. */
+  closed?: true;
+  opened?: true;
+  /**
+   * PassAuth was unlocked in it: it stays open until the passkey is saved or used, because with the vault timeout
+   * "Immediately" closing it locks the vault again.
+   */
+  keep?: true;
+  /** While a step is waiting for the user: it ended by the window closing. */
+  onClosed?: ((why: "user" | "gone") => void) | undefined;
+}
+/** Windows whose unlock step went through: told when the next step is there, or that none comes (`unlockedRequest`). */
+const nextStep = new Map<string, () => void>();
 const FALLBACK = { fallback: true } as const;
 const notAllowed = (message = "The request was cancelled.") => ({ error: { name: "NotAllowedError", message } });
 
@@ -162,27 +215,40 @@ export async function handlePasskey(msg: PasskeyMessage): Promise<Reply> {
   if (await isKeyPageRequest(msg)) return FALLBACK;
   // The RP ID rules and "Save in" targets are the core's.
   await initCore();
-  // Before the user has seen anything, any problem (locked, server down, odd
-  // request) hands the request to the browser's own authenticators.
-  if (!msg.topLevel || !(await ensureUnlocked().catch(loggedAs(false, "Opening the vault for a passkey")))) return FALLBACK;
+  // Before the user has seen anything, any problem (server down, odd request) hands the request to the browser's own
+  // authenticators; so does a locked vault, unless the user just asked for this (see the file comment).
+  if (!msg.topLevel) return FALLBACK;
+  const open = await ensureUnlocked().catch(loggedAs(false, "Opening the vault for a passkey"));
+  const locked = !open && msg.activated && (await lockStatus().catch(() => null)) === "locked";
+  if (!open && !locked) return FALLBACK;
   // One confirmation window per tab: a page can't stack windows or steal focus repeatedly. A request left behind by a
   // page that has gone since (the tab reloaded or navigated) is closed instead of blocking the tab until it times out.
-  for (const p of [...pending.values()].filter((x) => x.tabId === msg.tabId)) {
-    if (p.documentId && msg.documentId && p.documentId !== msg.documentId) p.decide({ accept: false, verified: false, why: "gone" });
-    else return notAllowed("Another passkey request is already open in this tab.");
+  // Nothing is awaited between this check and taking the slot: requests that arrive together can't all pass it.
+  const busy = slots.get(msg.tabId);
+  if (busy) {
+    if (!busy.documentId || !msg.documentId || busy.documentId === msg.documentId) return notAllowed("Another passkey request is already open in this tab.");
+    busy.over = true;
+    for (const p of [...pending.values()]) if (p.tabId === msg.tabId) p.decide({ accept: false, verified: false, why: "gone" });
   }
+  const slot: Slot = { documentId: msg.documentId, frameId: msg.frameId, bridgeId: msg.bridgeId };
+  slots.set(msg.tabId, slot);
+  const win: RequestWindow = { id: crypto.randomUUID() };
   try {
-    return await handle(msg);
+    return await handle(msg, slot, win, locked);
   } catch (e) {
     if (!(e instanceof PasskeyError)) log.debug("A passkey request failed:", e);
     return errorReply(e);
+  } finally {
+    // Only its own: a request that took over has the slot by now.
+    if (slots.get(msg.tabId) === slot) slots.delete(msg.tabId);
+    closeWindow(win);
   }
 }
 
 /** Locked, signed out or switched accounts while the window was open: nothing is written or signed for the new state. */
 const CHANGED = "PassAuth was locked or switched accounts while you decided. Try again on the website.";
 
-async function handle(msg: PasskeyMessage): Promise<Reply> {
+async function handle(msg: PasskeyMessage, slot: Slot, win: RequestWindow, locked: boolean): Promise<Reply> {
   let rpId: string;
   try {
     // Whatever the page put there (effectiveRpId checks it is a string).
@@ -193,17 +259,25 @@ async function handle(msg: PasskeyMessage): Promise<Reply> {
     return FALLBACK;
   }
   const kind = msg.type === "passkey:create" ? "create" : "get";
+  // Something PassAuth can't create goes to the browser before anyone is asked to unlock.
+  if (kind === "create" && !supportsCreateRequest(capPasskeyNames(msg.options as CreateRequest))) return FALLBACK;
+  const until = Date.now() + timeoutOf(msg.options);
+  const from = { origin: msg.origin, rpId, tabId: msg.tabId, frameId: msg.frameId, bridgeId: msg.bridgeId, documentId: msg.documentId, activated: msg.activated };
+  if (locked) {
+    win.keep = true;
+    const d = await confirm({ ...from, kind, unlock: true, userName: "", candidates: [], uv: "discouraged", needsPassword: false }, until - Date.now(), slot, win);
+    if (!d.accept) return d.fallback ? FALLBACK : notAllowed();
+  }
   // The request belongs to the account unlocked now: re-checked after the window, before anything is signed or saved.
   const who = owner();
   const uv = userVerification(kind, msg.options);
   const needsPassword = uv === "required" && !(await passkeyVerified());
-  const base = { origin: msg.origin, rpId, uv, needsPassword, tabId: msg.tabId, frameId: msg.frameId, bridgeId: msg.bridgeId, documentId: msg.documentId, activated: msg.activated };
-  const wait = timeoutOf(msg.options);
+  const base = { ...from, uv, needsPassword };
+  const ask = (p: Pick<Pending, "userName" | "candidates" | "selected">) => confirm({ ...base, kind, ...p }, until - Date.now(), slot, win);
 
   if (kind === "create") {
     // Page-supplied names are cut to 256 characters before they are shown or stored.
     const req = capPasskeyNames(msg.options as CreateRequest);
-    if (!supportsCreateRequest(req)) return FALLBACK;
     const host = new URL(msg.origin).hostname.toLowerCase();
     const targets = saveTargets(host, rpId, req.user?.name ?? "", req.user?.displayName ?? "");
     const candidates = targets.map((t) => ({
@@ -214,7 +288,7 @@ async function handle(msg: PasskeyMessage): Promise<Reply> {
       vault: t.vault && clip(t.vault, 40),
     }));
     // Preselected: the user's own login for this exact host, else a new login (the core's choice).
-    const decision = await confirm({ ...base, kind, userName: clip(req.user?.name ?? ""), candidates, selected: passkeyDefaultTarget(targets) }, wait);
+    const decision = await ask({ userName: clip(req.user?.name ?? ""), candidates, selected: passkeyDefaultTarget(targets) });
     if (!decision.accept) return decision.fallback ? FALLBACK : notAllowed();
     if (!stillOwner(who)) return notAllowed(CHANGED);
     // Checked after the user's consent so a site can't silently probe the vault.
@@ -268,7 +342,7 @@ async function handle(msg: PasskeyMessage): Promise<Reply> {
     itemName: clip(entryOf(p)?.item.name ?? p.rp_id),
     ...(i === 0 && marked ? { lastUsed: true } : {}),
   }));
-  const decision = await confirm({ ...base, kind, userName: "", candidates }, wait);
+  const decision = await ask({ userName: "", candidates });
   if (!decision.accept) return decision.fallback ? FALLBACK : notAllowed();
   // The keys in `matches` were read before the window opened: after a lock they must not sign anything.
   if (!stillOwner(who)) return notAllowed(CHANGED);
@@ -352,6 +426,8 @@ async function storePasskey(passkey: Passkey, host: string, targetId: string) {
  * the real sheet and corrects itself if a line wraps differently (Passkey.tsx).
  */
 function sheetSize(p: Omit<Pending, "decide">): { width: number; height: number } {
+  // The unlock step: its sentence (two lines) and one field.
+  if (p.unlock) return { width: 380, height: SHEET.base + SHEET.gap + 2 * SHEET.line + SHEET.gap + SHEET.password };
   const creating = p.kind === "create";
   const rows = creating ? (p.candidates.length ? p.candidates.length + 1 : 0) : p.candidates.length;
   // The note is ~50 characters to a line (see the text in Passkey.tsx).
@@ -368,52 +444,106 @@ function sheetSize(p: Omit<Pending, "decide">): { width: number; height: number 
  */
 const SHEET = { base: 196, gap: 16, line: 20, row: 56, legend: 28, listMax: 254, password: 91, search: 40 };
 
+/** The request is through with its window: close it, and tell a page of it that waits for a next step that none comes. */
+function closeWindow(win: RequestWindow) {
+  win.onClosed = undefined;
+  nextStep.get(win.id)?.();
+  // Closed by the user already, or never opened: nothing to close.
+  if (win.winId !== undefined && !win.closed) chrome.windows.remove(win.winId).catch(() => {});
+  win.closed = true;
+}
+
+/** Open the request's window (once: the confirmation after an unlock uses the same one), at the size of `p`'s sheet. */
+function openWindow(win: RequestWindow, p: Omit<Pending, "decide">) {
+  if (win.opened) return;
+  win.opened = true;
+  const ended = (why: "user" | "gone") => {
+    win.closed = true;
+    chrome.windows.onRemoved.removeListener(onRemoved);
+    win.onClosed?.(why);
+  };
+  // The user closed the window: a cancel.
+  const onRemoved = (windowId: number) => {
+    if (windowId === win.winId) ended("user");
+  };
+  chrome.windows.onRemoved.addListener(onRemoved);
+  // At the top right of the browser window that holds the requesting tab, under its toolbar (and so on that
+  // window's display): the page stays in view, as with the extension's own popup.
+  openUnderToolbar(chrome.runtime.getURL(`popup.html#passkey=${win.id}`), sheetSize(p), { tabId: p.tabId }).then(
+    (opened) => {
+      win.winId = opened?.id;
+      // The request ended while the window was opening.
+      if (win.closed && win.winId !== undefined) chrome.windows.remove(win.winId).catch(() => {});
+    },
+    () => ended("gone"),
+  );
+}
+
 /**
- * Open the confirmation window. It keeps a port to this worker (with a
- * heartbeat), so the worker stays awake while the user decides.
+ * Ask the user in the request's window: the unlock step, or the confirmation. The window keeps a port to this worker
+ * (with a heartbeat), so the worker stays awake while the user decides.
  */
-async function confirm(p: Omit<Pending, "decide">, timeoutMs: number): Promise<Decision> {
-  const id = crypto.randomUUID();
+async function confirm(p: Omit<Pending, "decide">, timeoutMs: number, slot: Slot, win: RequestWindow): Promise<Decision> {
+  // The request ended before anything was shown (another document's took its place, the page aborted it, the tab closed).
+  if (slot.over) return { accept: false, verified: false, why: "gone" };
+  // Closed between the unlock and this step: a cancel.
+  if (win.closed) {
+    noteOutcome(p.tabId, { accept: false, verified: false, why: "user" });
+    return { accept: false, verified: false, why: "user" };
+  }
   // Registered before the window opens, so the window can always find the request.
-  let finish: (d: Decision) => void = () => {};
-  const result = new Promise<Decision>((resolve) => {
-    let winId: number | undefined;
-    const timer = setTimeout(() => finish({ accept: false, verified: false, why: "timeout" }), timeoutMs);
-    // The user closed the window: a cancel.
-    const onRemoved = (windowId: number) => windowId === winId && finish({ accept: false, verified: false, why: "user" });
-    finish = (d: Decision) => {
-      if (!pending.has(id)) return;
+  return new Promise<Decision>((resolve) => {
+    const finish = (d: Decision) => {
+      if (pending.get(win.id) !== entry) return;
       clearTimeout(timer);
-      chrome.windows.onRemoved.removeListener(onRemoved);
-      pending.delete(id);
-      noteOutcome(p.tabId, d);
-      // Closed by the user already, or never opened: nothing to close.
-      if (winId !== undefined) chrome.windows.remove(winId).catch(() => {});
+      win.onClosed = undefined;
+      pending.delete(win.id);
+      // The unlock step is no yes to the request: it leaves a hold as it is.
+      if (!(p.unlock && d.accept)) noteOutcome(p.tabId, d);
+      if (!(d.accept && win.keep)) closeWindow(win);
       resolve(d);
     };
-    chrome.windows.onRemoved.addListener(onRemoved);
-    pending.set(id, { ...p, decide: (d) => finish(d) });
-    // At the top right of the browser window that holds the requesting tab, under its toolbar (and so on that
-    // window's display): the page stays in view, as with the extension's own popup.
-    openUnderToolbar(chrome.runtime.getURL(`popup.html#passkey=${id}`), sheetSize(p), { tabId: p.tabId }).then(
-      (win) => {
-        winId = win?.id;
-        if (!pending.has(id) && winId !== undefined) chrome.windows.remove(winId).catch(() => {}); // see above
-      },
-      () => finish({ accept: false, verified: false, why: "gone" }),
-    );
+    const timer = setTimeout(() => finish({ accept: false, verified: false, why: "timeout" }), Math.max(0, timeoutMs));
+    const entry: Pending = { ...p, decide: finish };
+    pending.set(win.id, entry);
+    win.onClosed = (why) => finish({ accept: false, verified: false, why });
+    openWindow(win, p);
+    // The page of the unlock step waits for this one.
+    nextStep.get(win.id)?.();
   });
-  return result;
+}
+
+/**
+ * passkey:unlocked: the window's unlock step went through (the page unlocked PassAuth with the usual requests; the router
+ * has checked that it is open). The request goes on, and the answer is what the window shows next, or null when nothing
+ * comes: there is no passkey for the site here, and the browser took over (this window closes).
+ */
+export async function unlockedRequest(id: string): Promise<PasskeyRequestInfo | null> {
+  const p = pending.get(id);
+  if (!p) throw new AppError(EXPIRED, "This request has expired. Try again on the website.");
+  if (p.unlock) {
+    const next = new Promise<void>((resolve) => nextStep.set(id, resolve));
+    p.decide({ accept: true, verified: false });
+    await next;
+    nextStep.delete(id);
+  }
+  return pendingRequest(id);
 }
 
 export async function pendingRequest(id: string): Promise<PasskeyRequestInfo | null> {
   const p = pending.get(id);
   if (!p) return null;
-  const { decide: _decide, tabId: _t, frameId: _f, bridgeId: _b, documentId: _d, uv: _uv, activated: _a, ...info } = p;
+  const { server, settings, email, secretKeys, activeId } = await local.get();
+  if (p.unlock) {
+    // Nothing but what the page itself said, and what this account needs to unlock.
+    const secretKey = (await local.account()).data?.secretKeyEnabled === true && !secretKeys[accountKey(server, email)];
+    const pin = settings.vaultTimeout !== "never" && !!(await pinCopies.get(activeId));
+    return { kind: p.kind, origin: p.origin, rpId: p.rpId, userName: "", candidates: [], needsPassword: false, server, showIcons: false, unlock: { email, pin, secretKey } };
+  }
+  const { unlock: _u, decide: _decide, tabId: _t, frameId: _f, bridgeId: _b, documentId: _d, uv: _uv, activated: _a, ...info } = p;
   // The site icon comes from the user's server, which fetches it from the site. Only for a site the vault
   // already has a login for: before the user has agreed to anything, a page must not be able to make
   // the server fetch an icon for whatever host it names.
-  const { server, settings } = await local.get();
   return { ...info, server, showIcons: (p.kind === "get" || p.candidates.length > 0) && (await iconsShown(server, settings.showIcons)) };
 }
 
@@ -427,6 +557,8 @@ export async function pendingRequest(id: string): Promise<PasskeyRequestInfo | n
 export async function decide(id: string, accept: boolean, credentialId?: string, fallback?: boolean, password?: string) {
   const p = pending.get(id);
   if (!p) throw new AppError(EXPIRED, "This request has expired. Try again on the website.");
+  // The unlock step is only over once PassAuth is open (`unlockedRequest`).
+  if (p.unlock && accept) throw lockedError();
   let verified = false;
   if (accept && p.uv !== "discouraged") {
     if (p.needsPassword && password) {
@@ -447,11 +579,15 @@ export async function decide(id: string, accept: boolean, credentialId?: string,
  * loop); a page that went away doesn't.
  */
 export function cancelPasskey(tabId: number, frameId: number, bridgeId: string, gone = false) {
-  for (const p of pending.values()) if (p.tabId === tabId && p.frameId === frameId && p.bridgeId === bridgeId) p.decide({ accept: false, verified: false, why: gone ? "gone" : "page" });
+  const slot = slots.get(tabId);
+  if (slot && slot.frameId === frameId && slot.bridgeId === bridgeId) slot.over = true;
+  for (const p of [...pending.values()]) if (p.tabId === tabId && p.frameId === frameId && p.bridgeId === bridgeId) p.decide({ accept: false, verified: false, why: gone ? "gone" : "page" });
 }
 
 /** The tab closed: its requests' windows close too (nobody is waiting for them), and its hold goes. */
 export function cancelPasskeysInTab(tabId: number) {
+  const slot = slots.get(tabId);
+  if (slot) slot.over = true;
   for (const p of [...pending.values()]) if (p.tabId === tabId) p.decide({ accept: false, verified: false, why: "gone" });
   holds.delete(tabId);
 }

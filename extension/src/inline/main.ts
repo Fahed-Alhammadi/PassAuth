@@ -114,7 +114,7 @@ function guarded(fn: () => void) {
 }
 
 /** The menu's requests that carry only the nonce (and use it up). */
-type NonceRequest = Extract<keyof InlineFrameApi, "inline:unlock" | "inline:generate" | "inline:new" | "inline:hide">;
+type NonceRequest = Extract<keyof InlineFrameApi, "inline:unlock" | "inline:open" | "inline:generate" | "inline:new" | "inline:hide">;
 
 /** A request that needs only the nonce. A failure is shown in the menu (when it closed meanwhile, there is nothing to show). */
 const call = (type: NonceRequest) => void callInline(type, { nonce }).catch(showError);
@@ -292,7 +292,7 @@ function openPopover(fromKeyboard: boolean) {
     return b;
   };
   // Hiding covers the whole site (its base domain): the item says which, e.g. "Hide on example.com".
-  popover.replaceChildren(item(data?.hides ? `Hide on ${data.hides}` : "Hide on this site", "inline:hide"), item("Open PassAuth", "inline:unlock"));
+  popover.replaceChildren(item(data?.hides ? `Hide on ${data.hides}` : "Hide on this site", "inline:hide"), item("Open PassAuth", "inline:open"));
   popover.hidden = false;
   more.setAttribute("aria-expanded", "true");
   if (fromKeyboard) popover.querySelector<HTMLElement>("[role=menuitem]")?.focus();

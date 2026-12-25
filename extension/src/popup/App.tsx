@@ -5,6 +5,7 @@ import { appHandoff, sameServer } from "../shared/app-handoff";
 import { codeOf, LOCKED, SECRET_KEY_REQUIRED, SIGNED_OUT, TWO_STEP_REQUIRED } from "../shared/errors";
 import { lostText } from "../shared/offline-text";
 import { callPopup, setFailureHandler } from "../shared/protocol";
+import { STATE_CHANGED_KEY } from "../shared/storage-keys";
 import type { PopupState, TwoFactorChallenge } from "../shared/types";
 import { openCentered, POPUP_WINDOW } from "../shared/windows";
 import { AddSitePage } from "./add-site";
@@ -29,8 +30,19 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   /** A note for the vault screen (a fill that waited for the unlock and didn't work). */
   const [startNote, setStartNote] = useState<string | undefined>();
-  const reload = useCallback(() => callPopup("state").then(setState, (e) => setError(msg(e))), []);
+  const load = useCallback((check?: "wait" | "none") => callPopup("state", check ? { check } : {}).then(setState, (e) => setError(msg(e))), []);
+  const reload = useCallback(() => load(), [load]);
+  /** After the server was asked ("Check again" waits for it). */
+  const recheck = useCallback(() => load("wait"), [load]);
   useEffect(() => void reload(), [reload]);
+  // The state is what this browser knew; the background asks the server afterwards and says when that changed something.
+  useEffect(() => {
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === "session" && changes[STATE_CHANGED_KEY]?.newValue !== undefined) void load("none");
+    };
+    chrome.storage.onChanged.addListener(onChanged);
+    return () => chrome.storage.onChanged.removeListener(onChanged);
+  }, [load]);
   // Locked by the timeout, signed out by the server, or the server requires two-step login first, while this window
   // was open: show the screen for that (unlock, sign in, set up two-step login) instead of an error on the page that asked.
   useEffect(() => {
@@ -40,7 +52,7 @@ export function App() {
     return () => setFailureHandler(() => {});
   }, [reload]);
 
-  if (!state) return <div className="pop-auth">{error ? <ErrorText error={error} /> : null}</div>;
+  if (!state) return <div className="pop-auth">{error ? <ErrorText error={error} /> : <Loading />}</div>;
   // Keyed by account so switching accounts starts each screen fresh.
   const others = <OtherAccounts state={state} onChange={reload} />;
   const screen = (body: ReactNode) => (
@@ -70,8 +82,22 @@ export function App() {
         }}
       />,
     );
-  if (state.twoStepRequired) return screen(<TwoStepRequired state={state} onDone={reload} />);
+  if (state.twoStepRequired) return screen(<TwoStepRequired state={state} onDone={reload} onCheck={recheck} />);
   return <Main key={state.activeId} state={state} onChange={reload} startNote={startNote} />;
+}
+
+/** Until the state is there. Said only when it takes a moment, so a normal start doesn't flash it. */
+function Loading() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 300);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <p className="card-text" role="status">
+      {slow ? "Opening PassAuth…" : ""}
+    </p>
+  );
 }
 
 /**
@@ -79,7 +105,7 @@ export function App() {
  * setting one up (in the web vault) and signing out works. PassAuth asks the server again each time the popup opens,
  * or with "Check again".
  */
-function TwoStepRequired({ state, onDone }: { state: PopupState; onDone: () => Promise<unknown> | undefined }) {
+function TwoStepRequired({ state, onDone, onCheck }: { state: PopupState; onDone: () => Promise<unknown> | undefined; onCheck: () => Promise<unknown> }) {
   const [signingOut, setSigningOut] = useState(false);
   const [checking, setChecking] = useState(false);
   return (
@@ -95,7 +121,7 @@ function TwoStepRequired({ state, onDone }: { state: PopupState; onDone: () => P
               disabled={checking}
               onClick={() => {
                 setChecking(true);
-                void Promise.resolve(onDone()).finally(() => setChecking(false));
+                void onCheck().finally(() => setChecking(false));
               }}
             >
               {checking ? "Checking…" : "Check again"}
@@ -702,7 +728,7 @@ function Screens({ state, onChange, start, startNote }: { state: PopupState; onC
   useEffect(() => {
     let soon: ReturnType<typeof setTimeout> | undefined;
     const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (!vaultChanged(changes, area, state.activeId)) return;
+      if (!vaultChanged(changes, area, state.activeId) && !(area === "session" && STATE_CHANGED_KEY in changes)) return;
       clearTimeout(soon);
       soon = setTimeout(() => setListVersion((v) => v + 1), 150);
     };

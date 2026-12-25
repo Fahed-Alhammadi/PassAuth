@@ -46,6 +46,8 @@ export const TWO_STEP_REQUIRED = "two_step_required";
 export const QUOTA_EXCEEDED = "quota_exceeded";
 /** The server is almost out of disk space and stores nothing new (507); reading, syncing and deleting still work. */
 export const INSUFFICIENT_STORAGE = "insufficient_storage";
+/** The item was changed (another device, or another window here) since the version this save started from. */
+export const REVISION_CONFLICT = "revision_conflict";
 /** A sign-in request changed (another key or challenge under the same id) after the approval sheet showed it. */
 export const REQUEST_CHANGED = "request_changed";
 /** The background didn't answer at all (extension reloaded or stopped). */

@@ -7,6 +7,7 @@ import {
   api,
   apiError,
   errorCode,
+  forgetFailure,
   forgetServerFeatures,
   logoutRemote,
   refuseOutdated,
@@ -18,11 +19,11 @@ import {
   serverOutdated,
   UNREACHABLE_TEXT,
 } from "../src/background/api";
-import { knownFeatures } from "../src/background/storage";
+import { knownFeatures, local } from "../src/background/storage";
 import { codeOf, SIGNED_OUT } from "../src/shared/errors";
 import { type FakeChrome, installChrome } from "./chrome";
 import { accountRecord, type FakeServer, fakeServer } from "./fake-server";
-import { expectReject } from "./helpers";
+import { deferred, expectReject } from "./helpers";
 
 let fake: FakeChrome;
 let server: FakeServer;
@@ -116,7 +117,7 @@ test("a refused refresh token: tokens dropped, the error says signed_out", async
   expect((fake.local.data.get("accounts") as Record<string, { tokens: unknown }>).a1?.tokens).toBe(null);
 });
 
-test("serverFeatures: from /api/config, cached per server; an older server has none; unreachable isn't remembered", async () => {
+test("serverFeatures: from /api/config, cached per server; an older server has none; unreachable is remembered only for a while", async () => {
   expect([...(await serverFeatures(server.base))]).toContain("key_epoch");
   await serverFeatures(server.base);
   expect(server.requests.filter((r) => r.path === "/config")).toHaveLength(1);
@@ -130,6 +131,9 @@ test("serverFeatures: from /api/config, cached per server; an older server has n
   expect([...(await serverFeatures("https://down.test"))]).toStrictEqual([]);
   const later = fakeServer("https://down.test");
   vi.stubGlobal("fetch", later.fetch);
+  expect([...(await serverFeatures("https://down.test"))], "not asked again right away").toStrictEqual([]);
+  expect(later.requests).toHaveLength(0);
+  forgetFailure("https://down.test");
   expect([...(await serverFeatures("https://down.test"))]).toContain("key_epoch");
 });
 
@@ -174,7 +178,8 @@ test("servers this app refuses: a config that doesn't list signed_sharing (API 2
     await expectReject(api("/sync"), (e) => codeOf(e) === "unreachable" && e.message === UNREACHABLE_TEXT);
     await expectReject(api("/auth/prelogin", { body: { email: "alex@example.com" }, auth: false }), (e) => codeOf(e) === "unreachable");
     await expectReject(refuseOutdated(server.base), (e) => codeOf(e) === "unreachable");
-    expect(server.requests.map((r) => r.path)).toStrictEqual(["/config", "/config", "/config"]);
+    // Still unknown while the failed answer is remembered: refused each time, asked once.
+    expect(server.requests.map((r) => r.path)).toStrictEqual(["/config"]);
   }
   // An up-to-date server is used as before, and its feature list is kept…
   server = fakeServer();
@@ -284,4 +289,38 @@ test("refresh contract: rotation, temporary failure, malformed success, revocati
     expect(codeOf(await renewAccess("a1").catch((e) => e)), String(status)).toBe(SIGNED_OUT);
     expect(tokens(), String(status)).toBe(null);
   }
+});
+
+test("ending a session with an access token that ran out: refreshed once, then signed out with the new one (ext-bg-4)", async () => {
+  server.handlers["POST /auth/logout"] = (req) => (req.headers.authorization === "Bearer access-2" ? { body: {} } : { status: 401, body: { error: "unauthorized" } });
+  server.handlers["POST /auth/refresh"] = (req) => (req.body.refresh_token === "refresh-1" ? { body: { access_token: "access-2", refresh_token: "refresh-2" } } : { status: 401, body: {} });
+  await logoutRemote(server.base, { access: "access-1", refresh: "refresh-1" });
+  expect(server.requests.map((r) => [r.path, r.headers.authorization])).toStrictEqual([
+    ["/auth/logout", "Bearer access-1"],
+    ["/auth/refresh", undefined],
+    ["/auth/logout", "Bearer access-2"],
+  ]);
+  // A refused refresh token: the session is over already. And a server that doesn't answer never makes it fail.
+  server.requests.length = 0;
+  await logoutRemote(server.base, { access: "access-1", refresh: "gone" });
+  expect(server.requests.map((r) => r.path)).toStrictEqual(["/auth/logout", "/auth/refresh"]);
+  vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
+  await expect(logoutRemote(server.base, { access: "a", refresh: "r" })).resolves.toBeUndefined();
+});
+
+test("a sign-out while the tokens are being renewed: the new ones aren't stored, and their session ends", async () => {
+  const { renewAccess } = await import("../src/background/api");
+  server.handlers["POST /auth/refresh"] = () => ({ body: { access_token: "access-2", refresh_token: "refresh-2" } });
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (String(input).endsWith("/auth/refresh")) await hold.promise;
+    return server.fetch(input, init);
+  });
+  const renewing = renewAccess("a1").catch((e) => e);
+  await new Promise((r) => setTimeout(r, 20));
+  await local.set({ tokens: null }, "a1");
+  hold.resolve();
+  expect(codeOf(await renewing)).toBe(SIGNED_OUT);
+  expect((fake.local.data.get("accounts") as Record<string, { tokens: unknown }>).a1?.tokens).toBe(null);
+  await vi.waitFor(() => expect(server.requests.at(-1)).toMatchObject({ path: "/auth/logout", headers: { authorization: "Bearer access-2" } }));
 });

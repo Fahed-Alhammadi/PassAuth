@@ -1,8 +1,8 @@
-import { Icon, SheetActions, SiteIcon } from "@web/components/ui";
-import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Icon, PasswordInput, SheetActions, SiteIcon } from "@web/components/ui";
+import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { codeOf, PASSWORD_REQUIRED } from "../shared/errors";
 import { PASSKEY_SEARCH_FROM } from "../shared/limits";
-import { callPasskeyWindow } from "../shared/protocol";
+import { callPasskeyWindow, callPopup } from "../shared/protocol";
 import { NEW_LOGIN, sharedWarning } from "../shared/save-text";
 import type { PasskeyRequestInfo } from "../shared/types";
 import { fitWindow } from "./fit-window";
@@ -65,16 +65,14 @@ export function PasskeyConfirm({ requestId }: { requestId: string }) {
     };
   }, []);
 
+  const show = useCallback((i: Info | null) => {
+    setInfo(i);
+    // Saving: the user's own login for this exact site is preselected (the core's choice), else a new login.
+    setChoice(i?.kind === "create" ? (i.candidates.some((c) => c.credentialId === i.selected) ? i.selected : NEW_LOGIN) : i?.candidates[0]?.credentialId);
+  }, []);
   useEffect(() => {
-    callPasskeyWindow("passkey:pending", { requestId }).then(
-      (i) => {
-        setInfo(i);
-        // Saving: the user's own login for this exact site is preselected (the core's choice), else a new login.
-        setChoice(i?.kind === "create" ? (i.candidates.some((c) => c.credentialId === i.selected) ? i.selected : NEW_LOGIN) : i?.candidates[0]?.credentialId);
-      },
-      () => setInfo(null),
-    );
-  }, [requestId]);
+    callPasskeyWindow("passkey:pending", { requestId }).then(show, () => setInfo(null));
+  }, [requestId, show]);
 
   const decide = async (accept: boolean, fallback = false) => {
     if (busy) return;
@@ -103,7 +101,7 @@ export function PasskeyConfirm({ requestId }: { requestId: string }) {
 
   // Escape cancels, as in any dialog. Focus starts on the password field when there is one, else on the
   // sheet itself (never on a button or a choice, where a key press already on its way could confirm).
-  const loaded = !!info;
+  const loaded = !!info && !info.unlock;
   useEffect(() => {
     if (!loaded) return;
     shownAt.current = performance.now();
@@ -139,6 +137,9 @@ export function PasskeyConfirm({ requestId }: { requestId: string }) {
       </div>
     );
   }
+
+  // Locked: the unlock step first, in the same window (the confirmation follows it here).
+  if (info.unlock) return <PasskeyUnlock requestId={requestId} info={info} unlock={info.unlock} onNext={show} />;
 
   const creating = info.kind === "create";
   const chosen = creating ? info.candidates.find((c) => c.credentialId === choice) : undefined;
@@ -320,6 +321,144 @@ export function PasskeyConfirm({ requestId }: { requestId: string }) {
       <p className={hint ? "again-hint show" : "again-hint"} role="status">
         {hint}
       </p>
+    </form>
+  );
+}
+
+/**
+ * The window's unlock step (PassAuth was locked when the site asked): master password or PIN, "Use the browser instead"
+ * or Cancel. It repeats what the site asked for and says nothing about the vault, not whether it has a passkey here.
+ */
+function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string; info: Info; unlock: NonNullable<Info["unlock"]>; onNext: (next: Info | null) => void }) {
+  const [withPin, setWithPin] = useState(unlock.pin);
+  const [pinOff, setPinOff] = useState(!unlock.pin);
+  const [pin, setPin] = useState("");
+  const [password, setPassword] = useState("");
+  const [secretKey, setSecretKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const answer = (fallback: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    callPasskeyWindow("passkey:decide", { requestId, accept: false, fallback }).catch(() => window.close());
+  };
+  const answerRef = useRef(answer);
+  answerRef.current = answer;
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") answerRef.current(false);
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, []);
+
+  /** Unlock with the PIN: true, or the words for why not. */
+  async function byPin(): Promise<true | string> {
+    const r = await callPopup("pin:unlock", { pin }).catch((e) => {
+      if (codeOf(e) !== "pin_unavailable") throw e;
+      return { unlocked: false as const, triesLeft: 0 };
+    });
+    if (r.unlocked) return true;
+    setPin("");
+    if (r.triesLeft > 0) return `Wrong PIN. ${r.triesLeft} ${r.triesLeft === 1 ? "try" : "tries"} left.`;
+    setPinOff(true);
+    setWithPin(false);
+    return "PIN unlock is off. Unlock with your master password.";
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (withPin) {
+        const r = await byPin();
+        if (r !== true) {
+          setError(r);
+          setBusy(false);
+          return;
+        }
+      } else await callPopup("unlock", { password, secretKey: secretKey || undefined });
+      // Null: nothing for this site here. The browser took over and this window is closing.
+      const next = await callPasskeyWindow("passkey:unlocked", { requestId });
+      if (next) onNext(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="sheet" onSubmit={submit} aria-busy={busy} aria-label="Unlock PassAuth">
+      <BrandBar />
+      <div className="modal-body">
+        <Context
+          icon={
+            <Tile>
+              <Icon name="lock" size={20} />
+            </Tile>
+          }
+          title="Unlock PassAuth"
+          sub={unlock.email}
+        />
+        <p className="sheet-note">
+          <strong>{info.rpId}</strong> {info.kind === "create" ? "wants to save a passkey." : "asks for a passkey."} Unlock PassAuth to use it for this.
+        </p>
+        {error && (
+          <p className="alert alert-error" role="alert">
+            {error}
+          </p>
+        )}
+        {withPin ? (
+          <label className="field">
+            <span>PIN</span>
+            <input
+              className="input mono pin-input"
+              type="password"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={64}
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D+/g, ""))}
+              disabled={busy}
+              autoFocus
+            />
+          </label>
+        ) : (
+          <label className="field">
+            <span>Master password</span>
+            <PasswordInput value={password} onChange={setPassword} autoFocus />
+          </label>
+        )}
+        {!withPin && unlock.secretKey && (
+          <label className="field">
+            <span>Secret Key</span>
+            <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} spellCheck={false} required />
+          </label>
+        )}
+        <SheetActions
+          quiet={
+            <>
+              {!pinOff && (
+                <button type="button" className="btn btn-text" disabled={busy} onClick={() => setWithPin(!withPin)}>
+                  {withPin ? "Use master password" : "Use PIN"}
+                </button>
+              )}
+              <button type="button" className="btn btn-text" disabled={busy} onClick={() => answer(true)}>
+                Use the browser instead
+              </button>
+              <button type="button" className="btn btn-text" disabled={busy} onClick={() => answer(false)}>
+                Cancel
+              </button>
+            </>
+          }
+        >
+          <button type="submit" className="btn btn-primary btn-block" disabled={busy || (withPin ? pin.length < 6 : !password)}>
+            {busy ? "Unlocking…" : "Unlock"}
+          </button>
+        </SheetActions>
+      </div>
     </form>
   );
 }

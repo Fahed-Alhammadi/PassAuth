@@ -31,6 +31,8 @@ import type {
   PasskeyRequestInfo,
   PinUnlockResult,
   PolicyNotices,
+  PopupSave,
+  PopupSaveAnswer,
   PopupState,
   SaveAnswer,
   SaveDetails,
@@ -68,7 +70,11 @@ export type Reply<T> = { ok: true; data: T } | { ok: false; code: string; messag
 // ------------------------------------------------------------ popup.html (the popup, the pop-out window)
 
 export interface PopupApi {
-  state: Rpc<None, PopupState>;
+  /**
+   * What the popup shows, from what this browser knows (never waits for a server). The servers are asked afterwards, and
+   * STATE_CHANGED_KEY says when that changed something. `check`: "wait" = ask them first ("Check again"), "none" = don't.
+   */
+  state: Rpc<{ check?: "wait" | "none" }, PopupState>;
   setServer: Rpc<{ url: string }, void>;
   login: Rpc<{ email: string; password: string; secretKey?: string }, LoginResult>;
   verify2fa: Rpc<{ token: string; provider: string; code: string; remember: boolean }, void>;
@@ -93,7 +99,10 @@ export interface PopupApi {
   generate: Rpc<{ mode: "password" | "passphrase"; options?: Record<string, unknown> }, string>;
   /** `id`: the new item's id (a UUID the editor keeps), so trying again after a failure can't save it twice. */
   createItem: Rpc<{ item: Item; vaultId?: string; id?: string }, string>;
-  updateItem: Rpc<{ id: string; item: Item }, void>;
+  /** `base`: the `stamp` of the item the editor loaded; refused with `revision_conflict` when the item has other content by now. */
+  updateItem: Rpc<{ id: string; item: Item; base: string }, void>;
+  /** The star on the item page: only that flag changes, on the item as it is now. */
+  favorite: Rpc<{ id: string; favorite: boolean }, void>;
   /** Logins the page at `url` can be added to ("Add this site to a login"): editable, not matching the page yet. */
   "addSite:targets": Rpc<{ url: string }, ItemSummary[]>;
   /** Add the page's address to login `id`; false when it already matched the page. */
@@ -119,6 +128,13 @@ export interface PopupApi {
   "securityKeys:remove": Rpc<{ id: string; password: string }, SecurityKeys>;
   /** Show PassAuth's inline menu and fill entries on this site again (Settings → Autofill). */
   "hiddenSites:remove": Rpc<{ domain: string }, void>;
+  /**
+   * A login waiting to be saved that no prompt in a page can offer: typed while PassAuth was locked, or in tab `tabId`
+   * (which may be on another site by now). One at a time; null when there is none.
+   */
+  "saves:offer": Rpc<{ tabId?: number }, PopupSave | null>;
+  /** The user's answer for the offer `id`; `target` as shown (background/save-prompt.ts). */
+  "saves:answer": Rpc<{ id: string; accept: "save" | "never" | "dismiss"; target?: string }, PopupSaveAnswer>;
   /** Right after an unlock: finish a fill that waited for it (right-click "Unlock to fill…", the fill shortcut). */
   afterUnlock: Rpc<None, AfterUnlock>;
   /** "Unlock with a PIN" for this browser session; `password`: the master password, checked first. */
@@ -180,6 +196,8 @@ export interface PopupApi {
 
 export interface PasskeyWindowApi {
   "passkey:pending": Rpc<{ requestId: string }, PasskeyRequestInfo | null>;
+  /** After the window's unlock step (`PasskeyRequestInfo.unlock`): what to show next, or null when the request ended (nothing for this site here). */
+  "passkey:unlocked": Rpc<{ requestId: string }, PasskeyRequestInfo | null>;
   /** `password`: master password, when the site requires user verification and PassAuth wasn't unlocked recently. */
   "passkey:decide": Rpc<{ requestId: string; accept: boolean; credentialId?: string; fallback?: boolean; password?: string }, void>;
 }
@@ -196,8 +214,10 @@ export interface InlineFrameApi {
   "inline:return": Rpc<{ nonce: string }, void>;
   /** The user touched the menu with a finger or pen: the content script checks it in every animation frame from now on. */
   "inline:touch": Rpc<{ nonce: string }, void>;
-  /** "Unlock PassAuth" (or "Open PassAuth" under "⋯") in the menu: opens PassAuth and closes the menu (the nonce is used up). */
+  /** "Unlock PassAuth" in the locked menu: opens PassAuth to unlock; on a login field the fill follows (the nonce is used up). */
   "inline:unlock": Rpc<{ nonce: string }, void>;
+  /** "Open PassAuth" under "⋯": opens PassAuth and closes the menu (the nonce is used up). */
+  "inline:open": Rpc<{ nonce: string }, void>;
   /**
    * "Use a strong password" on a new-password field: a generated password goes into the field and its
    * confirmation, and a pending save follows it (the nonce is used up).
@@ -362,8 +382,11 @@ export type ContentCommand = Message<ContentCommandApi>;
 // ------------------------------------------------------------ background → offscreen document
 
 export interface OffscreenApi {
-  /** Copy `text`, and clear the clipboard after `clearAfter` seconds (0: never). */
-  "offscreen:copy": Rpc<{ text: string; clearAfter: number }, true>;
+  /**
+   * Copy `text`, and clear the clipboard after `clearAfter` seconds (0: never). `check`: PassAuth may read the clipboard,
+   * so it is cleared only while it still holds `text`.
+   */
+  "offscreen:copy": Rpc<{ text: string; clearAfter: number; check: boolean }, true>;
 }
 
 // ------------------------------------------------------------ sending
@@ -375,8 +398,8 @@ export function setFailureHandler(fn: (e: AppError) => void) {
   onFailure = fn;
 }
 
-/** A request without fields is sent as `call(type)`. */
-type ReqArgs<C, K extends keyof C> = [keyof ReqOf<C, K>] extends [never] ? [req?: ReqOf<C, K>] : [req: ReqOf<C, K>];
+/** A request without fields, or with optional ones only, may be sent as `call(type)`. */
+type ReqArgs<C, K extends keyof C> = Record<never, never> extends ReqOf<C, K> ? [req?: ReqOf<C, K>] : [req: ReqOf<C, K>];
 
 /**
  * A typed sender for one channel, for extension pages and content scripts: `call(type, req)` resolves with the

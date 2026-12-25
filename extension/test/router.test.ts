@@ -193,6 +193,8 @@ test("S2: which requests restart the vault timeout (reading never does; unlockin
     "totp",
     "editorInfo",
     "passkey:pending",
+    "passkey:unlocked",
+    "saves:offer",
     "securityKeys",
     "lock",
     "logout",
@@ -214,6 +216,8 @@ test("S2: which requests restart the vault timeout (reading never does; unlockin
     "generate",
     "createItem",
     "updateItem",
+    "favorite",
+    "saves:answer",
     "trashItem",
     "sync",
     "neverSave:remove",
@@ -287,7 +291,8 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
     fill: { id: "e1", tabId: 1 },
     generate: { mode: "password" },
     createItem: { item: entry("x", "https://example.com").item },
-    updateItem: { id: "e1", item: entry("x", "https://example.com").item },
+    updateItem: { id: "e1", item: entry("x", "https://example.com").item, base: "0".repeat(64) },
+    favorite: { id: "e1", favorite: true },
     "addSite:targets": { url: "https://example.com/" },
     addSite: { id: "e1", url: "https://example.com/" },
     trashItem: { id: "e1" },
@@ -305,6 +310,8 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
     securityKeys: {},
     "securityKeys:remove": { id: "k1", password: "pw" },
     "hiddenSites:remove": { domain: "example.com" },
+    "saves:offer": { tabId: 1 },
+    "saves:answer": { id: "s1", accept: "dismiss" },
     afterUnlock: {},
     "pin:set": { pin: "123456", password: "pw" },
     "pin:unlock": { pin: "123456" },
@@ -332,7 +339,7 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
     "offline:conflict": { itemId: "e1" },
     "offline:resolve": { itemId: "e1", choice: "mine" },
   },
-  passkeyWindow: { "passkey:pending": { requestId: "r1" }, "passkey:decide": { requestId: "r1", accept: false } },
+  passkeyWindow: { "passkey:pending": { requestId: "r1" }, "passkey:unlocked": { requestId: "r1" }, "passkey:decide": { requestId: "r1", accept: false } },
   inline: {
     "inline:items": { nonce: NONCE },
     "inline:fill": { nonce: NONCE, id: "e1" },
@@ -340,6 +347,7 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
     "inline:return": { nonce: NONCE },
     "inline:touch": { nonce: NONCE },
     "inline:unlock": { nonce: NONCE },
+    "inline:open": { nonce: NONCE },
     "inline:generate": { nonce: NONCE },
     "inline:new": { nonce: NONCE },
     "inline:hide": { nonce: NONCE },
@@ -421,12 +429,14 @@ test("every request type against every kind of sender: allowed or refused before
 });
 
 test("passkey bridge requests: answered only in a tab's frame (a PassAuth page gets no answer), in the authenticator's shape", async () => {
+  // Nobody signed in (a locked account's unlock step is in passkey-handler.test.ts).
   v.data.unlocked = false;
+  vi.spyOn(v, "lockStatus").mockResolvedValue("signed-out" as "locked");
   for (const [name, sender] of Object.entries(SENDERS) as [SenderName, (typeof SENDERS)[SenderName]][]) {
     const inTab = "tab" in sender;
     for (const type of ["passkey:create", "passkey:get"]) {
       const reply = await fake.deliver({ type, options: { challenge: "AAAA" }, bridgeId: "b1", origin: "https://forged.test", topLevel: true }, sender);
-      // Locked (or not a web origin, or not the top frame): the browser's own authenticators take it.
+      // Signed out (or not a web origin, or not the top frame): the browser's own authenticators take it.
       expect(reply, `${type} from ${name}`).toStrictEqual(inTab ? { fallback: true } : undefined);
     }
     // A cancel is never answered.
@@ -434,6 +444,7 @@ test("passkey bridge requests: answered only in a tab's frame (a PassAuth page g
   }
   // Options that aren't an object: the browser handles it.
   expect(await fake.deliver({ type: "passkey:get", options: "x", bridgeId: "b1" }, page(0))).toStrictEqual({ fallback: true });
+  vi.restoreAllMocks();
 });
 
 test("C7: malformed messages from content scripts and frames are refused before their handler runs", async () => {

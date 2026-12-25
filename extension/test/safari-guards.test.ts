@@ -27,7 +27,7 @@ test("browserFeatures: Safari offers no shortcuts, right-click menu or default p
   const real = globalThis.chrome.runtime.getURL;
   globalThis.chrome.runtime.getURL = (p: string) => `safari-web-extension://ABC/${p}`;
   try {
-    expect(browserFeatures()).toEqual({ shortcuts: false, rightClickMenu: false, defaultPasswordManager: false });
+    expect(browserFeatures()).toEqual({ shortcuts: false, rightClickMenu: false, defaultPasswordManager: false, systemLock: false, clipboardCheck: false });
   } finally {
     globalThis.chrome.runtime.getURL = real;
   }

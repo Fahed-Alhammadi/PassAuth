@@ -231,6 +231,30 @@ function HiddenSites({ initial, notify }: { initial: string[]; notify: (t: strin
   );
 }
 
+/**
+ * "Only clear what PassAuth copied": lets PassAuth read the clipboard right before it clears it (the optional
+ * `clipboardRead` permission), so something copied since stays. Not in Safari, which has no such permission.
+ */
+function ClipboardCheck({ notify }: { notify: (t: string) => void }) {
+  const [on, setOn] = useState(false);
+  const available = browserFeatures().clipboardCheck;
+  useEffect(() => {
+    if (available) chrome.permissions.contains({ permissions: ["clipboardRead"] }).then(setOn, () => {});
+  }, [available]);
+  async function toggle(want: boolean) {
+    try {
+      // Asked straight from the click: the browser shows its own question.
+      if (want) setOn(await chrome.permissions.request({ permissions: ["clipboardRead"] }));
+      else setOn(!(await chrome.permissions.remove({ permissions: ["clipboardRead"] })));
+    } catch (e) {
+      notify(msg(e));
+    }
+  }
+  const without = "Without this, anything else you copy in the meantime is cleared too.";
+  if (!available) return <p className="small muted">Anything else you copy in the meantime is cleared too: Safari doesn't let PassAuth check the clipboard first.</p>;
+  return <Toggle label="Only clear what PassAuth copied" help={`PassAuth reads the clipboard just before clearing it. ${without}`} checked={on} onChange={(v) => void toggle(v)} />;
+}
+
 type Control = chrome.types.LevelOfControl | "no-permission" | "unknown";
 
 /**
@@ -311,6 +335,10 @@ export const TIMEOUTS: [VaultTimeout, string][] = [
   ["restart", "On browser restart"],
   ["never", "Never"],
 ];
+
+/** Said after "On system lock" was replaced, because this browser can't do it. */
+export const timeoutReplacedText = (now: VaultTimeout) =>
+  `Your vault timeout was "On system lock", which never locked PassAuth in ${browserName()}. It is ${typeof now === "number" ? minutesLabel(now) : "a timed lock"} now.`;
 
 const MATCHES: [Settings["defaultMatch"], string][] = [
   ["domain", "Base domain"],
@@ -653,6 +681,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
     }
   }
   const timeoutValue = String(settings.vaultTimeout);
+  const { systemLock } = browserFeatures();
   // The servers' policies may set a longest timeout: only the choices within it (the limit itself included).
   const limit = state.timeoutLimit ?? 0;
   const timeouts = timeoutOptions(TIMEOUTS, limit);
@@ -698,12 +727,18 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
               }}
             >
               {timeouts.map(([v, label]) => (
-                <option key={String(v)} value={String(v)}>
-                  {label}
+                <option key={String(v)} value={String(v)} disabled={v === "system-lock" && !systemLock}>
+                  {v === "system-lock" && !systemLock ? `${label} (not in ${browserName()})` : label}
                 </option>
               ))}
             </select>
           </label>
+          {!systemLock && (
+            <p className="small muted">
+              {state.timeoutReplaced && settings.vaultTimeout === state.settings.vaultTimeout ? `${timeoutReplacedText(state.settings.vaultTimeout)} ` : ""}
+              {browserName()} doesn't tell extensions when the computer locks, so "On system lock" can't work here.
+            </p>
+          )}
           {limit > 0 && (
             <p className="small muted">
               Your server allows a vault timeout of at most {minutesLabel(limit)}.{loweredFrom ? ` Your choice (${loweredFrom}) was lowered to ${minutesLabel(limit)}.` : ""}
@@ -804,6 +839,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
             </select>
             <span className="small muted">Applies to everything PassAuth copies: passwords, usernames and verification codes.</span>
           </label>
+          {settings.clearClipboard > 0 && <ClipboardCheck notify={notify} />}
           <HiddenSites initial={state.hiddenSites} notify={notify} />
         </>
       ),

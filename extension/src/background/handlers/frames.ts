@@ -8,7 +8,7 @@ import { MAX_PASSWORD, MAX_USERNAME } from "../../shared/limits";
 import type { InlineFrameApi, SaveFrameApi } from "../../shared/protocol";
 import type { SaveEdits } from "../../shared/types";
 import { all, isRecord, num, oneOf, optional, text, token, yesNo } from "../checks";
-import { close, fillFromMenu, generate, hide, items, touched as menuTouched, newItem, returnFocus, unlockFromMenu } from "../inline-menu";
+import { close, fillFromMenu, generate, hide, items, touched as menuTouched, newItem, openFromMenu, returnFocus, unlockFromMenu } from "../inline-menu";
 import type { CheckedHandlers } from "../router";
 import { answer, details, offer, touched as promptTouched, resize } from "../save-prompt";
 import type { SenderKind } from "../senders";
@@ -35,6 +35,7 @@ export const inlineHandlers = {
   "inline:return": { from: INLINE, parse: nonceOnly, run: ({ nonce }, sender) => returnFocus(sender, nonce) },
   "inline:touch": { from: INLINE, parse: nonceOnly, run: ({ nonce }, sender) => menuTouched(sender, nonce) },
   "inline:unlock": { from: INLINE, parse: nonceOnly, run: ({ nonce }, sender) => unlockFromMenu(sender, nonce) },
+  "inline:open": { from: INLINE, parse: nonceOnly, run: ({ nonce }, sender) => openFromMenu(sender, nonce) },
   // A generated password is the user at work: generate() restarts the vault timeout itself.
   "inline:generate": { from: INLINE, parse: nonceOnly, run: ({ nonce }, sender) => generate(sender, nonce) },
   "inline:new": { from: INLINE, parse: nonceOnly, run: ({ nonce }, sender) => newItem(sender, nonce) },
