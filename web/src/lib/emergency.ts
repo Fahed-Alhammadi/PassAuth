@@ -22,6 +22,7 @@
  *
  * Pure (no WASM, no network, no React) and unit-tested in `emergency.test.ts`.
  */
+import { toBase64Url } from "./base64";
 import { oneLine } from "./text";
 import type { EncryptedItem, KeyKind, Role } from "./types";
 
@@ -348,9 +349,7 @@ export interface Roster {
 /** SHA-256 of `text` (UTF-8), base64url: how the roster names an access's `grantor_key`. */
 export async function sha256b64(text: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-  let bin = "";
-  for (const b of digest) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return toBase64Url(digest);
 }
 
 /** The roster before any is stored. */

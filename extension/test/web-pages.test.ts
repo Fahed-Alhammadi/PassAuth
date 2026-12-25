@@ -75,7 +75,6 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
       h.calls.push(`verify ${provider} ${code}`);
       return "done";
     },
-    signsSharing: () => true,
     personState: () => ({ status: h.pin, verified: false, signing: true, fingerprint: "bob-fingerprint", hash: "h", pinnedEmail: "bob@example.test" }),
     loadMembers: async () => ({ members: h.members, keyEpoch: 0, roster: null, rosterSeq: 1 }),
     shareVault: (vaultId: string, who: { user_id: string }, role: string, opts: { existing?: boolean }) => failing(`share ${vaultId} ${who.user_id} ${role}${opts.existing ? " existing" : ""}`),

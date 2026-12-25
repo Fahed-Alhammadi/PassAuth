@@ -114,20 +114,6 @@ export type PasskeyKind = "create" | "get";
 
 // ---------------------------------------------------------------- page <-> bridge
 
-/** page -> bridge, via window.postMessage. */
-export type PageToBridgeMessage =
-  | { source: "passauth-page"; id: string; kind: "create"; options: CreateRequest }
-  | { source: "passauth-page"; id: string; kind: "get"; options: GetRequest }
-  /**
-   * A sign-in the site keeps open behind its user name field (conditional mediation). Never acknowledged or refused: the
-   * only reply there can be is a `result`, after the user chose a passkey in PassAuth's menu.
-   */
-  | { source: "passauth-page"; id: string; kind: "conditional"; options: GetRequest }
-  /** The page's request was aborted, timed out or answered by the browser: close PassAuth's confirmation, forget the request. */
-  | { source: "passauth-page"; id: string; kind: "cancel" }
-  /** Whether PassAuth can hold passkeys for this page (asked when the device has no authenticator of its own). */
-  | { source: "passauth-page"; id: string; kind: "available" };
-
 /**
  * bridge -> page, via window.postMessage. Exactly one of `ack`, `result`,
  * `fallback`, `error`, `available` is set. `ack` is sent immediately on receipt so the page

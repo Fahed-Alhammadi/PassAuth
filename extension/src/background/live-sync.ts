@@ -1,7 +1,7 @@
 /**
  * Live sync in the service worker. While the active account is unlocked and its server has delta sync, a WebSocket to
  * the server's `/api/ws` says when something changed elsewhere; vault.ts then syncs only what the copy lacks
- * (`liveNotice`; the `hello` origin is kept but never a reason to skip a message). A `logout` message makes vault.ts
+ * (`liveNotice`; the `hello` message and its origin are never a reason to skip one). A `logout` message makes vault.ts
  * check the session; `auth_request` / `auth_request_answered` keep the sign-in requests waiting for an answer
  * current (sign-in-requests.ts), which are also listed at every (re)connect.
  *
@@ -38,14 +38,10 @@ let socketAccount = "";
 let keepalive: ReturnType<typeof setInterval> | undefined;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let attempt = 0;
-/** The session's live-sync origin, from the socket's `hello`. */
-let origin: string | null = null;
 /** Bumped by `stopLive`: a connection still on its way gives up. */
 let epoch = 0;
 let connecting: { epoch: number; p: Promise<void> } | null = null;
 
-/** The session's live-sync origin while connected (kept, never used to skip a message). */
-export const liveOrigin = () => origin;
 /** The account whose socket is open or opening ("" for none). */
 export const liveAccount = () => socketAccount;
 export const liveConnected = () => socket?.readyState === OPEN;
@@ -109,8 +105,9 @@ function open(url: string, account: string) {
     if (socket !== ws) return;
     const msg = readLiveMessage(e.data);
     if (!msg) return;
-    if (msg.type === "hello") origin = msg.origin;
-    else if (msg.type === "two_step_required") twoStepRequired(account);
+    // The greeting says nothing changed: no request for it.
+    if (msg.type === "hello") return;
+    if (msg.type === "two_step_required") twoStepRequired(account);
     else if (msg.type === "sync") void vault.liveNotice(msg).catch(logged("A live-sync update"));
     // A sign-in on another device asks for this account's approval, or one was answered (here or elsewhere).
     else if (msg.type === "auth_request") void refreshSignInRequests(true).catch(logged("Listing sign-in requests"));
@@ -141,7 +138,6 @@ function closeSocket() {
   const ws = socket;
   socket = null;
   socketAccount = "";
-  origin = null;
   if (!ws) return;
   ws.onopen = null;
   ws.onmessage = null;

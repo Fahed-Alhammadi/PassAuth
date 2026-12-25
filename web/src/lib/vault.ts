@@ -78,6 +78,7 @@ import { openInvitations, type Invitation } from "./invitations";
 import { ROLLBACK_KEPT, ROLLBACK_SHOWN, RevMemory, revOf } from "./item-revs";
 import {
   ACCEPT_NO_ANSWER,
+  LOG_REQUESTS,
   MANIFEST_BUSY,
   MANIFEST_HELD,
   MANIFEST_NOT_READY,
@@ -118,6 +119,7 @@ import { RaceError, ReviewNeededError, type Confirmation, type Consent, type Inv
 import {
   ACCOUNT_MISMATCH,
   ASK_OWNER_TO_SIGN,
+  FEATURES_PREFIX,
   KEY_REPLACEMENTS_LIMIT,
   MEMBERS_SIGNED_UPDATE,
   cleanText,
@@ -176,7 +178,6 @@ import {
   isSyncResponse,
   readFoundUser,
   readLoginFinish,
-  readMembers,
   readPrelogin,
   type Bundle,
   type EncryptedItem,
@@ -429,10 +430,8 @@ let decrypted = new Map<string, { row: SyncItemRow; entry: VaultEntry | null }>(
 let openedFrom = new Map<string, SyncVaultRow>();
 /** Vault names read from invitations, by vault, sealed key and encrypted name (null: it couldn't be opened). */
 let invitationNames = new Map<string, string | null>();
-/** Signed sharing: the last sync's verdicts (null without the checks); own writes shown without a sync reuse them. */
+/** Signed sharing: the last sync's verdicts (null before the first one); own writes shown without a sync reuse them. */
 let verdicts: Verdicts | null = null;
-/** Signed sharing: whether the last sync ran the checks (the server signs, its features are unknown, or they're sticky). */
-let checksOn = false;
 /**
  * Whether the last sync said every signed-in app of the account reads epoch-bound (v2) own-vault wraps (`/sync`
  * `user.account_wraps_v2`; only `true` counts, unknown is false). A hint for writing only: a server that lies can only
@@ -599,7 +598,6 @@ export async function boot() {
   }
 }
 
-const FEATURES_PREFIX = "pa.server-features.";
 const featuresKey = () => {
   let origin: string;
   try {
@@ -759,7 +757,6 @@ function dropKeys() {
   openedFrom = new Map();
   invitationNames = new Map();
   verdicts = null;
-  checksOn = false;
   accountWrapsV2 = false;
   revMemory = null;
   manifestStatus = new Map();
@@ -1432,11 +1429,6 @@ function requireWritableServer() {
   if (serverTooOld(knownPublicConfig())) throw serverRefused();
 }
 
-/** Whether the last sync ran the signed sharing checks: then every vault is checked and every change signed. */
-function signedSharingOn(): boolean {
-  return checksOn;
-}
-
 /** The account's `/sync` `user` again (its signing identity, after another device made it first), without merging anything. */
 async function refetchUser(): Promise<unknown> {
   const data = await api(synced?.cursor ? `/sync?since=${encodeURIComponent(synced.cursor)}` : "/sync");
@@ -1599,9 +1591,6 @@ class LogUnavailable extends Error {
   }
 }
 
-/** Requests for one vault's manifest log at most (25 × 2000 entries); a log that needs more pages doesn't connect. */
-const LOG_REQUESTS = 25;
-
 /**
  * A vault's manifest log after `after` (`GET /vaults/{id}/manifest-log`), all pages: null when the server's answer is
  * no log this app can use (404, 400, a malformed answer, more pages than `LOG_REQUESTS`), which is a "mismatch".
@@ -1718,7 +1707,6 @@ function adopt(snap: Snapshot, checked: Verdicts, checks: Map<string, VaultCheck
   const acct = account;
   if (!acct) return;
   if (whole) wholeAdoptions++;
-  checksOn = true;
   verdicts = checked;
   if (state.serverOutdated) set({ serverOutdated: false });
   accountWrapsV2 = snap.user.account_wraps_v2 === true;
@@ -2100,16 +2088,15 @@ function materialize(snap: Snapshot): void {
     if (name === undefined) name = invitationName(acct, inv.vault_id, inv.wrapped_key, inv.meta);
     names.set(cacheKey, name);
     return name;
-  }).map((inv) => {
-    const trust = verdicts?.invitations.get(inv.vaultId);
+  }).map((inv): Invitation => {
     // Emails as compared and shown (`normalizeEmail`: a look-alike domain shows in punycode).
     const shown = inv.invitedBy ? { ...inv, invitedBy: { ...inv.invitedBy, email: signed.emailText(inv.invitedBy.email) } } : inv;
-    return verdicts ? { ...shown, trust: trust ?? { kind: "refused" as const, reason: signed.CHECK_LATER } } : shown;
+    return { ...shown, trust: verdicts?.invitations.get(inv.vaultId) ?? { kind: "refused", reason: signed.CHECK_LATER } };
   });
   invitationNames = names;
   const changedKeys = new Map<string, KeyChange>();
   for (const b of blocked) if (b.changed) changedKeys.set(b.changed.identity.user_id, b.changed);
-  for (const inv of invitations) if (inv.trust?.kind === "refused" && inv.trust.changed) changedKeys.set(inv.trust.changed.identity.user_id, inv.trust.changed);
+  for (const inv of invitations) if (inv.trust.kind === "refused" && inv.trust.changed) changedKeys.set(inv.trust.changed.identity.user_id, inv.trust.changed);
   set({
     status: "unlocked",
     vaults,
@@ -3719,8 +3706,8 @@ export async function renameVault(id: string, name: string) {
 
 export async function deleteVault(id: string) {
   await api(`/vaults/${id}`, { method: "DELETE" });
-  // A tombstone, not forgetting: the vault served again is refused.
-  if (signedSharingOn()) signed.markLeft(id);
+  // A tombstone, not forgetting: the vault served again is refused. (Nothing after a lock meanwhile: no session.)
+  signed.markLeft(id);
   await sync();
   void signed.flushPins().catch(() => {});
 }
@@ -3728,7 +3715,7 @@ export async function deleteVault(id: string) {
 /** Leave a vault shared with the account (an admin then replaces its key). */
 export async function leaveVault(id: string) {
   await api(`/vaults/${id}/members/${state.userId}`, { method: "DELETE" });
-  if (signedSharingOn()) signed.markLeft(id);
+  signed.markLeft(id);
   await sync();
   void signed.flushPins().catch(() => {});
 }
@@ -3754,10 +3741,7 @@ export async function loadMembers(vaultId: string): Promise<MembersAnswer> {
   return answer;
 }
 
-/** Whether this vault's changes are signed (the last sync ran signed sharing's checks). */
-export const signsSharing = (): boolean => signedSharingOn();
-
-/** Signed sharing: this account's identity fingerprint (from its own key); null before it has one or without the feature. */
+/** Signed sharing: this account's identity fingerprint (from its own key); null before it has one. */
 export const identityFingerprint = (): string | null => signed.identityFingerprint();
 
 /** How someone's identity compares with the account's known keys (for the members list and the share sheet). */
@@ -3819,16 +3803,8 @@ export async function shareVault(
 ): Promise<"invited" | "active" | null> {
   if (typeof user.user_id !== "string" || typeof user.public_key !== "string" || !user.public_key) throw new Error(UNEXPECTED_RESPONSE);
   requireWritableServer();
-  // Signed sharing checks this on the member lists it signs from.
-  if (opts.existing && !signedSharingOn()) requireMember((await loadMembers(vaultId)).members, user.user_id, opts);
-  const r = signedSharingOn()
-    ? await signedShare(vaultId, { ...identityOf({ signing_key: null, identity_signature: null, x25519_signature: null, ...user }), email: cleanText(user.email) }, role, opts)
-    : await withCurrentKey(() => {
-        const v = vaultFor(vaultId);
-        return api<{ status?: unknown; rotation_pending?: unknown } | null>(`/vaults/${vaultId}/members`, {
-          body: { user_id: user.user_id, role, sealed_key: v.key.shareTo(vaultId, user.public_key), ...epochOf(v) },
-        });
-      });
+  const recipient = { ...identityOf({ signing_key: null, identity_signature: null, x25519_signature: null, ...user }), email: cleanText(user.email) };
+  const r = await signedShare(vaultId, recipient, role, opts);
   if (r?.rotation_pending === true) {
     // The vault was personal and wrapped for emergency contacts, who may hold its key: replace it now, for everyone
     // in it (the new invitee too). If that fails, the vault notices keep asking for it.
@@ -3904,13 +3880,12 @@ async function signedShare(vaultId: string, recipient: PublicIdentity & { email:
  * roster remembered first.
  */
 export async function acceptInvitation(vaultId: string, shown?: InvitationTrust) {
+  if (!account) throw new Error(LOCKED);
   const trust = state.invitations.find((i) => i.vaultId === vaultId)?.trust;
-  if (signedSharingOn()) {
-    if (trust?.kind !== "signed") throw new Error(trust?.kind === "refused" ? trust.reason : "This invitation isn't signed, so it can't be accepted. Decline it.");
-    // Bound to what the dialog showed (review L-B): the signer, key id, epoch and roster must still be the same.
-    if (!shown) throw new Error(signed.CHANGED_SINCE_SHOWN);
-    signed.acceptInvitationTrust(vaultId, trust, shown);
-  }
+  if (trust?.kind !== "signed") throw new Error(trust?.kind === "refused" ? trust.reason : "This invitation isn't signed, so it can't be accepted. Decline it.");
+  // Bound to what the dialog showed (review L-B): the signer, key id, epoch and roster must still be the same.
+  if (!shown) throw new Error(signed.CHANGED_SINCE_SHOWN);
+  signed.acceptInvitationTrust(vaultId, trust, shown);
   try {
     await api(`/vaults/${vaultId}/invitation/accept`, { method: "POST" });
   } catch (e) {
@@ -3933,7 +3908,8 @@ export async function acceptInvitation(vaultId: string, shown?: InvitationTrust)
  * unsigned or refused one is only declined on the server (nothing to remember: it can never be accepted).
  */
 export async function declineInvitation(vaultId: string) {
-  const trust = signedSharingOn() ? state.invitations.find((i) => i.vaultId === vaultId)?.trust : undefined;
+  if (!account) throw new Error(LOCKED);
+  const trust = state.invitations.find((i) => i.vaultId === vaultId)?.trust;
   if (!signed.invitationDeclinable(trust)) throw new Error(DECLINE_NOT_OFFERED);
   try {
     await api(`/vaults/${vaultId}/invitation`, { method: "DELETE" });
@@ -4104,7 +4080,6 @@ async function sendRotation(vaultId: string, path: string, without?: string, opt
   if (!account) throw new Error("Vault is locked.");
   requireWritableServer();
   const gen = generation;
-  const signing = signedSharingOn();
   const what = without ? "didn't remove anyone or change the key" : "didn't change the key";
   for (let attempt = 1; ; attempt++) {
     await sync();
@@ -4119,31 +4094,20 @@ async function sendRotation(vaultId: string, path: string, without?: string, opt
       throw new Error("Some items in this vault can't be decrypted, so its key can't be replaced yet.");
     }
     // Every member and invitee gets the new key: a row that can't be read stops the replacement (nobody is skipped).
-    let answer: MembersAnswer;
-    if (signing) answer = await loadMembers(vaultId);
-    else {
-      const all = readMembers(await api(`/vaults/${vaultId}/members`));
-      if (!all) throw new Error(UNEXPECTED_RESPONSE);
-      answer = {
-        members: all.map((m) => ({ ...m, signing_key: null, identity_signature: null, x25519_signature: null, key_kind: null, share: null })),
-        keyEpoch: undefined,
-        roster: null,
-        rosterSeq: 0,
-      };
-    }
+    const answer = await loadMembers(vaultId);
     if (gen !== generation || !account) throw new Error(LOCKED_DURING);
     if (opts.expectMembers && !sameSet(answer.members.map((m) => m.user_id), opts.expectMembers))
       throw new Error("This vault's members changed just now, so PassAuth didn't replace its key automatically. Check the vault in Settings, under Vaults.");
     const members = answer.members.filter((m) => m.user_id !== without);
     // The vault as this sync verified it: its key handle, epoch, items and name, looked up after the request.
     const v = state.vaults.find((x) => x.id === vaultId);
-    if (signing && (v?.epoch === undefined || answer.keyEpoch !== v.epoch)) {
+    if (v?.epoch === undefined || answer.keyEpoch !== v.epoch) {
       // The key changed between the sync and the members list: sync again.
       if (attempt < ROTATION_TRIES) continue;
       throw new Error(KEY_CHANGED_AGAIN);
     }
     let plan: signed.ChangePlan | null = null;
-    if (signing && v?.epoch !== undefined) {
+    if (v?.epoch !== undefined) {
       const trusted = signed.verifiedRoster(vaultId);
       if (trusted === undefined) throw new Error(signed.CHECK_LATER);
       const others = members.some((m) => m.user_id !== state.userId);
@@ -4177,21 +4141,15 @@ async function sendRotation(vaultId: string, path: string, without?: string, opt
       let roster: string | undefined;
       if (plan && v?.epoch !== undefined) {
         ({ keys, roster } = signed.signedRotationKeys(fresh, nv.wrapped, vaultId, plan, v.epoch + 1));
-      } else if (signing) {
+      } else {
+        // Re-keyed for this account alone, unsigned on purpose (see above): never with anyone else in the vault.
         keys = members.filter((m) => m.user_id === state.userId).map((m) => ({ user_id: m.user_id, wrapped_key: nv.wrapped, key_kind: "account" }));
         if (keys.length !== members.length) throw new Error(KEY_CHANGED_AGAIN);
-      } else {
-        keys = members.map((m) =>
-          m.user_id === state.userId
-            ? { user_id: m.user_id, wrapped_key: nv.wrapped, key_kind: "account" }
-            : { user_id: m.user_id, wrapped_key: fresh.shareTo(vaultId, m.public_key), key_kind: "sealed" },
-        );
       }
-      // Signed (also a vault re-keyed for this account alone, without a roster): each item with the revision it was
-      // re-encrypted from (older servers ignore it).
+      // Each item with the revision it was re-encrypted from (older servers ignore it).
       const items = serverItems
         .filter((e) => e.vaultId === vaultId)
-        .map((e) => ({ ...(fresh.encryptItem(e.item, e.id, vaultId) as EncryptedItem), ...(signing ? { revision: e.revision } : {}) }));
+        .map((e) => ({ ...(fresh.encryptItem(e.item, e.id, vaultId) as EncryptedItem), revision: e.revision }));
       const meta = v ? fresh.encryptMeta(vaultId, { name: v.name }) : undefined;
       // Vault manifests: the new key makes new manifest keys, so a vault that has a manifest gets a whole new one, one
       // version up, sealed with the new key for the new epoch over every item as re-encrypted (its trash state kept),
@@ -4219,7 +4177,7 @@ async function sendRotation(vaultId: string, path: string, without?: string, opt
           throw new Error(MANIFEST_BUSY);
         }
         // An item was edited, or the roster moved, while this was being sent: nothing was changed, so sync and redo it.
-        if (signing && attempt < ROTATION_TRIES && (revisionConflict(e) || hasErrorCode(e, "member_roster_changed"))) continue;
+        if (attempt < ROTATION_TRIES && (revisionConflict(e) || hasErrorCode(e, "member_roster_changed"))) continue;
         if (hasErrorCode(e, "update_required")) throw new Error(MEMBERS_SIGNED_UPDATE);
         // 30 key replacements per vault and hour (signed sharing's retired key ids stay bounded).
         if (hasErrorCode(e, "rate_limited") || (e instanceof ApiError && e.status === 429)) throw new Error(KEY_REPLACEMENTS_LIMIT);
@@ -4237,8 +4195,8 @@ async function sendRotation(vaultId: string, path: string, without?: string, opt
       }
       if (roster) signed.rememberSigned(vaultId, roster);
       // The new key is this device's own: pinned with the roster it signed (persisted unsent first, written below).
-      if (signing && v?.epoch !== undefined) signed.recordOwnKey(vaultId, "account", fresh.epochPin(vaultId, v.epoch + 1), roster ?? null);
-      if (signing) void signed.flushPins().catch(() => {});
+      if (v?.epoch !== undefined) signed.recordOwnKey(vaultId, "account", fresh.epochPin(vaultId, v.epoch + 1), roster ?? null);
+      void signed.flushPins().catch(() => {});
       return;
     } finally {
       fresh.free();
@@ -4252,7 +4210,6 @@ async function sendRotation(vaultId: string, path: string, without?: string, opt
  * the next member roster, in one request.
  */
 export async function resignVault(vaultId: string, opts: ChangeOptions = {}) {
-  if (!signedSharingOn()) throw new Error("Your server doesn't sign shared vaults yet.");
   for (let attempt = 1; ; attempt++) {
     try {
       const answer = await loadMembers(vaultId);

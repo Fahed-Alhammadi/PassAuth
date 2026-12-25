@@ -1,6 +1,6 @@
 // Live sync in the service worker (background/live-sync.ts, wired by main.ts): a socket while the active account is
-// unlocked on a server with delta sync, a keepalive frame every 20 s, messages handed to vault.ts, the `hello` origin
-// kept, a session check on `logout`, reconnects after a revision check, the 5-minute fallback alarm, and nothing left
+// unlocked on a server with delta sync, a keepalive frame every 20 s, messages handed to vault.ts, nothing
+// asked for a `hello`, a session check on `logout`, reconnects after a revision check, the 5-minute fallback alarm, and nothing left
 // after a lock, a sign-out or an account switch. Older servers: no socket at all.
 
 import { beforeEach, expect, test, vi } from "vitest";
@@ -75,7 +75,7 @@ test("unlocked on a server with delta sync: a revision check, then a socket with
   expect(FakeWebSocket.all).toHaveLength(1);
 });
 
-test("a small text frame every 20 seconds keeps the worker running; the hello origin is kept", async () => {
+test("a small text frame every 20 seconds keeps the worker running; the hello asks the server for nothing", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   await unlocked();
   const ws = socket();
@@ -83,8 +83,12 @@ test("a small text frame every 20 seconds keeps the worker running; the hello or
   vi.advanceTimersByTime(live.KEEPALIVE_MS * 3);
   expect(ws.sent).toStrictEqual(['{"type":"ping"}', '{"type":"ping"}', '{"type":"ping"}']);
   expect(ws.sent.every((f) => f.length < 4096)).toBe(true);
+  // What the new connection itself asks for comes first.
+  await new Promise((r) => setTimeout(r, 50));
+  const before = paths().length;
   ws.receive({ type: "hello", origin: "session-origin" });
-  expect(live.liveOrigin()).toBe("session-origin");
+  await new Promise((r) => setTimeout(r, 30));
+  expect(paths()).toHaveLength(before);
 });
 
 test("sync messages: a number the copy has is skipped (even from another origin); a newer one syncs only what changed", async () => {

@@ -2,12 +2,13 @@
 
 import { About, AboutTextView } from "@web/components/About";
 import { ActionRow, ErrorText, Icon, type IconName, Modal, SheetActions } from "@web/components/ui";
+import { toBase64 } from "@web/lib/base64";
 import { minutesLabel, timeoutOptions } from "@web/lib/policies";
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { browserFeatures, browserName, isFirefox, isSafari } from "../shared/browser";
 import { callPopup } from "../shared/protocol";
 import type { PopupState, SecurityKey, SecurityKeys, Settings, SharingIdentity, VaultTimeout } from "../shared/types";
-import { avatarJpeg, bytesToBase64 } from "./avatar-image";
+import { avatarJpeg } from "./avatar-image";
 import { type Ctx, isPopOut, msg, type Notify, seconds } from "./ctx";
 import { Account, AccountPicture, openPopOut, Page, PopOut } from "./shell";
 import { applyTheme } from "./theme";
@@ -628,7 +629,7 @@ function ProfilePicture({ state, notify, reload }: { state: PopupState; notify: 
     if (!file) return;
     await run(async () => {
       const jpeg = await avatarJpeg(file);
-      await callPopup("avatar:set", { jpeg: bytesToBase64(jpeg) });
+      await callPopup("avatar:set", { jpeg: toBase64(jpeg) });
     }, "Profile picture changed.");
   }
   return (

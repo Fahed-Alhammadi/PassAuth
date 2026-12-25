@@ -19,6 +19,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { SERVER_UPDATE_NEEDED, getTokens, knownPublicConfig, loadPublicConfig, onPublicConfig } from "@web/lib/api";
+import { fromBase64, toBase64 } from "@web/lib/base64";
 import { secretStore, type TimeoutSettings, type VaultTimeout, type VaultTimeoutHook } from "@web/lib/platform";
 import { clampTimeout, readPolicies } from "@web/lib/policies";
 import { server } from "@web/lib/server";
@@ -162,15 +163,12 @@ export const vaultTimeoutHook: VaultTimeoutHook = {
 
 // ------------------------------------------------------------ persisted keys
 
-const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
-const unb64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-
 /** Keychain writes for one entry run in order (`secrets.ts`), so a later delete never overtakes this set. */
 function persistKeys() {
   if (!neverAllowed()) return;
   const keys = sessionKeys();
   if (!keys) return;
-  const value = JSON.stringify({ accountId: keys.accountId, keys: b64(keys.keys) });
+  const value = JSON.stringify({ accountId: keys.accountId, keys: toBase64(keys.keys) });
   if (secretStore.get(KEYS_KEY) !== value) void secretStore.set(KEYS_KEY, value);
 }
 
@@ -196,7 +194,7 @@ function maybeRestore(): Promise<void> {
   restoring = (async () => {
     try {
       const saved = JSON.parse(raw) as { accountId: string; keys: string };
-      await restoreUnlocked(saved.accountId, unb64(saved.keys));
+      await restoreUnlocked(saved.accountId, fromBase64(saved.keys));
     } catch (e) {
       // A server this app refuses as too old (until it is updated) keeps the keys too, like one that can't be reached.
       if (e instanceof UnreachableError || (e instanceof Error && e.message === SERVER_UPDATE_NEEDED)) retry = window.setTimeout(() => void maybeRestore(), RETRY_MS);

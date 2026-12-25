@@ -4,7 +4,6 @@ import {
   changesBody,
   defaultDeletion,
   durationChoices,
-  encryptedFieldLength,
   isSendPage,
   maskedSendLink,
   maxTextBytes,
@@ -69,17 +68,17 @@ describe("links", () => {
 });
 
 describe("sizes", () => {
-  it("measures the encrypted text as the server does", () => {
-    // 1 version byte, 24-byte nonce, the text, 16-byte tag, in unpadded base64url.
-    expect(encryptedFieldLength(0)).toBe(Math.ceil((41 * 4) / 3));
-    expect(encryptedFieldLength(5)).toBe(Math.ceil((46 * 4) / 3));
+  /** Characters of a password Send's encrypted text: marker, 1 version byte, 24-byte nonce, the text and 16-byte tag, in unpadded base64url. */
+  const encryptedLength = (plainBytes: number) => Math.ceil(((1 + 1 + 24 + plainBytes + 16) * 4) / 3);
+
+  it("counts text in UTF-8 bytes", () => {
     expect(utf8Length("héllo")).toBe(6);
   });
 
   it("knows the most text that fits", () => {
     const max = maxTextBytes(DEFAULT_SEND_MAX_BYTES);
-    expect(encryptedFieldLength(max, true)).toBeLessThanOrEqual(DEFAULT_SEND_MAX_BYTES);
-    expect(encryptedFieldLength(max + 1, true)).toBeGreaterThan(DEFAULT_SEND_MAX_BYTES);
+    expect(encryptedLength(max)).toBeLessThanOrEqual(DEFAULT_SEND_MAX_BYTES);
+    expect(encryptedLength(max + 1)).toBeGreaterThan(DEFAULT_SEND_MAX_BYTES);
     expect(maxTextBytes(10)).toBe(0);
   });
 

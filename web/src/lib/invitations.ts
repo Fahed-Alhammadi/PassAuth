@@ -22,10 +22,10 @@ export interface Invitation {
   /** Unix seconds; null when the server didn't say. */
   invitedAt: number | null;
   /**
-   * Signed sharing (servers with `signed_sharing`): how the invitation is vouched for. Only a `signed` one can be
-   * accepted; undefined on servers without the feature (accepted as before, after the fingerprint check).
+   * Signed sharing: how the invitation is vouched for. Only a `signed` one can be accepted. Always there, so an
+   * invitation nothing checked can't reach the screen.
    */
-  trust?: InvitationTrust;
+  trust: InvitationTrust;
 }
 
 /** Names and emails from the server: one line, no invisible characters, at most 128 characters. */
@@ -74,9 +74,9 @@ export function readInvitations(value: unknown): SyncInvitation[] {
 
 /**
  * The invitations as the app shows them, in the server's order (oldest first). `open` reads the vault's name with the
- * sealed key and returns null (or throws) when that isn't possible.
+ * sealed key and returns null (or throws) when that isn't possible. Not checked yet: the caller adds `trust`.
  */
-export function openInvitations(list: SyncInvitation[], open: (inv: SyncInvitation) => string | null): Invitation[] {
+export function openInvitations(list: SyncInvitation[], open: (inv: SyncInvitation) => string | null): Omit<Invitation, "trust">[] {
   return list.map((inv) => {
     let name: string | null;
     try {
@@ -96,7 +96,7 @@ export function openInvitations(list: SyncInvitation[], open: (inv: SyncInvitati
 }
 
 /** The verified signer of a signed invitation, by the email pinned for them (else the share's); null otherwise. */
-const signerLabel = (inv: Invitation): string | null => (inv.trust?.kind === "signed" ? cleanText(inv.trust.signer.label) || null : null);
+const signerLabel = (inv: Invitation): string | null => (inv.trust.kind === "signed" ? cleanText(inv.trust.signer.label) || null : null);
 
 /**
  * Who shared the vault. A signed invitation leads with its verified signer (the pinned email); otherwise what the server
@@ -132,7 +132,7 @@ export function invitationNotice(list: Invitation[]): string | null {
   if (list.length === 0) return null;
   if (list.length > 1) return `You have ${list.length} invitations to shared vaults.`;
   const inv = list[0];
-  const who = inv.invitedBy || inv.trust?.kind === "signed" ? sharerShortName(inv) : "Someone";
+  const who = inv.invitedBy || inv.trust.kind === "signed" ? sharerShortName(inv) : "Someone";
   return `${who} invited you to ${inv.name ? `the shared vault "${inv.name}"` : "a shared vault"}.`;
 }
 

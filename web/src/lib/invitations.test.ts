@@ -69,6 +69,7 @@ describe("wording", () => {
     name: "Family",
     invitedBy: { id: ALEX.id, email: ALEX.email, name: ALEX.name, publicKey: ALEX.public_key },
     invitedAt: 1,
+    trust: { kind: "unsigned" },
     ...more,
   });
 

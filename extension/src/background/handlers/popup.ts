@@ -2,6 +2,7 @@
  * Requests from PassAuth's popup page (popup.html: the toolbar popup, the pop-out window and the passkey
  * confirmation window). Extension pages are PassAuth's own code, so their messages arrive typed (no `parse`).
  */
+import { fromBase64 } from "@web/lib/base64";
 import type { LoginUrl } from "@web/lib/types";
 import { AppError, NOT_FOUND, REVISION_CONFLICT } from "../../shared/errors";
 import { logged, loggedAs } from "../../shared/log";
@@ -12,7 +13,6 @@ import { touch } from "../activity";
 import { addSite, addSiteTargets } from "../add-site";
 import { forgetFailure, SERVER_UPDATE_TEXT, serverInfo } from "../api";
 import { fileAccess, keptFiles, missingFiles, withoutFiles } from "../attachments";
-import { fromBase64 } from "../avatar";
 import { copy } from "../clipboard";
 import { afterUnlock, orderedMatches } from "../commands";
 import { createDeviceRequest, discardDeviceSession, keyDeviceTwoStep, pollDeviceRequest, startDeviceSignIn, verifyDeviceTwoStep } from "../device-sign-in";

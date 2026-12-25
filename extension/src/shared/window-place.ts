@@ -81,14 +81,6 @@ export function clampTo(b: Bounds, area: Bounds): Bounds {
   return { left: within(b.left, area.left, area.left + area.width - width), top: within(b.top, area.top, area.top + area.height - height), width, height };
 }
 
-/**
- * Give the window at `current` the new `size` around the same centre (a size
- * correction then doesn't read as a move), kept inside `area` when it is known.
- */
-export function resizeCentered(current: Bounds, size: Size, area?: Bounds | null): Bounds {
-  return resizeFrom(current, size, "center", area);
-}
-
 /** How a window keeps its place when it changes size: around its centre, or with its top-right corner where it is. */
 export type Keep = "center" | "top-right";
 

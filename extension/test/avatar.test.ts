@@ -4,6 +4,8 @@
 // uploads itself, and forgets the picture on sign-out and when the account is removed. The popup's resize keeps the
 // JPEG within 256 KiB.
 
+import { MAX_AVATAR_BYTES } from "@web/lib/avatar-image";
+import { toBase64 } from "@web/lib/base64";
 import { beforeEach, expect, test, vi } from "vitest";
 import { type FakeChrome, installChrome } from "./chrome";
 import { accountRecord, type FakeServer, fakeServer, sessionKeys } from "./fake-server";
@@ -14,8 +16,8 @@ vi.mock("../src/wasm/passauth_core", async () => (await import("./fake-core")).m
 const vault = await import("../src/background/vault");
 const { forgetServerFeatures } = await import("../src/background/api");
 const { local } = await import("../src/background/storage");
-const { avatars, avatarSeqOf, imageType, MAX_AVATAR_BYTES, toBase64 } = await import("../src/background/avatar");
-const { encodeWithin, squareCrop, bytesToBase64 } = await import("../src/popup/avatar-image");
+const { avatars, avatarSeqOf, imageType } = await import("../src/background/avatar");
+const { avatarJpeg } = await import("../src/popup/avatar-image");
 
 /** A tiny "JPEG": the signature is all the background checks. */
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
@@ -252,22 +254,29 @@ test("only image bytes become a data URL", () => {
   expect(imageType(new TextEncoder().encode("<svg onload=alert(1)>"))).toBeNull();
 });
 
-test("resize: a centred square crop, encoded at falling quality until it fits in 256 KiB", async () => {
-  expect(squareCrop(400, 300)).toEqual({ sx: 50, sy: 0, size: 300 });
-  expect(squareCrop(300, 500)).toEqual({ sx: 0, sy: 100, size: 300 });
+test("a picture is a centred square, encoded at falling quality until it fits in 256 KiB, else refused", async () => {
+  const drawn: number[][] = [];
   const tried: number[] = [];
-  // Pretend the size shrinks with the quality: 0.85 → 340 KiB, 0.75 → 300 KiB, 0.65 → 260 KiB, 0.55 → 220 KiB.
-  const out = await encodeWithin(async (q) => {
-    tried.push(q);
-    return new Blob([new Uint8Array(Math.round(q * 400 * 1024))]);
-  });
-  expect(tried).toEqual([0.85, 0.75, 0.65, 0.55]);
-  expect(out.length).toBeLessThanOrEqual(MAX_AVATAR_BYTES);
-  await expectReject(
-    encodeWithin(async () => new Blob([new Uint8Array(MAX_AVATAR_BYTES + 1)])),
-    (e) => /too large/.test(e.message),
+  let bytesAt = (q: number) => Math.round(q * 400 * 1024);
+  vi.stubGlobal("createImageBitmap", async () => ({ width: 400, height: 300, close: () => {} }));
+  vi.stubGlobal(
+    "OffscreenCanvas",
+    class {
+      getContext = () => ({ fillRect: () => {}, drawImage: (_: unknown, ...at: number[]) => drawn.push(at) });
+      async convertToBlob({ quality }: { quality: number }) {
+        tried.push(quality);
+        return new Blob([new Uint8Array(bytesAt(quality))]);
+      }
+    },
   );
-  // A whole 256 KiB picture goes over the message channel as base64 (no call with too many arguments).
-  const big = new Uint8Array(MAX_AVATAR_BYTES).fill(7);
-  expect(bytesToBase64(big)).toBe(toBase64(big));
+  try {
+    // The size shrinks with the quality: 0.85 → 340 KiB, 0.75 → 300 KiB, 0.65 → 260 KiB, 0.55 → 220 KiB.
+    expect((await avatarJpeg(new Blob())).length).toBe(bytesAt(0.55));
+    expect(tried).toEqual([0.85, 0.75, 0.65, 0.55]);
+    expect(drawn).toEqual([[50, 0, 300, 300, 0, 0, 256, 256]]);
+    bytesAt = () => MAX_AVATAR_BYTES + 1;
+    await expectReject(avatarJpeg(new Blob()), (e) => /too large/.test(e.message));
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

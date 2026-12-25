@@ -7,13 +7,13 @@
  * account is unlocked and goes when it locks, so a locked account shows its initials. Both go when the account signs
  * out or is removed from this browser.
  */
+import { MAX_AVATAR_BYTES } from "@web/lib/avatar-image";
+import { toBase64 } from "@web/lib/base64";
 import { AppError, FAILED } from "../shared/errors";
 import { log } from "../shared/log";
 import { AVATAR_OPEN_PREFIX, AVATAR_PREFIX } from "../shared/storage-keys";
 import { api } from "./api";
 
-/** The server's limit for one picture (the core's `MAX_AVATAR_BYTES`). */
-export const MAX_AVATAR_BYTES = 256 * 1024;
 /** A sealed picture longer than this isn't kept (a picture within the limit, sealed and as text, is well under it). */
 const MAX_SEALED_CHARS = 4 * MAX_AVATAR_BYTES;
 /** Server feature that announces profile pictures. */
@@ -79,20 +79,6 @@ export const avatars = {
     await chrome.storage.session.remove(ids.filter(Boolean).map(openKey));
   },
 };
-
-/** Base64 without spreading the whole array into one call (a 256 KiB picture is more arguments than a call takes). */
-export function toBase64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-
-export function fromBase64(text: string): Uint8Array {
-  const s = atob(text);
-  const out = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-  return out;
-}
 
 /** The image type from the bytes' signature (JPEG, PNG, WebP), or null for anything else (never shown). */
 export function imageType(b: Uint8Array): string | null {

@@ -31,8 +31,6 @@ export interface Policies {
 
 /** The apps' own minimum master password length; a policy can only raise it. */
 export const MIN_MASTER_PASSWORD = 10;
-/** The core's own settings for new account keys (`KdfParams::new_default`); a policy can only raise them. */
-export const NEW_KEY_KDF = { memoryMib: 128, iterations: 3 } as const;
 /** The strongest key-derivation minimums the core follows (`createAccountWithKdf` / `rewrapWithKdf` refuse more). */
 export const MAX_KDF = { memoryMib: 1024, iterations: 20 } as const;
 /** The web vault's longest idle lock and its default, in minutes (the desktop app has its own vault timeout setting). */
@@ -78,15 +76,6 @@ export const minPasswordLength = (p: Policies): number => Math.max(MIN_MASTER_PA
 
 /** Whether the app offers exporting the vault (the server's admin can turn it off). */
 export const exportAllowed = (p: Policies): boolean => !p.disableExport;
-
-/**
- * The key-derivation settings this app gives new account keys under the server's policy: memory = max(128 MiB,
- * minimum), passes = max(3, minimum), as the core's `createAccountWithKdf` / `rewrapWithKdf` do with the same minimums.
- */
-export const newKeyKdf = (p: Policies): { memoryMib: number; iterations: number } => ({
-  memoryMib: Math.max(NEW_KEY_KDF.memoryMib, p.minKdfMemoryMib),
-  iterations: Math.max(NEW_KEY_KDF.iterations, p.minKdfIterations),
-});
 
 /**
  * Whether this app can create account keys that meet the server's key-derivation minimums (the core follows any

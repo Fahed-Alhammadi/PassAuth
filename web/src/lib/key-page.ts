@@ -14,6 +14,8 @@
  * with the `state` it opened, and a credential only for the challenge of the options it opened.
  */
 
+import { fromBase64Url, toBase64Url } from "./base64";
+
 export const KEY_PAGE_PATH = "/two-step/key";
 export const KEY_DONE_PATH = "/two-step/key/done";
 /** Where `return=app` hands the result back (the apps register or catch the `passauth` scheme). */
@@ -37,7 +39,7 @@ export const validState = (s: unknown): s is string => typeof s === "string" && 
 
 /** A fresh `state` for one hand-off: 16 bytes from the CSPRNG. */
 export function newState(): string {
-  return bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
+  return toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
 }
 
 type Json = Record<string, unknown>;
@@ -47,32 +49,11 @@ export function isKeyPagePath(path: string): boolean {
   return p === KEY_PAGE_PATH || p === KEY_DONE_PATH;
 }
 
-// ------------------------------------------------------------------------------------------------ base64url
-
-export function bytesToB64url(bytes: Uint8Array): string {
-  let bin = "";
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-/** Strict base64url (no padding, no other characters); null when it isn't. */
-export function b64urlToBytes(s: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) return null;
-  try {
-    const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4));
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
-  }
-}
-
-export const jsonToB64url = (value: unknown) => bytesToB64url(new TextEncoder().encode(JSON.stringify(value)));
+export const jsonToB64url = (value: unknown) => toBase64Url(new TextEncoder().encode(JSON.stringify(value)));
 
 /** A base64url-encoded JSON object; null for anything else. */
 export function b64urlToJson(s: string): Json | null {
-  const bytes = b64urlToBytes(s);
+  const bytes = fromBase64Url(s);
   if (!bytes) return null;
   try {
     const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -92,7 +73,7 @@ export function publicKeyOf(options: unknown): Json | null {
   if (!options || typeof options !== "object" || Array.isArray(options)) return null;
   const o = options as Json;
   const pk = o.publicKey && typeof o.publicKey === "object" && !Array.isArray(o.publicKey) ? (o.publicKey as Json) : o;
-  if (typeof pk.challenge !== "string" || !b64urlToBytes(pk.challenge)?.length) return null;
+  if (typeof pk.challenge !== "string" || !fromBase64Url(pk.challenge)?.length) return null;
   if (pk.rpId !== undefined && typeof pk.rpId !== "string") return null;
   if (pk.allowCredentials !== undefined && !Array.isArray(pk.allowCredentials)) return null;
   return pk;
@@ -101,7 +82,7 @@ export function publicKeyOf(options: unknown): Json | null {
 /** The options' challenge, decoded; null when the options have none. */
 export function challengeOf(options: unknown): Uint8Array | null {
   const pk = publicKeyOf(options);
-  return pk ? b64urlToBytes(pk.challenge as string) : null;
+  return pk ? fromBase64Url(pk.challenge as string) : null;
 }
 
 function hostOf(address: string): string | null {
@@ -151,7 +132,7 @@ const B64URL_RE = /^[A-Za-z0-9_-]+$/;
  * Everything else (`extensions`, …) is dropped; null when something required is missing or malformed.
  */
 export function allowedRequest(raw: Json, pageHost: string): Json | null {
-  if (typeof raw.challenge !== "string" || !b64urlToBytes(raw.challenge)?.length) return null;
+  if (typeof raw.challenge !== "string" || !fromBase64Url(raw.challenge)?.length) return null;
   if (typeof raw.rpId !== "string" || raw.rpId.toLowerCase() !== pageHost.toLowerCase()) return null;
   const list = raw.allowCredentials;
   if (!Array.isArray(list) || list.length === 0 || list.length > 64) return null;
@@ -159,7 +140,7 @@ export function allowedRequest(raw: Json, pageHost: string): Json | null {
   for (const d of list) {
     if (!d || typeof d !== "object" || Array.isArray(d)) return null;
     const { type, id, transports } = d as Json;
-    if (type !== "public-key" || typeof id !== "string" || !B64URL_RE.test(id) || !b64urlToBytes(id)) return null;
+    if (type !== "public-key" || typeof id !== "string" || !B64URL_RE.test(id) || !fromBase64Url(id)) return null;
     const entry: Json = { type, id };
     if (transports !== undefined) {
       if (!Array.isArray(transports) || !transports.every((t) => typeof t === "string" && /^[a-z-]{1,32}$/.test(t))) return null;
@@ -247,7 +228,7 @@ export function signedChallenge(credential: Json): Uint8Array | null {
   const clientData = (response as Json).clientDataJSON;
   if (typeof clientData !== "string") return null;
   const data = b64urlToJson(clientData);
-  return data && data.type === "webauthn.get" && typeof data.challenge === "string" ? b64urlToBytes(data.challenge) : null;
+  return data && data.type === "webauthn.get" && typeof data.challenge === "string" ? fromBase64Url(data.challenge) : null;
 }
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
