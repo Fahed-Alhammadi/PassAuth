@@ -62,7 +62,7 @@ test("no code, or a code for something else, is said as that", () => {
 
 test("only the address of a time-based code with a secret counts", () => {
   expect(totpAddress(` ${KEY}\n`)).toBe(KEY);
-  // Written so that the core reads it: it takes only this prefix, and the secret unescaped.
+  // Written so that every version reads it: apps before this release take only this prefix, and the secret unescaped.
   for (const [code, written] of [
     ["OTPAUTH://TOTP/Shop:Alex?SECRET=jbswy3dp&issuer=Shop", "otpauth://totp/Shop:Alex?secret=JBSWY3DP&issuer=Shop"],
     ["otpauth://totp?secret=JBSWY3DP", "otpauth://totp/?secret=JBSWY3DP"],
@@ -70,7 +70,6 @@ test("only the address of a time-based code with a secret counts", () => {
   ] as const) {
     expect(totpAddress(code), code).toBe(written);
     expect(() => totpCode(written, 0), code).not.toThrow();
-    expect(() => totpCode(code, 0), code).toThrow();
   }
   for (const no of ["", "otpauth://totp/a", "otpauth://totp/a?secret=", "otpauth://totp/a?secret=%20", "otpauth://totp/a?secret=not-a-key!", "otpauth://totp/a#?secret=AB", "otpauth://totpx/a?secret=AB", "javascript:otpauth://totp/a?secret=AB", `otpauth://totp/a?secret=AB&x=${"y".repeat(2048)}`]) {
     expect(totpAddress(no), no).toBeNull();
