@@ -4,7 +4,7 @@
   "license": "MIT",
   "version": "0.20.4",
   "type": "module",
-  "packageManager": "pnpm@10.34.9",
+  "packageManager": "pnpm@10.34.10",
   "scripts": {
     "wasm": "../scripts/build-wasm.sh extension/src/wasm",
     "build": "tsc -b && node build.mjs",

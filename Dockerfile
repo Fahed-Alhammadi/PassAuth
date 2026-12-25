@@ -31,8 +31,9 @@ FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:4a5807762790d6e489c9
 WORKDIR /repo/web
 COPY LICENSE THIRD_PARTY_NOTICES.txt /repo/
 COPY web/package.json web/pnpm-lock.yaml ./
-# Node 25+ no longer ships corepack, so install pnpm with npm (same major as CI).
-RUN npm install -g pnpm@10.34.9 && pnpm install --frozen-lockfile
+# Node 25+ no longer ships corepack, so install pnpm with npm (the version CI uses). On 10 on purpose for
+# now: 11 and 12 change the rules for install scripts and settings, so all places must move together.
+RUN npm install -g pnpm@10.34.10 && pnpm install --frozen-lockfile
 COPY web/ ./
 COPY --from=wasm /wasm-out ./src/wasm
 RUN pnpm build
