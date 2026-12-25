@@ -79,6 +79,21 @@ class AutofillMatcherTest {
         assertFalse(AutofillMatcher.mayCreate(plain))
     }
 
+    @Test
+    fun theMessageAfterAnUnlockSaysWhatIsTrue() {
+        assertEquals("No logins in PassAuth match this site.", AutofillMatcher.nothingToFill(web, matched = false, codeOnly = false))
+        assertEquals("No logins in PassAuth match this app.", AutofillMatcher.nothingToFill(app, matched = false, codeOnly = false))
+        // There is a login, but the form only takes a new password or a code.
+        assertNull(AutofillMatcher.nothingToFill(web, matched = true, codeOnly = false))
+        assertEquals("Your logins for this site have no verification code in PassAuth.", AutofillMatcher.nothingToFill(web, matched = true, codeOnly = true))
+        // The app's login exists but is kept off somebody else's page.
+        val foreign = FillTarget.App("com.social.android", page = FillTarget.Web("https", "evil.com"))
+        assertEquals("PassAuth has no login to fill here: evil.com isn't a verified website of this app.", AutofillMatcher.nothingToFill(foreign, matched = false, codeOnly = false))
+        val plain = FillTarget.App("com.social.android", setOf("social.com"), FillTarget.Web("http", "social.com"))
+        assertEquals("social.com doesn't use a secure connection (https).", plain.foreignPage)
+        assertNull(plain.copy(page = FillTarget.Web("https", "social.com")).foreignPage)
+    }
+
     /** Hybrid apps (Capacitor, Cordova) show their own bundled pages in a WebView. */
     @Test
     fun bundledPagesAreTheAppItself() {

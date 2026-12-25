@@ -174,10 +174,12 @@ class AutofillEngine(private val context: Context, private val graph: AppGraph) 
 
     /** What to tell the user when a login typed on [target] isn't saved because of where it was typed; null otherwise. */
     fun notSaved(vault: VaultData, target: FillTarget, username: String, password: String): String? {
-        val page = (target as? FillTarget.App)?.page ?: return null
         if (AutofillMatcher.mayCreate(target) || SaveRule.plan(saveCandidates(vault, target), username, password) != SaveRule.Plan.New) return null
-        return "PassAuth didn't save this login: ${page.host} isn't a website of this app."
+        return refusedSave(target)
     }
+
+    private fun refusedSave(target: FillTarget): String? =
+        (target as? FillTarget.App)?.foreignPage?.let { "PassAuth didn't save this login: $it" }
 
     /** The default plan for a save request on the unlocked vault (nothing when saving is off for [target]). */
     fun planSave(vault: VaultData, target: FillTarget, username: String, password: String): SaveRule.Plan<String> =
@@ -187,7 +189,7 @@ class AutofillEngine(private val context: Context, private val graph: AppGraph) 
      * Carry out [plan]: update the chosen login (password, and the user name if one was typed)
      * or create a new one ([newItemId]: kept by a sheet across its retries, see
      * `VaultRepository.createItem`). Returns a short notice that names the login that changed,
-     * or null if nothing changed.
+     * or null if nothing changed. A new login that may not be saved here says why.
      */
     suspend fun applySave(
         vault: VaultData,
@@ -211,7 +213,7 @@ class AutofillEngine(private val context: Context, private val graph: AppGraph) 
                     "Login updated: ${e.item.name.ifEmpty { placeName(target, appLabel) }}"
                 }
             }
-            SaveRule.Plan.New -> if (!AutofillMatcher.mayCreate(target)) null else {
+            SaveRule.Plan.New -> if (!AutofillMatcher.mayCreate(target)) refusedSave(target) else {
                 val name = placeName(target, appLabel)
                 graph.repo.createItem(
                     Item(

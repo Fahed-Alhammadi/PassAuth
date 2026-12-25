@@ -78,7 +78,7 @@ class PassAuthAutofillService : AutofillService() {
         val shown = AutofillAuthActivity.buildDatasets(this, ui, engine, vault, target, form, state.settings)
         if (shown.logins == 0 && !shown.addSite) {
             // Somebody else's page inside an app: no login belongs there, so PassAuth stays away.
-            if (!AutofillMatcher.mayCreate(target)) return null
+            if (!AutofillMatcher.mayCreate(target) && !shown.matched) return null
             // Only "Open PassAuth" and nothing to save: stay out of the way.
             if (!saves && form.password == null) return null
             // A user-name screen with no login to fill: only kept for the save that follows, nothing shown.

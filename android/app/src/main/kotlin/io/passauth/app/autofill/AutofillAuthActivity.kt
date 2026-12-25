@@ -102,7 +102,7 @@ class AutofillAuthActivity : ServiceActivity() {
         val settings = graph.repo.state.value.settings
         val shown = buildDatasets(this, ui, engine, vault, target, form, settings)
         if (shown.datasets.isEmpty()) return cancel()
-        if (shown.logins == 0 && !shown.addSite) toast("No logins in PassAuth match this ${if (target is FillTarget.App) "app" else "site"}.")
+        if (shown.logins == 0 && !shown.addSite) AutofillMatcher.nothingToFill(target, shown.matched, form.codeOnly)?.let { toast(it) }
         val b = FillResponse.Builder().addAll(shown.datasets)
         // This response replaces the locked one, so it needs its save prompt and carried state again.
         b.addSave(this, engine, form, target, vault, intent.getStringExtra(EXTRA_KEY))
@@ -392,8 +392,12 @@ class AutofillAuthActivity : ServiceActivity() {
 
         private val requestCodes = AtomicInteger(1)
 
-        /** What [buildDatasets] made: how many of its rows are matching logins, and whether one opens the picker ([AddSite]). */
-        class Suggestions(val datasets: List<android.service.autofill.Dataset>, val logins: Int, val addSite: Boolean)
+        /**
+         * What [buildDatasets] made: how many of its rows are matching logins, whether one opens the picker
+         * ([AddSite]), and whether the vault has logins for the place at all ([matched]: a form for a new
+         * password, or for a code none of them has, gets no row).
+         */
+        class Suggestions(val datasets: List<android.service.autofill.Dataset>, val logins: Int, val addSite: Boolean, val matched: Boolean)
 
         /**
          * An IntentSender for this activity. Mutable where the framework must add the
@@ -433,7 +437,8 @@ class AutofillAuthActivity : ServiceActivity() {
             settings: io.passauth.app.data.Settings,
         ): Suggestions {
             val otpOnly = form.codeOnly
-            val entries = engine.matches(vault, target).filter { !otpOnly || !it.item.login?.totp.isNullOrBlank() }
+            val matching = engine.matches(vault, target)
+            val entries = matching.filter { !otpOnly || !it.item.login?.totp.isNullOrBlank() }
             val out = entries.mapNotNull { e ->
                 val auth = if (AutofillResponses.wantsTotpAuth(e, form, settings)) sender(context, MODE_DATASET, entry = e.id) else null
                 // A screen that only asks for the code: "Verification code" (from which login underneath).
@@ -447,7 +452,7 @@ class AutofillAuthActivity : ServiceActivity() {
             }
             val addSite = out.size > logins
             ui.openDataset(form.ids, sender(context, MODE_OPEN))?.let { out += it }
-            return Suggestions(out, logins, addSite)
+            return Suggestions(out, logins, addSite, matching.isNotEmpty())
         }
     }
 }

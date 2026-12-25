@@ -38,6 +38,13 @@ sealed interface FillTarget {
 
         /** The app's own screen, or a page (https) of a website that lists the app. */
         val ownPage: Boolean get() = page == null || (page.scheme == "https" && pageBase in linkedDomains)
+
+        /** Why PassAuth keeps the app's logins off [page], for a message; null on the app's own page. */
+        val foreignPage: String? get() = when {
+            page == null || ownPage -> null
+            page.scheme != "https" -> "${page.host} doesn't use a secure connection (https)."
+            else -> "${page.host} isn't a verified website of this app."
+        }
     }
 
     companion object {
@@ -154,6 +161,19 @@ object AutofillMatcher {
      * an app that isn't one of the app's own websites: what was typed there belongs to neither.
      */
     fun mayCreate(target: FillTarget): Boolean = target !is FillTarget.App || target.ownPage
+
+    /**
+     * What to say after an unlock that brought no login to fill; null when there is nothing to
+     * explain. [matched]: the vault has logins for the place, only not for this form.
+     */
+    fun nothingToFill(target: FillTarget, matched: Boolean, codeOnly: Boolean): String? {
+        val here = if (target is FillTarget.App) "app" else "site"
+        return when {
+            matched -> if (codeOnly) "Your logins for this $here have no verification code in PassAuth." else null
+            target is FillTarget.App && target.foreignPage != null -> "PassAuth has no login to fill here: ${target.foreignPage}"
+            else -> "No logins in PassAuth match this $here."
+        }
+    }
 
     /** The never-save key: a website's base domain, or `androidapp://<package>`. */
     fun neverSaveKey(target: FillTarget): String = when (target) {
