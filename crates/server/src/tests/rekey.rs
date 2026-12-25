@@ -576,6 +576,49 @@ async fn a_signed_vault_with_a_manifest_gets_its_key_in_parts() {
     assert!(vault_in(&synced(&app, &c.t).await, vault.0).is_none());
 }
 
+/// More items than one copy statement takes, and items larger than one.
+#[tokio::test]
+async fn many_and_large_items_are_all_copied() {
+    let app = app().await;
+    let c = register(&app, "rkn@example.com", "pw-rekey-1234").await;
+    let t = token(&app, "rkn@example.com", "pw-rekey-1234").await;
+    let mut import: Vec<Value> = (0..450)
+        .map(|n| new_item((&c.vault_id, &c.vault_key), &format!("item {n}")).1)
+        .collect();
+    for i in import.iter_mut().step_by(100) {
+        i["data"] = "x".repeat(1_500_000).into();
+    }
+    for chunk in import.chunks(150) {
+        ok(
+            &app,
+            Method::POST,
+            "/api/items/import",
+            &t,
+            json!({ "items": chunk }),
+        )
+        .await;
+    }
+    let key = SymmetricKey::generate().unwrap();
+    let mut items = reencrypted(&synced(&app, &t).await, &c.vault_id, &key);
+    for (n, i) in items.iter_mut().enumerate().step_by(90) {
+        i["data"] = format!("{n}{}", "y".repeat(1_400_000)).into();
+    }
+    let id = stage(&app, &t, &c.vault_id, 0).await;
+    for chunk in items.chunks(200) {
+        let (s, v) = part(&app, &t, &c.vault_id, &id, chunk).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let me = user_id(&app, &t).await;
+    let (s, v) = commit(&app, &t, &c.vault_id, &id, &body(0, &[&me], &items)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sync = synced(&app, &t).await;
+    assert_eq!(sync["items"].as_array().unwrap().len(), 450);
+    for i in &items {
+        let row = item_in(&sync, i["id"].as_str().unwrap()).unwrap();
+        assert!(row["data"] == i["data"] && row["item_key"] == i["key"]);
+    }
+}
+
 #[tokio::test]
 async fn who_may_be_removed_in_a_commit() {
     let s = scene().await;
@@ -1376,6 +1419,54 @@ async fn the_migration_keeps_the_data_and_a_restored_backup_forgets_the_stage() 
     let (st, v) = commit(&app, &t, &c.vault_id, &id, &body(0, &[&me], &items)).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// More members' writes than there are database connections wait for a long commit
+/// without keeping reads and the health check out, and all of them go through after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writers_waiting_for_a_commit_leave_the_connections_to_others() {
+    let s = std::sync::Arc::new(scene().await);
+    let key = SymmetricKey::generate().unwrap();
+    let (id, items) = s.staged(&key).await;
+    let hold = s.state.rekeys.hold.write().await;
+    let b = body(0, &s.everyone(), &items);
+    let running = tokio::spawn({
+        let s = s.clone();
+        async move { commit(&s.app, &s.ta, s.vault(), &id, &b).await }
+    });
+    // Until the commit has the vault: its beginning waits for writes before it.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let writers: Vec<_> = (0..25)
+        .map(|n| {
+            let s = s.clone();
+            tokio::spawn(async move {
+                let b = new_item(s.vault_and_key(), "waits").1;
+                let t = [&s.ta, &s.tb, &s.tc][n % 3];
+                call(&s.app, Method::POST, "/api/items", Some(t), b).await
+            })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    for _ in 0..5 {
+        let quick = std::time::Duration::from_millis(1500);
+        let health = call(&s.app, Method::GET, "/api/health", None, json!(null));
+        let (st, v) = tokio::time::timeout(quick, health)
+            .await
+            .expect("the health check waits");
+        assert_eq!(st, StatusCode::OK, "{v}");
+        let sync = tokio::time::timeout(quick, s.sync())
+            .await
+            .expect("reading waits");
+        assert_eq!(vault_in(&sync, s.vault()).unwrap()["key_epoch"], 0);
+    }
+    drop(hold);
+    assert_eq!(running.await.unwrap().0, StatusCode::OK);
+    for w in writers {
+        let (st, v) = w.await.unwrap();
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+    assert_eq!(s.sync().await["items"].as_array().unwrap().len(), 28);
+    std::sync::Arc::into_inner(s).unwrap().done();
 }
 
 /// Commits crossing item writes, parts, new beginnings by the same user, a member's

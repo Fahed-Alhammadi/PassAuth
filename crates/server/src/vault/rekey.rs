@@ -26,8 +26,8 @@
 //! only the caller's stage row and read the rest without locks.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -37,6 +37,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::AnyConnection;
+use tokio::sync::RwLock;
 
 use super::sharing::{self, RotateKey, RotationHead};
 use super::{
@@ -65,16 +66,28 @@ pub(crate) const DONE_TTL: i64 = 86_400;
 pub(crate) const BEGINS_PER_HOUR: u32 = 20;
 /// How long a commit's request waits for it, below the 30 s the apps give a request.
 const COMMIT_WAIT: Duration = Duration::from_secs(15);
-/// Staged rows deleted in one transaction, so other writers get their turn.
+/// The copy goes in statements of at most this many items and bytes: SQLite keeps what
+/// one statement changes in a temporary file until it ends, and /tmp is memory in the
+/// container.
+const COPY_ITEMS: usize = 200;
+const COPY_BYTES: i64 = 2 * 1024 * 1024;
+/// Staged rows, and about how many bytes of them, deleted in one transaction, so other
+/// writers get their turn (SQLite reads every page it frees).
 const DELETE_ROWS: i64 = 200;
+const DELETE_BYTES: i64 = 1024 * 1024;
 
 /// The commits running in this server.
 #[derive(Default)]
 pub struct Rekeys {
     running: Mutex<HashSet<String>>,
+    /// Every vault write holds this shared, a commit alone. A large commit takes seconds
+    /// (minutes on a slow disk) and others can't write meanwhile. Waiting here, before
+    /// they take a database connection, they leave the connections to reads, sign-ins
+    /// and `/health`.
+    pub(super) gate: Arc<RwLock<()>>,
     /// A test holds this to stop a commit right before its copy.
     #[cfg(test)]
-    pub hold: tokio::sync::RwLock<()>,
+    pub hold: RwLock<()>,
     /// The tests' [`COMMIT_WAIT`] in milliseconds (0: the real one).
     #[cfg(test)]
     pub wait_ms: std::sync::atomic::AtomicU64,
@@ -352,7 +365,8 @@ pub(super) async fn put_items(
     Ok(Json(json!({ "stale": stale })))
 }
 
-/// (revision, bytes of the item key) of those of `ids` (a JSON list) in `vault`.
+/// (revision, bytes of the item key) of those of `ids` (a JSON list) in `vault`, found
+/// by their ids (see [`copy`]).
 async fn stored_items(
     conn: &mut AnyConnection,
     postgres: bool,
@@ -361,10 +375,10 @@ async fn stored_items(
 ) -> ApiResult<HashMap<String, (i64, i64)>> {
     let sql = if postgres {
         "SELECT id, revision, CAST(octet_length(item_key) AS BIGINT) FROM items
-         WHERE vault_id = $1 AND id IN (SELECT json_array_elements_text($2::json))"
+         WHERE vault_id || '' = $1 AND id IN (SELECT json_array_elements_text($2::json))"
     } else {
         "SELECT id, revision, octet_length(item_key) FROM items
-         WHERE vault_id = $1 AND id IN (SELECT value FROM json_each($2))"
+         WHERE vault_id || '' = $1 AND id IN (SELECT value FROM json_each($2))"
     };
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(sql)
         .bind(vault)
@@ -532,7 +546,8 @@ struct Checked {
 
 /// Whether what is staged is what the app means to commit.
 enum Staged {
-    Matches { items: u64 },
+    /// The items' ids with the bytes staged for them.
+    Matches(Vec<(String, i64)>),
     Differs,
 }
 
@@ -573,7 +588,7 @@ async fn replace(
 ) -> ApiResult<Option<i64>> {
     ensure_room(state, b.bytes as u64).await?;
     let need = Need::new(vault, Role::Admin, Some(b.key_epoch));
-    let mut w = VaultWrite::begin(state, user, &[need]).await?;
+    let mut w = VaultWrite::begin_alone(state, user, &[need]).await?;
     let removal = match &b.remove {
         Some(member) => Some((member, sharing::check_removal(&mut w, vault, member).await?)),
         None => None,
@@ -613,7 +628,7 @@ async fn replace(
     if let (Some(signer), Some(roster)) = (&signer, &head.roster) {
         super::signed::store_roster(w.conn(), vault, roster, signer, new_epoch).await?;
     }
-    let Staged::Matches { items } = compare(w.conn(), vault, rekey, &b.check).await? else {
+    let Staged::Matches(items) = compare(w.conn(), vault, rekey, &b.check).await? else {
         return Ok(None);
     };
     sharing::limit_key_replacements(state, vault)?;
@@ -621,32 +636,62 @@ async fn replace(
     #[cfg(test)]
     let _held = state.rekeys.hold.read().await;
     let seq = w.seq(vault);
-    let copied = sqlx::query(
-        "UPDATE items SET
-           item_key = (SELECT s.item_key FROM vault_rekey_items s WHERE s.rekey_id = $1 AND s.item_id = items.id),
-           data = (SELECT s.data FROM vault_rekey_items s WHERE s.rekey_id = $1 AND s.item_id = items.id),
-           revision = $2, updated_at = $3, seq = $4
-         WHERE vault_id = $5 AND EXISTS (SELECT 1 FROM vault_rekey_items s
-           WHERE s.rekey_id = $1 AND s.item_id = items.id AND s.revision = items.revision)",
-    )
-    .bind(rekey)
-    .bind(now_ms())
-    .bind(now())
-    .bind(seq)
-    .bind(vault)
-    .execute(w.conn())
-    .await?;
-    if copied.rows_affected() != items {
-        return Err(anyhow::anyhow!(
-            "a key replacement copied {} of {items} items",
-            copied.rows_affected()
-        )
-        .into());
-    }
+    copy(&mut w, vault, rekey, seq, &items).await?;
     let key_epoch = sharing::finish_rotation(w.conn(), vault).await?;
     sharing::log_rotation(&mut w, vault, key_epoch, signer.is_some()).await?;
     w.commit(state).await?;
     Ok(Some(key_epoch))
+}
+
+/// Put the staged copies of `items` in place, as sequence number `seq`. (`vault_id || ''`:
+/// found by their ids; by the vault's index, every batch would read the whole vault.)
+async fn copy(
+    w: &mut VaultWrite,
+    vault: &str,
+    rekey: &str,
+    seq: i64,
+    items: &[(String, i64)],
+) -> ApiResult<()> {
+    let sql = if w.postgres {
+        "UPDATE items SET
+           item_key = (SELECT s.item_key FROM vault_rekey_items s WHERE s.rekey_id = $1 AND s.item_id = items.id),
+           data = (SELECT s.data FROM vault_rekey_items s WHERE s.rekey_id = $1 AND s.item_id = items.id),
+           revision = $2, updated_at = $3, seq = $4
+         WHERE vault_id || '' = $5 AND id IN (SELECT json_array_elements_text($6::json))
+           AND EXISTS (SELECT 1 FROM vault_rekey_items s
+             WHERE s.rekey_id = $1 AND s.item_id = items.id AND s.revision = items.revision)"
+    } else {
+        "UPDATE items SET
+           item_key = (SELECT s.item_key FROM vault_rekey_items s WHERE s.rekey_id = $1 AND s.item_id = items.id),
+           data = (SELECT s.data FROM vault_rekey_items s WHERE s.rekey_id = $1 AND s.item_id = items.id),
+           revision = $2, updated_at = $3, seq = $4
+         WHERE vault_id || '' = $5 AND id IN (SELECT value FROM json_each($6))
+           AND EXISTS (SELECT 1 FROM vault_rekey_items s
+             WHERE s.rekey_id = $1 AND s.item_id = items.id AND s.revision = items.revision)"
+    };
+    let (revision, updated_at) = (now_ms(), now());
+    let mut rest = items;
+    while !rest.is_empty() {
+        let n = batch(&rest[..rest.len().min(COPY_ITEMS)], COPY_BYTES);
+        let (these, later) = rest.split_at(n);
+        rest = later;
+        let ids: Vec<&str> = these.iter().map(|(id, _)| id.as_str()).collect();
+        let ids = serde_json::to_string(&ids).map_err(anyhow::Error::from)?;
+        let copied = sqlx::query(sql)
+            .bind(rekey)
+            .bind(revision)
+            .bind(updated_at)
+            .bind(seq)
+            .bind(vault)
+            .bind(ids)
+            .execute(w.conn())
+            .await?
+            .rows_affected();
+        if copied != n as u64 {
+            return Err(anyhow::anyhow!("a key replacement copied {copied} of {n} items").into());
+        }
+    }
+    Ok(())
 }
 
 /// Compare the stage with the vault: every item needs a copy of its current revision
@@ -658,8 +703,8 @@ async fn compare(
     rekey: &str,
     check: &str,
 ) -> ApiResult<Staged> {
-    let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT i.id, i.revision, s.digest FROM items i
+    let rows: Vec<(String, i64, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT i.id, i.revision, s.digest, s.bytes FROM items i
          LEFT JOIN vault_rekey_items s
            ON s.rekey_id = $1 AND s.item_id = i.id AND s.revision = i.revision
          WHERE i.vault_id = $2",
@@ -669,18 +714,18 @@ async fn compare(
     .fetch_all(&mut *conn)
     .await?;
     let mut staged = Vec::with_capacity(rows.len());
-    for (id, revision, digest) in rows {
+    let mut items = Vec::with_capacity(rows.len());
+    for (id, revision, digest, bytes) in rows {
         let Some(digest) = digest else {
             return Err(ApiError::revision_conflict(
                 "an item changed while the key was being replaced; sync and retry",
             ));
         };
+        items.push((id.clone(), bytes.unwrap_or(0)));
         staged.push((id, revision, digest));
     }
     Ok(if check_of(&mut staged) == check {
-        Staged::Matches {
-            items: staged.len() as u64,
-        }
+        Staged::Matches(items)
     } else {
         Staged::Differs
     })
@@ -719,21 +764,53 @@ async fn give_up(state: &AppState, user: &AuthUser, vault: &str, rekey: &str) ->
     Ok(true)
 }
 
-/// Delete the staged items of `rekey`, which no open stage names any more.
+/// Delete the staged items of `rekey`, which no open stage names any more. Between two
+/// transactions it waits as long as the last one took: on a slow disk the others' writes
+/// would otherwise queue up behind it, each holding a database connection.
 async fn drop_items(state: &AppState, rekey: &str) -> ApiResult<()> {
+    let sql = if is_postgres(&state.config.database_url) {
+        "DELETE FROM vault_rekey_items WHERE rekey_id = $1
+         AND item_id IN (SELECT json_array_elements_text($2::json))"
+    } else {
+        "DELETE FROM vault_rekey_items WHERE rekey_id = $1
+         AND item_id IN (SELECT value FROM json_each($2))"
+    };
     loop {
-        let gone = sqlx::query(
-            "DELETE FROM vault_rekey_items WHERE rekey_id = $1 AND item_id IN
-               (SELECT item_id FROM vault_rekey_items WHERE rekey_id = $1 LIMIT $2)",
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT item_id, bytes FROM vault_rekey_items WHERE rekey_id = $1 LIMIT $2",
         )
         .bind(rekey)
         .bind(DELETE_ROWS)
-        .execute(&state.db)
+        .fetch_all(&state.db)
         .await?;
-        if (gone.rows_affected() as i64) < DELETE_ROWS {
+        if rows.is_empty() {
             return Ok(());
         }
+        let ids: Vec<&str> = rows[..batch(&rows, DELETE_BYTES)]
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let started = Instant::now();
+        sqlx::query(sql)
+            .bind(rekey)
+            .bind(serde_json::to_string(&ids).map_err(anyhow::Error::from)?)
+            .execute(&state.db)
+            .await?;
+        tokio::time::sleep(started.elapsed().min(Duration::from_millis(500))).await;
     }
+}
+
+/// How many of `rows` (id, bytes) from the first on fit into `max` bytes together; at
+/// least one.
+fn batch(rows: &[(String, i64)], max: i64) -> usize {
+    let mut bytes = 0;
+    rows.iter()
+        .take_while(|(_, size)| {
+            let fits = bytes == 0 || bytes + size <= max;
+            bytes += size;
+            fits
+        })
+        .count()
 }
 
 /// Housekeeping: stages past their time, then items without an open stage (the rest of

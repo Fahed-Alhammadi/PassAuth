@@ -44,6 +44,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use sqlx::{Any, AnyConnection, Transaction};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 
 use crate::auth::AuthUser;
 use crate::db::{is_postgres, now, now_ms};
@@ -390,13 +391,36 @@ struct VaultWrite {
     /// The item whose history grew in this write: what [`VaultWrite::check_quota`]
     /// shortens when the owner has no room for it.
     versioned: Option<String>,
+    /// This write's place among the vault writes ([`Rekeys::gate`]), kept until it ends.
+    _place: Place,
+}
+
+/// Held for its drop only.
+#[allow(dead_code)]
+enum Place {
+    /// One vault write among others.
+    Among(OwnedRwLockReadGuard<()>),
+    /// The only vault write of this server: a large vault getting a new key.
+    Alone(OwnedRwLockWriteGuard<()>),
 }
 
 impl VaultWrite {
     /// Begin a write by `me`: lock each vault named in `needs` (in id order, once
     /// each), then check the caller's role (404 for non-members) and the key epoch.
     async fn begin(state: &AppState, me: &AuthUser, needs: &[Need<'_>]) -> ApiResult<Self> {
-        let mut w = Self::start(state, Some(me)).await?;
+        Self::start(state, Some(me)).await?.take(needs).await
+    }
+
+    /// [`Self::begin`] once no other vault write runs; those that come wait until this
+    /// one ends, without holding a database connection.
+    async fn begin_alone(state: &AppState, me: &AuthUser, needs: &[Need<'_>]) -> ApiResult<Self> {
+        let place = Place::Alone(state.rekeys.gate.clone().write_owned().await);
+        let w = Self::start_in(state, Some(me), place).await?;
+        w.take(needs).await
+    }
+
+    async fn take(self, needs: &[Need<'_>]) -> ApiResult<Self> {
+        let mut w = self;
         let mut needs: Vec<&Need> = needs.iter().collect();
         needs.sort_by_key(|n| n.vault);
         for need in needs {
@@ -430,6 +454,11 @@ impl VaultWrite {
     }
 
     async fn start(state: &AppState, me: Option<&AuthUser>) -> ApiResult<Self> {
+        let place = Place::Among(state.rekeys.gate.clone().read_owned().await);
+        Self::start_in(state, me, place).await
+    }
+
+    async fn start_in(state: &AppState, me: Option<&AuthUser>, place: Place) -> ApiResult<Self> {
         Ok(Self {
             tx: state.db.begin().await?,
             me: me.cloned(),
@@ -446,6 +475,7 @@ impl VaultWrite {
             versions_kept: state.num(Num::ItemVersionsKept),
             storage_limited: quota(state).1 > 0,
             versioned: None,
+            _place: place,
         })
     }
 
