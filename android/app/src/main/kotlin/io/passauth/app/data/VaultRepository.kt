@@ -186,7 +186,18 @@ data class RotationReport(
     /** This device is a tablet (for the wording). */
     val tablet: Boolean = false,
 ) {
-    /** What to say before the members of [reviews] are shown: the vaults already done and the ones left for another reason; null: nothing. */
+    /** This run together with the [earlier] one whose members the user just checked: what that one said about other vaults isn't lost behind the review. */
+    fun after(earlier: RotationReport): RotationReport =
+        copy(
+            rotated = rotated + earlier.rotated, shared = earlier.shared + shared, unreadable = earlier.unreadable + unreadable,
+            tooLarge = (earlier.tooLarge + tooLarge).distinct(),
+        )
+
+    /** How it ended, in words, when nothing is left to review. */
+    val result: String
+        get() = leftover?.let { if (rotated > 0) "Vault keys replaced. $it" else it } ?: "Vault keys replaced."
+
+    /** What to say when the user leaves the review of [reviews]: the vaults already done and the ones left for another reason; null: nothing. */
     val besidesReviews: String?
         get() = listOfNotNull("Vault keys replaced.".takeIf { rotated > 0 }, copy(reviews = emptyList()).leftover).joinToString(" ").ifEmpty { null }
 

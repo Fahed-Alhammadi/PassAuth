@@ -101,8 +101,8 @@ private sealed interface Asking {
     data object StartNewList : Asking
     data object ReplaceKeys : Asking
 
-    /** Vaults whose members the user checks before their keys are replaced (first signed list, or people no longer listed). */
-    data class Review(val reviews: List<io.passauth.app.data.MemberReview>) : Asking
+    /** Vaults whose members the user checks before their keys are replaced (first signed list, or people no longer listed); [before]: the run that asked. */
+    data class Review(val reviews: List<io.passauth.app.data.MemberReview>, val before: io.passauth.app.data.RotationReport) : Asking
 }
 
 /** The contact's key fingerprint (the core's format), or null when it can't be shown. */
@@ -161,6 +161,12 @@ fun EmergencyScreen(ctx: UiCtx) {
     val done: (String) -> Unit = { text ->
         asking = null
         ctx.notify(text)
+        reload++
+    }
+    // What is left for the user names where to do it: that stays longer than a confirmation, with a close mark.
+    val doneWithRest: (String, String?) -> Unit = { text, rest ->
+        asking = null
+        if (rest == null) ctx.notify(text) else ctx.warn(text)
         reload++
     }
     // Vaults whose key the server asks to replace (a contact or member who held it left, or a removal
@@ -319,13 +325,14 @@ fun EmergencyScreen(ctx: UiCtx) {
                 close = { asking = null },
                 run = {
                     val r = client.removeContact(a.g)
-                    done(
+                    doneWithRest(
                         when {
                             r.failed != null -> "$who was removed, but the keys of your personal vaults weren't changed yet. Use Replace keys on this page to finish it."
                             r.leftover != null -> "$who was removed. ${r.leftover}"
                             r.rotated > 0 -> "Emergency contact removed and vault keys changed."
                             else -> "Emergency contact removed."
                         },
+                        r.failed ?: r.leftover,
                     )
                 },
             ) { PromptText(Emergency.removalText(a.g)) }
@@ -374,10 +381,9 @@ fun EmergencyScreen(ctx: UiCtx) {
             run = {
                 val r = ctx.repo.rotateVaultKeys(pending.map { it.id })
                 if (r.reviews.isNotEmpty()) {
-                    r.besidesReviews?.let { ctx.notify(it) }
-                    asking = Asking.Review(r.reviews)
+                    asking = Asking.Review(r.reviews, r)
                 } else {
-                    done(r.leftover?.let { if (r.rotated > 0) "Vault keys replaced. $it" else it } ?: "Vault keys replaced.")
+                    doneWithRest(r.result, r.leftover)
                 }
             },
         ) {
@@ -386,14 +392,22 @@ fun EmergencyScreen(ctx: UiCtx) {
                     "afterwards. Changing a vault's key also deletes the earlier versions kept of its items.",
             )
         }
-        is Asking.Review -> MemberReviewSheet(ctx, a.reviews, close = { asking = null }) { approvals ->
-            val r = ctx.repo.rotateVaultKeys(a.reviews.map { it.vaultId }, approvals = approvals)
+        // The sheet covers the page's notices: what the first run said about other vaults comes with the end of this one.
+        is Asking.Review -> MemberReviewSheet(
+            ctx, a.reviews,
+            close = {
+                // Left without replacing (after a replacement [done] has said it all).
+                if (asking == a) a.before.besidesReviews?.let { ctx.warn(it) }
+                asking = null
+            },
+        ) { approvals ->
+            val r = ctx.repo.rotateVaultKeys(a.reviews.map { it.vaultId }, approvals = approvals).after(a.before)
             if (r.reviews.isNotEmpty()) {
                 // The members changed since the review: show what the server lists now.
-                asking = Asking.Review(r.reviews)
+                asking = Asking.Review(r.reviews, r)
                 throw io.passauth.app.data.UserException(io.passauth.app.data.SignedSharing.CHANGED_JUST_NOW)
             }
-            done(r.leftover?.let { if (r.rotated > 0) "Vault keys replaced. $it" else it } ?: "Vault keys replaced.")
+            doneWithRest(r.result, r.leftover)
         }
     }
 }

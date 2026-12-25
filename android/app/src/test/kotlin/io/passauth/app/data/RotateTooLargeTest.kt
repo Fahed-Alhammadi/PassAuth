@@ -47,6 +47,11 @@ class RotateTooLargeTest {
         val review = MemberReview("v", "Team", 1, true, emptyList(), emptyList(), "d")
         assertEquals("Vault keys replaced. $family", RotationReport(1, reviews = listOf(review), tooLarge = listOf("Family")).besidesReviews)
         assertNull(RotationReport(0, reviews = listOf(review)).besidesReviews)
+        // The members checked: the end of it still names the vault that was left.
+        val asked = RotationReport(0, reviews = listOf(review), tooLarge = listOf("Family"))
+        assertEquals("Vault keys replaced. $family", RotationReport(1).after(asked).result)
+        assertEquals(family, RotationReport(0).after(asked).result)
+        assertEquals("Vault keys replaced.", RotationReport(1).after(RotationReport(0, reviews = listOf(review))).result)
     }
 
     /** The account with "Family" (one item) and "Work", both waiting for a new key; [block] gets their ids. */
