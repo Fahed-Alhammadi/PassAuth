@@ -33,7 +33,8 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - Every share is signed by the person who made it and checked by your apps
 - Fingerprints to confirm who you share with
 - **Send:** a text through an encrypted link that expires, with a password if you like
-- **Emergency access:** view-only access to your personal vaults for a person you trust, after a waiting period you choose
+- **Emergency access:** view-only access to your personal vaults for a person you trust, after a waiting period you choose. The iPhone app
+  shows a waiting request above your items
 
 ## Checking and getting back in
 
