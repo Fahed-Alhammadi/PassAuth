@@ -11,17 +11,17 @@ Review by hand in App Store Connect.
 Env: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH (App Store Connect API key, .p8).
 Waits up to 40 minutes for App Store Connect to list the build after the upload, and up to
 30 more for it to finish processing before answering export compliance.
-Needs PyJWT with the crypto extra (pip install "pyjwt[crypto]").
+Needs only Python and openssl: nothing is downloaded next to the key.
 """
+import base64
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-
-import jwt
 
 API = "https://api.appstoreconnect.apple.com/v1"
 BUNDLE_ID = "io.passauth.app"
@@ -37,31 +37,62 @@ LOCALE = "en-US"
 USES_NON_EXEMPT_ENCRYPTION = False
 
 
+# How often one request is tried, and the pause between tries: App Store Connect answers 5xx now and then,
+# and a single one must not end a wait of up to 40 minutes.
+TRIES = 5
+PAUSE = 20
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def raw_signature(der: bytes) -> bytes:
+    """OpenSSL's ECDSA signature (DER: two integers) as the 64 bytes a JWT carries (r and s, 32 each)."""
+    out, at = b"", 2
+    for _ in range(2):
+        length = der[at + 1]
+        out += int.from_bytes(der[at + 2 : at + 2 + length], "big").to_bytes(32, "big")
+        at += 2 + length
+    return out
+
+
 def token() -> str:
     now = int(time.time())
-    with open(os.environ["ASC_KEY_PATH"]) as f:
-        key = f.read()
-    return jwt.encode(
-        {"iss": os.environ["ASC_ISSUER_ID"], "iat": now, "exp": now + 15 * 60, "aud": "appstoreconnect-v1"},
-        key,
-        algorithm="ES256",
-        headers={"kid": os.environ["ASC_KEY_ID"], "typ": "JWT"},
-    )
+    header = {"alg": "ES256", "kid": os.environ["ASC_KEY_ID"], "typ": "JWT"}
+    claims = {"iss": os.environ["ASC_ISSUER_ID"], "iat": now, "exp": now + 15 * 60, "aud": "appstoreconnect-v1"}
+    signed = ".".join(b64url(json.dumps(part).encode()) for part in (header, claims))
+    der = subprocess.run(
+        ["openssl", "dgst", "-sha256", "-sign", os.environ["ASC_KEY_PATH"]],
+        input=signed.encode(), stdout=subprocess.PIPE, check=True,
+    ).stdout
+    return f"{signed}.{b64url(raw_signature(der))}"
 
 
 def call(method: str, path: str, body: dict | None = None) -> dict:
-    req = urllib.request.Request(
-        API + path,
-        method=method,
-        data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": f"Bearer {token()}", "Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            raw = r.read()
-            return json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as e:
-        sys.exit(f"{method} {path} failed: HTTP {e.code} {e.read().decode(errors='replace')[:500]}")
+    # A POST isn't repeated: its first try may have worked although the answer was lost.
+    for left in reversed(range(1 if method == "POST" else TRIES)):
+        req = urllib.request.Request(
+            API + path,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Authorization": f"Bearer {token()}", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read()
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            problem = f"HTTP {e.code} {e.read().decode(errors='replace')[:500]}"
+            if e.code < 500 and e.code != 429:
+                left = 0
+        except OSError as e:  # no connection, or no answer in time
+            problem = str(e)
+        if not left:
+            sys.exit(f"{method} {path} failed: {problem}")
+        print(f"{method} {path}: {problem}; trying again", file=sys.stderr)
+        time.sleep(PAUSE)
+    raise AssertionError("unreachable")
 
 
 def main() -> None:

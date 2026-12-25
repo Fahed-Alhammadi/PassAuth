@@ -72,14 +72,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: '^27.0'
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install XcodeGen
         run: brew install xcodegen
       # Unit tests on a simulator, signed ad hoc ("-", no certificate): the Keychain needs the app's entitlements,
@@ -121,14 +121,14 @@ jobs:
           app="$(tr -d '[:space:]' < ios/VERSION)"
           [ "$tag" = "$app" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match ios/VERSION $app"; exit 1; }
 
-      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: '^27.0'
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -172,6 +172,8 @@ jobs:
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
         run: |
+          # Without this, a failed archive would pass: the step would end with tail's exit code.
+          set -o pipefail
           xcodebuild -project ios/PassAuth.xcodeproj -scheme PassAuth -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/PassAuth.xcarchive" \
             -allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" \
@@ -204,9 +206,7 @@ jobs:
           info="$RUNNER_TEMP/PassAuth.xcarchive/Info.plist"
           version=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$info")
           build=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "$info")
-          python3 -m venv "$RUNNER_TEMP/notes-venv"
-          "$RUNNER_TEMP/notes-venv/bin/pip" install --quiet "pyjwt[crypto]==2.10.1"
-          "$RUNNER_TEMP/notes-venv/bin/python" scripts/testflight-notes.py "$version" "$build" ios/whatsnew/en-US.txt \
+          python3 scripts/testflight-notes.py "$version" "$build" ios/whatsnew/en-US.txt \
             || { echo "::warning::TestFlight notes or export compliance not done; check the build in App Store Connect"; exit 1; }
 
       - name: Remove the API key and keychain
