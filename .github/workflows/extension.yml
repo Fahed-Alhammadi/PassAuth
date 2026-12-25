@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
@@ -97,7 +97,7 @@ jobs:
         working-directory: extension
       # Fails on lint errors only (its warnings are known: fixed innerHTML markup, the Chrome-only offscreen path).
       - name: Firefox extension (build + web-ext lint)
-        run: pnpm build:firefox && npm exec --yes -- web-ext@10.8.0 lint --source-dir dist-firefox
+        run: pnpm build:firefox && npm exec --yes -- web-ext@10.10.0 lint --source-dir dist-firefox
         working-directory: extension
       # The desktop app embeds it (desktop.yml).
       - name: Safari extension (build)
@@ -147,7 +147,7 @@ jobs:
           [ "${tag%%-*}" = "$pkg" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match extension/package.json $pkg"; exit 1; }
           [ "$pkg" = "$manifest" ] || { echo "::error::manifest.json version $manifest differs from package.json $pkg"; exit 1; }
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
@@ -217,6 +217,6 @@ jobs:
           # Uploaded with its source: done. Without it: the script says what to do and the step fails.
           rc=0; node ../scripts/amo-check.mjs --has "$v" || rc=$?
           case "$rc" in 0) exit 0 ;; 3) ;; *) exit "$rc" ;; esac
-          npm exec --yes -- web-ext@10.8.0 sign --source-dir dist-firefox --channel listed \
+          npm exec --yes -- web-ext@10.10.0 sign --source-dir dist-firefox --channel listed \
             --amo-metadata amo-metadata.json --upload-source-code "../passauth-extension-firefox-$v-source.zip" \
             --approval-timeout 0 --artifacts-dir "$RUNNER_TEMP/web-ext"
