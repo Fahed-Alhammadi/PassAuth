@@ -4,9 +4,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "@web/components/ui";
 import { forgetSecrets, type DesktopHooks } from "@web/lib/platform";
-import { EMAIL_KEY, deleteOfflineChanges, getState, logout, rememberKey, secretKeyKey } from "@web/lib/vault";
+import { EMAIL_KEY, deleteOfflineChanges, getState, logout } from "@web/lib/vault";
 import { secretStore } from "@web/lib/platform";
-import { secretNames } from "@web/lib/adopt-email";
+import { forgetNames } from "@web/lib/adopt-email";
 import { isTrustMemoryKey } from "@web/lib/signing";
 import { confirmChangeServer, requestChangeServer } from "./Root";
 import { secrets } from "./secrets";
@@ -28,12 +28,8 @@ export async function changeServer() {
   await logout();
   await clearAutofillHandoff();
   // The keychain entries are per server (`<host>|pa.*`): remove the old server's, or they'd pile up forever.
-  const email = secretStore.get(EMAIL_KEY);
   // A new Secret Key the user hasn't confirmed as saved (`pending-key.ts`) stays in the keychain: it may be the only copy.
-  await Promise.all([
-    secretStore.set(EMAIL_KEY, null),
-    ...(email ? [secretStore.set(secretKeyKey(email), null), secretStore.set(rememberKey(email), null)] : []),
-  ]);
+  await Promise.all(forgetNames(secretStore.get(EMAIL_KEY) ?? "", true).map((key) => secretStore.set(key, null)));
   forgetSecrets();
   // Signed sharing's trust memory stays: it is kept per server and account (`<server>|<account>`), so another server's
   // or account's never mixes in, and coming back to this server must not start from a device that remembers nothing.
@@ -50,7 +46,7 @@ export async function changeServer() {
 async function accountDeleted(email: string) {
   await clearAutofillHandoff();
   // After an email change on another device, what is kept here may still be under the address from before.
-  const keys = new Set([EMAIL_KEY, ...secretNames(email), ...secretNames(secretStore.get(EMAIL_KEY) ?? email)]);
+  const keys = new Set([...forgetNames(email, false), ...forgetNames(secretStore.get(EMAIL_KEY) ?? email, false)]);
   await Promise.all([...keys].map((key) => secretStore.set(key, null)));
 }
 

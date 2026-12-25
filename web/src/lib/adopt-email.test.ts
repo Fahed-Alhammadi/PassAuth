@@ -13,7 +13,7 @@ vi.stubGlobal("localStorage", {
   removeItem: (k: string) => void storage.delete(k),
 });
 
-import { EMAIL_KEY, adoptEmail, dropMoved, rememberKey, secretKeyKey } from "./adopt-email";
+import { EMAIL_KEY, adoptEmail, dropMoved, forgetNames, rememberKey, secretKeyKey } from "./adopt-email";
 import { KeychainStore } from "./desktop-keychain";
 import { pendingKeyKey } from "./pending-key";
 import { forgetSecrets, loadSecrets, registerDesktop, secretStore, type DesktopHooks } from "./platform";
@@ -190,5 +190,28 @@ describe("in the desktop app's keychain", () => {
     expect(await store.recover()).toBe(true);
     await dropMoved(NEW);
     expect(Object.fromEntries(keychain)).toEqual(moved);
+  });
+
+  it("Change server and a deleted account also forget old entries that still waited for the keychain", async () => {
+    // A keychain that takes deletes, while new values stay in memory.
+    const memory = new Map<string, string>();
+    const secrets = {
+      get: async (k: string) => memory.get(k) ?? keychain.get(k) ?? null,
+      set: async (k: string, v: string) => void memory.set(k, v),
+      delete: async (k: string) => void keychain.delete(k),
+      persistent: () => false,
+    };
+    registerDesktop({ secrets } as unknown as DesktopHooks);
+    forgetSecrets();
+    await loadSecrets(Object.keys(seed));
+    await adoptEmail(OLD, NEW, yes, () => {});
+    expect(Object.fromEntries(keychain)).toEqual(seed);
+
+    // Change server: a new Secret Key that isn't confirmed as saved stays.
+    for (const k of forgetNames(NEW, true)) await secretStore.set(k, null);
+    expect(Object.fromEntries(keychain)).toEqual({ [pendingKeyKey(OLD)]: seed[pendingKeyKey(OLD)] });
+    for (const k of forgetNames(NEW, false)) await secretStore.set(k, null);
+    expect(keychain.size).toBe(0);
+    expect(forgetNames("", true)).toEqual([EMAIL_KEY]);
   });
 });

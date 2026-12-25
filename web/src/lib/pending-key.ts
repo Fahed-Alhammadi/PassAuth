@@ -19,7 +19,9 @@ export const PENDING_GRACE_MS = 10 * 60_000;
 /** More lost answers in a row than this for one account: the oldest goes. */
 const MAX_PENDING = 5;
 
-export const pendingKeyKey = (email: string) => `pa.sk-new.${email.trim().toLowerCase()}`;
+const PREFIX = "pa.sk-new.";
+export const pendingKeyKey = (email: string) => `${PREFIX}${email.trim().toLowerCase()}`;
+export const isPendingKeyName = (key: string) => key.startsWith(PREFIX);
 
 /** The lists the storage didn't take (blocked or full), by storage key. */
 const unstored = new Map<string, PendingKey[]>();

@@ -8,7 +8,7 @@
  * What is already stored under the new address is replaced: this account has been using the entries under the old one,
  * and this app keeps one account per server, so nobody else uses the new name. Without an old entry the target stays.
  */
-import { movedPendingKeys, pendingKeyKey } from "./pending-key";
+import { isPendingKeyName, movedPendingKeys, pendingKeyKey } from "./pending-key";
 import { loadSecrets, secretStore, secretStored, secretsPersist } from "./platform";
 import { server } from "./server";
 
@@ -40,6 +40,18 @@ export async function dropMoved(email: string) {
   const names = [...left.names];
   left.names.clear();
   await Promise.all(names.map((k) => secretStore.set(k, null)));
+}
+
+/**
+ * What to delete when this computer forgets the account under `email` (the desktop app's Change server and a deleted
+ * account): its entries, and old ones that still waited for `dropMoved`. `keepPending`: a new Secret Key that isn't
+ * confirmed as saved stays, because it may be the only copy.
+ */
+export function forgetNames(email: string, keepPending: boolean): string[] {
+  const waiting = left.base === server.base ? [...left.names] : [];
+  const names = [...new Set([EMAIL_KEY, ...(email ? secretNames(email) : []), ...waiting])].filter((k) => !(keepPending && isPendingKeyName(k)));
+  for (const name of names) left.names.delete(name);
+  return names;
 }
 
 /** Copies made again when an entry changed while they were being written. */

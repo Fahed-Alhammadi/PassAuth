@@ -1,8 +1,8 @@
 # The apps
 
 Every PassAuth server has a web vault built in. The apps add what a website can't do: the extension and the phone apps fill your
-logins and work offline, and the phones and the Mac unlock with your fingerprint or face. Set up a [server](../SELF_HOSTING.md)
-first, or ask the person who runs yours for its address.
+logins and work offline, and the phones, AutoFill on a Mac and the extension in Chrome, Edge and Brave can unlock with your
+fingerprint or face. Set up a [server](../SELF_HOSTING.md) first, or ask the person who runs yours for its address.
 
 - [Which app for what](#which-app-for-what)
 - [Sign in](#sign-in)
