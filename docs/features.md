@@ -105,6 +105,8 @@ The full design, with the limits it accepts on purpose, is in [Architecture](ARC
 - **The email address of an account can't be changed yet.** To move to another address, create a new account, then export and import your
   vault and share your vaults again.
 - **English only.** The apps and the web vault aren't translated yet.
+- **Desktop app:** it needs your server to open the vault; the extension and the phone apps also work without it. "On system lock" is
+  offered on Linux only where the desktop tells PassAuth about its screen lock.
 - **Not in the phone apps:** creating and sharing vaults, and importing. The phone apps open the web vault for that.
 - **Web vault only:** the admin page, and adding a security key for two-step login (every app can use one).
 - **One server instance per database.** Sign-ins in progress, rate limits and live sync live in the server process, so PassAuth can't run

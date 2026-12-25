@@ -6,7 +6,9 @@ const at = (path: string) => new URL(path, import.meta.url).pathname;
 // dedupe: components shared from web/src must use this package's single React copy.
 export default defineConfig({
   plugins: [react()],
-  base: "./",
+  // Tauri serves the app from the root. Not "./": a page reloaded on an inner address (/settings/account) would look
+  // for its script beside that address and stay blank.
+  base: "/",
   clearScreen: false,
   resolve: { alias: { "@web": at("../web/src") }, dedupe: ["react", "react-dom"] },
   build: { target: "es2022", sourcemap: false, assetsInlineLimit: 0 },

@@ -6,10 +6,11 @@ import { toast } from "@web/components/ui";
 import { forgetSecrets, type DesktopHooks } from "@web/lib/platform";
 import { EMAIL_KEY, deleteOfflineChanges, getState, logout, rememberKey, secretKeyKey } from "@web/lib/vault";
 import { secretStore } from "@web/lib/platform";
+import { pendingKeyKey } from "@web/lib/pending-key";
 import { isTrustMemoryKey } from "@web/lib/signing";
 import { confirmChangeServer, requestChangeServer } from "./Root";
 import { secrets } from "./secrets";
-import { clearPersistedKeys, vaultTimeoutHook } from "./timeout";
+import { clearPersistedKeys, loadSystemLock, vaultTimeoutHook } from "./timeout";
 import { checkForUpdates, installUpdate } from "./updater";
 import { appHook } from "./app";
 import { clearAutofillHandoff } from "./handoff";
@@ -22,10 +23,10 @@ const isMac = navigator.platform.startsWith("Mac");
 export async function changeServer() {
   if (getState().status !== "logged-out" && !(await confirmChangeServer())) return;
   clearPersistedKeys();
-  await clearAutofillHandoff();
   // The dialog warned about changes that haven't been sent: they belong to this server and go with it.
   await deleteOfflineChanges();
   await logout();
+  await clearAutofillHandoff();
   // The keychain entries are per server (`<host>|pa.*`): remove the old server's, or they'd pile up forever.
   const email = secretStore.get(EMAIL_KEY);
   // A new Secret Key the user hasn't confirmed as saved (`pending-key.ts`) stays in the keychain: it may be the only copy.
@@ -42,11 +43,23 @@ export async function changeServer() {
   requestChangeServer();
 }
 
+/**
+ * The account is gone and signed out: what a sign-out keeps for the next sign-in goes too, and the AutoFill and Safari
+ * extensions no longer offer it. (Signed sharing's trust memory stays, as on Change server; it holds no secret.)
+ */
+async function accountDeleted(email: string) {
+  await clearAutofillHandoff();
+  const keys = [EMAIL_KEY, secretKeyKey(email), pendingKeyKey(email), rememberKey(email)];
+  await Promise.all(keys.map((key) => secretStore.set(key, null)));
+}
+
 export async function hooks(): Promise<DesktopHooks> {
+  await loadSystemLock();
   return {
     version: await getVersion(),
     lockShortcut: isMac ? "⌘L" : "Ctrl+L",
     changeServer,
+    accountDeleted,
     checkForUpdates,
     installUpdate,
     async saveFile(filename, content) {

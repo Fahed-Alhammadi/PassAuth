@@ -1,6 +1,6 @@
 /**
  * Website matching (Password health): logins whose websites have their own match ("Base domain", "Host"…), so the
- * device's "Default URI match detection" setting never applies to them, and how they are set back to "Default".
+ * device's "Website matching" setting never applies to them, and how they are set back to "Default".
  *
  * Pure and unit-tested (`matching.test.ts`): no React and no network. Callers pass in the core's `baseDomain` (the
  * full Public Suffix List, WASM) and, for `applyDefaultMatch`, the vault's own `updateItem`.

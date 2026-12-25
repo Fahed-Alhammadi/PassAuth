@@ -59,6 +59,7 @@ import {
   isOutOfStorage,
   knownPublicConfig,
   loadPublicConfig,
+  noConnection,
   onSessionLost,
   onTwoStepRequired,
   refreshPublicConfig,
@@ -569,7 +570,10 @@ export async function boot() {
   // the vault at all (a config that can't be fetched decides nothing: the request below then says what is wrong).
   let config: PublicConfig | null;
   try {
-    config = usableConfig((await refreshPublicConfig()) ?? knownPublicConfig());
+    const fresh = await refreshPublicConfig();
+    // Nothing answers: asking for the vault too would only double the wait. An error answer decides nothing here.
+    if (!fresh && noConnection()) return set({ status: "unreachable", email: lastEmail(), serverOutdated: false });
+    config = usableConfig(fresh ?? knownPublicConfig());
   } catch {
     // The server's settings can't be fetched and this device never saw it list signed sharing: nothing of it is used.
     return set({ status: "unreachable", email: lastEmail(), serverOutdated: false });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { watchIdle } from "./idle";
+import { activityStep, watchIdle } from "./idle";
 
 const MINUTE = 60_000;
 let win: EventTarget;
@@ -55,5 +55,22 @@ describe("the web vault's idle lock", () => {
     doc.dispatchEvent(new Event("visibilitychange"));
     vi.advanceTimersByTime(60 * MINUTE);
     expect(lock).not.toHaveBeenCalled();
+  });
+});
+
+describe("activity under the desktop app's timeout", () => {
+  const armed = 1_000_000;
+  const deadline = armed + 15 * MINUTE;
+  it("starts the time over, at most once a second", () => {
+    expect(activityStep(armed + 999, deadline, armed)).toBe("nothing");
+    expect(activityStep(armed + 1000, deadline, armed)).toBe("restart");
+    expect(activityStep(deadline - 1, deadline, armed)).toBe("restart");
+  });
+  it("after a long sleep the time is up: moving the mouse never starts it over", () => {
+    expect(activityStep(deadline, deadline, armed)).toBe("expired");
+    expect(activityStep(armed + 3 * 60 * MINUTE, deadline, armed)).toBe("expired");
+  });
+  it("does nothing while no time runs", () => {
+    expect(activityStep(armed + 3 * 60 * MINUTE, 0, armed)).toBe("nothing");
   });
 });

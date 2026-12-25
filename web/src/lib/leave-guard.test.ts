@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { createMemoryRouter, type BlockerFunction } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { setEditorDirty } from "./drafts";
+import { onUnsavedChange, setEditorDirty } from "./drafts";
 import { askLeave, asksBeforeClosing, blocksLeaving, DISCARD_EDIT, forgetUnsaved, holdPage, leaveQuestion, onAskLeave, setLeaveQuestion } from "./leave-guard";
 
 /** The app's router with the guard's rule, as `LeaveGuard` registers it. */
@@ -87,5 +87,21 @@ describe("closing the tab", () => {
     expect(asksBeforeClosing()).toBe(true);
     second();
     expect(asksBeforeClosing()).toBe(false);
+  });
+});
+
+describe("what the desktop app is told before it quits", () => {
+  it("every change of what closing would lose", () => {
+    const seen: boolean[] = [];
+    const stop = onUnsavedChange(() => seen.push(asksBeforeClosing()));
+    setEditorDirty(true);
+    forgetUnsaved();
+    const release = holdPage();
+    release();
+    setLeaveQuestion(DISCARD_EDIT);
+    setLeaveQuestion(null);
+    stop();
+    setEditorDirty(true);
+    expect(seen).toEqual([true, false, true, false, true, false]);
   });
 });

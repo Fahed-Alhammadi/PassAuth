@@ -107,6 +107,8 @@ The Emergency Kit is a page with your server's address, your email and your Secr
 web vault it is in **Settings → Password and keys → Emergency Kit**. Print it or save it as a PDF, and keep it offline together with the recovery
 codes of your two-step login.
 
+The desktop app has the kit in the same place and saves it as a file, which you can print.
+
 When you turn on a Secret Key, PassAuth keeps showing the new key until you confirm that you saved it, also if the connection dropped
 in the middle or the vault locked first.
 
@@ -131,5 +133,5 @@ password, don't have the Secret Key, lost your second step, or never got the con
 
 ## When the server is out of reach
 
-The extension and the apps keep an encrypted copy of your vault on the device. You can unlock it and fill logins without the server.
-The web vault needs the server.
+The extension and the phone apps keep an encrypted copy of your vault on the device, and so does AutoFill on a Mac. You can unlock it and
+fill logins without the server. The web vault and the desktop app need the server.
