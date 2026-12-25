@@ -324,3 +324,19 @@ test("a sign-out while the tokens are being renewed: the new ones aren't stored,
   expect((fake.local.data.get("accounts") as Record<string, { tokens: unknown }>).a1?.tokens).toBe(null);
   await vi.waitFor(() => expect(server.requests.at(-1)).toMatchObject({ path: "/auth/logout", headers: { authorization: "Bearer access-2" } }));
 });
+
+test("a refused renewal doesn't sign out a new sign-in that went into the same record meanwhile", async () => {
+  server.handlers["POST /auth/refresh"] = () => ({ status: 401, body: { error: "unauthorized" } });
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (String(input).endsWith("/auth/refresh")) await hold.promise;
+    return server.fetch(input, init);
+  });
+  const { renewAccess } = await import("../src/background/api");
+  const renewing = renewAccess("a1");
+  await new Promise((r) => setTimeout(r, 20));
+  await local.set({ tokens: { access: "new", refresh: "new-refresh" } }, "a1");
+  hold.resolve();
+  await renewing;
+  expect((await local.account("a1")).data?.tokens).toStrictEqual({ access: "new", refresh: "new-refresh" });
+});

@@ -153,7 +153,11 @@ async function refresh(accountId: string): Promise<RefreshResult> {
         body: JSON.stringify({ refresh_token: tokens.refresh }),
         signal: timeoutSignal(),
       });
-      if (r.status === 400 || r.status === 401 || r.status === 403) return "rejected";
+      if (r.status === 400 || r.status === 401 || r.status === 403) {
+        // Refused for the tokens this started from: a new sign-in into the same record meanwhile isn't signed out by it.
+        const current = (await local.account(accountId)).data?.tokens;
+        return current && current.refresh !== tokens.refresh ? "refreshed" : "rejected";
+      }
       if (!r.ok) return "unavailable";
       const j = (await r.json()) as { access_token?: unknown; refresh_token?: unknown };
       if (typeof j.access_token !== "string" || typeof j.refresh_token !== "string" || !j.access_token || !j.refresh_token) return "unavailable";

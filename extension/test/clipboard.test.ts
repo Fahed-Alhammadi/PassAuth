@@ -98,3 +98,11 @@ test("Chrome's offscreen page: the same, with the value in its own memory", asyn
   readable = false;
   expect(await run(true, "an address")).toBe("");
 });
+
+test("Firefox: two copies at the same moment: the clear knows the later one", async () => {
+  // The first one's hash takes longer, so it would be stored last.
+  await Promise.all([copy("x".repeat(8_000_000)), copy("pw-2")]);
+  expect(board).toBe("pw-2");
+  await alarm();
+  expect(board).toBe("");
+});

@@ -171,3 +171,9 @@ test("Chrome keeps 'On system lock'", async () => {
   expect(await replaceSystemLock()).toBe(false);
   expect(await ask({ type: "settings", patch: { vaultTimeout: "system-lock" } })).toMatchObject({ ok: true, data: { vaultTimeout: "system-lock" } });
 });
+
+test("the timeout 'Never' after a browser start (the keys are on disk only): the popup shows the vault, not the lock screen", async () => {
+  await fake.local.set({ accounts: { a1: { ...accountRecord(), persistedKeys: sessionKeys() } }, active: "a1", settings: { vaultTimeout: "never" } });
+  expect((await ask({ type: "state", check: "none" })).data.status).toBe("unlocked");
+  expect(await ask({ type: "items" })).toMatchObject({ ok: true });
+});

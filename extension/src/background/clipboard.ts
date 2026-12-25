@@ -107,7 +107,7 @@ async function forgetCopied() {
 export async function copy(text: string) {
   const { clearClipboard } = await getSettings();
   if (hasDom()) {
-    copies++;
+    const mine = ++copies;
     writeHere(text);
     clearTimeout(clearTimer);
     await chrome.alarms.clear(CLIPBOARD_ALARM);
@@ -116,8 +116,12 @@ export async function copy(text: string) {
     if (clearClipboard > 0) {
       if (await mayRead()) {
         const salt = crypto.randomUUID();
-        await scratch.set(COPIED_KEY, { salt, hash: await hashOf(text, salt) });
+        const hash = await hashOf(text, salt);
+        // Copied again meanwhile: the hash (and the timer) of the newer copy stand, or its clear would be skipped.
+        if (mine !== copies) return;
+        await scratch.set(COPIED_KEY, { salt, hash });
       }
+      if (mine !== copies) return;
       // On time while the page stays loaded; the alarm still clears after an unload.
       clearTimer = setTimeout(() => void clearHere().catch(logged("Clearing the clipboard")), clearClipboard * 1000);
       await chrome.alarms.create(CLIPBOARD_ALARM, { delayInMinutes: clearClipboard / 60 });

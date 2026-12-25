@@ -141,7 +141,24 @@ function keepLocked(s: Pick<LockedSave, "accountId" | "url" | "username" | "pass
 export async function saveWaiting(accountId: string, tabId?: number): Promise<boolean> {
   if (!accountId) return false;
   if (liveLocked().some((s) => s.accountId === accountId)) return true;
-  return tabId !== undefined && (await saves.get(tabId))?.accountId === accountId;
+  const p = tabId === undefined ? undefined : await saves.get(tabId);
+  if (p?.accountId !== accountId) return false;
+  goneAt(p.expires);
+  return true;
+}
+
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let expiryAt = Infinity;
+/** The toolbar icon shows a pending save that runs out at `expires`: its dot goes then (the first one to run out counts). */
+function goneAt(expires: number) {
+  if (expiryAt > Date.now() && expiryAt <= expires) return;
+  clearTimeout(expiryTimer);
+  expiryAt = expires;
+  expiryTimer = setTimeout(savesWentBy, Math.max(0, expires - Date.now()) + 50);
+}
+function savesWentBy() {
+  expiryAt = Infinity;
+  savesChanged();
 }
 
 const closePrompt = (tabId: number) => toTabQuietly(tabId, { type: "save:close" }, TOP_FRAME);
@@ -571,6 +588,8 @@ const lockedOffer = (s: LockedSave, plan: NonNullable<LockedSave["plan"]>): Popu
 export async function popupOffer(tabId?: number): Promise<PopupSave | null> {
   const p = await pendingOf(tabId);
   if (p) return { id: p.itemId, ...offerFields(p) };
+  // One that ran out while the worker slept goes now, and with it the dot on the toolbar icon.
+  await saves.all();
   const { activeId } = await local.get();
   for (const s of [...liveLocked()].reverse()) {
     if (s.accountId !== activeId) continue;

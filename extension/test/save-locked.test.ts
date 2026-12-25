@@ -144,3 +144,13 @@ test("only the popup may ask for these offers", async () => {
   await vault.unlock("pw");
   for (const msg of [{ type: "saves:offer" }, { type: "saves:answer", id: "x", accept: "save" }]) expect(await ask(msg, page())).toMatchObject({ ok: false, code: "not_allowed" });
 });
+
+test("the dot of a pending save goes when the save runs out", async () => {
+  await vault.unlock("pw");
+  expect((await submit()).data).toBe(true);
+  await vi.waitFor(() => expect(fake.action.badges.get(1)?.text).toBe(" "));
+  // Almost over: the timer is set from what is stored.
+  await fake.session.set({ "save:1": { ...(fake.session.data.get("save:1") as object), expires: Date.now() + 600 } });
+  refreshBadge();
+  await vi.waitFor(() => expect(fake.action.badges.get(1)?.text).toBe(""), { timeout: 3000 });
+});

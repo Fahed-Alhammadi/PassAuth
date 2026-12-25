@@ -1,6 +1,6 @@
 import { Icon, PasswordInput, SheetActions, SiteIcon } from "@web/components/ui";
 import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { codeOf, PASSWORD_REQUIRED } from "../shared/errors";
+import { codeOf, PASSWORD_REQUIRED, SECRET_KEY_REQUIRED } from "../shared/errors";
 import { PASSKEY_SEARCH_FROM } from "../shared/limits";
 import { callPasskeyWindow, callPopup } from "../shared/protocol";
 import { NEW_LOGIN, sharedWarning } from "../shared/save-text";
@@ -335,6 +335,8 @@ function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string;
   const [pin, setPin] = useState("");
   const [password, setPassword] = useState("");
   const [secretKey, setSecretKey] = useState("");
+  /** Not kept in this browser, or the record didn't say so and the unlock asked for it. */
+  const [needKey, setNeedKey] = useState(unlock.secretKey);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const answer = (fallback: boolean) => {
@@ -384,6 +386,7 @@ function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string;
       const next = await callPasskeyWindow("passkey:unlocked", { requestId });
       if (next) onNext(next);
     } catch (err) {
+      if (codeOf(err) === SECRET_KEY_REQUIRED) setNeedKey(true);
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
@@ -431,7 +434,7 @@ function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string;
             <PasswordInput value={password} onChange={setPassword} autoFocus />
           </label>
         )}
-        {!withPin && unlock.secretKey && (
+        {!withPin && needKey && (
           <label className="field">
             <span>Secret Key</span>
             <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} spellCheck={false} required />

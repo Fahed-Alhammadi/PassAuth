@@ -147,3 +147,18 @@ test("the passkey window: unlock first, then the confirmation in the same window
   await click("Use the browser instead");
   expect(sent.at(-1)).toStrictEqual({ type: "passkey:decide", requestId: "r2", accept: false, fallback: true });
 });
+
+test("the passkey window asks for the Secret Key when the unlock turns out to need it", async () => {
+  answers["passkey:pending"] = () => ({
+    ...{ kind: "get", origin: "https://example.com", rpId: "example.com", userName: "", candidates: [], needsPassword: false, server: "", showIcons: false },
+    unlock: { email: "alex@example.com", pin: false, secretKey: false },
+  });
+  answers.unlock = () => {
+    throw Object.assign(new Error("This account uses a Secret Key."), { code: "secret_key_required" });
+  };
+  await draw(<PasskeyConfirm requestId="r1" />);
+  expect(text()).not.toContain("Secret Key");
+  type("input", "pw");
+  await click("Unlock");
+  expect([...document.querySelectorAll("label > span")].map((s) => s.textContent)).toContain("Secret Key");
+});

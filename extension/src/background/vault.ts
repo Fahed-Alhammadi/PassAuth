@@ -474,8 +474,10 @@ export async function state(): Promise<PopupState> {
   await lockCheck();
   const l = await local.get();
   const s = await session.get();
-  const status = !l.server ? "setup" : !l.tokens ? "logged-out" : s || (account && currentId === l.activeId) ? "unlocked" : "locked";
   const never = l.settings.vaultTimeout === "never";
+  // With "never" the keys may still be on disk only (a browser start): that is unlocked too, the first request loads them.
+  const open = !!s || (!!account && currentId === l.activeId) || (never && !!l.persistedKeys);
+  const status = !l.server ? "setup" : !l.tokens ? "logged-out" : open ? "unlocked" : "locked";
   const accounts: AccountSummary[] = [];
   const pictures = await avatars.many(Object.keys(l.accounts));
   for (const [id, a] of Object.entries(l.accounts)) {
