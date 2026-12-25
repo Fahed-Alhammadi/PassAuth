@@ -156,8 +156,15 @@ fn save_shell_settings(app: &AppHandle, dto: &ShellSettingsDto) -> Result<(), St
 #[tauri::command]
 async fn prepare_relaunch(app: AppHandle, show: bool) -> Result<(), String> {
     if show {
-        // On Windows the installer ends the process without an exit event.
+        // On Windows the installer ends the process without an exit event (`RunEvent::Exit` does the same).
         clear_copied_secret();
+        let app = app.clone();
+        blocking(move || {
+            app.state::<transfer::Transfers>()
+                .delete_unfinished_saves(transfer::LAST_WRITES);
+            Ok(())
+        })
+        .await?;
     }
     let mut dto = load_shell_settings(&app);
     if dto.show_next_launch == show {
@@ -705,9 +712,15 @@ fn write_clipboard(value: String) -> Result<(), String> {
 }
 
 /// Save text through the system save dialog, suggesting a cleaned `filename` (`files::safe_file_name`). `false` when
-/// the user cancels.
+/// the user cancels; refused when the vault locked while the dialog was open.
 #[tauri::command]
-async fn save_file(app: AppHandle, filename: String, content: String) -> Result<bool, String> {
+async fn save_file(
+    app: AppHandle,
+    vault: State<'_, shell::VaultOpen>,
+    filename: String,
+    content: String,
+) -> Result<bool, String> {
+    let open = vault.is_open();
     let dialog = app
         .dialog()
         .file()
@@ -716,6 +729,7 @@ async fn save_file(app: AppHandle, filename: String, content: String) -> Result<
         .await
         .map_err(|e| e.to_string())?;
     let Some(path) = picked else { return Ok(false) };
+    vault.still_open(open)?;
     let path = path.into_path().map_err(|e| e.to_string())?;
     std::fs::write(path, content).map_err(|e| e.to_string())?;
     Ok(true)
@@ -1094,6 +1108,7 @@ pub fn run() {
             client,
         })
         .manage(transfer::Transfers::new(transfer_client))
+        .manage(shell::VaultOpen::default())
         .manage(shell::Quit::default())
         .manage(MenuKeys(shell::EchoGuard::default()))
         .manage(SystemLockWatched(tokio::sync::watch::Sender::new(None)))
@@ -1213,6 +1228,7 @@ pub fn run() {
             app.listen(VAULT_STATE, move |event| {
                 let state: shell::VaultState =
                     serde_json::from_str(event.payload()).unwrap_or_default();
+                handle.state::<shell::VaultOpen>().set(state.lockable);
                 for item in &handle.state::<LockItems>().0 {
                     let _ = item.set_enabled(state.lockable);
                 }
@@ -1238,7 +1254,8 @@ pub fn run() {
         .run(|app, event| match event {
             RunEvent::Exit => {
                 clear_copied_secret();
-                app.state::<transfer::Transfers>().delete_unfinished_saves();
+                app.state::<transfer::Transfers>()
+                    .delete_unfinished_saves(transfer::LAST_WRITES);
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_window(app),

@@ -17,6 +17,10 @@ import { clearAutofillHandoff } from "./handoff";
 import { saveBytes } from "./transfers";
 import { offlineChanges } from "./offline";
 
+/** Why a save failed; "vault-locked" is the shell's word for a vault that locked while the save dialog was open. */
+const notSaved = (e: unknown) =>
+  e === "vault-locked" ? "The vault locked while the save dialog was open, so nothing was saved." : "Couldn't save the file. Choose another folder.";
+
 const isMac = navigator.platform.startsWith("Mac");
 
 /** Sign out and forget everything of this server kept in the WebView, so nothing of it is used on the next one. */
@@ -64,8 +68,8 @@ export async function hooks(): Promise<DesktopHooks> {
         const saved = await invoke<boolean>("save_file", { filename, content });
         if (saved) toast("Saved");
         return saved;
-      } catch {
-        toast("Couldn't save the file. Choose another folder.");
+      } catch (e) {
+        toast(notSaved(e));
         return false;
       }
     },
@@ -74,8 +78,8 @@ export async function hooks(): Promise<DesktopHooks> {
         const saved = await saveBytes(filename, blob);
         if (saved) toast("Saved");
         return saved;
-      } catch {
-        toast("Couldn't save the file. Choose another folder.");
+      } catch (e) {
+        toast(notSaved(e));
         return false;
       }
     },

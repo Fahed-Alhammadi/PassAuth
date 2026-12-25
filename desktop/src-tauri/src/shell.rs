@@ -40,6 +40,32 @@ pub(crate) struct VaultState {
     pub open: bool,
 }
 
+/// What a save command answers when the vault locked while its dialog was open (`desktop/src/hooks.ts` has the words).
+const LOCKED_MEANWHILE: &str = "vault-locked";
+
+/// Whether the vault's keys are open, as the webview last said (`VaultState::lockable`).
+#[derive(Default)]
+pub(crate) struct VaultOpen(AtomicBool);
+
+impl VaultOpen {
+    pub fn set(&self, open: bool) {
+        self.0.store(open, Ordering::SeqCst);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// After a save dialog: nothing from the vault is written once it locked meanwhile (`before`: `is_open` when the
+    /// dialog opened), or whoever finds the dialog on a locked app could still save an export or a file.
+    pub fn still_open(&self, before: bool) -> Result<(), String> {
+        if before && !self.is_open() {
+            return Err(LOCKED_MEANWHILE.into());
+        }
+        Ok(())
+    }
+}
+
 /// How long the webview has to say that it asks the user (not how long the user has).
 pub(crate) const QUIT_ANSWER: Duration = Duration::from_secs(5);
 
@@ -189,6 +215,18 @@ mod tests {
         assert!(!guard.repeated_at("zoom-in", false, at(40)), "held down");
         assert!(!guard.repeated_at("zoom-out", true, at(50)), "another one");
         assert!(!guard.repeated_at("zoom-out", false, at(400)), "later");
+    }
+
+    #[test]
+    fn a_dialog_left_open_saves_nothing_once_the_vault_locked() {
+        let vault = VaultOpen::default();
+        // Before there is an open vault (nothing to protect yet).
+        assert_eq!(vault.still_open(vault.is_open()), Ok(()));
+        vault.set(true);
+        let before = vault.is_open();
+        assert_eq!(vault.still_open(before), Ok(()));
+        vault.set(false);
+        assert_eq!(vault.still_open(before), Err(LOCKED_MEANWHILE.into()));
     }
 
     #[test]

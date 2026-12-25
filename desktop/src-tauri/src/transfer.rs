@@ -34,6 +34,7 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tokio::time::{Sleep, timeout};
 
+use crate::shell::VaultOpen;
 use crate::{
     API_TIMEOUT, ApiResponse, Server, api_url, blocking, describe, files, kept_headers,
     request_headers,
@@ -63,6 +64,8 @@ const UPLOAD_FRAME: usize = 16 * 1024;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often waits check whether the request ended or stalled meanwhile.
 const TICK: Duration = Duration::from_secs(1);
+/// How long the app waits at its end for files being saved (`Transfers::delete_unfinished_saves`).
+pub const LAST_WRITES: Duration = Duration::from_secs(2);
 /// An answer's text is read up to this size (the server's are small JSON).
 const ANSWER_TEXT_MAX: usize = 1024 * 1024;
 /// The IPC header naming the transfer a raw piece belongs to (the request body is the piece itself).
@@ -225,7 +228,7 @@ pub struct Transfers {
     next: AtomicU64,
     uploads: Mutex<HashMap<u64, Upload>>,
     downloads: Mutex<HashMap<u64, DownloadEntry>>,
-    saves: Mutex<HashMap<u64, Arc<Mutex<Save>>>>,
+    saves: Mutex<HashMap<u64, Arc<Save>>>,
 }
 
 impl Transfers {
@@ -270,18 +273,24 @@ impl Transfers {
     }
 
     /// The app ends: delete the temporary files of saves that didn't finish, or a part of a decrypted file would stay
-    /// behind, hidden, in the folder the user picked. Waits only a moment for a disk that doesn't answer.
-    pub fn delete_unfinished_saves(&self) {
+    /// behind, hidden, in the folder the user picked. Waits only a moment (`wait`) for a write that is still running;
+    /// then its file is deleted under it.
+    pub fn delete_unfinished_saves(&self, wait: Duration) {
         let saves = std::mem::take(&mut *self.saves.lock().unwrap());
         if saves.is_empty() {
             return;
         }
+        let temps: Vec<PathBuf> = saves.values().map(|save| save.temp.clone()).collect();
         let (done, deleted) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             saves.into_values().for_each(|save| delete_temp(&save));
             let _ = done.send(());
         });
-        let _ = deleted.recv_timeout(Duration::from_secs(2));
+        if deleted.recv_timeout(wait).is_err() {
+            for temp in temps {
+                let _ = std::fs::remove_file(temp);
+            }
+        }
     }
 }
 
@@ -753,10 +762,29 @@ pub async fn download_read(transfers: State<'_, Transfers>, id: u64) -> Result<R
 
 /// A file being saved: written to `temp` next to `target`, renamed to it when whole.
 struct Save {
-    file: Option<File>,
     temp: PathBuf,
     target: PathBuf,
+    /// Held while a piece is written and until the whole file has its name.
+    data: Mutex<SaveData>,
+}
+
+struct SaveData {
+    /// None once the save has finished or was given up.
+    file: Option<File>,
     written: u64,
+}
+
+impl Save {
+    fn new(file: File, temp: PathBuf, target: PathBuf) -> Self {
+        Self {
+            temp,
+            target,
+            data: Mutex::new(SaveData {
+                file: Some(file),
+                written: 0,
+            }),
+        }
+    }
 }
 
 /// A hidden file in the folder the user picked, named after the file (its first `TEMP_NAME_MAX` bytes) and the
@@ -778,14 +806,14 @@ fn temp_path(target: &Path, id: u64) -> Result<PathBuf, String> {
 }
 
 /// Close a save that won't finish and delete its temporary file.
-fn discard(save: Arc<Mutex<Save>>) {
+fn discard(save: Arc<Save>) {
     tauri::async_runtime::spawn_blocking(move || delete_temp(&save));
 }
 
 /// A piece still on its way to the file then finds the save finished.
-fn delete_temp(save: &Mutex<Save>) {
-    let mut save = save.lock().unwrap();
-    save.file = None;
+fn delete_temp(save: &Save) {
+    let mut data = save.data.lock().unwrap();
+    data.file = None;
     let _ = std::fs::remove_file(&save.temp);
 }
 
@@ -795,8 +823,10 @@ fn delete_temp(save: &Mutex<Save>) {
 pub async fn save_start(
     app: AppHandle,
     transfers: State<'_, Transfers>,
+    vault: State<'_, VaultOpen>,
     filename: String,
 ) -> Result<Option<u64>, String> {
+    let open = vault.is_open();
     let dialog = app
         .dialog()
         .file()
@@ -807,6 +837,7 @@ pub async fn save_start(
     let Some(picked) = picked else {
         return Ok(None);
     };
+    vault.still_open(open)?;
     let target = picked.into_path().map_err(|e| e.to_string())?;
     let id = transfers.next_id();
     let temp = temp_path(&target, id)?;
@@ -819,15 +850,11 @@ pub async fn save_start(
             .map_err(|e| e.to_string())
     })
     .await?;
-    transfers.saves.lock().unwrap().insert(
-        id,
-        Arc::new(Mutex::new(Save {
-            file: Some(file),
-            temp,
-            target,
-            written: 0,
-        })),
-    );
+    transfers
+        .saves
+        .lock()
+        .unwrap()
+        .insert(id, Arc::new(Save::new(file, temp, target)));
     Ok(Some(id))
 }
 
@@ -847,10 +874,10 @@ pub async fn save_chunk(
         .cloned()
         .ok_or("unknown transfer")?;
     blocking(move || {
-        let mut save = save.lock().unwrap();
-        save.written =
-            within(save.written, piece.len(), MAX_TRANSFER_BYTES).ok_or_else(too_large)?;
-        let file = save.file.as_mut().ok_or("the save has finished")?;
+        let mut data = save.data.lock().unwrap();
+        data.written =
+            within(data.written, piece.len(), MAX_TRANSFER_BYTES).ok_or_else(too_large)?;
+        let file = data.file.as_mut().ok_or("the save has finished")?;
         file.write_all(&piece).map_err(|e| e.to_string())
     })
     .await
@@ -860,8 +887,9 @@ pub async fn save_chunk(
 /// user chose (replacing a file they agreed to replace). The mark goes on before the rename (the mark moves with the
 /// file), so the file never sits under its name without it. Without the mark (a file system that has none) the file is
 /// still saved; the failure is logged. Any other failure deletes the temporary file.
-fn finish_save(save: &mut Save) -> io::Result<()> {
-    let file = save
+fn finish_save(save: &Save) -> io::Result<()> {
+    let mut data = save.data.lock().unwrap();
+    let file = data
         .file
         .take()
         .ok_or_else(|| io::Error::other("the save has finished"))?;
@@ -882,13 +910,26 @@ fn finish_save(save: &mut Save) -> io::Result<()> {
 /// Save `id` is whole: see `finish_save`.
 #[tauri::command]
 pub async fn save_finish(transfers: State<'_, Transfers>, id: u64) -> Result<(), String> {
+    finish_listed(&transfers, id, finish_save).await
+}
+
+/// The save stays listed until it has ended: flushing a large file takes a while, and an app that quits meanwhile must
+/// still find its temporary file.
+async fn finish_listed(
+    transfers: &Transfers,
+    id: u64,
+    finish: impl FnOnce(&Save) -> io::Result<()> + Send + 'static,
+) -> Result<(), String> {
     let save = transfers
         .saves
         .lock()
         .unwrap()
-        .remove(&id)
+        .get(&id)
+        .cloned()
         .ok_or("unknown transfer")?;
-    blocking(move || finish_save(&mut save.lock().unwrap()).map_err(|e| e.to_string())).await
+    let finished = blocking(move || finish(&save).map_err(|e| e.to_string())).await;
+    transfers.saves.lock().unwrap().remove(&id);
+    finished
 }
 
 #[cfg(test)]
@@ -1068,13 +1109,8 @@ mod tests {
             .open(&temp.0)
             .unwrap();
         file.write_all(b"decrypted bytes").unwrap();
-        let mut save = Save {
-            file: Some(file),
-            temp: temp.0.clone(),
-            target: target.0.clone(),
-            written: 15,
-        };
-        finish_save(&mut save).unwrap();
+        let save = Save::new(file, temp.0.clone(), target.0.clone());
+        finish_save(&save).unwrap();
         assert_eq!(std::fs::read(&target.0).unwrap(), b"decrypted bytes");
         assert!(!temp.0.exists());
         // The mark was set on the temporary file and moved with it.
@@ -1083,7 +1119,7 @@ mod tests {
             &crate::files::tests::quarantine_of(&target.0).unwrap(),
         );
         // Finishing twice is refused, and touches nothing.
-        assert!(finish_save(&mut save).is_err());
+        assert!(finish_save(&save).is_err());
         assert!(target.0.exists());
     }
 
@@ -1097,26 +1133,48 @@ mod tests {
             let temp = TempFile(temp_path(&target.0, id).unwrap());
             let mut file = File::create(&temp.0).unwrap();
             file.write_all(b"half of a decrypted file").unwrap();
-            let save = Save {
-                file: Some(file),
-                temp: temp.0.clone(),
-                target: target.0.clone(),
-                written: 24,
-            };
-            transfers
-                .saves
-                .lock()
-                .unwrap()
-                .insert(id, Arc::new(Mutex::new(save)));
+            let save = Save::new(file, temp.0.clone(), target.0.clone());
+            transfers.saves.lock().unwrap().insert(id, Arc::new(save));
             temps.push(temp);
         }
-        transfers.delete_unfinished_saves();
+        transfers.delete_unfinished_saves(LAST_WRITES);
         assert!(temps.iter().all(|t| !t.0.exists()));
         assert!(transfers.saves.lock().unwrap().is_empty());
         assert_eq!(
             std::fs::read(&target.0).unwrap(),
             b"the file it would replace"
         );
+    }
+
+    #[test]
+    fn a_save_being_finished_leaves_nothing_when_the_app_ends() {
+        let transfers = Transfers::new(test_client());
+        let target = TempFile::new("save-finishing");
+        let temp = TempFile(temp_path(&target.0, 3).unwrap());
+        let mut file = File::create(&temp.0).unwrap();
+        file.write_all(b"a whole decrypted file").unwrap();
+        let save = Save::new(file, temp.0.clone(), target.0.clone());
+        transfers.saves.lock().unwrap().insert(3, Arc::new(save));
+        let (flushing, started) = std::sync::mpsc::channel();
+        let (go_on, flushed) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let finishing = scope.spawn(|| {
+                // The disk takes its time: the file is still open and the save's lock held.
+                tauri::async_runtime::block_on(finish_listed(&transfers, 3, move |save| {
+                    let _data = save.data.lock().unwrap();
+                    flushing.send(()).unwrap();
+                    let _ = flushed.recv();
+                    std::fs::rename(&save.temp, &save.target)
+                }))
+            });
+            started.recv().unwrap();
+            transfers.delete_unfinished_saves(Duration::from_millis(100));
+            let left = temp.0.exists();
+            go_on.send(()).unwrap();
+            assert!(finishing.join().unwrap().is_err());
+            assert!(!left);
+        });
+        assert!(!target.0.exists());
     }
 
     /// Sends `head`, then one byte of its body every `every` until the client goes away.

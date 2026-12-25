@@ -343,6 +343,33 @@ describe("vault rows", () => {
     expect(pinsNotice()).toBeNull();
   });
 
+  it("a server gains nothing by refusing a waiting vault first: never used unasked, always the key served now, one question per key", async () => {
+    const bobKey = pub("bob").public_key;
+    const unsigned = (key: ReturnType<typeof vaultKey>, epoch: number): SignedVaultRow => ({
+      id: VID(), role: "write", wrapped_key: key.shareTo(VID(), bobKey), key_kind: "sealed", key_epoch: epoch, member_roster: null, member_roster_seq: 0, share: null,
+    });
+    const fresh = () => acct("alice").account.newVaultKey(VID()).takeKey();
+    const first = unsigned(vaultKey(), 0);
+    const other = unsigned(fresh(), 0);
+    await as("bob");
+    const asked = ((await verdict(first)) as { consent: Consent }).consent;
+    // A row that can't be checked for a while, then another key under the same id: still only a question.
+    expect(await verdict({ ...first, wrapped_key: "AAAA" })).toMatchObject({ status: "refused" });
+    const now = ((await verdict(other)) as { consent: Consent }).consent;
+    expect(now).toMatchObject({ unsignedAllowed: true, signer: null, declinable: false });
+    expect(now.epoch.key_id).not.toBe(asked.epoch.key_id);
+    // What the first dialog showed doesn't accept the other key.
+    expect(() => acceptConsent(now, asked)).toThrow(CHANGED_SINCE_SHOWN);
+    acceptConsent(now);
+    // Accepted, then refused and served with new keys: the same epoch is refused, a higher one asks as a replaced key.
+    expect(await verdict({ ...other, wrapped_key: "AAAA" })).toMatchObject({ status: "refused" });
+    expect(await verdict(first)).toMatchObject({ status: "refused" });
+    expect(await verdict(unsigned(fresh(), 1))).toMatchObject({ status: "consent", consent: { replaced: true, unsignedAllowed: false } });
+    // Left: an unsigned row never brings it back, however long it waited before.
+    markLeft(VID());
+    expect(await verdict(other)).toMatchObject({ status: "refused" });
+  });
+
   it("asks before using a key an app that doesn't sign replaced on a grandfathered vault (consent replaced)", async () => {
     const key = vaultKey();
     const unsigned: SignedVaultRow = { id: VID(), role: "write", wrapped_key: key.shareTo(VID(), pub("bob").public_key), key_kind: "sealed", key_epoch: 0, member_roster: null, member_roster_seq: 0, share: null };
