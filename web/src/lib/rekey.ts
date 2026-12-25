@@ -8,7 +8,8 @@
  * (`rekey.test.ts`); `vault.ts` wires them to the core, the session and the network.
  *
  * Rules: the new key lives only in memory and belongs to one vault and one starting key epoch; a commit body is sent
- * again exactly as it was, never changed except as a new round; and "nothing was changed" is said only when the server
+ * again exactly as it was, never changed except as a new round; a key that was sealed to someone in a refused commit is
+ * not used once they are out of the vault (the server has seen that commit); and "nothing was changed" is said only when the server
  * refused the commit or none was sent.
  */
 import { ApiError, UnreachableError, hasErrorCode, isOutOfStorage } from "./api";
@@ -83,6 +84,8 @@ export interface Base {
   /** Epoch of the key being replaced. */
   epoch: number;
   items: readonly RekeyItem[];
+  /** Whom `head` seals the new key to. */
+  recipients: readonly string[];
   /** The commit's body for exactly these items, except `check` (keys, name, roster and manifest under the new key). */
   head(rows: readonly StagedRow[]): Record<string, unknown>;
   /** After the commit: remember what was signed and the new key. */
@@ -142,7 +145,7 @@ export function stageCheck(sha256: Steps["sha256"], rows: readonly { id: string;
 
 /** No answer, a failure of the server or "later": the same request may be sent again. Never a full disk. */
 const passing = (e: unknown): boolean =>
-  e instanceof UnreachableError || (e instanceof ApiError && !isOutOfStorage(e) && (e.status === 429 || e.status === 408 || e.status >= 500));
+  e instanceof UnreachableError || (e instanceof ApiError && !isOutOfStorage(e) && (e.status === 429 || e.status === 408 || e.status >= 500 || e.status < 400));
 
 /** The commit was refused because the vault moved: sync, upload what differs, and commit again. */
 const moved = (e: unknown): boolean =>
@@ -150,6 +153,9 @@ const moved = (e: unknown): boolean =>
 
 /** The stage is gone from the server: once more from the start, with a new key. */
 class StageGone extends Error {}
+
+/** Someone a refused commit had sealed the key to is out of the vault now: once more from the start, with a new key. */
+class KeySpent extends StageGone {}
 
 /** What a refused request says here; the rest stays as it came. */
 function inWords(e: unknown): unknown {
@@ -176,6 +182,7 @@ export async function replaceInParts(steps: Steps, first?: Base): Promise<void> 
     }
   } catch (e) {
     if (sent.maybe) throw new RekeyUnknown();
+    if (e instanceof KeySpent) throw new RekeyStopped(REKEY_BUSY, true);
     throw e instanceof StageGone ? new RekeyStopped(REKEY_GONE, true) : e;
   }
 }
@@ -185,14 +192,11 @@ async function oneStage(steps: Steps, sent: { maybe: boolean }, first?: Base): P
     steps.alive();
     if (steps.cancelled()) throw new RekeyStopped(REKEY_CANCELLED);
   };
-  /** The vault as it is now; null when it moved while it was read. */
+  /** The vault as it is now; null when it moved while it was read. A lost connection is waited for, as for a part. */
   const read = async (): Promise<Base | null> => {
     try {
-      const base = await steps.base();
-      go();
-      return base;
+      return await patiently(steps, go, () => steps.base());
     } catch (e) {
-      go();
       if (e instanceof BaseMoved) return null;
       throw e;
     }
@@ -206,12 +210,17 @@ async function oneStage(steps: Steps, sent: { maybe: boolean }, first?: Base): P
   let finished = false;
   try {
     const staged = new Map<string, Staged>();
+    /** Everyone a commit sent so far sealed this key to. */
+    const sealedTo = new Set<string>();
     await upload(steps, go, stage, base.items, staged);
     for (let round = 1; round <= ROUNDS; round++) {
       base = await read();
       if (!base) continue;
       // One new key belongs to one starting epoch.
       if (base.epoch !== epoch) throw new ApiError(409, "vault_key_changed", "the vault's key was replaced");
+      // A refused commit was seen by the server all the same: whoever left since must not hold the key that comes.
+      const now = new Set(base.recipients);
+      if ([...sealedTo].some((r) => !now.has(r))) throw new KeySpent();
       if (!(await upload(steps, go, stage, base.items, staged))) continue;
       const rows = base.items.map((i) => ({ ...(staged.get(i.id) as Staged), id: i.id, deleted_at: i.deletedAt }));
       const body = {
@@ -221,11 +230,14 @@ async function oneStage(steps: Steps, sent: { maybe: boolean }, first?: Base): P
       };
       go();
       steps.progress(rows.length, rows.length, "finishing");
+      now.forEach((r) => sealedTo.add(r));
       try {
         await commit(steps, stage, body, epoch, sent);
       } catch (e) {
-        if (!sent.maybe && moved(e)) continue;
-        throw e;
+        if (sent.maybe || !moved(e)) throw e;
+        // Stop is there again until the next commit.
+        steps.progress(rows.length, rows.length, "items");
+        continue;
       }
       finished = true;
       base.done();
@@ -313,6 +325,9 @@ async function patiently<T>(steps: Steps, go: () => void, send: () => Promise<T>
   }
 }
 
+/** A proxy's own page for "the server doesn't answer". */
+const fromProxy = (e: ApiError): boolean => e.code === "bad_response" && e.status >= 502 && e.status <= 504;
+
 /**
  * Send the commit until the server says how it ended, always the same body: it runs on by itself and isn't done twice.
  * `sent.maybe` is true whenever this ends without knowing.
@@ -328,23 +343,23 @@ async function commit(steps: Steps, stage: string, body: Record<string, unknown>
     try {
       answer = await steps.commit(stage, body);
     } catch (e) {
-      const inside = e instanceof ApiError && e.status >= 500;
-      if ((e instanceof UnreachableError || inside || (e instanceof ApiError && e.status === 408)) && !isOutOfStorage(e)) {
-        unclear = true;
-        errors = inside ? errors + 1 : 0;
-        if (errors >= COMMIT_ERRORS) throw e;
-      } else {
+      if (isOutOfStorage(e) || (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408)) {
         // Refused, and a finished commit would have answered with success: nothing was changed. Only an answer that
-        // doesn't look at the commit (no session, no such stage) says nothing about an earlier try.
-        const blind = e instanceof ApiError && ([401, 403, 404].includes(e.status) || e.code === "rekey_gone");
+        // doesn't look at the commit (no session, no such stage, a proxy's limit) says nothing about an earlier try.
+        const blind = e instanceof ApiError && ([401, 403, 404, 413, 429].includes(e.status) || e.code === "rekey_gone");
         sent.maybe = unclear && blind;
         throw inWords(e);
       }
-      answer = null;
+      // No answer, or none that says how it ended (an internal error, a page in place of the answer).
+      unclear = true;
+      const waiting = e instanceof UnreachableError || (e instanceof ApiError && (e.status === 408 || fromProxy(e)));
+      errors = waiting ? 0 : errors + 1;
+      if (errors >= COMMIT_ERRORS) throw e;
+      answer = undefined;
     }
     steps.alive();
-    if (answer !== null) {
-      const a = answer as { key_epoch?: unknown; state?: unknown };
+    if (answer !== undefined) {
+      const a = (answer ?? {}) as { key_epoch?: unknown; state?: unknown };
       if (a.key_epoch === epoch + 1) {
         sent.maybe = false;
         return;

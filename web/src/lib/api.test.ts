@@ -5,6 +5,7 @@ import {
   OUT_OF_STORAGE,
   QUOTA_EXCEEDED,
   UnreachableError,
+  api,
   errorMessage,
   friendlyError,
   isOutOfStorage,
@@ -142,5 +143,17 @@ describe("ending a session on the server", () => {
     await signOutSession({ access: "a1", refresh: "r1" });
     expect(calls.map((c) => c.url.replace(/^.*\/api/, ""))).toEqual(["/auth/logout", "/auth/refresh", "/auth/logout"]);
     expect(calls[2].auth).toBe("Bearer a2");
+  });
+});
+
+describe("an answer whose connection breaks in the middle", () => {
+  const real = server.fetch;
+  afterEach(() => {
+    server.fetch = real;
+  });
+
+  it("counts as no answer: what the server did isn't known", async () => {
+    server.fetch = (async () => new Response(new ReadableStream({ start: (c) => c.error(new TypeError("network error")) }))) as typeof fetch;
+    await expect(api("/vaults/v/rekeys/r/commit", { body: {}, auth: false })).rejects.toBeInstanceOf(UnreachableError);
   });
 });

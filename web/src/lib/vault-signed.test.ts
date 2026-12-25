@@ -693,6 +693,7 @@ describe("signed sharing in the vault", () => {
     expect(getState().pendingRotations).toEqual([]);
   });
 
+  const encryptMeta = core.VaultKey.prototype.encryptMeta;
   /** A server that replaces keys in parts, and a vault above the size sent in one request. */
   function large(size = STAGE_ABOVE) {
     h.config = { features: [...(h.config?.features ?? []), "staged_rekey"] };
@@ -800,10 +801,11 @@ describe("signed sharing in the vault", () => {
     large();
     await signIn("alice");
     const free = vi.spyOn(core.VaultKey.prototype, "free");
-    let before = 0;
-    w.next.push({ path: `/vaults/${vid()}/rekeys/stage-1/items`, error: err(409, "x"), before: () => { lock(); before = free.mock.calls.length; } });
+    // The vault's own key and the new one, at the lock itself: the request it waits for may take minutes.
+    let freed = 0;
+    w.next.push({ path: `/vaults/${vid()}/rekeys/stage-1/items`, error: err(409, "x"), before: () => { const before = free.mock.calls.length; lock(); freed = free.mock.calls.length - before; } });
     await expect(rotateVaultKey(vid())).rejects.toThrow(REKEY_LOCKED);
-    expect(free.mock.calls.length).toBe(before + 1);
+    expect([getState().vaults.length, freed]).toEqual([0, 2]);
     free.mockRestore();
     expect([w.rekeys.commits.length, w.vault.epoch, getState().rekeying]).toEqual([0, 0, null]);
     await boot();
@@ -811,6 +813,50 @@ describe("signed sharing in the vault", () => {
     expect(getState().rekeyNotice).toBe(REKEY_LOCKED);
     dismissRekeyNotice();
     expect(getState().rekeyNotice).toBeNull();
+  });
+
+  it("what a lock ended isn't told to the next account", async () => {
+    large();
+    await signIn("alice");
+    let ended: (e: Error) => void = () => {};
+    const answer = h.handler!;
+    h.handler = (path, opts) => (path.endsWith("/stage-1/items") ? new Promise((_, no) => { ended = no; }) : answer(path, opts));
+    const run = rotateVaultKey(vid()).catch((e: Error) => e.message);
+    await vi.waitFor(() => expect(getState().rekeying?.phase).toBe("items"));
+    await vi.waitFor(() => expect(w.rekeys.stages.size).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    await signIn("bob");
+    ended(new UnreachableError());
+    expect(await run).toBe(REKEY_LOCKED);
+    expect([getState().userId, getState().rekeyNotice]).toEqual([id("bob"), null]);
+  });
+
+  it("someone who left after a refused commit gets no part of the key that comes", async () => {
+    large();
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    await shareVault(vid(), found("carol"), "read");
+    const sealed: core.VaultKey[] = [];
+    const made = vi.spyOn(core.VaultKey.prototype, "encryptMeta").mockImplementation(function (this: core.VaultKey, ...a) {
+      sealed.push(this);
+      return encryptMeta.apply(this, a);
+    });
+    // Carol leaves just before the commit, and the list without her is signed again: nothing is left to ask about.
+    const answer = h.handler!;
+    let left = false;
+    h.handler = async (path, opts) => {
+      if (!left && path.endsWith("/stage-1/commit")) {
+        left = true;
+        w.vault.members.delete(id("carol"));
+        w.revision++;
+        await confirming((c) => resignVault(vid(), { confirmed: c }));
+      }
+      return answer(path, opts);
+    };
+    await rotateVaultKey(vid());
+    made.mockRestore();
+    expect(new Set(sealed).size).toBe(2);
+    expect([w.vault.epoch, w.vault.members.has(id("carol"))]).toEqual([1, false]);
   });
 
   it("only one at a time, and Stop ends it with nothing changed", async () => {

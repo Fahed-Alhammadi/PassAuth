@@ -814,6 +814,8 @@ function dropKeys() {
   if (state.unsavedSecretKey) set({ unsavedSecretKey: null });
   if (state.lockedReason) set({ lockedReason: null });
   if (state.rekeying) set({ rekeying: null });
+  // Not when the request it waits for ends: that can take minutes.
+  freeRekeyKey();
   liveTries = 0;
   if (old.length || state.items.length || state.invitations.length || state.blockedVaults.length || state.consents.length || state.unopenable.length || state.deviceRecordUnreadable)
     set({ vaults: [], items: [], invitations: [], emergencyWaiting: 0, blockedVaults: [], consents: [], keyChanges: [], signingNotice: null, unopenable: [], deviceRecordUnreadable: false });
@@ -4326,6 +4328,14 @@ async function sendRotation(vaultId: string, without?: string, opts: RotationOpt
   }
 }
 
+/** The new key of the replacement in parts that runs, until it ends or the vault locks. */
+let rekeyKey: core.VaultKey | null = null;
+function freeRekeyKey() {
+  const key = rekeyKey;
+  rekeyKey = null;
+  key?.free();
+}
+
 /** Set by `cancelRekey`, read between the parts of the replacement that runs. */
 let rekeyCancelled = false;
 
@@ -4357,10 +4367,10 @@ function dataHash(row: SyncItemRow): string {
 async function rotateInParts(vaultId: string, gen: number, without: string | undefined, opts: RotationOptions, what: string, first?: RotationBase) {
   if (state.rekeying) throw new Error(REKEY_RUNNING);
   const path = `/vaults/${vaultId}/rekeys`;
-  let fresh: core.VaultKey | null = null;
+  const me = state.userId;
   const key = (): core.VaultKey => {
-    if (!fresh || gen !== generation) throw new Error(REKEY_LOCKED);
-    return fresh;
+    if (!rekeyKey || gen !== generation) throw new Error(REKEY_LOCKED);
+    return rekeyKey;
   };
   let members: MembersAnswer["members"] | null = null;
   const alive = () => {
@@ -4381,6 +4391,7 @@ async function rotateInParts(vaultId: string, gen: number, without: string | und
           return { key: enc.key, data: enc.data };
         },
       })),
+      recipients: b.members.map((m) => `${m.user_id} ${m.public_key}`),
       head: (rows) => {
         const head = rotationHead(vaultId, b, key(), rows);
         roster = head.roster;
@@ -4407,10 +4418,9 @@ async function rotateInParts(vaultId: string, gen: number, without: string | und
           return baseOf(b);
         },
         newKey: () => {
-          fresh?.free();
-          fresh = null;
           alive();
-          fresh = newVaultKey(vaultId);
+          freeRekeyKey();
+          rekeyKey = newVaultKey(vaultId);
         },
         begin: async (epoch) => expectStrings(await api(path, { body: { key_epoch: epoch } }), "id").id,
         put: async (stage, items) => {
@@ -4431,18 +4441,21 @@ async function rotateInParts(vaultId: string, gen: number, without: string | und
     );
   } catch (e) {
     if (gen !== generation) {
-      // Locked: the page that started it is gone, so what happened is said after unlocking (not to someone signed out).
+      // Locked: the page that started it is gone, so what happened is said after unlocking (not to someone signed out,
+      // nor to the next account).
       const text = e instanceof RekeyUnknown ? e.message : REKEY_LOCKED;
-      if (state.status !== "logged-out") set({ rekeyNotice: text });
+      if (state.status !== "logged-out" && state.userId === me) set({ rekeyNotice: text });
       throw new Error(text);
     }
     // Shown as it is now, whichever way it ended.
     if (e instanceof RekeyUnknown) await sync().catch(() => {});
     throw e instanceof RekeyStopped || e instanceof RekeyUnknown ? e : await rotationRefused(e, vaultId, without, members, what);
   } finally {
-    (fresh as core.VaultKey | null)?.free();
     release();
-    if (gen === generation && state.rekeying) set({ rekeying: null });
+    if (gen === generation) {
+      freeRekeyKey();
+      if (state.rekeying) set({ rekeying: null });
+    }
   }
 }
 

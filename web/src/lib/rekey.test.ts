@@ -50,6 +50,7 @@ class World {
   waits: number[] = [];
   locked = false;
   stop = false;
+  members = ["alice", "bob"];
   finished = 0;
   /** Run before the next call of a step: throw, or change the world. */
   before: { step: "base" | "begin" | "put" | "commit"; run: (n: number) => unknown }[] = [];
@@ -107,7 +108,8 @@ class World {
           deletedAt: null,
           encrypt: () => ({ key: `k${this.key}`, data: `${this.key}:${r.rev ?? 0}:${r.text}` }),
         })),
-        head: (rows) => ({ keys: [`k${this.key}`], rows: rows.map((r) => [r.id, r.data_sha256]) }),
+        recipients: [...this.members],
+        head: (rows) => ({ keys: [`k${this.key}`], members: [...this.members], rows: rows.map((r) => [r.id, r.data_sha256]) }),
         done: () => {
           this.finished++;
         },
@@ -265,6 +267,41 @@ describe("a vault that changes meanwhile", () => {
     expect([w.commits.length, new Set(w.commits).size, w.parts.length, w.key]).toEqual([3, 3, 3, 1]);
   });
 
+  it("makes a new key once someone it was sealed to in a refused commit has left", async () => {
+    const w = new World(3);
+    w.before.push({ step: "commit", run: (n) => { if (n === 1) { w.members = ["alice"]; throw err(409, "member_roster_changed"); } } });
+    await replaceInParts(w.steps);
+    expect([w.epoch, w.key, w.commits.length, w.finished]).toEqual([5, 2, 2, 1]);
+    const [first, last] = w.commits.map((c) => JSON.parse(c) as { keys: string[]; members: string[] });
+    expect([first.keys, first.members, last.keys, last.members]).toEqual([["k1"], ["alice", "bob"], ["k2"], ["alice"]]);
+    // Someone who left before any commit never got it, and someone new is no reason either.
+    const early = new World(3);
+    early.before.push({ step: "put", run: () => { early.members = ["alice"]; } });
+    early.before.push({ step: "commit", run: (n) => { if (n === 1) { early.members = ["alice", "carol"]; throw err(409, "member_roster_changed"); } } });
+    await replaceInParts(early.steps);
+    expect([early.key, early.commits.length]).toEqual([1, 2]);
+    // Again and again: it stops, and says so.
+    const churn = new World(1);
+    churn.before.push({ step: "commit", run: (n) => { churn.members = ["alice", `m${n}`]; throw err(409, "member_roster_changed"); } });
+    expect((await failure(churn)).message).toBe(REKEY_BUSY);
+    expect([churn.epoch, churn.key, churn.cancels.length]).toEqual([4, 2, 2]);
+  });
+
+  it("waits for a lost connection before a commit too, and keeps what was uploaded", async () => {
+    const w = new World(300);
+    w.before.push({ step: "base", run: (n) => { if (n > 1 && n < 5) throw new UnreachableError(); } });
+    await replaceInParts(w.steps);
+    expect([w.epoch, w.parts.length, w.key, w.time]).toEqual([5, 2, 1, 7000]);
+  });
+
+  it("can be stopped between two commits", async () => {
+    const w = new World(1);
+    w.before.push({ step: "commit", run: () => { throw err(409, "revision_conflict"); } });
+    w.before.push({ step: "base", run: (n) => { if (n === 3) { expect(w.shown.at(-1)).toEqual([1, 1, "items"]); w.stop = true; } } });
+    expect((await failure(w)).message).toBe(REKEY_CANCELLED);
+    expect([w.commits.length, w.cancels.length]).toEqual([1, 1]);
+  });
+
   it("stops after ten rounds and offers to remove access without a new key", async () => {
     const w = new World(2);
     w.before.push({ step: "commit", run: () => { throw err(409, "revision_conflict"); } });
@@ -322,6 +359,30 @@ describe("the commit's answer", () => {
     };
     await replaceInParts(w.steps);
     expect([w.epoch, w.finished, w.commits.length]).toEqual([5, 1, 2]);
+  });
+
+  it("a page in place of the answer, or a broken one, is no answer: asked again", async () => {
+    const w = new World(1);
+    const apply = w.apply.bind(w);
+    // Carried out, and only then: a proxy's page with 200, seven of its 502 pages, and an error nobody expected.
+    const odd = [err(200, "bad_response"), ...Array.from({ length: 7 }, () => err(502, "bad_response")), new TypeError("broken")];
+    w.apply = (id, body) => {
+      const a = apply(id, body);
+      const e = odd.shift();
+      if (e) throw e;
+      return a;
+    };
+    await replaceInParts(w.steps);
+    expect([w.epoch, w.finished, new Set(w.commits).size, w.commits.length]).toEqual([5, 1, 1, 10]);
+  });
+
+  it("a limit in front of the server after a lost answer: not known", async () => {
+    const w = new World(1);
+    w.before.push({ step: "commit", run: (n) => { throw n === 1 ? new UnreachableError() : err(429, "bad_response"); } });
+    expect(await failure(w)).toBeInstanceOf(RekeyUnknown);
+    const first = new World(1);
+    first.before.push({ step: "commit", run: () => { throw err(429, "rate_limited", 1800); } });
+    expect((await failure(first)).message).toBe(KEY_REPLACEMENTS_LIMIT);
   });
 
   it("never comes: says it isn't known, never that nothing was changed", async () => {
