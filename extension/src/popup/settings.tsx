@@ -817,6 +817,9 @@ function ForgetBrowser({ state, notify, reload }: { state: PopupState; notify: N
   );
 }
 
+/** The page left with Back, for the list that opens next. */
+let cameFrom: string | null = null;
+
 function formatTime(ms: number) {
   if (!ms) return "never";
   const d = new Date(ms);
@@ -1149,7 +1152,18 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
     { key: "about-notices", title: "Third-party licenses", icon: "info", plain: true, hidden: true, back: "about", body: <AboutTextView text="notices" /> },
   ];
   const open = sections.find((x) => x.key === section);
-  const toList = () => ctx.go({ tab: "settings" });
+  const toList = () => {
+    cameFrom = section ?? null;
+    ctx.go({ tab: "settings" });
+  };
+  // Back from a page: the focus returns to its row, like in the vault's list (every visit mounts this page anew).
+  const list = useRef<HTMLElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the list opens
+  useEffect(() => {
+    const row = sections.filter((x) => !x.hidden).findIndex((x) => x.key === cameFrom);
+    cameFrom = null;
+    list.current?.querySelectorAll("button")[row]?.focus();
+  }, []);
   if (open) {
     const back = open.back;
     return (
@@ -1169,7 +1183,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
         </>
       }
     >
-      <nav className="settings-groups" aria-label="Settings">
+      <nav className="settings-groups" aria-label="Settings" ref={list}>
         <div className="choices">
           {sections
             .filter((x) => !x.hidden && x.key !== "about")
