@@ -130,6 +130,16 @@ pub(super) async fn polled(app: &Router, id: &str, nd: &NewDevice) -> Value {
     v
 }
 
+/// [`poll`] with nothing borrowed, for a task of its own.
+pub(super) fn poll_owned(
+    app: &Router,
+    id: &str,
+    nd: &NewDevice,
+) -> impl Future<Output = (StatusCode, Value)> + Send + use<> {
+    let (app, id, code) = (app.clone(), id.to_owned(), nd.code.clone());
+    async move { poll(&app, &id, &code).await }
+}
+
 /// The account's pending requests, as its apps list them.
 async fn listed(app: &Router, token: &str) -> Vec<Value> {
     ok(

@@ -981,12 +981,15 @@ async fn login_finish(
             &device,
             None,
             two_step,
+            None,
             SignIn::Password {
                 record: &record,
                 email: &pending.email,
             },
         )
-        .await?,
+        .await?
+        // Nothing to use up here.
+        .ok_or(ApiError::InvalidCredentials)?,
     ))
 }
 
@@ -1073,41 +1076,84 @@ async fn two_factor_verify(
         state.two_factor.put_back(b.two_factor_token, pending, exp);
         return Err(e);
     }
-    match twofactor::verify(&state.db, &pending.user_id, &b.provider, &b.code).await {
-        Ok(true) => {}
-        Ok(false) => {
+    let proof = match twofactor::check(&state.db, &pending.user_id, &b.provider, &b.code).await {
+        Ok(Some(proof)) => proof,
+        Ok(None) => {
             return Err(
                 two_factor_failed(&state, &headers, b.two_factor_token, pending, exp).await?,
             );
         }
         Err(e) => {
             // Nothing was checked (a method unknown here, the database): not a wrong code.
-            twofactor::release_attempt(&state.db, &pending.user_id).await?;
+            let _ = twofactor::release_attempt(&state.db, &pending.user_id).await;
+            if undecided(&e) {
+                state.two_factor.put_back(b.two_factor_token, pending, exp);
+            }
             return Err(e);
         }
-    }
-    twofactor::clear_failures(&state.db, &pending.user_id).await?;
-    let remember = b.remember.then(random_token);
+    };
     let method = match b.provider.as_str() {
         twofactor::TOTP => twofactor::TOTP,
         twofactor::EMAIL => twofactor::EMAIL,
         _ => twofactor::RECOVERY,
     };
-    Ok(Json(
-        issue_session(
-            &state,
-            &headers,
-            &pending.user_id,
-            &pending.device,
-            remember,
-            Some(method),
-            SignIn::Password {
-                record: &pending.record,
-                email: &pending.email,
-            },
-        )
-        .await?,
-    ))
+    let second = SecondStep::Code(proof);
+    let done = two_factor_session(&state, &headers, &pending, method, &second, b.remember).await;
+    match done {
+        Ok(Some(session)) => Ok(Json(session)),
+        // Used by another request since the check.
+        Ok(None) => {
+            Err(two_factor_failed(&state, &headers, b.two_factor_token, pending, exp).await?)
+        }
+        Err(e) => {
+            if undecided(&e) {
+                state.two_factor.put_back(b.two_factor_token, pending, exp);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// An error that says nothing about the sign-in itself (the database, a long write): it can
+/// go on with the same code.
+fn undecided(e: &ApiError) -> bool {
+    matches!(
+        e,
+        ApiError::Busy | ApiError::Internal(_) | ApiError::Conflict(_)
+    )
+}
+
+/// The session of a sign-in whose second step was right; see [`issue_session`]. After an
+/// [`undecided`] error neither the second step nor the try counted for it is used up.
+async fn two_factor_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    pending: &PendingTwoFactor,
+    method: &'static str,
+    second: &SecondStep,
+    remember: bool,
+) -> ApiResult<Option<Value>> {
+    let done = issue_session(
+        state,
+        headers,
+        &pending.user_id,
+        &pending.device,
+        remember.then(random_token),
+        Some(method),
+        Some(second),
+        SignIn::Password {
+            record: &pending.record,
+            email: &pending.email,
+        },
+    )
+    .await;
+    if done.as_ref().is_err_and(undecided) {
+        let _ = twofactor::release_attempt(&state.db, &pending.user_id).await;
+        if let SecondStep::Code(proof) = second {
+            let _ = proof.keep(&state.db).await;
+        }
+    }
+    done
 }
 
 /// Count a try of the account's two-step login before it is checked, so tries made at
@@ -1130,29 +1176,37 @@ async fn two_factor_failed(
     mut pending: PendingTwoFactor,
     exp: i64,
 ) -> ApiResult<ApiError> {
-    let max = state.num(Num::TwoStepAttemptsPerHour);
     failed(state, headers, &pending.user_id, "two_step");
+    let user_id = pending.user_id.clone();
+    let locked = two_factor_pause(state, headers, &user_id).await;
+    pending.attempts += 1;
+    pending.passkey = None;
+    // Also when the pause couldn't be written: the try stays counted.
+    if !matches!(locked, Ok(true)) && pending.attempts < 5 {
+        state.two_factor.put_back(token, pending, exp);
+    }
+    if locked? {
+        alert_two_factor_lockout(state, &user_id).await?;
+        return Ok(ApiError::TooManyRequests(twofactor::LOCKOUT as u64));
+    }
+    Ok(ApiError::invalid_code("invalid two-factor code"))
+}
+
+/// Pause two-step login if that was the last try allowed; true when it did.
+async fn two_factor_pause(state: &AppState, headers: &HeaderMap, user_id: &str) -> ApiResult<bool> {
+    let max = state.num(Num::TwoStepAttemptsPerHour);
     let mut tx = state.db.begin().await?;
-    let locked = twofactor::lock_if_spent(&mut tx, &pending.user_id, max).await?;
+    let locked = twofactor::lock_if_spent(&mut tx, user_id, max).await?;
     if locked {
         Event::new("auth.two_step_locked")
-            .target(&pending.user_id)
+            .target(user_id)
             .from(client_app(headers), visitor_ip(state, headers))
             .data(json!({ "seconds": twofactor::LOCKOUT }))
             .record(&mut tx, state)
             .await?;
     }
     tx.commit().await?;
-    if locked {
-        alert_two_factor_lockout(state, &pending.user_id).await?;
-        return Ok(ApiError::TooManyRequests(twofactor::LOCKOUT as u64));
-    }
-    pending.attempts += 1;
-    pending.passkey = None;
-    if pending.attempts < 5 {
-        state.two_factor.put_back(token, pending, exp);
-    }
-    Ok(ApiError::invalid_code("invalid two-factor code"))
+    Ok(locked)
 }
 
 // ------------------------------------------------- security keys / passkeys
@@ -1320,25 +1374,24 @@ async fn two_factor_passkey_finish(
             );
         }
     };
-    twofactor::clear_failures(&state.db, &pending.user_id).await?;
-    let mut keys = passkeys::list(&state.db, &pending.user_id).await?;
-    passkeys::record_use(&state.db, &pending.user_id, &mut keys, &result).await?;
-    let remember = b.remember.then(random_token);
-    Ok(Json(
-        issue_session(
-            &state,
-            &headers,
-            &pending.user_id,
-            &pending.device,
-            remember,
-            Some(twofactor::PASSKEY),
-            SignIn::Password {
-                record: &pending.record,
-                email: &pending.email,
-            },
-        )
-        .await?,
-    ))
+    let second = SecondStep::Key(result);
+    let method = twofactor::PASSKEY;
+    let done = two_factor_session(&state, &headers, &pending, method, &second, b.remember).await;
+    match done {
+        Ok(Some(session)) => Ok(Json(session)),
+        // The key was removed from the account since the challenge.
+        Ok(None) => {
+            Err(two_factor_failed(&state, &headers, b.two_factor_token, pending, exp).await?)
+        }
+        Err(e) => {
+            if undecided(&e) {
+                // The same answer of the key is still good.
+                pending.passkey = Some(auth_state);
+                state.two_factor.put_back(b.two_factor_token, pending, exp);
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Tell the owner that a security key's signature counter went backwards (a
@@ -1437,6 +1490,26 @@ pub(crate) enum SignIn<'a> {
     Device(&'a DeviceLogin),
 }
 
+/// The right second step of a two-step login, used up with the session it makes.
+pub(crate) enum SecondStep {
+    Code(twofactor::Proof),
+    Key(webauthn_rs::prelude::AuthenticationResult),
+}
+
+impl SecondStep {
+    /// Use it up and clear the account's wrong tries. False when it is no longer good.
+    async fn spend(&self, conn: &mut sqlx::AnyConnection, user_id: &str) -> ApiResult<bool> {
+        let good = match self {
+            Self::Code(proof) => proof.spend(conn, user_id).await?,
+            Self::Key(result) => passkeys::record_use(conn, user_id, result).await?,
+        };
+        if good {
+            twofactor::clear_failures(&mut *conn, user_id).await?;
+        }
+        Ok(good)
+    }
+}
+
 /// Create a session for `device`, alerting the user by email on new devices.
 /// The app that signed in ([`CLIENT_HEADER`]) is kept with the session; the
 /// sign-in goes into the activity log with the two-step method used, if any
@@ -1446,6 +1519,11 @@ pub(crate) enum SignIn<'a> {
 /// also carries the sealed account key (`sealed_key`). `email` in the answer is the
 /// address the app signed in with, a former one included: the apps keep the Secret Key
 /// under the address typed and look it up under the one answered.
+///
+/// What works once (`second`, an approved request) is used up in the transaction that makes
+/// the session: after an error it is as good as before. `None`: it was used or ended since
+/// the caller looked, and there is no session.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn issue_session(
     state: &AppState,
     headers: &HeaderMap,
@@ -1453,8 +1531,9 @@ pub(crate) async fn issue_session(
     device: &DeviceInfo,
     remember: Option<String>,
     two_step: Option<&str>,
+    second: Option<&SecondStep>,
     via: SignIn<'_>,
-) -> ApiResult<Value> {
+) -> ApiResult<Option<Value>> {
     let client = client_app(headers);
     let t = now();
     let known: i64 =
@@ -1503,6 +1582,16 @@ pub(crate) async fn issue_session(
             code::ACCOUNT_DISABLED,
             "this account is disabled",
         ));
+    }
+    if let Some(second) = second
+        && !second.spend(&mut tx, user_id).await?
+    {
+        return Ok(None);
+    }
+    if let SignIn::Device(login) = &via
+        && !crate::auth_requests::claim(&mut *tx, &login.request_id).await?
+    {
+        return Ok(None);
     }
     // The account's very first sign-in sends no new-device email. Kept with the account:
     // its devices are forgotten in time, and its activity log is deleted.
@@ -1614,7 +1703,7 @@ pub(crate) async fn issue_session(
     if let SignIn::Device(login) = via {
         out["sealed_key"] = login.sealed_key.clone().into();
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// The email sent when a device signs in for the first time; its button opens

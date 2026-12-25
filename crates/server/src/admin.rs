@@ -19,6 +19,7 @@ use crate::db::{self, now};
 use crate::error::{ApiError, ApiResult};
 use crate::events::{self, Event};
 use crate::mail::{Email, Mailer};
+use crate::pool::WriteTx;
 use crate::settings::{self, BREACH_CHECK, EVENT_IP, Flag, Num};
 use crate::state::{
     AdminLogin, AppState, Class, Sessions, SyncNotice, ct_eq, hash_token, normalize_email,
@@ -212,7 +213,8 @@ async fn login(
         let pending = state.admin_pending.insert(0, TWO_FACTOR_TTL);
         return Ok(Json(json!({ "two_factor": true, "pending": pending })));
     }
-    Ok(Json(start_session(&state, &parts.headers).await?))
+    let tx = state.db.begin().await?;
+    Ok(Json(start_session(&state, &parts.headers, tx).await?))
 }
 
 /// Seconds to enter the code after the password, and wrong codes allowed meanwhile.
@@ -239,11 +241,17 @@ async fn login_two_factor(
             "this sign-in has expired. Go back and enter your password again",
         ));
     };
-    match admin_security::check_code(&state, &headers, &b.code, "sign_in").await {
-        Ok(true) => return Ok(Json(start_session(&state, &headers).await?)),
-        Ok(false) => {}
+    let session = match admin_security::check_code(&state, &headers, &b.code, "sign_in").await {
+        Ok(Some(tx)) => start_session(&state, &headers, tx).await.map(Some),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    };
+    match session {
+        Ok(Some(session)) => return Ok(Json(session)),
+        Ok(None) => {}
         Err(e) => {
-            // Not checked (codes are paused, the database): a recovery code may still follow.
+            // Codes are paused, or the database failed: no code was used up, and one may
+            // still follow.
             state.admin_pending.put_back(b.pending, attempts, expires);
             return Err(e);
         }
@@ -261,13 +269,13 @@ async fn login_two_factor(
     ))
 }
 
-async fn start_session(state: &AppState, headers: &HeaderMap) -> ApiResult<Value> {
-    let mut conn = state.db.writer().await?;
+/// A session once `tx` (which used up the two-step code, if any) and the event are written.
+async fn start_session(state: &AppState, headers: &HeaderMap, mut tx: WriteTx) -> ApiResult<Value> {
     Event::new("admin.signed_in")
         .by_admin(&Admin::of(state, headers))
-        .record(&mut conn, state)
+        .record(&mut tx, state)
         .await?;
-    drop(conn);
+    tx.commit().await?;
     let token = random_token();
     let t = now();
     state.admin_sessions.insert(

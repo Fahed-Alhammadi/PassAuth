@@ -259,6 +259,21 @@ async fn a_right_code_on_the_last_try_is_no_lockout() {
     assert_eq!(left, 0);
 }
 
+/// Whether a checked code could be used up.
+async fn spend(
+    db: &crate::db::Db,
+    user: &str,
+    proof: Option<twofactor::Proof>,
+) -> crate::error::ApiResult<bool> {
+    let Some(proof) = proof else {
+        return Ok(false);
+    };
+    let mut tx = db.begin().await?;
+    let done = proof.spend(&mut tx, user).await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
 #[tokio::test]
 async fn one_time_codes_work_once_also_at_the_same_moment() {
     let (app, state) = app_with_state().await;
@@ -270,11 +285,10 @@ async fn one_time_codes_work_once_also_at_the_same_moment() {
     let used = |codes: Vec<String>| {
         let (db, id) = (state.db.clone(), id.clone());
         async move {
-            join_all(
-                codes
-                    .iter()
-                    .map(|c| twofactor::verify(&db, &id, twofactor::RECOVERY, c)),
-            )
+            join_all(codes.iter().map(async |c| {
+                let proof = twofactor::check(&db, &id, twofactor::RECOVERY, c).await?;
+                spend(&db, &id, proof).await
+            }))
             .await
             .into_iter()
             .map(Result::unwrap)
@@ -292,9 +306,10 @@ async fn one_time_codes_work_once_also_at_the_same_moment() {
     let email_code = |code: String| {
         let (db, id) = (state.db.clone(), id.clone());
         async move {
-            twofactor::verify_email_code(&db, &id, "2fa", &code)
+            let proof = twofactor::check_email_code(&db, &id, "2fa", &code)
                 .await
-                .unwrap()
+                .unwrap();
+            spend(&db, &id, proof).await.unwrap()
         }
     };
     let code = twofactor::issue_email_code(&state.db, &id, "2fa")
@@ -718,4 +733,85 @@ async fn admin_code_guessing_is_emailed_and_limited_per_site() {
         StatusCode::TOO_MANY_REQUESTS,
         "another /64 of the same /48"
     );
+}
+
+/// What works once is used up with the session it makes: when that can't be written, the
+/// same code, key answer or approval works afterwards.
+#[tokio::test]
+async fn a_session_that_cannot_be_written_uses_up_nothing() {
+    use super::device_login::{NewDevice, approve, ask, id_of, poll_owned};
+    let (app, state) = app_with_state().await;
+    let (email, pw) = ("no-session@example.com", "pw-nosession-1");
+    let c = register(&app, email, pw).await;
+    let t = token(&app, email, pw).await;
+    let id = user_id(&app, &t).await;
+    let key = add_security_key(&app, email, pw, &t).await;
+    let totp = add_totp(&app, email, pw, &t).await;
+    let codes = recovery_codes(&app, email, pw, &t).await;
+    let emailed = twofactor::issue_email_code(&state.db, &id, "2fa")
+        .await
+        .unwrap();
+    // Its last try.
+    sqlx::query("UPDATE email_tokens SET attempts = 4")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let nd = NewDevice::new("new-phone");
+    let request = id_of(&ask(&app, &nd, email).await);
+    approve(&app, &c, &t, &nd, &request).await;
+    let next = totp.generate(crate::db::now() as u64 + totp.period);
+    let sign_ins = waiting(&state, email, 3).await;
+    let (_, tf, options) = passkey_challenge(&app, email, pw).await;
+    let answer = json!({ "two_factor_token": tf, "credential": key.assert(&options, true) });
+    let all = async || {
+        let finish = "/api/auth/2fa/passkey/finish";
+        [
+            verify(&app, &sign_ins[0], "recovery", &codes[0]).await,
+            verify(&app, &sign_ins[1], "email", &emailed).await,
+            verify(&app, &sign_ins[2], "totp", &next).await,
+            call(&app, Method::POST, finish, None, answer.clone()).await,
+            poll_owned(&app, &request, &nd).await,
+        ]
+    };
+
+    let postgres = std::env::var("PASSAUTH_TEST_DATABASE_URL").is_ok();
+    let (break_it, mend_it): (&[&'static str], &'static str) = if postgres {
+        (
+            &[
+                "CREATE FUNCTION fail_sessions() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$ LANGUAGE plpgsql",
+                "CREATE TRIGGER fail_sessions BEFORE INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION fail_sessions()",
+            ],
+            "DROP TRIGGER fail_sessions ON sessions",
+        )
+    } else {
+        (
+            &[
+                "CREATE TRIGGER fail_sessions BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'injected'); END",
+            ],
+            "DROP TRIGGER fail_sessions",
+        )
+    };
+    for sql in break_it {
+        sqlx::query(*sql).execute(&state.db).await.unwrap();
+    }
+    for (n, (s, v)) in all().await.into_iter().enumerate() {
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{n}: {v}");
+    }
+    let tries: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(failures), 0) FROM two_factor_failures")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(tries, 0, "right codes count as no wrong try");
+    sqlx::query(mend_it).execute(&state.db).await.unwrap();
+    for (n, (s, v)) in all().await.into_iter().enumerate() {
+        assert_eq!(s, StatusCode::OK, "{n}: {v}");
+        assert!(v["access_token"].is_string(), "{n}: {v}");
+    }
+    // Each of them once.
+    let again = all().await;
+    for (s, v) in &again[..4] {
+        assert_eq!(*s, StatusCode::BAD_REQUEST, "{v}");
+    }
+    assert_eq!(again[4].1["status"], "used");
 }

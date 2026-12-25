@@ -5365,6 +5365,57 @@ fn the_two_step_lockout_alert_links_to_the_session_list() {
 /// Turn on an authenticator app for the account of `token` (`email`, `pw`: turning
 /// it on needs a reauth token); its recovery codes.
 async fn enable_totp(app: &Router, email: &str, pw: &str, token: &str) -> Vec<String> {
+    let en = turn_on_totp(app, email, pw, token).await.1;
+    serde_json::from_value(en["recovery_codes"].clone()).unwrap()
+}
+
+/// [`enable_totp`] for an account that has recovery codes already: the authenticator.
+async fn add_totp(app: &Router, email: &str, pw: &str, token: &str) -> Totp {
+    turn_on_totp(app, email, pw, token).await.0
+}
+
+/// New recovery codes.
+async fn recovery_codes(app: &Router, email: &str, pw: &str, token: &str) -> Vec<String> {
+    let reauth = reauth_token(app, email, pw, token).await;
+    let (s, v) = call_with(
+        app,
+        Method::POST,
+        "/api/account/2fa/recovery",
+        Some(token),
+        &[("x-reauth-token", &reauth)],
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    serde_json::from_value(v["recovery_codes"].clone()).unwrap()
+}
+
+/// Register a security key.
+async fn add_security_key(app: &Router, email: &str, pw: &str, token: &str) -> SoftKey {
+    let reauth = reauth_token(app, email, pw, token).await;
+    let (s, start) = call_with(
+        app,
+        Method::POST,
+        "/api/account/2fa/passkey/register/start",
+        Some(token),
+        &[("x-reauth-token", &reauth)],
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{start}");
+    let (key, credential) = SoftKey::create(&start["options"]);
+    ok(
+        app,
+        Method::POST,
+        "/api/account/2fa/passkey/register/finish",
+        token,
+        json!({ "registration_id": start["registration_id"], "name": "Key", "credential": credential }),
+    )
+    .await;
+    key
+}
+
+async fn turn_on_totp(app: &Router, email: &str, pw: &str, token: &str) -> (Totp, Value) {
     let setup = ok(
         app,
         Method::POST,
@@ -5386,7 +5437,7 @@ async fn enable_totp(app: &Router, email: &str, pw: &str, token: &str) -> Vec<St
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{en}");
-    serde_json::from_value(en["recovery_codes"].clone()).unwrap()
+    (totp, en)
 }
 
 /// `PUT /api/admin/settings`.

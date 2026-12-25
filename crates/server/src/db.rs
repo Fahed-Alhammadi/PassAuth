@@ -840,7 +840,10 @@ pub async fn delete_secret(db: &Db, name: &str) -> Result<()> {
 }
 
 /// Read an admin-changed server setting (None = use the env default).
-pub async fn setting(db: &Db, name: &str) -> Result<Option<String>> {
+pub async fn setting<'e, E>(db: E, name: &str) -> Result<Option<String>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
     Ok(
         sqlx::query_scalar("SELECT value FROM server_settings WHERE name = $1")
             .bind(name)

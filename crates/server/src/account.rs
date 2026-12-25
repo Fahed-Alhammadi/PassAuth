@@ -529,10 +529,15 @@ async fn email_enable(
 ) -> ApiResult<Json<Value>> {
     let reauth = reauth_header(&headers);
     check_reauth(&state, &user, reauth, REAUTH_FIRST)?;
-    if !twofactor::verify_email_code(&state.db, &user.user_id, "2fa-setup", b.code.trim()).await? {
+    let checked =
+        twofactor::check_email_code(&state.db, &user.user_id, "2fa-setup", b.code.trim()).await?;
+    let Some(proof) = checked else {
+        return Err(ApiError::invalid_code("invalid code"));
+    };
+    let mut tx = state.db.begin().await?;
+    if !proof.spend(&mut tx, &user.user_id).await? {
         return Err(ApiError::invalid_code("invalid code"));
     }
-    let mut tx = state.db.begin().await?;
     twofactor::upsert(&mut tx, &user.user_id, twofactor::EMAIL, "{}", true).await?;
     let codes = first_recovery_codes(&mut tx, &user).await?;
     two_step_enabled(&mut tx, &state, &user, twofactor::EMAIL, codes.is_some()).await?;

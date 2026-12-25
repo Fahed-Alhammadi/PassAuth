@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::pool::WriteTx;
+use crate::twofactor;
 
 /// An app on disk whose writes wait for half a second, unless this runs on PostgreSQL.
 async fn on_sqlite() -> Option<(Router, AppState, std::path::PathBuf)> {
@@ -30,6 +31,25 @@ async fn long_write(state: &AppState, wait: u64) -> WriteTx {
         .unwrap();
     state.db.wait_ms.store(wait, Ordering::Relaxed);
     tx
+}
+
+/// The answer to `request` when a long write takes the turn right after its first write.
+async fn cut_in<F>(state: &AppState, request: F) -> (StatusCode, Value)
+where
+    F: Future<Output = (StatusCode, Value)> + Send + 'static,
+{
+    // The turn goes round in the order they ask for it.
+    let first = long_write(state, 1000).await;
+    let request = tokio::spawn(request);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let db = state.db.clone();
+    let second = tokio::spawn(async move { db.begin().await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(first);
+    let answer = request.await.unwrap();
+    drop(second.await.unwrap());
+    state.db.wait_ms.store(0, Ordering::Relaxed);
+    answer
 }
 
 async fn refresh(app: &Router, token: &Value) -> (StatusCode, Value) {
@@ -171,6 +191,166 @@ async fn guesses_that_cannot_be_counted_are_not_answered() {
     assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
     let (s, v) = open_send(&app, "192.0.2.90", send, Some("right-verifier")).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A long write between checking a two-step code and making the session: the code and the
+/// sign-in are as good as before.
+#[tokio::test]
+async fn a_two_step_code_is_not_lost_to_a_long_write() {
+    let Some((app, state, dir)) = on_sqlite().await else {
+        return;
+    };
+    let (email, pw) = ("busy-e@example.com", "pw-busy-1234");
+    register(&app, email, pw).await;
+    let t = token(&app, email, pw).await;
+    let id = user_id(&app, &t).await;
+    let key = add_security_key(&app, email, pw, &t).await;
+    let totp = add_totp(&app, email, pw, &t).await;
+    // The code of the next step: the one of now turned the method on.
+    let next = || totp.generate(crate::db::now() as u64 + totp.period);
+    let codes = recovery_codes(&app, email, pw, &t).await;
+    let emailed = twofactor::issue_email_code(&state.db, &id, "2fa")
+        .await
+        .unwrap();
+    for (provider, code) in [
+        ("recovery", codes[0].clone()),
+        ("email", emailed),
+        ("totp", next()),
+        ("passkey", String::new()),
+    ] {
+        let (path, body) = if provider == "passkey" {
+            let (_, tf, options) = passkey_challenge(&app, email, pw).await;
+            let credential = key.assert(&options, true);
+            (
+                "/api/auth/2fa/passkey/finish",
+                json!({ "two_factor_token": tf, "credential": credential }),
+            )
+        } else {
+            let (_, l) = login(&app, email, pw, "d2").await;
+            (
+                "/api/auth/2fa/verify",
+                json!({ "two_factor_token": l["two_factor_token"], "provider": provider, "code": code }),
+            )
+        };
+        let send = {
+            let app = app.clone();
+            move |body| async move { call(&app, Method::POST, path, None, body).await }
+        };
+        let answer = cut_in(&state, send.clone()(body.clone())).await;
+        assert!(is_busy(&answer), "{provider}: {answer:?}");
+        let (s, v) = send.clone()(body.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{provider}: {v}");
+        assert!(v["access_token"].is_string(), "{provider}: {v}");
+        // And it worked once.
+        let (s, _) = send(body).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{provider}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A wrong code whose count couldn't be finished doesn't end the sign-in either.
+#[tokio::test]
+async fn a_wrong_code_during_a_long_write_keeps_the_sign_in() {
+    let Some((app, state, dir)) = on_sqlite().await else {
+        return;
+    };
+    let (email, pw) = ("busy-w@example.com", "pw-busy-1234");
+    register(&app, email, pw).await;
+    let t = token(&app, email, pw).await;
+    let codes = enable_totp(&app, email, pw, &t).await;
+    let (_, l) = login(&app, email, pw, "d2").await;
+    let verify = |code: &str| {
+        let body = json!({
+            "two_factor_token": l["two_factor_token"], "provider": "recovery", "code": code,
+        });
+        let app = app.clone();
+        async move { call(&app, Method::POST, "/api/auth/2fa/verify", None, body).await }
+    };
+    let answer = cut_in(&state, verify("WRONG-CODE")).await;
+    assert!(is_busy(&answer), "{answer:?}");
+    let tries: i64 = sqlx::query_scalar("SELECT failures FROM two_factor_failures")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(tries, 1, "the wrong code stays counted");
+    let (s, v) = verify(&codes[0]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same for the approval of a new device.
+#[tokio::test]
+async fn an_approval_is_not_lost_to_a_long_write() {
+    use super::device_login::{NewDevice, approve, ask, id_of, poll_owned, polled};
+    let Some((app, state, dir)) = on_sqlite().await else {
+        return;
+    };
+    let (email, pw) = ("busy-f@example.com", "pw-busy-1234");
+    let c = register(&app, email, pw).await;
+    let t = token(&app, email, pw).await;
+    let nd = NewDevice::new("new-phone");
+    let id = id_of(&ask(&app, &nd, email).await);
+    approve(&app, &c, &t, &nd, &id).await;
+    let (s, mut v) = cut_in(&state, poll_owned(&app, &id, &nd)).await;
+    if s != StatusCode::OK {
+        v = polled(&app, &id, &nd).await;
+    }
+    assert_eq!(v["status"], "approved", "{v}");
+    assert!(v["access_token"].is_string(), "{v}");
+    assert_eq!(polled(&app, &id, &nd).await["status"], "used");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The admin page's codes, for signing in and for its settings.
+#[tokio::test]
+async fn an_admin_code_is_not_lost_to_a_long_write() {
+    let mut config = test_config().await;
+    if crate::db::is_postgres(&config.database_url) {
+        return;
+    }
+    let dir = on_disk(&mut config);
+    let state = App::new(config).await.unwrap();
+    let app = crate::router(state.clone());
+    let send = |path: &'static str, token: Option<String>, body: Value| {
+        let app = app.clone();
+        async move { call(&app, Method::POST, path, token.as_deref(), body).await }
+    };
+    let password = json!({ "token": "test-admin" });
+    let (s, v) = send("/api/admin/login", None, password.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let admin = v["token"].as_str().map(str::to_owned);
+    let (_, setup) = send("/api/admin/2fa/setup", admin.clone(), json!({})).await;
+    let totp = Totp::parse(setup["uri"].as_str().unwrap()).unwrap();
+    let code = json!({ "code": totp.generate(crate::db::now() as u64) });
+    let (s, v) = send("/api/admin/2fa/enable", admin.clone(), code).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let codes: Vec<String> = serde_json::from_value(v["recovery_codes"].clone()).unwrap();
+
+    let (_, l) = send("/api/admin/login", None, password).await;
+    let body = json!({ "pending": l["pending"], "code": codes[0] });
+    let sign_in = || send("/api/admin/login/2fa", None, body.clone());
+    let mut answer = cut_in(&state, sign_in()).await;
+    if answer.0 != StatusCode::OK {
+        assert!(is_busy(&answer), "{answer:?}");
+        answer = sign_in().await;
+    }
+    assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
+    let admin = answer.1["token"].as_str().map(str::to_owned);
+
+    let renew = || {
+        send(
+            "/api/admin/2fa/recovery-codes",
+            admin.clone(),
+            json!({ "code": codes[1] }),
+        )
+    };
+    let mut answer = cut_in(&state, renew()).await;
+    if answer.0 != StatusCode::OK {
+        assert!(is_busy(&answer), "{answer:?}");
+        answer = renew().await;
+    }
+    assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
