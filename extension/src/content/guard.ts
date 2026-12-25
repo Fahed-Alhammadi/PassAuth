@@ -127,8 +127,6 @@ export function clickGate(target: Element) {
       if (document.hasFocus()) keys = true;
       else armAsked = now();
     },
-    /** PassAuth moved or resized the frame: nothing to wait for (kept for the frame channel). */
-    moved() {},
     stop() {
       io?.disconnect();
       window.removeEventListener("pointerover", enter, true);

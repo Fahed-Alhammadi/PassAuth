@@ -73,14 +73,14 @@ const FILL_FAILED = pageText`PassAuth couldn't fill this page. Open PassAuth for
  */
 export async function inlineInfo(sender: Sender): Promise<InlineInfo> {
   const { settings, tokens, hiddenSites } = await local.get();
-  const off: InlineInfo = { mode: "off", status: "locked", count: 0 };
+  const off: InlineInfo = { mode: "off", status: "locked" };
   const top = parse(sender.tab?.url ?? "");
   if (settings.inlineMenu === "off" || !tokens || !top) return off;
   // Only frames on the same site as the tab: fill() refuses the others anyway.
   if (!sameSiteAsTab(webFrame(sender)) || isHidden(hiddenSites, top.hostname)) return off;
-  // From the match index when there is one: no decrypting the vault for an icon.
-  const count = await countMatching(top.href);
-  return count === null ? { mode: settings.inlineMenu, status: "locked", count: 0 } : { mode: settings.inlineMenu, status: "unlocked", count };
+  // Null means locked. From the match index when there is one: no decrypting the vault for an icon. How many match stays here.
+  const locked = (await countMatching(top.href)) === null;
+  return { mode: settings.inlineMenu, status: locked ? "locked" : "unlocked" };
 }
 
 /** page:inlineOpen: a nonce for a new menu in the sender's frame (one menu per tab), or null when this frame may not have one. */

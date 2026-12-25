@@ -505,7 +505,7 @@ test("S12: over-long user names and passwords are not offered (1 KiB / 4 KiB)", 
 test('S7: a sandboxed frame (origin "null") on the site\'s URL is not the site', async () => {
   expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "pw" }, { ...page(0), origin: "null" })).data).toBe(false);
   expect(fake.session.data.has("save:1")).toBe(false);
-  expect((await fake.deliver({ type: "page:inlineInfo" }, { ...page(3), origin: "null" })).data).toStrictEqual({ mode: "off", status: "locked", count: 0 });
+  expect((await fake.deliver({ type: "page:inlineInfo" }, { ...page(3), origin: "null" })).data).toStrictEqual({ mode: "off", status: "locked" });
   // A passkey request from it goes to the browser's own authenticators.
   expect(await fake.deliver({ type: "passkey:get", options: { challenge: "AAAA" }, bridgeId: "b" }, { ...page(0), origin: "null" })).toStrictEqual({ fallback: true });
 });

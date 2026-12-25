@@ -3,8 +3,7 @@
  * to the extension's origin only, so a frame the website navigated elsewhere never receives anything. The nonce
  * that ties the frame to its menu or pending save travels this way after the frame has loaded, never in the
  * frame's URL. The website can post to the frame as well (it is the same parent window), so the frame accepts a
- * well-formed nonce only once, "moved" (which can only make it more careful), and "focus" only with its own nonce
- * (which the page never sees): the page can't move the keyboard focus into PassAuth's list.
+ * well-formed nonce only once, and "focus" only with its own nonce (which the page never sees): the page can't move the keyboard focus into PassAuth's list.
  *
  * The other way, the frame never posts to the parent window: the page would receive the message too, and with it
  * `e.source`, a handle on the frame's window (enough to focus it without a user gesture, or to navigate it to a
@@ -14,7 +13,7 @@
  * background/save-prompt.ts).
  */
 
-export type FrameMessage = { passauth: "nonce"; nonce: string } | { passauth: "moved" } | { passauth: "focus"; nonce: string };
+export type FrameMessage = { passauth: "nonce"; nonce: string } | { passauth: "focus"; nonce: string };
 
 const NONCE = /^[\w-]{8,64}$/;
 
@@ -44,14 +43,6 @@ export function receiveNonce(): Promise<string> {
       resolve(d.nonce);
     };
     window.addEventListener("message", onMessage);
-  });
-}
-
-/** Framed page side: `fn` runs when the parent says the frame was moved or resized. */
-export function onMoved(fn: () => void) {
-  window.addEventListener("message", (e: MessageEvent) => {
-    const d = e.data as Partial<{ passauth: string }> | null;
-    if (e.source === window.parent && d?.passauth === "moved") fn();
   });
 }
 

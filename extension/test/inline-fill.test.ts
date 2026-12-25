@@ -342,7 +342,7 @@ describe("the inline menu's rows and actions", () => {
     expect((await fake.deliver({ type: "inline:hide", nonce }, menuFrame)).ok).toBe(true);
     expect(fake.local.data.get("hiddenSites")).toStrictEqual(["shop.example"]);
     expect(sent("inline:off").map((s) => s.options)).toStrictEqual([undefined]);
-    expect((await fake.deliver({ type: "page:inlineInfo" }, page(0))).data).toStrictEqual({ mode: "off", status: "locked", count: 0 });
+    expect((await fake.deliver({ type: "page:inlineInfo" }, page(0))).data).toStrictEqual({ mode: "off", status: "locked" });
     expect((await fake.deliver({ type: "page:inlineOpen" }, page(3, "https://login.shop.example"))).data).toBe(null);
     // Used up.
     expect(await fake.deliver({ type: "inline:hide", nonce }, menuFrame)).toMatchObject({ ok: false, code: "expired" });
