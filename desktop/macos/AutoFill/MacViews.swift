@@ -812,11 +812,11 @@ private let defaultMatches: [(UrlMatch, String)] = [
 private func matchHelp(_ m: UrlMatch) -> String {
     switch m {
     case .host: "Same host name and port only: login.example.com doesn't match www.example.com."
-    case .startsWith: "The page address must start with the saved one: example.com/shop matches example.com/shop/cart."
+    case .startsWith: "The page address must start with the saved one: https://example.com/team matches https://example.com/team/sign-in."
     case .regex: "A saved website written as a pattern (such as ^https://example\\.com/) is tested against the page address; a plain address matches by base domain. Advanced."
-    case .exact: "The page address must be exactly the saved one: example.com/login matches only that page."
+    case .exact: "The page address must be exactly the saved one: https://example.com/login and nothing else."
     case .never: "Never suggest or fill logins automatically. Items can still set their own matching."
-    default: "login.example.com and www.example.com both match example.com."
+    default: "The same website with all its subdomains: example.com also matches login.example.com."
     }
 }
 
