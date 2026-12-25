@@ -232,7 +232,7 @@ async function rows(sender: Sender, nonce: string): Promise<InlineItems> {
   let logins = byLastUsed(await matching(sender.tab?.url ?? ""), used);
   if (kind !== "otp") {
     const page = kind === "login" ? menuPage(m) : null;
-    const passkeys = page ? await menuPasskeys(page) : [];
+    const passkeys = page ? await menuPasskeys(page).catch(loggedAs([], "Listing passkeys in the inline menu")) : [];
     return {
       ...base,
       locked: false,

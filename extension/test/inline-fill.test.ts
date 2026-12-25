@@ -351,6 +351,19 @@ describe("the inline menu's rows and actions", () => {
     expect(answers).toHaveLength(1);
   });
 
+  test("ext-bg-7: a problem with the passkeys never takes the logins out of the menu", async () => {
+    await waitingPage();
+    const owner = vi.spyOn(v, "owner").mockImplementation(() => {
+      throw new Error("locked meanwhile");
+    });
+    const nonce = await openMenu({ kind: "login" });
+    const { data } = await fake.deliver({ type: "inline:items", nonce }, menuFrame);
+    expect(owner).toHaveBeenCalled();
+    owner.mockRestore();
+    expect(data.items).toHaveLength(2);
+    expect(data.passkeys).toBe(undefined);
+  });
+
   test("ext-bg-7: a passkey is offered only while unlocked, only on a login field, and only a listed one is taken", async () => {
     const { id, answers } = await waitingPage();
     v.data.unlocked = false;
