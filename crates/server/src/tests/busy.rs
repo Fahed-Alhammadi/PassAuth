@@ -184,7 +184,24 @@ async fn guesses_that_cannot_be_counted_are_not_answered() {
         let answer = open_send(&app, "192.0.2.90", send, Some(verifier)).await;
         assert!(is_busy(&answer), "{verifier}: {answer:?}");
     }
+    // While the hour's wrong passwords are used up: one answer for right and wrong.
     drop(long);
+    let locked = async |wrong: i64| {
+        sqlx::query("UPDATE sends SET wrong_passwords = $1, wrong_since = $2")
+            .bind(wrong)
+            .bind(crate::db::now())
+            .execute(&state.db)
+            .await
+            .unwrap();
+    };
+    locked(100).await;
+    let long = long_write(&state, 300).await;
+    for verifier in ["wrong-verifier", "right-verifier"] {
+        let (s, v) = open_send(&app, "192.0.2.91", send, Some(verifier)).await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{verifier}: {v}");
+    }
+    drop(long);
+    locked(0).await;
     let (s, v) = verify(&codes[0]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, v) = open_send(&app, "192.0.2.90", send, Some("wrong-verifier")).await;
