@@ -33,7 +33,7 @@ A login fills only on the site it was saved for. If you use one account on sever
 Add a code by scanning or pasting it in a login. It counts down next to the password, and is copied for you after you fill. Keep the
 recovery codes a website gives you as well.
 
-Passkeys are offered in the same menus as passwords. They sync to your devices with the rest of your vault.
+Passkeys are offered in the same menus as passwords. If the browser extension is locked, it asks you to unlock first. They sync to your devices with the rest of your vault.
 
 ## Import
 

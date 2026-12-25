@@ -36,6 +36,14 @@ the new device.
 - Fill with the keyboard: Ctrl+Shift+L (⌘+Shift+L on a Mac). Press it again within five seconds for the next login. Open the
   extension with Ctrl+Shift+Y (⌘+Shift+Y), and copy a new password with Ctrl+Shift+9 (⌘+Shift+9).
 - After you sign in somewhere new, it offers to save the login, or to add the site to a login you already have.
+- If PassAuth was locked while you signed in, or the site sent you on to another one, a dot shows on its toolbar icon. Unlock and open
+  PassAuth within two minutes to save the login.
+- If a website asks for a passkey while PassAuth is locked, its window asks you to unlock first. You can also use the browser instead.
+- What you copy from PassAuth is cleared from the clipboard after 30 seconds, and so is anything you copied in the meantime. To keep
+  that, turn on **Only clear what PassAuth copied** under **Settings → Autofill** (not in Safari); your browser asks whether PassAuth
+  may read the clipboard.
+- The vault locks after the time you choose. **On system lock** works in Chrome, Edge and other Chromium browsers. Firefox and Safari
+  don't tell extensions when the computer locks, so choose a time there.
 - To stop the browser from offering to save passwords itself, turn on **Make PassAuth your default password manager** in the
   extension's settings.
 
