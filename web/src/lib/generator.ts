@@ -91,3 +91,15 @@ export function generatorRequest(s: GeneratorSettings): GeneratorRequest {
     },
   };
 }
+
+/** Saved options as stored (by any version, or damaged), tidied by the same rules as `generatorRequest`. */
+export function tidyGeneratorSettings(stored: unknown): GeneratorSettings {
+  const s = (stored && typeof stored === "object" ? stored : {}) as Partial<GeneratorSettings>;
+  const part = <T>(v: T | undefined) => (v && typeof v === "object" ? v : {}) as T;
+  const all: GeneratorSettings = { mode: "password", password: part(s.password), passphrase: part(s.passphrase) };
+  return {
+    mode: s.mode === "passphrase" ? "passphrase" : "password",
+    password: generatorRequest(all).options as PasswordOptions,
+    passphrase: generatorRequest({ ...all, mode: "passphrase" }).options as PassphraseOptions,
+  };
+}

@@ -2970,6 +2970,16 @@ function sameItem(a: VaultEntry, b: VaultEntry) {
   return a.vaultId === b.vaultId && a.deletedAt === b.deletedAt && canonical(a.item, ["rev"]) === canonical(b.item, ["rev"]);
 }
 
+/**
+ * What a person sees is the same in both: place, trash state and content. Left out is what changes without anyone
+ * editing the item: its encryption, the times and counters, and the file list (the editor always saves the list the
+ * item has, `withAttachmentsOf`). An open editor may take the newer one as its base then.
+ */
+export function sameContent(a: VaultEntry, b: VaultEntry): boolean {
+  const ignore = ["rev", "format", "updated_at", "attachments"];
+  return a.vaultId === b.vaultId && a.deletedAt === b.deletedAt && canonical(a.item, ignore) === canonical(b.item, ignore);
+}
+
 /** The server already holds `next` in `vaultId`: an earlier try of this save was stored, only its answer got lost. */
 function holds(entry: VaultEntry, next: Item, vaultId: string) {
   // updated_at is set per try, and the core stamps `format` and counts `rev` when it encrypts.
@@ -3554,8 +3564,12 @@ export function oversizedForImport(vaultId: string, items: Item[], maxItemKib: n
  * per request. After a network or server failure a batch is sent again with the same item ids and the same request,
  * so a batch that was saved but whose answer got lost isn't saved twice. Items too large for the server must be left
  * out first (`oversizedForImport`): a batch is saved whole or not at all.
+ *
+ * `ids`: the items' ids, one per item, from a caller that may go on after a failure with the items not confirmed yet.
+ * The batch that failed may have been stored with only its answer lost, so it must be sent again under the same ids:
+ * what the vault then holds already isn't sent twice.
  */
-export async function importItems(vaultId: string, items: Item[], progress?: (done: number) => void, limits?: ImportLimits) {
+export async function importItems(vaultId: string, items: Item[], progress?: (done: number) => void, limits?: ImportLimits, ids?: readonly string[]) {
   requireWritableServer();
   const gen = generation;
   const now = Math.floor(Date.now() / 1000);
@@ -3572,18 +3586,18 @@ export async function importItems(vaultId: string, items: Item[], progress?: (do
   await sync();
 
   async function sendBatches() {
-    for (const it of items) {
+    for (const [n, it] of items.entries()) {
       const item = forImport(it, now);
       const size = encryptedSizeBound(item);
       if (batch.length && (batch.length >= perRequest || bytes + size > IMPORT_BATCH_BYTES)) await send();
-      batch.push({ id: core.newId(), item });
+      batch.push({ id: ids?.[n] ?? core.newId(), item });
       bytes += size;
     }
     if (batch.length) await send();
   }
   async function send() {
     if (gen !== generation) throw new Error(LOCKED_DURING_IMPORT);
-    await sendImportBatch(vaultId, batch, gen);
+    await sendImportBatch(vaultId, batch, gen, ids !== undefined);
     done += batch.length;
     progress?.(done);
     batch = [];
@@ -3598,8 +3612,11 @@ export async function importItems(vaultId: string, items: Item[], progress?: (do
  * (a batch that turned out to be stored already, another device's write in between) a sync brings the vault's own.
  * When the vault changed before the request was stored (`manifestRaced`, nothing written) it syncs and sends the same
  * items with a new manifest, at most `MANIFEST_TRIES` such sends.
+ *
+ * `known`: the ids may have been sent by an earlier import run, in batches cut elsewhere. "Already exists" then says
+ * nothing about the whole batch: a sync shows which items the vault holds, and only the others are sent.
  */
-async function sendImportBatch(vaultId: string, batch: { id: string; item: Item }[], gen: number) {
+async function sendImportBatch(vaultId: string, batch: { id: string; item: Item }[], gen: number, known = false) {
   // Look the key up for every encryption: a sync (the previous batch's, or after a key change) frees the old handle.
   const encrypt = () => {
     const v = vaultFor(vaultId);
@@ -3648,6 +3665,16 @@ async function sendImportBatch(vaultId: string, batch: { id: string; item: Item 
         items = encrypt(); // the same ids under the new key
         epoch = vaultFor(vaultId).epoch;
         ({ manifest, body } = request(items));
+      } else if (known && itemExists(e)) {
+        await catchUp();
+        const missing = batch.filter((b) => !synced?.items.has(b.id));
+        if (!missing.length) return;
+        if (missing.length === batch.length) throw e;
+        batch = missing;
+        items = encrypt();
+        epoch = vaultFor(vaultId).epoch;
+        ({ manifest, body } = request(items));
+        attempt = 0;
       } else if (attempt > 1 && itemExists(e)) {
         // A batch is saved whole or not at all, and its ids are new: an earlier try was saved, only its answer got lost.
         return;

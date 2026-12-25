@@ -5,9 +5,14 @@ import { SigningNotices } from "../components/SignedSharing";
 import { StartNewListButton, UseServerListButton } from "../components/EmergencyRoster";
 import { Wordmark } from "../components/Logo";
 import { OfflineStatus, signOut } from "../components/OfflineChanges";
+import { FolderDialog } from "../components/BulkItems";
+import { LeaveGuard } from "../components/LeaveGuard";
 import { ConfirmDialog, Icon, toast, type IconName } from "../components/ui";
 import { SERVER_UPDATE_NEEDED, api, friendlyError, hasFeature, usePolicies, usePublicConfig } from "../lib/api";
-import { keepDraftFor } from "../lib/drafts";
+import { clearDraft, keepDraftFor } from "../lib/drafts";
+import { dismissImport, useImportRun } from "../lib/import-run";
+import { askLeave } from "../lib/leave-guard";
+import { filterPath, NEW_VAULT, VAULT_SETTINGS } from "../lib/routes";
 import { invitationNotice, invitationsKey } from "../lib/invitations";
 import { getDesktop } from "../lib/platform";
 import {
@@ -36,7 +41,7 @@ const KINDS: [ItemKind, string, IconName][] = [
   ["ssh_key", "SSH keys", "terminal"],
 ];
 
-export const filterPath = (filter: string) => `/vault/${encodeURIComponent(filter)}`;
+export { filterPath };
 
 /** Item counts for the sidebar, in one pass over the vault. */
 function useCounts() {
@@ -59,14 +64,19 @@ export function Shell() {
   const lockShortcut = getDesktop()?.lockShortcut;
   const canExport = exportAllowed(usePolicies());
   const sends = hasFeature(usePublicConfig(), "sends");
-  // A prepared edit (desktop) lives only while its item's route is open.
+  const [folder, setFolder] = useState<string | null>(null);
+  // A prepared edit lives only while its item's route is open.
   const { pathname } = useLocation();
   useEffect(() => keepDraftFor(pathname), [pathname]);
+  // Locked or signed out: it may hold a password, which must not wait in memory or meet the next account.
+  useEffect(() => clearDraft, []);
 
   return (
     // data-passauth-ignore: the extension offers no fill and no save in PassAuth's own vault (item editor, Send,
     // settings): typing a login into the editor isn't a sign-in to this site.
     <div className="shell" data-shell data-passauth-ignore>
+      <SkipLink />
+      <LeaveGuard />
       <aside className="sidebar">
         <Wordmark />
         <nav className="nav" aria-label="Items">
@@ -82,23 +92,31 @@ export function Shell() {
             </NavLink>
           ))}
         </nav>
-        {vaults.length > 1 && (
-          <nav className="nav" aria-label="Vaults">
-            <div className="nav-title">Vaults</div>
-            {vaults.map((v) => (
-              <NavLink key={v.id} to={filterPath(`vault:${v.id}`)}>
-                <Icon name={v.kind === "sealed" ? "share" : "lock"} /> <span className="label">{v.name}</span>
-              </NavLink>
-            ))}
-          </nav>
-        )}
+        <nav className="nav" aria-label="Vaults">
+          <div className="nav-title nav-row">
+            <span className="label">Vaults</span>
+            <Link to={VAULT_SETTINGS} state={NEW_VAULT} className="nav-side" aria-label="New vault" title="New vault">
+              <Icon name="plus" size={16} />
+            </Link>
+          </div>
+          {vaults.map((v) => (
+            <NavLink key={v.id} to={filterPath(`vault:${v.id}`)}>
+              <Icon name={v.kind === "sealed" ? "share" : "lock"} /> <span className="label">{v.name}</span>
+            </NavLink>
+          ))}
+        </nav>
         {folders.length > 0 && (
           <nav className="nav" aria-label="Folders">
             <div className="nav-title">Folders</div>
             {folders.map((f) => (
-              <NavLink key={f} to={filterPath(`folder:${f}`)}>
-                <Icon name="folder" /> <span className="label">{f}</span>
-              </NavLink>
+              <div key={f} className="nav-row">
+                <NavLink to={filterPath(`folder:${f}`)}>
+                  <Icon name="folder" /> <span className="label">{f}</span>
+                </NavLink>
+                <button type="button" className="nav-side" aria-label={`Rename or remove folder ${f}`} title="Rename or remove" onClick={() => setFolder(f)}>
+                  <Icon name="more" size={16} />
+                </button>
+              </div>
             ))}
           </nav>
         )}
@@ -137,11 +155,11 @@ export function Shell() {
               </span>
             )}
           </NavLink>
-          <button type="button" onClick={() => lock()}>
+          <button type="button" onClick={() => askLeave(lock)}>
             <Icon name="lock" /> Lock
             {lockShortcut && <kbd className="nav-kbd">{lockShortcut}</kbd>}
           </button>
-          <button type="button" onClick={() => void signOut()}>
+          <button type="button" onClick={() => askLeave(() => void signOut())}>
             <Icon name="logout" /> Sign out
           </button>
         </nav>
@@ -149,6 +167,7 @@ export function Shell() {
       <Outlet />
       {/* A device asking to sign in to this account: the approval sheet, on every page of the vault. */}
       <SignInRequestSheet />
+      {folder !== null && <FolderDialog key={folder} folder={folder} onClose={() => setFolder(null)} />}
       <nav className="tabbar" aria-label="Main">
         <NavLink to="/vault">
           <Icon name="vault" size={22} /> Vault
@@ -159,37 +178,41 @@ export function Shell() {
         <NavLink to="/settings">
           <Icon name="settings" size={22} /> Settings
         </NavLink>
-        <button type="button" onClick={() => lock()}>
-          <Icon name="lock" size={22} /> Lock
-        </button>
+        <NavLink to="/more">
+          <Icon name="more" size={22} /> More
+        </NavLink>
       </nav>
     </div>
   );
 }
 
-/** Phones: the sidebar's filters and tools as one select above the item list. */
+/** First stop of the Tab key: past the sidebar, to the open item, the list or the page. */
+function SkipLink() {
+  return (
+    <button
+      type="button"
+      className="skip-link"
+      onClick={() => {
+        const to = [".detail-pane h1", ".list-pane h2", ".page h1"].map((s) => document.querySelector<HTMLElement>(s)).find((el) => el && el.getClientRects().length > 0);
+        if (!to) return;
+        to.tabIndex = -1;
+        to.focus();
+      }}
+    >
+      Skip to content
+    </button>
+  );
+}
+
+/** Phones: the sidebar's filters as one select above the item list. It only filters; the tools are on the More page. */
 export function FilterSelect({ filter }: { filter: string }) {
   const nav = useNavigate();
   const { vaults } = useVault();
   const { counts, folders } = useCounts();
-  const canExport = exportAllowed(usePolicies());
-  const sends = hasFeature(usePublicConfig(), "sends");
   return (
     <label className="field list-filter">
       <span className="sr-only">Show</span>
-      <select
-        className="select"
-        value={filter}
-        onChange={(e) => {
-          const v = e.target.value;
-          if (v === "#health") nav("/health");
-          else if (v === "#sends") nav("/sends");
-          else if (v === "#import") nav("/import");
-          else if (v === "#export") nav("/export");
-          else if (v === "#signout") void signOut();
-          else nav(filterPath(v));
-        }}
-      >
+      <select className="select" value={filter} onChange={(e) => nav(filterPath(e.target.value))}>
         <optgroup label="Items">
           <option value="all">All items ({counts.all})</option>
           <option value="favorites">Favorites ({counts.favorites})</option>
@@ -217,14 +240,7 @@ export function FilterSelect({ filter }: { filter: string }) {
             ))}
           </optgroup>
         )}
-        <optgroup label="More">
-          <option value="trash">Trash</option>
-          <option value="#health">Password health…</option>
-          {sends && <option value="#sends">Send…</option>}
-          <option value="#import">Import…</option>
-          {canExport && <option value="#export">Export…</option>}
-          <option value="#signout">Sign out</option>
-        </optgroup>
+        <option value="trash">Trash</option>
       </select>
     </label>
   );
@@ -363,6 +379,46 @@ export function ManifestNotices() {
   );
 }
 
+const count = (n: number) => n.toLocaleString();
+
+/** The import that is running, or how it ended, for someone who left the Import page. */
+export function ImportRunNotice({ onImportPage = false }: { onImportPage?: boolean }) {
+  const run = useImportRun();
+  const { vaults } = useVault();
+  if (!run) return null;
+  const vault = `"${vaults.find((v) => v.id === run.vaultId)?.name ?? "your vault"}"`;
+  if (run.state === "running")
+    return (
+      <div className="alert alert-info small notice" role="status" data-import-run="running">
+        <div className="grow">
+          <span>
+            Importing {count(run.done)} of {count(run.total)} items into {vault}. Keep this tab open until it finishes.
+          </span>
+          {!onImportPage && (
+            <div className="row">
+              <Link to="/import">Show the import</Link>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  const done = run.state === "done";
+  return (
+    <div className={`alert small notice ${done ? "alert-ok" : "alert-warn"}`} role={done ? "status" : "alert"} data-import-run={run.state}>
+      <div className="grow">
+        <span>
+          {done
+            ? `The import is finished: ${count(run.done)} ${run.done === 1 ? "item is" : "items are"} in ${vault}.`
+            : `The import stopped after ${count(run.done)} of ${count(run.total)} items. ${run.error ?? ""} Keep the export file: to finish, import it again. Items already saved will appear twice, so delete the duplicates afterwards.`}
+        </span>
+      </div>
+      <button type="button" className="btn btn-icon" aria-label="Dismiss" onClick={dismissImport}>
+        <Icon name="close" size={16} />
+      </button>
+    </div>
+  );
+}
+
 /** Account and vault notices shown above the item list, in the page flow (never over the toolbar). */
 export function Notices() {
   const { email, emailVerified, warnings, pendingRotations, vaults, invitations, policyViolations, emergencyNotice, serverOutdated } = useVault();
@@ -394,6 +450,7 @@ export function Notices() {
   return (
     <>
       <OfflineStatus />
+      <ImportRunNotice />
       {serverOutdated && (
         <div className="alert alert-warn small notice" role="alert" data-server-outdated>
           <div className="grow">

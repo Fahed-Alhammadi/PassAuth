@@ -1,0 +1,13 @@
+/** What the trash says about its deadline (admin setting `trash_days`; 0 or missing: items stay until someone deletes them). */
+const DAY = 86_400;
+const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
+const known = (days: number | undefined): days is number => typeof days === "number" && days > 0;
+
+export const trashRule = (days: number | undefined): string =>
+  known(days) ? `Items are deleted for good after ${days} ${days === 1 ? "day" : "days"} in the trash.` : "Items you move to the trash stay here until you delete them forever.";
+
+/** For one item. "At the earliest": the sweep runs from time to time, and the admin can change the setting. */
+export const trashedText = (deletedAt: number, days: number | undefined): string =>
+  known(days)
+    ? `In the trash since ${day(deletedAt)}. It is deleted for good after ${day(deletedAt + days * DAY)} at the earliest. Restore it to use it again.`
+    : "This item is in the trash. Restore it to use it again.";

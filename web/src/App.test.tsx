@@ -15,6 +15,13 @@ const h = vi.hoisted(() => {
   return { status: "logged-out" as string };
 });
 
+// The stores here have no server snapshot (the app only runs in a browser): their value stands in for it.
+vi.mock("react", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("react")>();
+  const useSyncExternalStore: typeof orig.useSyncExternalStore = (subscribe, get, server) => orig.useSyncExternalStore(subscribe, get, server ?? get);
+  return { ...orig, useSyncExternalStore };
+});
+
 vi.mock("react-router", async (importOriginal) => {
   const orig = await importOriginal<typeof import("react-router")>();
   return {
@@ -50,7 +57,7 @@ function sent(html: string): { to: string; replace: boolean; state: unknown } | 
 }
 
 const SIGN_IN_FORM = /Master password/;
-const APP_PAGES = ["/vault", "/vault/all", "/vault/all/some-item", "/generator", "/health", "/sends", "/emergency/abc", "/import", "/export", "/settings", "/settings/security"];
+const APP_PAGES = ["/vault", "/vault/all", "/vault/all/some-item", "/generator", "/health", "/sends", "/emergency/abc", "/import", "/export", "/more", "/settings", "/settings/security"];
 
 beforeEach(() => {
   h.status = "logged-out";
@@ -153,5 +160,26 @@ describe("after signing in", () => {
     expect(afterSignIn({ from: "settings" })).toBe("/vault");
     expect(afterSignIn("/settings")).toBe("/vault");
     expect(afterSignIn(null)).toBe("/vault");
+  });
+});
+
+describe("phones: the filter list only filters, the tools are on the More page", () => {
+  it("no option of the list signs out or opens a tool", () => {
+    const list = /<select.*?<\/select>/s.exec(at("/vault", "unlocked"))![0];
+    expect(list).toContain('value="trash"');
+    expect(list).not.toMatch(/Sign out|Import|Export|Password health/);
+  });
+
+  it("More starts with Lock and names every tool", () => {
+    const html = at("/more", "unlocked");
+    const page = html.slice(html.indexOf("page-inner"), html.indexOf("tabbar"));
+    const order = ["Lock PassAuth", "Password health", "Send", "Vaults and sharing", "Import", "Export", "Trash", "Sign out"].map((t) => page.search(new RegExp(`[> ]${t}<`)));
+    expect(Math.min(...order)).toBeGreaterThan(0);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(html).toMatch(/<nav class="tabbar".*href="\/more"/s);
+  });
+
+  it("the vaults and a way to a new one are in the sidebar even with one vault", () => {
+    expect(at("/vault", "unlocked")).toMatch(/aria-label="New vault"[^>]*href="\/settings\/vaults"|href="\/settings\/vaults"[^>]*aria-label="New vault"/);
   });
 });

@@ -14,6 +14,7 @@ import { SignOutPrompt, signOut } from "./components/OfflineChanges";
 import { AdminPage } from "./pages/Admin";
 import { ExportPage } from "./pages/Export";
 import { ImportPage } from "./pages/Import";
+import { MorePage } from "./pages/More";
 import { LoginPage } from "./pages/Login";
 import { RegisterPage } from "./pages/Register";
 import { SettingsPage } from "./pages/Settings";
@@ -181,6 +182,7 @@ export const routes: RouteObject[] = [
           { path: "/emergency/:id", element: <EmergencyVaultPage /> },
           { path: "/import", element: <ImportPage /> },
           { path: "/export", element: <ExportPage /> },
+          { path: "/more", element: <MorePage /> },
           { path: "/settings", element: <SettingsPage /> },
           { path: "/settings/:tab", element: <SettingsPage /> },
         ],

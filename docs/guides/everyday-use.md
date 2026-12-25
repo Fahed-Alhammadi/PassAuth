@@ -3,6 +3,7 @@
 - [Create your account](#create-your-account)
 - [Fill and save logins](#fill-and-save-logins)
 - [Verification codes and passkeys](#verification-codes-and-passkeys)
+- [Keep your vault tidy](#keep-your-vault-tidy)
 - [Import](#import) and [export](#export)
 - [Share a vault](#share-a-vault)
 - [Send a secret to anyone](#send-a-secret-to-anyone)
@@ -30,16 +31,31 @@ A login fills only on the site it was saved for. If you use one account on sever
 
 ## Verification codes and passkeys
 
-Add a code by scanning or pasting it in a login. It counts down next to the password, and is copied for you after you fill. Keep the
+Add a code to a login: scan the QR code in the phone apps, or paste the setup key the website shows under it (any app). It counts down next to the password, and is copied for you after you fill. Keep the
 recovery codes a website gives you as well.
 
 Passkeys are offered in the same menus as passwords. They sync to your devices with the rest of your vault.
+
+## Keep your vault tidy
+
+In the web vault and the desktop app:
+
+- **Several items at once:** choose **Select** above the list, then move the items to a vault, a folder or the trash. In the trash you can
+  restore them, delete them forever, or empty the trash.
+- **Folders:** type a new name in an item's **Folder** field to create one. The menu next to a folder renames or removes it; its items stay.
+- **New items** go into the vault, folder or type you have open. The form says which vault it saves to.
+- **Search** looks in names, user names, websites, tags, folders and notes of the open view, never in passwords or other hidden values.
+
+On a phone's browser, **More** holds Lock, Password health, Send, Import, Export, Trash and Sign out.
 
 ## Import
 
 In the web vault or the desktop app, open **Import** and choose the export file from your old password manager. JSON (including
 password-protected), CSV, `.1pux` and KDBX exports are supported. The file is read and encrypted on your device; nothing unencrypted
 reaches the server. Which field goes where is in [Import formats](../IMPORT_FORMATS.md).
+
+If an import stops halfway, choose **Continue** on the same page: nothing is saved twice. After you leave the page you'd have to import the
+file again and delete the duplicates.
 
 Delete the export file afterwards: it holds all your passwords, readable by anyone.
 
@@ -52,7 +68,8 @@ in the apps.
 
 ## Share a vault
 
-Create a vault and invite people in **Settings → Vaults & sharing** in the web vault or the desktop app. The phone apps show
+You share a whole vault, not a single item. Create a vault with **+** next to **Vaults** in the sidebar and invite people in
+**Settings → Vaults & sharing**, in the web vault or the desktop app. **Share** on an item moves it to such a vault. The phone apps show
 invitations and shared vaults, but open the web vault to create and share them.
 
 Compare fingerprints with the other person once, over the phone or in person. After that, the apps remember their key and warn you if

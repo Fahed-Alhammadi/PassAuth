@@ -7,6 +7,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternal
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { ConfirmDialog, Icon, Modal, SheetActions, SiteIcon, toast } from "@web/components/ui";
 import { clearDraft, hasUnsavedEdit, openDraft } from "@web/lib/drafts";
+import { forgetUnsaved } from "@web/lib/leave-guard";
 import { useShowIcons } from "@web/lib/prefs";
 import { isTrashed, siteHost, type VaultEntry } from "@web/lib/types";
 import { useVault } from "@web/lib/vault";
@@ -183,6 +184,8 @@ function AddCodeDialog({ otp }: { otp: OtpKey }) {
 
   const choose = (entry: VaultEntry | null, force = false) => {
     if (!force && hasUnsavedEdit()) return setReplacing({ entry });
+    // Asked here (or nothing to lose): the router doesn't ask again.
+    forgetUnsaved();
     done();
     navigateTo(`/vault/all/${entry ? entry.id : "new-login"}`);
     openDraft(entry ? entry.id : "new-login", (item) => ({

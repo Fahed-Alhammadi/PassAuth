@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { errorMessage } from "../lib/api";
 import type { PatternNote } from "../lib/patterns";
 import { KIND_LABEL, kindOf, type Field, type Item, type LoginUrl, type Passkey } from "../lib/types";
@@ -23,18 +23,22 @@ export function ItemEditor({
   onChange,
   extra,
   websiteNote,
+  totpNote,
+  vaultNote,
+  startsDirty = false,
+  focusName = false,
 }: {
   initial: Item;
   isNew: boolean;
   /** Vaults the item can be saved to; a picker shows when there is more than one (or no default). */
   vaults: { id: string; name: string }[];
-  /** Pre-selected vault. Empty means the user must choose: shared vaults are never picked for them. */
+  /** Pre-selected vault. Empty means the user must choose: a shared vault is only picked when the user opened it. */
   defaultVault: string;
   folders: string[];
   onSave: (item: Item, vaultId: string) => Promise<void>;
   onCancel: () => void;
   /** Password generator; defaults to the web vault's. */
-  generate?: () => Promise<string>;
+  generate?: () => Promise<string | null>;
   /** Told when the form first differs from `initial`, and `false` when it goes away. */
   onDirtyChange?: (dirty: boolean) => void;
   /** Called with the whole draft after every edit (not for `initial`), e.g. to keep it while a popup closes; debounce it yourself. */
@@ -47,19 +51,32 @@ export function ItemEditor({
    * default). Left out: nothing is shown. Saving is never blocked.
    */
   websiteNote?: (url: string, match: LoginUrl["match"]) => PatternNote | null;
+  /** What to show under the authenticator key while it isn't empty: its code, or why it can't make codes. Saving is never blocked. */
+  totpNote?: (key: string) => ReactNode;
+  /** One line that names the vault the item is saved in ("Saves to Family, shared with others."). Left out: nothing is shown. */
+  vaultNote?: (vaultId: string) => string | null;
+  /** `initial` already holds something unsaved (a password from the generator, a code from a link). */
+  startsDirty?: boolean;
+  /** Put the focus in Name when the form opens. */
+  focusName?: boolean;
 }) {
+  const ids = useId();
   const [item, setItem] = useState<Item>(initial);
   const dirtyRef = useRef(onDirtyChange);
   dirtyRef.current = onDirtyChange;
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
-  useEffect(() => dirtyRef.current?.(item !== initial), [item, initial]);
+  useEffect(() => dirtyRef.current?.(startsDirty || item !== initial), [item, initial, startsDirty]);
   useEffect(() => () => dirtyRef.current?.(false), []);
   // Every edit makes a new draft object; the first render's is `initial` itself. Only edits run this (not a new
   // `initial` from the caller), so a caller that stores the draft and re-renders can't loop.
   useEffect(() => {
     if (item !== initial) changeRef.current?.(item);
   }, [item]);
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (focusName) form.current?.querySelector<HTMLInputElement>("input")?.focus();
+  }, []);
   // No vault list = editing an existing item without a vault picker: it stays in its own vault.
   const [vaultId, setVaultId] = useState(vaults.length === 0 || vaults.some((v) => v.id === defaultVault) ? defaultVault : "");
   const [busy, setBusy] = useState(false);
@@ -112,9 +129,9 @@ export function ItemEditor({
   );
 
   return (
-    <form className="detail" onSubmit={save}>
+    <form ref={form} className="detail" onSubmit={save}>
       <div className="row-between">
-        <h1>{isNew ? `New ${KIND_LABEL[kindOf(initial)].toLowerCase()}` : "Edit item"}</h1>
+        <h1 tabIndex={-1}>{isNew ? `New ${KIND_LABEL[kindOf(initial)].toLowerCase()}` : "Edit item"}</h1>
       </div>
       {text("Name", item.name, (v) => patch("name", v))}
 
@@ -122,10 +139,22 @@ export function ItemEditor({
         <div className="stack">
           {text("Username", item.login.username, (v) => sub("login", { username: v }), { auto: "off" })}
           <PasswordField label="Password" value={item.login.password} onChange={(v) => sub("login", { password: v })} generate={generate ?? true} autoComplete="new-password" />
-          <label className="field">
-            <span>Authenticator key (TOTP)</span>
-            <input className="input mono" value={item.login.totp ?? ""} onChange={(e) => sub("login", { totp: e.target.value || null })} spellCheck={false} autoComplete="off" />
-          </label>
+          <div className="field">
+            <label htmlFor={`${ids}-totp`}>Authenticator key (TOTP)</label>
+            <input
+              id={`${ids}-totp`}
+              className="input mono"
+              value={item.login.totp ?? ""}
+              onChange={(e) => sub("login", { totp: e.target.value || null })}
+              spellCheck={false}
+              autoComplete="off"
+              aria-describedby={`${ids}-totp-hint`}
+            />
+            <span id={`${ids}-totp-hint`} className="field-hint">
+              Paste the setup key the website shows under its QR code, or its otpauth:// link.
+            </span>
+            {item.login.totp?.trim() && totpNote?.(item.login.totp)}
+          </div>
           {item.login.urls.map((u, n) => {
             const note = websiteNote?.(u.url, u.match) ?? null;
             const noteId = `website-note-${n}`;
@@ -267,16 +296,26 @@ export function ItemEditor({
         <textarea className="textarea" value={item.notes} onChange={(e) => patch("notes", e.target.value)} />
       </label>
 
-      <div className="row">
-        <label className="field grow">
-          <span>Folder</span>
-          <input className="input" list="folders" value={item.folder ?? ""} onChange={(e) => patch("folder", e.target.value || null)} />
+      <div className="row row-top">
+        <div className="field grow">
+          <label htmlFor={`${ids}-folder`}>Folder</label>
+          <input
+            id={`${ids}-folder`}
+            className="input"
+            list="folders"
+            value={item.folder ?? ""}
+            onChange={(e) => patch("folder", e.target.value || null)}
+            aria-describedby={`${ids}-folder-hint`}
+          />
           <datalist id="folders">
             {folders.map((f) => (
               <option key={f} value={f} />
             ))}
           </datalist>
-        </label>
+          <span id={`${ids}-folder-hint`} className="field-hint">
+            Type a new name to create a folder.
+          </span>
+        </div>
         {(writable.length > 1 || (!vaultId && writable.length > 0)) && (
           <label className="field grow">
             <span>Vault</span>
@@ -291,6 +330,11 @@ export function ItemEditor({
           </label>
         )}
       </div>
+      {vaultId && vaultNote?.(vaultId) && (
+        <p className="small muted" role="status" data-vault-note>
+          {vaultNote(vaultId)}
+        </p>
+      )}
 
       {extra}
 

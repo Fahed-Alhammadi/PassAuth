@@ -61,6 +61,8 @@ import {
   manifestsAsideKey,
   manifestsKey,
 } from "./manifest";
+import { importRun, startImport } from "./import-run";
+import { asksBeforeClosing } from "./leave-guard";
 import { emptyItem, type Item } from "./types";
 import {
   acceptServerCopy,
@@ -69,6 +71,7 @@ import {
   getState,
   importItems,
   lock,
+  logout,
   purgeItem,
   purgeUnopenable,
   resetDeviceRecord,
@@ -77,6 +80,7 @@ import {
   restoreUnlocked,
   resync,
   rotateVaultKey,
+  sameContent,
   sync as syncNow,
   trashItem,
   updateItem,
@@ -2676,6 +2680,79 @@ describe("write answers: an own write is shown and remembered only when the answ
     expect(order).toEqual(["import", "import", "sync", "import", "sync"]);
     expect(serverCheck(A())).toMatchObject({ status: "ok", version: 4, live: 5 });
     expect(vaultState(A()).manifestWarning).toBeUndefined();
+  });
+});
+
+describe("going on with an import that stopped", () => {
+  /** Import with a server that stores the `n`th request but whose answer never arrives. */
+  async function stopped(ids: string[], items: Item[], n: number) {
+    const real = h.handler!;
+    let sent = 0;
+    h.handler = async (path, opts) => {
+      const answer = await real(path, opts);
+      if (path === "/items/import" && ++sent === n) throw new ApiError(408, "timeout", "timeout");
+      return answer;
+    };
+    let done = 0;
+    await expect(importItems(A(), items, (d) => (done = d), { max_import_items: 2 }, ids)).rejects.toThrow();
+    h.handler = real;
+    return done;
+  }
+  const four = () => ["One", "Two", "Three", "Four", "Five"].map(login);
+
+  it("the batch whose answer was lost isn't stored twice, also when the next run cuts the batches elsewhere", async () => {
+    for (const perRequest of [1, 2, 250]) {
+      newWorld({ manifests: true });
+      await signIn();
+      const items = four();
+      const ids = items.map(() => core.newId());
+      const done = await stopped(ids, items, 2);
+      expect(done).toBe(2); // Three and Four are on the server, but nobody told this device
+      await importItems(A(), items.slice(done), undefined, { max_import_items: perRequest }, ids.slice(done));
+      expect(names()).toEqual(["Bank", "Five", "Four", "Mail", "One", "Three", "Two"]);
+      expect(serverCheck(A()).status).toBe("ok");
+      expect(vaultState(A()).manifestWarning).toBeUndefined();
+    }
+  });
+
+  it("the import's state keeps counts and the reason, never an item, and is forgotten at sign-out", async () => {
+    await signIn();
+    const items = four();
+    const ids = items.map(() => core.newId());
+    const real = h.handler!;
+    h.handler = async (path, opts) => {
+      if (path === "/items/import") throw new ApiError(403, "forbidden", "forbidden");
+      return real(path, opts);
+    };
+    const failed = startImport({ vaultId: A(), items, ids });
+    expect(importRun()).toEqual({ state: "running", vaultId: A(), total: 5, done: 0, error: null });
+    expect(asksBeforeClosing()).toBe(true);
+    await expect(startImport({ vaultId: A(), items, ids })).rejects.toThrow("still running");
+    await failed;
+    h.handler = real;
+    expect(asksBeforeClosing()).toBe(false);
+    expect(importRun()).toMatchObject({ state: "stopped", done: 0, total: 5 });
+    expect(JSON.stringify(importRun())).not.toContain("Three");
+    const r = await startImport({ vaultId: A(), items, ids });
+    expect(r).toMatchObject({ state: "done", done: 5 });
+    expect(importRun()).toMatchObject({ state: "done" });
+    await logout();
+    expect(importRun()).toBeNull();
+  });
+});
+
+describe("an open editor takes a newer copy as its base only when nothing a person edits changed", () => {
+  it("a new key, times and files don't count; content, place and the trash do", async () => {
+    await signIn();
+    const before = entry("Mail");
+    await rotateVaultKey(A());
+    expect(entry("Mail").revision).not.toBe(before.revision);
+    expect(sameContent(entry("Mail"), before)).toBe(true);
+    const file = { id: "f", name: "a.txt", size: 1, key: "k" };
+    expect(sameContent({ ...before, item: { ...before.item, updated_at: 99, attachments: [file] } }, before)).toBe(true);
+    expect(sameContent({ ...before, item: { ...before.item, notes: "new" } }, before)).toBe(false);
+    expect(sameContent({ ...before, vaultId: B }, before)).toBe(false);
+    expect(sameContent({ ...before, deletedAt: 5 }, before)).toBe(false);
   });
 });
 

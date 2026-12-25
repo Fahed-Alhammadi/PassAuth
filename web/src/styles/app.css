@@ -176,6 +176,7 @@ a:focus-visible { border-radius: 4px; }
 kbd { font-family: var(--sans); font-size: var(--text-caption); padding: 1px 6px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--surface); }
 .row { display: flex; align-items: center; gap: var(--space-2); }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.row-top { align-items: flex-start; }
 .row-wrap { flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
 .wrap-anywhere { overflow-wrap: anywhere; }
@@ -381,6 +382,17 @@ fieldset.choice-group > legend { padding: 0; margin-bottom: var(--space-2); }
 .nav a.active > svg { color: var(--side-accent); }
 .nav .count { margin-left: auto; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--side-ink-3); }
 .nav a.active .count { color: var(--side-ink-2); }
+/* A row with one more action at its end (a folder's options, a new vault). */
+.nav-row { display: flex; align-items: center; gap: 2px; }
+.nav .nav-row > a:first-child { flex: 1; min-width: 0; }
+.nav .nav-row > .nav-side { flex: none; width: 32px; min-height: 32px; padding: 0; justify-content: center; }
+.nav-title.nav-row { padding: 0 0 var(--space-1) var(--space-3); }
+/* Off screen until the Tab key reaches it. */
+.skip-link {
+  position: fixed; top: var(--space-2); left: var(--space-2); z-index: 60; padding: var(--space-2) var(--space-4); border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+  background: var(--surface); color: var(--ink); font-weight: 500; cursor: pointer;
+}
+.skip-link:not(:focus) { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); }
 .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 2px; }
 .nav-kbd { margin-left: auto; color: var(--side-ink-3); background: none; border-color: var(--side-line); }
 
@@ -388,6 +400,9 @@ fieldset.choice-group > legend { padding: 0; margin-bottom: var(--space-2); }
 .list-head { padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); border-bottom: 1px solid var(--line); }
 .list-head h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-head .count { font-family: var(--mono); font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+/* What can be done with the list or the selected items: quiet, and wrapping in a narrow pane. */
+.list-tools { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.list-tools > .btn-text { margin-left: calc(-1 * var(--space-2)); padding: 0 var(--space-2); }
 .list { overflow-y: auto; flex: 1; }
 .list-item {
   position: relative; display: flex; gap: var(--space-3); align-items: center; padding: var(--space-2) var(--space-4); cursor: pointer; min-height: 56px;
@@ -406,6 +421,11 @@ fieldset.choice-group > legend { padding: 0; margin-bottom: var(--space-2); }
 .list-item .sub { display: block; font-size: var(--text-caption); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-item .fav { flex: none; display: inline-flex; color: var(--ink-3); }
 .list-item .fav svg { fill: currentColor; }
+/* Selecting several: a checkbox before the icon. */
+.list-item-pick input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.list-item-pick::after { left: 94px; }
+.list-item-pick:has(input:checked) { background: var(--accent-soft); }
+.list-item-pick:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: var(--radius-s); }
 /* A row that is no item to open (one that can't be opened): its one action is a button inside it. */
 .list-item-static { cursor: default; }
 .list-item-static:hover { background: none; }
@@ -561,6 +581,9 @@ dialog.modal::backdrop { background: var(--scrim); animation: scrim-in var(--dur
 /* The body is a flex column: its children keep their height and the body scrolls when the window is short. */
 .modal-body > *, .modal-body > form > * { flex: none; }
 .modal-body form { display: contents; }
+
+/* The items a change couldn't reach, each with its reason. */
+.bulk-failed { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-2); max-height: 260px; overflow-y: auto; }
 
 /* Startup splash (also inlined in index.html until the app renders). */
 .splash { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-4); color: var(--ink-3); }
