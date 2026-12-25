@@ -110,3 +110,19 @@ test("activeTab is the only new permission, and Safari's build has neither it no
   vi.spyOn(chrome.runtime, "getURL").mockReturnValue("safari-web-extension://x/");
   expect(browserFeatures().scanPage).toBe(false);
 });
+
+test("the answer is scrolled into view: the editor's bottom bar could cover it", async () => {
+  const scrolled = vi.fn();
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element, ...a: unknown[]) {
+    scrolled(this.getAttribute("role"), this.textContent, ...a);
+  };
+  try {
+    await draw(createElement(ScanQr, { onKey }));
+    expect(scrolled).not.toHaveBeenCalled();
+    await click();
+    expect(scrolled).toHaveBeenCalledWith("status", expect.stringContaining("No QR code found"), { block: "nearest" });
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
