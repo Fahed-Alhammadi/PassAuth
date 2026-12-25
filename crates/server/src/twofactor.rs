@@ -155,60 +155,76 @@ pub async fn verify_email_code(
     purpose: &str,
     code: &str,
 ) -> ApiResult<bool> {
-    let row: Option<(String, String, i64, i64)> = sqlx::query_as(
-        "SELECT id, token_hash, attempts, expires_at FROM email_tokens WHERE user_id = $1 AND purpose = $2",
+    let row: Option<(String, String, i64)> = sqlx::query_as(
+        "SELECT id, token_hash, expires_at FROM email_tokens WHERE user_id = $1 AND purpose = $2",
     )
     .bind(user_id)
     .bind(purpose)
     .fetch_optional(db)
     .await?;
-    let Some((id, hash, attempts, expires)) = row else {
+    let Some((id, hash, expires)) = row else {
         return Ok(false);
     };
-    if expires < now() || attempts >= EMAIL_CODE_ATTEMPTS {
-        sqlx::query("DELETE FROM email_tokens WHERE id = $1")
-            .bind(&id)
-            .execute(db)
-            .await?;
+    // Counted before it is compared: tries made at the same moment can't all pass.
+    let counted = expires >= now()
+        && sqlx::query(
+            "UPDATE email_tokens SET attempts = attempts + 1 WHERE id = $1 AND attempts < $2",
+        )
+        .bind(&id)
+        .bind(EMAIL_CODE_ATTEMPTS)
+        .execute(db)
+        .await?
+        .rows_affected()
+            == 1;
+    let right = counted && ct_eq(&hash, &hash_token(code));
+    if counted && !right {
         return Ok(false);
     }
-    if ct_eq(&hash, &hash_token(code)) {
-        sqlx::query("DELETE FROM email_tokens WHERE id = $1")
-            .bind(&id)
-            .execute(db)
-            .await?;
-        return Ok(true);
-    }
-    sqlx::query("UPDATE email_tokens SET attempts = attempts + 1 WHERE id = $1")
+    // Used, or no longer usable. Only one request can delete it, so it works once.
+    let gone = sqlx::query("DELETE FROM email_tokens WHERE id = $1")
         .bind(&id)
         .execute(db)
         .await?;
-    Ok(false)
+    Ok(right && gone.rows_affected() == 1)
 }
 
+/// Other codes of the account used at the same moment this many times in a row.
+const RECOVERY_TRIES: usize = 5;
+
 async fn verify_recovery(db: &Db, user_id: &str, code: &str) -> ApiResult<bool> {
-    let Some(data): Option<String> = sqlx::query_scalar(
-        "SELECT data FROM two_factor WHERE user_id = $1 AND provider = 'recovery'",
-    )
-    .bind(user_id)
-    .fetch_optional(db)
-    .await?
-    else {
-        return Ok(false);
-    };
-    let mut data: RecoveryData = serde_json::from_str(&data).map_err(anyhow::Error::from)?;
     let h = hash_token(&code.to_ascii_uppercase());
-    let Some(pos) = data.hashes.iter().position(|x| ct_eq(x, &h)) else {
-        return Ok(false);
-    };
-    data.hashes.remove(pos);
-    sqlx::query("UPDATE two_factor SET data = $1, last_used = $2 WHERE user_id = $3 AND provider = 'recovery'")
+    for _ in 0..RECOVERY_TRIES {
+        let Some(old): Option<String> = sqlx::query_scalar(
+            "SELECT data FROM two_factor WHERE user_id = $1 AND provider = 'recovery'",
+        )
+        .bind(user_id)
+        .fetch_optional(db)
+        .await?
+        else {
+            return Ok(false);
+        };
+        let mut data: RecoveryData = serde_json::from_str(&old).map_err(anyhow::Error::from)?;
+        let Some(pos) = data.hashes.iter().position(|x| ct_eq(x, &h)) else {
+            return Ok(false);
+        };
+        data.hashes.remove(pos);
+        // Only if the list is still the one read: one code can't be used twice at the
+        // same moment, and neither a used code nor an old list comes back.
+        let done = sqlx::query(
+            "UPDATE two_factor SET data = $1, last_used = $2
+             WHERE user_id = $3 AND provider = 'recovery' AND data = $4",
+        )
         .bind(serde_json::to_string(&data).map_err(anyhow::Error::from)?)
         .bind(now())
         .bind(user_id)
+        .bind(&old)
         .execute(db)
         .await?;
-    Ok(true)
+        if done.rows_affected() == 1 {
+            return Ok(true);
+        }
+    }
+    Err(ApiError::Conflict("try again".into()))
 }
 
 /// Generate 10 fresh recovery codes, replacing any existing set.
@@ -276,25 +292,67 @@ pub async fn lockout_left(db: &Db, user_id: &str) -> ApiResult<Option<u64>> {
     Ok(until.filter(|u| *u > t).map(|u| (u - t) as u64))
 }
 
-/// Count a wrong code; `max_failures` per [`FAILURE_WINDOW`] start a lockout.
-/// Returns true when this failure starts one.
-pub async fn record_failure(
+/// Count a try against the account before its code is checked: `max_failures` per
+/// [`FAILURE_WINDOW`]. One statement, so of many tries at once only so many are
+/// checked. `Some(seconds)` when none is left or two-step sign-in is paused. The pause
+/// itself starts only once a counted try turned out wrong ([`lock_if_spent`]); a right
+/// one clears the count ([`clear_failures`]).
+pub async fn reserve_attempt(db: &Db, user_id: &str, max_failures: i64) -> ApiResult<Option<u64>> {
+    let t = now();
+    let counted = sqlx::query(
+        "INSERT INTO two_factor_failures (user_id, failures, window_start, locked_until) VALUES ($1, 1, $2, 0)
+         ON CONFLICT (user_id) DO UPDATE SET
+           failures = CASE WHEN two_factor_failures.window_start <= $3 THEN 1 ELSE two_factor_failures.failures + 1 END,
+           window_start = CASE WHEN two_factor_failures.window_start <= $3 THEN $2 ELSE two_factor_failures.window_start END
+         WHERE two_factor_failures.locked_until <= $2
+           AND (two_factor_failures.window_start <= $3 OR two_factor_failures.failures < $4)",
+    )
+    .bind(user_id)
+    .bind(t)
+    .bind(t - FAILURE_WINDOW)
+    .bind(max_failures)
+    .execute(db)
+    .await?;
+    if counted.rows_affected() > 0 {
+        return Ok(None);
+    }
+    // Paused, or every try left is being checked right now (`window_start` then says
+    // when the count starts again at the latest).
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT locked_until, window_start FROM two_factor_failures WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+    let until = row.map_or(t, |(locked, start)| {
+        if locked > t {
+            locked
+        } else {
+            start + FAILURE_WINDOW
+        }
+    });
+    Ok(Some((until - t).max(1) as u64))
+}
+
+/// Take back a try counted by [`reserve_attempt`] whose code was never checked.
+pub async fn release_attempt(db: &Db, user_id: &str) -> ApiResult<()> {
+    sqlx::query(
+        "UPDATE two_factor_failures SET failures = failures - 1 WHERE user_id = $1 AND failures > 0",
+    )
+    .bind(user_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A counted try was wrong: pause two-step sign-in when it used the last one. Returns
+/// true when this starts the pause.
+pub async fn lock_if_spent(
     conn: &mut AnyConnection,
     user_id: &str,
     max_failures: i64,
 ) -> ApiResult<bool> {
     let t = now();
-    sqlx::query(
-        "INSERT INTO two_factor_failures (user_id, failures, window_start, locked_until) VALUES ($1, 1, $2, 0)
-         ON CONFLICT (user_id) DO UPDATE SET
-           failures = CASE WHEN two_factor_failures.window_start <= $3 THEN 1 ELSE two_factor_failures.failures + 1 END,
-           window_start = CASE WHEN two_factor_failures.window_start <= $3 THEN $2 ELSE two_factor_failures.window_start END",
-    )
-    .bind(user_id)
-    .bind(t)
-    .bind(t - FAILURE_WINDOW)
-    .execute(&mut *conn)
-    .await?;
     let locked = sqlx::query(
         "UPDATE two_factor_failures SET locked_until = $1, failures = 0, window_start = $2
          WHERE user_id = $3 AND failures >= $4",

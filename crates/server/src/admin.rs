@@ -5,23 +5,23 @@
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::extract::{FromRequestParts, Path, State};
-use axum::http::HeaderMap;
-use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode, request::Parts};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::admin_security;
-use crate::auth::{bearer, client_app, client_ip, visitor_ip};
+use crate::auth::{bearer, client_app, client_ip, site_bucket, visitor_ip};
 use crate::config::{SignupPolicy, SmtpConfig, SmtpSecurity};
 use crate::db::{self, now};
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiResult, code};
 use crate::events::{self, Event};
-use crate::mail::Email;
+use crate::mail::{Email, Mailer};
 use crate::settings::{self, BREACH_CHECK, EVENT_IP, Flag, Num};
 use crate::state::{
-    AdminLogin, AppState, Class, Sessions, ct_eq, hash_token, normalize_email, random_token,
+    AdminLogin, AppState, Class, Sessions, SyncNotice, ct_eq, hash_token, normalize_email,
+    random_token,
 };
 
 /// An admin session ends after this long without a request…
@@ -41,6 +41,8 @@ pub fn routes() -> Router<AppState> {
         .route("/users/{id}/enable", post(enable_user))
         .route("/users/{id}/sessions/revoke", post(revoke_sessions))
         .route("/users/{id}/two-factor/reset", post(reset_two_factor))
+        .route("/users/{id}/email/resend", post(resend_confirmation))
+        .route("/users/{id}/email/confirm", post(confirm_email))
         .route("/invites", get(list_invites).post(invite))
         .route("/invites/{email}", delete(delete_invite))
         .route("/smtp/test", post(smtp_test))
@@ -112,6 +114,12 @@ impl FromRequestParts<AppState> for Admin {
     }
 }
 
+/// Admin sign-in tries (password and code together) per address and minute, IPv6 by /48.
+fn limit_sign_in(state: &AppState, headers: &HeaderMap) -> ApiResult<()> {
+    let key = format!("admin:{}", site_bucket(state, headers));
+    state.limiter.limit(Class::Address, &key, 10, 60)
+}
+
 /// Rate-limited Argon2 check of an admin secret, off the async threads. With
 /// `username`, `configured` is the password hash and both must match.
 async fn check_secret(
@@ -122,9 +130,7 @@ async fn check_secret(
     username: Option<(String, String)>,
 ) -> ApiResult<bool> {
     let ip = client_ip(state, &parts.headers);
-    state
-        .limiter
-        .limit(Class::Address, &format!("admin:{ip}"), 10, 60)?;
+    limit_sign_in(state, &parts.headers)?;
     // At most two Argon2 checks at once (each allocates ~19 MiB).
     let _permit = state
         .admin_verify
@@ -222,19 +228,21 @@ async fn login_two_factor(
     Json(b): Json<TwoFactorBody>,
 ) -> ApiResult<Json<Value>> {
     admin_security::check_network(&state, &headers)?;
-    let ip = client_ip(&state, &headers);
-    state
-        .limiter
-        .limit(Class::Address, &format!("admin:{ip}"), 10, 60)?;
+    limit_sign_in(&state, &headers)?;
     let Some((expires, attempts)) = state.admin_pending.take(&b.pending) else {
         return Err(ApiError::expired(
             "this sign-in has expired. Go back and enter your password again",
         ));
     };
-    if admin_security::check_code(&state.db, &b.code).await? {
-        return Ok(Json(start_session(&state, &headers).await?));
+    match admin_security::check_code(&state, &headers, &b.code, "sign_in").await {
+        Ok(true) => return Ok(Json(start_session(&state, &headers).await?)),
+        Ok(false) => {}
+        Err(e) => {
+            // Not checked (codes are paused, the database): a recovery code may still follow.
+            state.admin_pending.put_back(b.pending, attempts, expires);
+            return Err(e);
+        }
     }
-    tracing::warn!(%ip, "admin sign-in: wrong two-step code");
     if attempts + 1 >= TWO_FACTOR_ATTEMPTS {
         return Err(ApiError::expired(
             "too many wrong codes. Go back and enter your password again",
@@ -304,6 +312,10 @@ async fn overview(State(state): State<AppState>, _: Admin) -> ApiResult<Json<Val
     )
     .fetch_one(&state.db)
     .await?;
+    let unconfirmed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email_verified = 0")
+            .fetch_one(&state.db)
+            .await?;
     let c = &state.config;
     let signups = state.signups.read().expect("signup policy lock").clone();
     let token_hashed = matches!(&state.admin, AdminLogin::Token(t) if t.starts_with("$argon2"));
@@ -313,11 +325,16 @@ async fn overview(State(state): State<AppState>, _: Admin) -> ApiResult<Json<Val
     let disk_free_bytes = state.disk.free().await;
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
+        // Accounts that haven't confirmed their email address: they can't sign in while
+        // `signups_verify` is on and email works.
+        "users_unconfirmed": unconfirmed,
         "users": users, "vaults": vaults, "items": items, "sends": sends,
         "attachments": attachments, "attachment_bytes": attachment_bytes,
         "disk_free_bytes": disk_free_bytes,
         "config": {
             "domain": c.domain,
+            // False: `DOMAIN` isn't set, and links in emails lead to the default address.
+            "domain_set": c.domain_set,
             "database": if c.database_url.starts_with("postgres") { "postgresql" } else { "sqlite" },
             "signups_allowed": signups.allowed,
             "signups_domains": signups.domains,
@@ -527,6 +544,75 @@ async fn delete_user(
     Ok(Json(json!({ "deleted": true })))
 }
 
+/// An account's email address and whether it is confirmed; 404 without the account.
+async fn address_of(state: &AppState, id: &str) -> ApiResult<(String, bool)> {
+    let row: Option<(String, i64)> =
+        sqlx::query_as("SELECT email, email_verified FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    row.map(|(email, verified)| (email, verified != 0))
+        .ok_or(ApiError::NotFound)
+}
+
+/// `POST /admin/users/{id}/email/resend`: email the user a new link to confirm their
+/// address (the one before stops working). `{ok, email_sent, email_error}`: whether the
+/// mail server took it. 409 when the address is confirmed already, 400 without email.
+async fn resend_confirmation(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let (email, confirmed) = address_of(&state, &id).await?;
+    if confirmed {
+        return Err(ApiError::Conflict(
+            "this email address is already confirmed".into(),
+        ));
+    }
+    if !state.mailer.enabled() {
+        return Err(ApiError::bad("email is not configured on this server"));
+    }
+    let message = crate::auth::verification_email(&state, &id).await?;
+    let mut conn = state.db.acquire().await?;
+    Event::new("admin.confirmation_resent")
+        .by_admin(&admin)
+        .target(&id)
+        .record(&mut conn, &state)
+        .await?;
+    drop(conn);
+    let (sent, error) = state.mailer.deliver(&email, message).await;
+    Ok(Json(
+        json!({ "ok": true, "email_sent": sent, "email_error": error }),
+    ))
+}
+
+/// `POST /admin/users/{id}/email/confirm`: mark the address as confirmed without its
+/// link, for someone the emails don't reach. The admin vouches for it: other users can
+/// then find the account by this address and share with it.
+async fn confirm_email(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let (_, confirmed) = address_of(&state, &id).await?;
+    if confirmed {
+        return Ok(Json(json!({ "ok": true })));
+    }
+    let mut tx = state.db.begin().await?;
+    let revision = crate::auth::confirm_email(&mut tx, &id).await?;
+    Event::new("admin.email_confirmed")
+        .by_admin(&admin)
+        .target(&id)
+        .record(&mut tx, &state)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(user = %id, "admin confirmed an email address");
+    if let Some(revision) = revision {
+        state.notify_sync(vec![(id, SyncNotice::new(revision, None))]);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 struct InviteBody {
     email: String,
@@ -537,20 +623,39 @@ struct InviteRow {
     email: String,
     created_at: i64,
     expires_at: i64,
+    /// The address the invitation email opens ([`invite_link`]).
+    #[sqlx(skip)]
+    link: String,
+}
+
+/// Where an invited person creates their account. It holds no secret: the invitation is
+/// for the address, which the sign-up page fills in.
+fn invite_link(state: &AppState, email: &str) -> String {
+    format!(
+        "{}/register?email={}",
+        state.config.domain,
+        crate::account::urlencode(email)
+    )
 }
 
 async fn list_invites(State(state): State<AppState>, _: Admin) -> ApiResult<Json<Value>> {
-    let rows: Vec<InviteRow> = sqlx::query_as(
+    let mut rows: Vec<InviteRow> = sqlx::query_as(
         "SELECT email, created_at, expires_at FROM invites ORDER BY created_at DESC",
     )
     .fetch_all(&state.db)
     .await?;
+    for row in &mut rows {
+        row.link = invite_link(&state, &row.email);
+    }
     Ok(Json(json!({ "invites": rows })))
 }
 
 /// `POST /admin/invites {email}`: invite (or invite again) someone to register
 /// while sign-ups are closed; logged as `admin.invite_created` with the email
-/// (the admin page lists it anyway).
+/// (the admin page lists it anyway). `{invited, email_sent, email_error, link}`: the
+/// invitation is saved whether or not the mail server took the email, and `link` is what
+/// the email opens, to pass on by hand. 409 `account_exists` for an address that has an
+/// account (nothing is saved or sent).
 async fn invite(
     State(state): State<AppState>,
     admin: Admin,
@@ -559,6 +664,17 @@ async fn invite(
     let email = normalize_email(&b.email);
     if !email.contains('@') || email.len() > 254 || email.chars().any(char::is_control) {
         return Err(ApiError::bad("invalid email address"));
+    }
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = $1")
+        .bind(&email)
+        .fetch_one(&state.db)
+        .await?;
+    if exists > 0 {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            code::ACCOUNT_EXISTS,
+            "an account with this email already exists",
+        ));
     }
     let t = now();
     let mut tx = state.db.begin().await?;
@@ -577,18 +693,22 @@ async fn invite(
         .record(&mut tx, &state)
         .await?;
     tx.commit().await?;
-    state.mailer.send_later(
-        email.clone(),
-        Email {
-            subject: "You're invited to PassAuth".into(),
-            heading: "You've been invited to PassAuth".into(),
-            body: "An administrator invited you to create a PassAuth account, a private, end-to-end encrypted password manager. The invitation is valid for 7 days.".into(),
-            action: Some(("Create your account".into(), format!("{}/register?email={}", state.config.domain, crate::account::urlencode(&email)))),
-            code: None,
-        },
-    );
+    let link = invite_link(&state, &email);
+    let (sent, error) = state
+        .mailer
+        .deliver(
+            &email,
+            Email {
+                subject: "You're invited to PassAuth".into(),
+                heading: "You've been invited to PassAuth".into(),
+                body: "An administrator invited you to create a PassAuth account, a private, end-to-end encrypted password manager. The invitation is valid for 7 days.".into(),
+                action: Some(("Create your account".into(), link.clone())),
+                code: None,
+            },
+        )
+        .await;
     Ok(Json(
-        json!({ "invited": email, "email_sent": state.mailer.enabled() }),
+        json!({ "invited": email, "email_sent": sent, "email_error": error, "link": link }),
     ))
 }
 
@@ -635,8 +755,8 @@ async fn smtp_test(
             Email {
                 subject: "PassAuth SMTP test".into(),
                 heading: "SMTP is working".into(),
-                body: "This test message confirms your PassAuth server can send email.".into(),
-                action: None,
+                body: "This test message confirms your PassAuth server can send email. The button below must open your server: if it doesn't, set DOMAIN in the server's .env file to the address people open.".into(),
+                action: Some(("Open PassAuth".into(), state.config.domain.clone())),
                 code: None,
             },
         )
@@ -1012,26 +1132,26 @@ async fn set_smtp(
             from_name.to_owned()
         },
     };
-    state
-        .mailer
-        .configure(Some(&smtp))
-        .map_err(|e| ApiError::bad(format!("{e:#}")))?;
+    // Checked now, used only once it is saved.
+    let next = Mailer::prepare(Some(&smtp)).map_err(|e| ApiError::bad(format!("{e:#}")))?;
     let json = serde_json::to_string(&smtp).map_err(|e| anyhow::anyhow!(e))?;
     let mut tx = state.db.begin().await?;
     db::set_setting(&mut *tx, "smtp", &json).await?;
     settings_changed(&mut tx, &admin, &["smtp"], state.numbers.event_ip()).await?;
     tx.commit().await?;
+    state.mailer.install(next);
     tracing::info!(host = %smtp.host, port = smtp.port, "email settings changed by admin");
     Ok(settings_json(&state))
 }
 
 /// Turn email off (also when SMTP_* is set in .env).
 async fn smtp_off(State(state): State<AppState>, admin: Admin) -> ApiResult<Json<Value>> {
-    state.mailer.configure(None)?;
+    let off = Mailer::prepare(None)?;
     let mut tx = state.db.begin().await?;
     db::set_setting(&mut *tx, "smtp", "off").await?;
     settings_changed(&mut tx, &admin, &["smtp"], state.numbers.event_ip()).await?;
     tx.commit().await?;
+    state.mailer.install(off);
     tracing::info!("email turned off by admin");
     Ok(settings_json(&state))
 }

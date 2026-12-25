@@ -139,6 +139,11 @@ async fn serve() -> Result<()> {
         tracing::warn!(
             "email is not set up (admin page → Email delivery): email verification, invites and email 2FA are disabled"
         );
+    } else if !state.config.domain_set {
+        tracing::warn!(
+            "DOMAIN is not set: links in emails lead to {}, which opens only on this computer; set DOMAIN in .env to the address people open",
+            state.config.domain
+        );
     }
 
     tokio::spawn(sweeper(state.clone()));
@@ -181,6 +186,11 @@ async fn sweeper(state: AppState) {
             Ok::<_, std::convert::Infallible>(())
         })
         .await;
+        sweep_step(
+            "removing spent refresh tokens of ended sessions",
+            sqlx::query(SWEEP_SPENT_TOKENS).execute(&state.db),
+        )
+        .await;
         let cutoff = db::now();
         for (what, sql) in [
             (
@@ -219,6 +229,9 @@ async fn sweeper(state: AppState) {
         }
     }
 }
+
+const SWEEP_SPENT_TOKENS: &str = "DELETE FROM spent_refresh_tokens WHERE NOT EXISTS
+     (SELECT 1 FROM sessions s WHERE s.id = spent_refresh_tokens.session_id)";
 
 /// Run one housekeeping step: an error is logged, and so is a panic, which ends
 /// only this step (until the next round), never the sweeper.
@@ -326,17 +339,26 @@ pub fn router(state: AppState) -> Router {
     if let Some(dir) = &state.config.web_vault_dir {
         let index = format!("{dir}/index.html");
         // Serves `x.br` / `x.gz` next to `x` when the browser accepts them
-        // (the image build writes them), else the plain file.
-        app = app.fallback_service(
-            ServeDir::new(dir)
-                .precompressed_br()
-                .precompressed_gzip()
-                .fallback(
-                    ServeFile::new(index)
-                        .precompressed_br()
-                        .precompressed_gzip(),
-                ),
-        );
+        // (the image build writes them), else the plain file. A build asset that isn't
+        // there (another version's) is a 404, never the start page: that would be kept
+        // for a year under the script's address (`static_cache`).
+        app = app
+            .nest_service(
+                "/assets",
+                ServeDir::new(format!("{dir}/assets"))
+                    .precompressed_br()
+                    .precompressed_gzip(),
+            )
+            .fallback_service(
+                ServeDir::new(dir)
+                    .precompressed_br()
+                    .precompressed_gzip()
+                    .fallback(
+                        ServeFile::new(index)
+                            .precompressed_br()
+                            .precompressed_gzip(),
+                    ),
+            );
     }
     let h = |name: &'static str, value: &'static str| {
         SetResponseHeaderLayer::if_not_present(
@@ -686,7 +708,7 @@ async fn reset_sync() -> Result<()> {
 async fn reset_admin_2fa() -> Result<()> {
     let config = Config::from_env()?;
     let db = db::connect(&config.database_url, 1).await?;
-    if db::delete_setting(&db, admin_security::SETTING).await? {
+    if admin_security::reset(&db).await? {
         println!(
             "Two-step login for the admin page is off. Sign in at /admin with the user name and password, then set it up again."
         );
@@ -745,7 +767,7 @@ fn hash_admin_token() -> Result<()> {
 /// Used by the container HEALTHCHECK (no curl/wget in the image).
 async fn healthcheck() -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let target = healthcheck_target(std::env::var("BIND").ok().as_deref());
+    let target = healthcheck_target(config::bind_setting()?.as_deref());
     let mut stream = tokio::time::timeout(
         Duration::from_secs(3),
         tokio::net::TcpStream::connect(target),

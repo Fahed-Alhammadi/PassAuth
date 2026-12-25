@@ -150,8 +150,9 @@ pub struct PendingRegistration {
 }
 
 pub struct PendingLogin {
-    /// `None` for unknown emails: the protocol runs against a fake record.
-    pub user_id: Option<String>,
+    /// The account's id and the OPAQUE record this sign-in is proven against. `None`
+    /// for unknown emails: the protocol runs against a fake record.
+    pub account: Option<(String, String)>,
     pub state: Vec<u8>,
 }
 
@@ -164,6 +165,8 @@ pub struct DeviceInfo {
 
 pub struct PendingTwoFactor {
     pub user_id: String,
+    /// The OPAQUE record the master password was proven against ([`PendingLogin`]).
+    pub record: String,
     pub device: DeviceInfo,
     pub attempts: u32,
     /// Security-key challenge issued by `/auth/2fa/passkey/start`, if any.
@@ -409,6 +412,13 @@ impl App {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Whether an account with this `email_verified` has to confirm its address before
+    /// it may sign in: only while the server can send the confirmation email, so
+    /// turning email off locks nobody out. The address itself stays unconfirmed.
+    pub fn must_confirm_email(&self, email_verified: i64) -> bool {
+        email_verified == 0 && self.signups_verify() && self.mailer.enabled()
+    }
+
     /// The current value of an admin setting.
     pub fn num(&self, n: Num) -> i64 {
         self.numbers.get(n)
@@ -489,6 +499,17 @@ impl App {
     /// and signing everyone else out.
     pub fn forget_pending_sign_ins(&self, user_id: &str) {
         self.two_factor.retain(|p| p.user_id != user_id);
+    }
+
+    /// Drop everything the account's master password has proven and not used yet:
+    /// password sign-ins in progress, those waiting for two-step login, and fresh
+    /// password confirmations. For a new master password. A sign-in that slips past
+    /// this is refused by its record (`auth::issue_session`).
+    pub fn forget_password_proofs(&self, user_id: &str) {
+        self.logins
+            .retain(|p| p.account.as_ref().is_none_or(|(id, _)| id != user_id));
+        self.reauth.retain(|id| id != user_id);
+        self.forget_pending_sign_ins(user_id);
     }
 
     /// Send `notice` to every socket of the account at once (sign-in requests).

@@ -655,9 +655,7 @@ pub(super) async fn remove_member(
     };
     w.log(event.vault(&id)).await?;
     let revision = w.commit(&state).await?;
-    Ok(Json(
-        json!({ "revision": revision, "rotation_required": true }),
-    ))
+    Ok(Json(json!({ "revision": revision })))
 }
 
 #[derive(Deserialize)]

@@ -16,10 +16,16 @@ pub struct Mailer {
     /// Current SMTP setup; replaced from the admin page without a restart.
     smtp: std::sync::RwLock<Option<Arc<Smtp>>>,
     domain: String,
-    /// Every email `send_later` was asked for, sent or not: (to, subject, body).
+    /// Every email `send_later` and `deliver` were asked for, sent or not: (to, subject, body).
     #[cfg(test)]
     pub outbox: std::sync::Mutex<Vec<(String, String, String)>>,
 }
+
+/// Settings [`Mailer::prepare`] checked, ready for [`Mailer::install`].
+pub struct Prepared(Option<Arc<Smtp>>);
+
+/// Longest wait for the mail server when the answer says whether an email went out.
+const DELIVER_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Smtp {
     config: SmtpConfig,
@@ -45,12 +51,13 @@ impl Mailer {
             #[cfg(test)]
             outbox: std::sync::Mutex::new(Vec::new()),
         };
-        mailer.configure(smtp)?;
+        mailer.install(Self::prepare(smtp)?);
         Ok(mailer)
     }
 
-    /// Use `smtp` from now on (`None` turns email off). On error the old setup stays.
-    pub fn configure(&self, smtp: Option<&SmtpConfig>) -> Result<()> {
+    /// Check `smtp` and build its transport (`None` = no email) without using it yet,
+    /// so the settings can be saved in between.
+    pub fn prepare(smtp: Option<&SmtpConfig>) -> Result<Prepared> {
         let next = smtp
             .map(|c| {
                 build(c).map(|(transport, from)| {
@@ -62,8 +69,12 @@ impl Mailer {
                 })
             })
             .transpose()?;
-        *self.smtp.write().expect("smtp lock") = next;
-        Ok(())
+        Ok(Prepared(next))
+    }
+
+    /// Use the prepared settings from now on.
+    pub fn install(&self, next: Prepared) {
+        *self.smtp.write().expect("smtp lock") = next.0;
     }
 
     fn current(&self) -> Option<Arc<Smtp>> {
@@ -119,14 +130,36 @@ impl Mailer {
         Some(describe(host, port, &results))
     }
 
-    /// Send in the background; failures are logged, never surfaced to the requester.
-    pub fn send_later(self: &Arc<Self>, to: String, email: Email) {
+    /// Send now, waiting at most [`DELIVER_TIMEOUT`]: whether the mail server took the
+    /// email (`false` with email off), and the reason when it didn't.
+    pub async fn deliver(&self, to: &str, email: Email) -> (bool, Option<String>) {
         #[cfg(test)]
+        self.note(to, &email);
+        if !self.enabled() {
+            return (false, None);
+        }
+        let error = match tokio::time::timeout(DELIVER_TIMEOUT, self.send(to, email)).await {
+            Ok(Ok(())) => return (true, None),
+            Ok(Err(e)) => format!("{e:#}"),
+            Err(_) => "the mail server didn't answer in time".to_owned(),
+        };
+        tracing::warn!(%error, "email delivery failed");
+        (false, Some(error))
+    }
+
+    #[cfg(test)]
+    fn note(&self, to: &str, email: &Email) {
         self.outbox.lock().expect("outbox lock").push((
-            to.clone(),
+            to.to_owned(),
             email.subject.clone(),
             email.body.clone(),
         ));
+    }
+
+    /// Send in the background; failures are logged, never surfaced to the requester.
+    pub fn send_later(self: &Arc<Self>, to: String, email: Email) {
+        #[cfg(test)]
+        self.note(&to, &email);
         let mailer = self.clone();
         tokio::spawn(async move {
             if let Err(e) = mailer.send(&to, email).await {

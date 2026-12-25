@@ -15,7 +15,10 @@ use passauth_core::opaque::opaque_ke::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::auth::{AuthUser, REAUTH_FIRST, check_reauth, require_reauth, require_reauth_or};
+use crate::auth::{
+    AuthUser, REAUTH_FIRST, account_name, check_reauth, limit_account, require_reauth,
+    require_reauth_or,
+};
 use crate::db::now;
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::{self, Event};
@@ -142,10 +145,7 @@ async fn update_profile(
     user: AuthUser,
     Json(b): Json<Profile>,
 ) -> ApiResult<Json<Value>> {
-    let name = b.name.trim();
-    if name.len() > 100 {
-        return Err(ApiError::bad("name too long"));
-    }
+    let name = account_name(&b.name)?;
     let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE users SET name = $1, updated_at = $2 WHERE id = $3")
         .bind(name)
@@ -290,7 +290,8 @@ async fn keys_finish(
     let mut tx = state.db.begin().await?;
     // The account's row first: a sign-in finishing at this moment (it writes the
     // same row first) is either done before, and its session is signed out below,
-    // or waits until this is committed.
+    // or waits until this is committed and then finds another record than the one it
+    // was proven against.
     sqlx::query("UPDATE users SET opaque_record = $1, bundle = $2, updated_at = $3 WHERE id = $4")
         .bind(&record)
         .bind(serde_json::to_string(&b.bundle).map_err(anyhow::Error::from)?)
@@ -325,8 +326,8 @@ async fn keys_finish(
         .await?;
     tx.commit().await?;
     // Every other session is gone, and so is every sign-in waiting for its two-step
-    // login; this device stays signed in.
-    state.forget_pending_sign_ins(&user.user_id);
+    // login or begun with the old password; this device stays signed in.
+    state.forget_password_proofs(&user.user_id);
     state.notify_logout(&user.user_id, Sessions::AllExcept(user.session_id.clone()));
     if let Some(revision) = revision {
         let origin = state.origin(&user.session_id);
@@ -497,6 +498,7 @@ async fn email_setup(State(state): State<AppState>, user: AuthUser) -> ApiResult
     if !state.mailer.enabled() {
         return Err(ApiError::bad("email is not configured on this server"));
     }
+    limit_account(&state, format!("2fa-setup-email:{}", user.user_id), 5, 600)?;
     let code = twofactor::issue_email_code(&state.db, &user.user_id, "2fa-setup").await?;
     state.mailer.send_later(
         user.email.clone(),
