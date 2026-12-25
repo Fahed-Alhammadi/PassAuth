@@ -122,6 +122,7 @@ describe("one-time codes", () => {
     ["the first box has no limit", (i: number) => (i ? `maxlength="1"` : `name="otp"`)],
     ["no box has a limit, all are numbered", (i: number) => `name="otp-${i}" type="tel"`],
     ["no box has a limit, all are labelled", (i: number) => `aria-label="Digit ${i + 1} of 6" autocomplete="${i ? "off" : "one-time-code"}"`],
+    ["every box is marked as a one-time code and says no more", () => `type="tel" autocomplete="one-time-code"`],
     ["the pattern says one digit", (i: number) => `pattern="[0-9]{1}" autocomplete="${i ? "off" : "one-time-code"}"`],
   ])("a code goes one digit per box when %s", (_what, attrs) => {
     const f = page(six(attrs), "b0", "b4");
@@ -132,6 +133,21 @@ describe("one-time codes", () => {
     expect([...document.querySelectorAll("input")].map((i) => i.value)).toStrictEqual(["1", "2", "3", "4", "5", "6"]);
     // The focus in a later box: from the first one all the same.
     expect(otpBoxes(f.b4, scan)[0]).toBe(f.b0);
+  });
+
+  test("boxes that say nothing about their length: their size on the page tells", () => {
+    const sized = (width: number) => {
+      const f = page(
+        six((i) => (i ? `type="text"` : `autocomplete="one-time-code"`)),
+        "b0",
+      );
+      for (const box of document.querySelectorAll("input")) box.getBoundingClientRect = () => ({ x: 0, y: 0, width, height: 48, top: 0, left: 0, right: width, bottom: 48 }) as DOMRect;
+      return otpBoxes(f.b0, new Scan());
+    };
+    expect(sized(44)).toHaveLength(6);
+    // Ordinary fields after the one for the code.
+    expect(sized(220)).toHaveLength(1);
+    expect(sized(90)).toHaveLength(1);
   });
 
   test("boxes named only as digits are a code field too; four fields with other names aren't", () => {

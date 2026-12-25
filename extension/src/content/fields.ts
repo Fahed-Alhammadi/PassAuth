@@ -374,6 +374,12 @@ const DIGIT_HINT = /(digit|character|ziffer|chiffre|cifra)\D{0,12}\d/;
 /** Numbered fields of a code: "otp-3", "code[0]", "pin4". */
 const PLACE_HINT = /(otp|code|pin|token|2fa|mfa)[\s_.[-]{0,2}(input|field|box|digit)?[\s_.[-]{0,2}\d\]?(\s|$)/;
 
+/** Drawn with room for about one character. A field for a word or a number is much wider than it is high. */
+function digitSized(i: HTMLInputElement): boolean {
+  const { width, height } = i.getBoundingClientRect();
+  return width > 0 && width <= 80 && width <= height * 2;
+}
+
 /**
  * The boxes of a code when some of them don't say that they take one character: many sites leave `maxlength` out (or
  * give the first box the whole length) so that a pasted code reaches their own script, and a code filled whole into the
@@ -381,8 +387,8 @@ const PLACE_HINT = /(otp|code|pin|token|2fa|mfa)[\s_.[-]{0,2}(input|field|box|di
  */
 function looseGroup(el: HTMLInputElement, scan: Scan): HTMLInputElement[] {
   const single = singleBox(scan);
-  const place = (i: HTMLInputElement) =>
-    single(i) || (OTP_TYPES.has(i.type) && scan.usable(i) && (ONE_DIGIT.test(i.pattern) || i.size === 1 || (i.maxLength < 0 && (DIGIT_HINT.test(scan.hint(i)) || PLACE_HINT.test(scan.hint(i))))));
+  const worded = (i: HTMLInputElement) => autofillToken(i) === "one-time-code" || DIGIT_HINT.test(scan.hint(i)) || PLACE_HINT.test(scan.hint(i));
+  const place = (i: HTMLInputElement) => single(i) || (OTP_TYPES.has(i.type) && scan.usable(i) && (ONE_DIGIT.test(i.pattern) || i.size === 1 || (i.maxLength < 0 && (worded(i) || digitSized(i)))));
   const group = groupOf(el, scan, place);
   if (group.length) return group;
   // The first box alone takes the whole code: the boxes after it do say that they take one character each.
