@@ -259,7 +259,7 @@ export function MoveToFolderDialog({ ids, folders, onClose, onDone }: { ids: rea
 export function FolderDialog({ folder, onClose }: { folder: string; onClose: () => void }) {
   const { items, vaults } = useVault();
   const nav = useNavigate();
-  const open = matchPath("/vault/:filter/*", useLocation().pathname)?.params.filter;
+  const at = matchPath("/vault/:filter/*", useLocation().pathname)?.params.filter;
   const [removing, setRemoving] = useState(false);
   const [name, setName] = useState(folder);
   const writable = new Set(vaults.filter((v) => v.role !== "read").map((v) => v.id));
@@ -271,7 +271,8 @@ export function FolderDialog({ folder, onClose }: { folder: string; onClose: () 
   const folders = [...new Set(items.map((e) => e.item.folder).filter((f): f is string => !!f && f !== folder))].sort();
   const leave = (to: string) => () => {
     // The list that was open is empty now, unless items in view-only vaults keep the name.
-    if (kept === 0 && open === `folder:${folder}`) nav(filterPath(to), { replace: true });
+    // `matchPath` gives the name as the address bar has it: encoded, except in a hand-typed address.
+    if (kept === 0 && (at === encodeURIComponent(`folder:${folder}`) || at === `folder:${folder}`)) nav(filterPath(to), { replace: true });
   };
   const scope = (
     <p className="small muted">

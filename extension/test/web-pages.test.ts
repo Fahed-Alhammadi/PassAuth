@@ -518,6 +518,19 @@ test("DOMAIN left at its default is said on Overview, Email delivery and Invitat
   expect(copied).toEqual(["https://vault.example.test/register?email=lee%40example.test"]);
 });
 
+test("People who signed up while the admin page was open show when the list is opened", async () => {
+  const users = [user("ann")];
+  await admin("/admin/features", { users });
+  users.push(user("new"));
+  await act(async () =>
+    all("nav a")
+      .find((a) => a.textContent?.startsWith("Users"))
+      ?.click(),
+  );
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(text("main")).toContain("new@example.test");
+});
+
 test("Users: search and filters, and what helps an account that never confirmed its address", async () => {
   const users = [user("ann"), user("bob", { two_factor: 0 }), user("kim", { email_verified: 0, name: "Kim Lee" })];
   const sent = await admin("/admin/users", {

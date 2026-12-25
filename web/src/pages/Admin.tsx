@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import QRCode from "qrcode";
 import { Wordmark } from "../components/Logo";
@@ -474,9 +474,14 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
     }
   }, [call, onAuthLost]);
 
+  // People sign up while this page is open: the pages that count or list them ask again when they open.
+  const lists = section === undefined || ["overview", "users", "invitations"].includes(section);
+  const loaded = useRef(false);
   useEffect(() => {
+    if (loaded.current && !lists) return;
+    loaded.current = true;
     load();
-  }, [load]);
+  }, [load, lists, section]);
 
   if (!overview || !users || !invites || !settings || !twoStep) {
     return (

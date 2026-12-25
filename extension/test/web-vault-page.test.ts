@@ -408,6 +408,15 @@ test("a folder is renamed on every item the user can change, in the trash too", 
   expect(at()).toBe("/vault/all");
 });
 
+test("the open folder is left when it goes away, with the address the sidebar's links have", async () => {
+  h.state = { ...h.state, items: (h.state.items as VaultEntry[]).filter((e) => e.id !== "r") };
+  await open("/vault/folder%3AJob");
+  await click("Rename or remove folder Job");
+  await click("Remove folder…");
+  await click("Remove folder");
+  expect(at()).toBe("/vault/all");
+});
+
 test("a new item in a folder or type view starts there; the search says where else to look", async () => {
   await open("/vault/login");
   await click("New login", ".list-head");

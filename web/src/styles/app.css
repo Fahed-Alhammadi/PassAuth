@@ -563,7 +563,7 @@ label.setting { cursor: pointer; }
   .setting > .select { width: 100%; max-width: none; }
   .setting > .btn { width: 100%; }
   .setting:has(> .switch) { flex-wrap: nowrap; }
-  .card-head > .btn, .card-head > .card-actions { width: 100%; }
+  .card-head > .btn:not(.btn-text), .card-head > .card-actions { width: 100%; }
   .card-head > .card-actions > .btn { flex: 1; }
   /* Rows with several controls: the text keeps a readable width, the controls go under it. */
   .fields > div.row-wraps, .fields > div:has(> .member-role) { flex-wrap: wrap; }
