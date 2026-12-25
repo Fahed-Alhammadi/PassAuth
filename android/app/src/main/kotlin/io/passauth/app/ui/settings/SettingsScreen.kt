@@ -29,6 +29,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import io.passauth.app.data.MAX_ACCOUNTS
+import io.passauth.app.ui.auth.SecretKeyAsk
+import io.passauth.app.ui.auth.SecretKeyField
 import io.passauth.app.ui.components.Avatar
 import io.passauth.app.ui.components.GroupCard
 import io.passauth.app.ui.components.initials
@@ -218,7 +220,11 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
                     TileDivider()
                     TileRow("Shared vaults and keys", Icons.Filled.Group, TileColors.Indigo, { ctx.go(Route.Settings("sharing")) })
                     TileDivider()
-                    TileRow("Emergency access", Icons.Filled.ContactEmergency, TileColors.Red, { ctx.go(Route.Settings("emergency")) })
+                    val asking = vault?.emergencyWaiting ?: 0
+                    TileRow(
+                        "Emergency access", Icons.Filled.ContactEmergency, TileColors.Red, { ctx.go(Route.Settings("emergency")) },
+                        if (asking > 0) "Emergency access, $asking waiting for your answer" else "Emergency access",
+                    ) { if (asking > 0) CountBadge(asking) }
                     TileDivider()
                     val trashed = vault?.trash.orEmpty().size
                     TileRow("Trash", Icons.Filled.Delete, TileColors.Gray, { ctx.go(Route.Settings(TRASH)) }, if (trashed == 1) "Trash, 1 item" else "Trash, $trashed items") {
@@ -781,7 +787,7 @@ private fun DeleteAccountDialog(ctx: UiCtx, close: () -> Unit) {
     var secretKey by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val needsSecretKey = ctx.state.secretKeyRequired && !ctx.state.secretKeyStored
+    var askKey by remember { mutableStateOf(if (ctx.state.secretKeyRequired && !ctx.state.secretKeyStored) SecretKeyAsk.Needed else SecretKeyAsk.No) }
     fun submit() {
         if (busy) return
         if (password.isEmpty()) return run { error = "Enter your master password." }
@@ -794,6 +800,7 @@ private fun DeleteAccountDialog(ctx: UiCtx, close: () -> Unit) {
                 ctx.notify("Your account has been deleted.")
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
+                askKey = SecretKeyAsk.after(e, askKey)
                 error = errorMessage(e)
                 busy = false
             }
@@ -820,9 +827,7 @@ private fun DeleteAccountDialog(ctx: UiCtx, close: () -> Unit) {
         // Verification sits right above the actions.
         Column(verticalArrangement = Arrangement.spacedBy(Space.m)) {
             io.passauth.app.ui.components.PasswordField(password, { password = it; error = null }, "Master password", onImeAction = ::submit)
-            if (needsSecretKey) {
-                io.passauth.app.ui.components.TextInput(secretKey, { secretKey = it }, "Secret Key", mono = true)
-            }
+            SecretKeyField(askKey, secretKey, { secretKey = it }, ::submit)
         }
     }
 }

@@ -34,7 +34,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class AppGraph(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val store = SecureStore(app, CoroutineScope(SupervisorJob() + Dispatchers.IO))
-    val api = ApiClient(store)
+    val api = ApiClient(store, scope)
     val repo = VaultRepository(store, api, scope)
     val lock = LockManager(repo, scope)
     val clipboard = ClipboardHelper(app, scope) { repo.state.value.settings.clearClipboard }

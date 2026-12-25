@@ -15,6 +15,9 @@ object ServerErrors {
     /** 403 `quota_exceeded` for the admin's attachment storage limit. */
     const val ATTACHMENT_QUOTA = "You've reached your attachment storage limit."
 
+    /** After asking for a new confirmation link: the same words whether or not the address has an account. */
+    const val NEW_LINK_SENT = "If this address has an account waiting, a new link is on its way."
+
     /** Longest piece of a server's own message that is shown, in characters. */
     const val MESSAGE_MAX = 200
 

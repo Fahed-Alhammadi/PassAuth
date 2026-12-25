@@ -1807,7 +1807,7 @@ class ManifestsTest {
             override fun crypto(a: EmergencyAccount): EmergencyCrypto = crypto
             override fun unlocked(a: EmergencyAccount) = true
             override fun vaults(a: EmergencyAccount) = emptyList<VaultInfo>()
-            override suspend fun reauth(a: EmergencyAccount, password: String) = error("not used")
+            override suspend fun reauth(a: EmergencyAccount, proof: MasterProof): String = error("not used")
             override suspend fun rotateVaultKeys(a: EmergencyAccount, ids: List<String>) = error("not used")
             override suspend fun sharedBefore(a: EmergencyAccount, vaultId: String) = false
             override suspend fun sync(a: EmergencyAccount) {}

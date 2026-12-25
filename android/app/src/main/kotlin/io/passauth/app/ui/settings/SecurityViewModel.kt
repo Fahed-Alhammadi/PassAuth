@@ -19,6 +19,7 @@ import io.passauth.app.data.TotpSetup
 import io.passauth.app.data.TwoFactor
 import io.passauth.app.data.VaultRepository
 import io.passauth.app.data.securityErrorMessage
+import io.passauth.app.ui.auth.SecretKeyAsk
 import io.passauth.app.ui.errorMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -49,7 +50,14 @@ class SecurityViewModel(private val repo: VaultRepository) : ViewModel() {
     /** One-shot notices for the snackbar. */
     val notices = _notices.receiveAsFlow()
 
-    private fun message(e: Exception) = securityErrorMessage(e) ?: errorMessage(e)
+    private fun message(e: Exception): String {
+        askedKey = SecretKeyAsk.after(e, askedKey)
+        return securityErrorMessage(e) ?: errorMessage(e)
+    }
+
+    /** What the forms ask about the Secret Key after a failed confirmation. */
+    var askedKey by mutableStateOf(SecretKeyAsk.No)
+        private set
 
     // ------------------------------------------------- change master password
 
@@ -63,7 +71,6 @@ class SecurityViewModel(private val repo: VaultRepository) : ViewModel() {
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
-    var newSecretKey by mutableStateOf<ShowOnce<String>?>(null)
 
     fun updateNext(v: String) {
         next = v
@@ -86,7 +93,8 @@ class SecurityViewModel(private val repo: VaultRepository) : ViewModel() {
         busy = true
         viewModelScope.launch {
             try {
-                val sk = repo.changeMasterPassword(current, next, chosen, secretKey.ifBlank { null })
+                // A new Secret Key is shown over the page until it is saved (UnsavedSecretKeySheet).
+                repo.changeMasterPassword(current, next, chosen, secretKey.ifBlank { null })
                 current = ""; next = ""; confirm = ""; secretKey = ""
                 weakConfirmed = false
                 choice = SecretKeyChoice.Keep
@@ -94,7 +102,6 @@ class SecurityViewModel(private val repo: VaultRepository) : ViewModel() {
                     if (chosen == SecretKeyChoice.TurnOff) "Master password changed and Secret Key turned off. Other devices were signed out."
                     else "Master password changed. Other devices were signed out.",
                 )
-                if (sk != null) newSecretKey = ShowOnce(sk)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -298,8 +305,7 @@ class SecurityViewModel(private val repo: VaultRepository) : ViewModel() {
                     SecurityDialog.SecretKeyToggle -> {
                         val choice = if (secretKeyOn) SecretKeyChoice.TurnOff else SecretKeyChoice.TurnOn
                         val sk = repo.changeMasterPassword(password, password, choice, secretKey)
-                        if (sk != null) newSecretKey = ShowOnce(sk)
-                        else _notices.trySend("Secret Key turned off. Other devices were signed out.")
+                        if (sk == null) _notices.trySend("Secret Key turned off. Other devices were signed out.")
                     }
                     SecurityDialog.DisableTotp, SecurityDialog.DisableEmail -> {
                         val totp = d == SecurityDialog.DisableTotp
@@ -464,6 +470,7 @@ class SecurityViewModel(private val repo: VaultRepository) : ViewModel() {
         current = ""; next = ""; confirm = ""; secretKey = ""
         weakConfirmed = false
         choice = SecretKeyChoice.Keep
+        askedKey = SecretKeyAsk.No
         error = null
         totp = null; totpCode = ""; totpError = null; totpPassword = ""; totpSecretKey = ""
         emailSent = false; emailCode = ""; emailError = null; emailPassword = ""; emailSecretKey = ""

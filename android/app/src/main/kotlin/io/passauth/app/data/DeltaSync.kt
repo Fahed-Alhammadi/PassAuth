@@ -107,6 +107,8 @@ data class SyncResponse(
     @SerialName("trash_days") val trashDays: Long? = null,
     /** Only in this phone's own stored copy ([SyncSnapshot.unresolved]); never read from a server answer. */
     val unresolved: List<String>? = null,
+    /** How many emergency contacts wait for the account's answer, in full and delta answers alike; servers up to 0.22 don't send it. */
+    @SerialName("emergency_waiting") val emergencyWaiting: JsonElement? = null,
 )
 
 /**
@@ -146,6 +148,8 @@ data class SyncSnapshot(
      * have to fetch everything again to find the same warning; every later sync judges the vault anew.
      */
     val unresolved: List<String> = emptyList(),
+    /** Emergency contacts who asked for access and wait for the account's answer, as of the last server answer (stored, so an offline unlock shows it too). */
+    @SerialName("emergency_waiting") val emergencyWaiting: Int = 0,
     /**
      * Of the server answer this copy was just made from (never stored): the server's clock and its
      * trash retention, for deleting old trash of vaults with a manifest ([Manifests.dueTrash]).
@@ -229,7 +233,10 @@ object SyncMerge {
         if (vaults.any { !wholeNumber(it.seq) || !wholeNumber(it.manifestSeq) || !wholeNumber(it.keyEpoch) } || items.any { !wholeNumber(it.deletedAt) }) return null
         val bundle = r.bundle?.takeIf { it !is JsonNull }
         val invitations = Invitations.read(r.invitations)
-        if (!r.delta) return SyncSnapshot(revision, r.cursor, r.user, bundle, vaults, items, invitations, serverTime = r.serverTime, trashDays = r.trashDays, whole = !local)
+        val waiting = (r.emergencyWaiting as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.coerceIn(0, Int.MAX_VALUE.toLong())?.toInt() ?: 0
+        if (!r.delta) {
+            return SyncSnapshot(revision, r.cursor, r.user, bundle, vaults, items, invitations, emergencyWaiting = waiting, serverTime = r.serverTime, trashDays = r.trashDays, whole = !local)
+        }
         base ?: return null
         val gone = r.deleted.orEmpty().map { it.vaultId to it.id }.toSet()
         val reset = r.reset.orEmpty().toSet()
@@ -239,7 +246,7 @@ object SyncMerge {
         // An id twice in one answer (never sent by the server): the later row wins.
         rows += items.asReversed().distinctBy { it.id }.asReversed()
         rows.removeAll { it.vaultId !in readable }
-        return SyncSnapshot(revision, r.cursor, r.user ?: base.user, bundle ?: base.bundle, vaults, rows, invitations, serverTime = r.serverTime, trashDays = r.trashDays)
+        return SyncSnapshot(revision, r.cursor, r.user ?: base.user, bundle ?: base.bundle, vaults, rows, invitations, emergencyWaiting = waiting, serverTime = r.serverTime, trashDays = r.trashDays)
     }
 
     /**

@@ -134,7 +134,7 @@ class EmergencyTest {
     fun tellsTheContactWhatEachStepMeans() {
         assertTrue(Emergency.granteeStatus(grant("invited"), whenText).text.contains("Sam Lee named you as their emergency contact"))
         assertEquals("Waiting for Sam Lee to confirm you.", Emergency.granteeStatus(grant("accepted"), whenText).text)
-        assertTrue(Emergency.granteeStatus(grant("confirmed"), whenText).text.contains("Sam Lee is told at once and has 7 days to say no"))
+        assertTrue(Emergency.granteeStatus(grant("confirmed"), whenText).text.contains("Sam Lee sees your request in PassAuth and has 7 days to say no"))
         assertTrue(Emergency.granteeStatus(grant("requested", "auto_approve_at" to 5000), whenText).text.contains("you can view their vaults from t5000"))
         val approved = Emergency.granteeStatus(grant("approved"), whenText)
         assertEquals("Access granted", approved.label)

@@ -106,6 +106,8 @@ import io.passauth.app.data.SecretKeyChoice
 import io.passauth.app.data.ShowOnce
 import io.passauth.app.data.TwoFactor
 import io.passauth.app.data.Violation
+import io.passauth.app.ui.auth.SecretKeyAsk
+import io.passauth.app.ui.auth.SecretKeyField
 import io.passauth.app.ui.components.DecisionSheet
 import io.passauth.app.ui.components.LocalOnSheet
 import io.passauth.app.ui.components.PrimaryButton
@@ -124,7 +126,6 @@ import io.passauth.app.ui.components.CheckRow
 import io.passauth.app.ui.components.ErrorText
 import io.passauth.app.ui.components.PageBar
 import io.passauth.app.ui.components.PasswordField
-import io.passauth.app.ui.components.TextInput
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Radius
 import io.passauth.app.ui.theme.Space
@@ -230,7 +231,7 @@ fun ChangePasswordScreen(ctx: UiCtx) {
     val vm = securityViewModel(ctx)
     SecurityScreenEffects(ctx, vm)
     val skOn = ctx.state.secretKeyRequired
-    val needsSecretKey = skOn && !ctx.state.secretKeyStored
+    val askKey = secretKeyAsk(ctx, vm)
     val saveKit = rememberKitSaver(ctx)
     val policies = ctx.state.policies
     val minLength = PolicyRules.minPasswordLength(policies)
@@ -251,10 +252,8 @@ fun ChangePasswordScreen(ctx: UiCtx) {
                 style = MaterialTheme.typography.bodyMedium,
             )
             PasswordField(vm.current, { vm.current = it }, "Current master password", imeAction = ImeAction.Next)
-            if (needsSecretKey) {
-                TextInput(vm.secretKey, { vm.secretKey = it }, "Secret Key", mono = true)
-                Muted("This phone doesn't have your Secret Key saved. Enter it from your Emergency Kit.")
-            }
+            SecretKeyField(askKey, vm.secretKey, { vm.secretKey = it }) { vm.changePassword(::estimateBits) }
+            if (askKey == SecretKeyAsk.Needed) Muted("This phone doesn't have your Secret Key saved. Enter it from your Emergency Kit.")
             PasswordField(vm.next, vm::updateNext, "New master password", imeAction = ImeAction.Next)
             StrengthMeter(vm.next, master = true)
             Muted("At least $minLength characters. A few unrelated words are easy to remember and hard to guess.")
@@ -312,7 +311,7 @@ fun ChangePasswordScreen(ctx: UiCtx) {
             danger = skOn,
             text = (
                 if (skOn) "After this, your master password alone unlocks your vault on a new device. Your current Secret Key and Emergency Kit stop working."
-                else "PassAuth will create a Secret Key and show it once. You'll need it, together with your master password, to sign in on other devices."
+                else "PassAuth will create a Secret Key for you to save. You'll need it, together with your master password, to sign in on other devices."
                 ) + " All your other devices will be signed out.",
         )
     }
@@ -329,7 +328,7 @@ private fun SecretKeyChoices(on: Boolean, selected: SecretKeyChoice, required: B
     } else {
         listOf(
             SecretKeyChoice.Keep to ("No Secret Key" to "Your master password alone opens your vault on a new device."),
-            SecretKeyChoice.TurnOn to ("Turn on Secret Key" to "PassAuth creates a Secret Key and shows it once, to save in an Emergency Kit."),
+            SecretKeyChoice.TurnOn to ("Turn on Secret Key" to "PassAuth creates a Secret Key for you to save in an Emergency Kit."),
         )
     }
     val options = if (required) all.filter { (choice, _) -> choice.enabledAfter(on) } else all
@@ -383,17 +382,31 @@ private fun rememberKitSaver(ctx: UiCtx): (String) -> Unit {
 
 // ----------------------------------------------------------- shown once
 
-/** The new Secret Key and new recovery codes: shown once, closed only after "I saved it". */
+/** New recovery codes: shown once, closed only after "I saved it" (after a new Secret Key, [UnsavedSecretKeySheet]). */
 @Composable
 private fun ShownOnceDialogs(ctx: UiCtx, vm: SecurityViewModel) {
-    vm.newSecretKey?.let { once -> SecretKeyDialog(ctx, once, { vm.newSecretKey = it }) { vm.newSecretKey = null } }
-    if (vm.newSecretKey == null) vm.recovery?.let { once -> RecoveryCodesDialog(ctx, once, { vm.recovery = it }) { vm.recovery = null } }
+    val newKey by ctx.repo.unsavedSecretKey.collectAsState()
+    if (newKey == null) vm.recovery?.let { once -> RecoveryCodesDialog(ctx, once, { vm.recovery = it }) { vm.recovery = null } }
+}
+
+/**
+ * A new Secret Key, shown until the user says it is saved: right after it was made, after the next unlock when the app
+ * was closed before that, and when the server's answer to the change got lost ([VaultRepository.unsavedSecretKey]).
+ */
+@Composable
+fun UnsavedSecretKeySheet(ctx: UiCtx) {
+    val unsaved by ctx.repo.unsavedSecretKey.collectAsState()
+    val u = unsaved ?: return
+    androidx.compose.runtime.key(u.key) {
+        var once by remember { mutableStateOf(ShowOnce(u.key)) }
+        SecretKeyDialog(ctx, once, { once = it }) { ctx.launch { ctx.repo.secretKeySaved(u.key) } }
+    }
 }
 
 @Composable
 private fun SecretKeyDialog(ctx: UiCtx, once: ShowOnce<String>, update: (ShowOnce<String>) -> Unit, close: () -> Unit) {
     val saveKit = rememberKitSaver(ctx)
-    // Shown once: it stays open until the key is saved somewhere.
+    // It stays open until the key is saved somewhere.
     DecisionSheet(
         onDismiss = { if (once.mayClose()) close() },
         title = "Save your new Secret Key",
@@ -402,7 +415,7 @@ private fun SecretKeyDialog(ctx: UiCtx, once: ShowOnce<String>, update: (ShowOnc
         actions = { PrimaryButton("Done", { if (once.mayClose()) close() }, enabled = once.saved) },
     ) {
         PromptText(
-            "This is the only time PassAuth shows your Secret Key. Any older Secret Key no longer works. " +
+            "Any older Secret Key no longer works. " +
                 "Save it now: without it, you can't sign in on a new device. This phone remembers it.",
         )
         Column {
@@ -520,7 +533,7 @@ fun TwoStepScreen(ctx: UiCtx) {
             return@SecurityPage
         }
         TotpCard(ctx, vm, status.totpOn)
-        EmailCard(vm, status.emailOn, status.emailAvailable, status.email, needsSecretKey(ctx))
+        EmailCard(vm, status.emailOn, status.emailAvailable, status.email, secretKeyAsk(ctx, vm))
         SecurityKeysCard(vm, status.securityKeys)
         Card("Recovery codes") {
             if (status.anyOn) {
@@ -607,7 +620,7 @@ private fun TotpCard(ctx: UiCtx, vm: SecurityViewModel, on: Boolean) {
                 ConfirmFields(
                     vm.totpPassword, { vm.totpPassword = it; vm.totpError = null },
                     vm.totpSecretKey, { vm.totpSecretKey = it },
-                    needsSecretKey(ctx), onDone = vm::enableTotp,
+                    secretKeyAsk(ctx, vm), onDone = vm::enableTotp,
                 )
                 ErrorText(vm.totpError)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -634,7 +647,7 @@ private fun openAuthenticator(ctx: UiCtx, uri: String) {
 }
 
 @Composable
-private fun EmailCard(vm: SecurityViewModel, on: Boolean, available: Boolean, email: String, needsSecretKey: Boolean) {
+private fun EmailCard(vm: SecurityViewModel, on: Boolean, available: Boolean, email: String, askKey: SecretKeyAsk) {
     Card("Email codes", on = on) {
         Text("Get a one-time code by email at $email when you sign in.", style = MaterialTheme.typography.bodyMedium)
         when {
@@ -649,7 +662,7 @@ private fun EmailCard(vm: SecurityViewModel, on: Boolean, available: Boolean, em
                 ConfirmFields(
                     vm.emailPassword, { vm.emailPassword = it; vm.emailError = null },
                     vm.emailSecretKey, { vm.emailSecretKey = it },
-                    needsSecretKey, onDone = vm::enableEmail,
+                    askKey, onDone = vm::enableEmail,
                 )
                 ErrorText(vm.emailError)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -712,11 +725,12 @@ private fun DangerButton(text: String, enabled: Boolean = true, onClick: () -> U
     ) { Text(text) }
 }
 
-/** Whether confirming with the master password also needs the Secret Key typed (the account uses one and this device doesn't keep it). */
-private fun needsSecretKey(ctx: UiCtx) = ctx.state.secretKeyRequired && !ctx.state.secretKeyStored
+/** Whether confirming with the master password also asks for the Secret Key: this phone doesn't keep it, or the one it keeps didn't fit. */
+private fun secretKeyAsk(ctx: UiCtx, vm: SecurityViewModel): SecretKeyAsk =
+    if (ctx.state.secretKeyRequired && !ctx.state.secretKeyStored) SecretKeyAsk.Needed else vm.askedKey
 
 /**
- * The master password (and the Secret Key when [needsSecretKey]) that confirms turning a two-step
+ * The master password (and the Secret Key when [ask] says so) that confirms turning a two-step
  * method on: the server takes it only with a fresh confirmation, so a stolen session alone can't
  * add a second step of its own.
  */
@@ -726,14 +740,14 @@ private fun ConfirmFields(
     onPassword: (String) -> Unit,
     secretKey: String,
     onSecretKey: (String) -> Unit,
-    needsSecretKey: Boolean,
+    ask: SecretKeyAsk,
     onDone: () -> Unit,
 ) {
     PasswordField(
         password, onPassword, "Master password",
-        imeAction = if (needsSecretKey) ImeAction.Next else ImeAction.Done, onImeAction = { if (!needsSecretKey) onDone() },
+        imeAction = if (ask != SecretKeyAsk.No) ImeAction.Next else ImeAction.Done, onImeAction = { if (ask == SecretKeyAsk.No) onDone() },
     )
-    if (needsSecretKey) TextInput(secretKey, onSecretKey, "Secret Key", mono = true, imeAction = ImeAction.Done, onImeAction = onDone)
+    SecretKeyField(ask, secretKey, onSecretKey, onDone)
     Muted("Confirms that it's you turning on two-step login.")
 }
 
@@ -944,7 +958,6 @@ private fun SignOutSheet(ctx: UiCtx, vm: SecurityViewModel, target: SignOutTarge
 private fun ConfirmPasswordDialog(ctx: UiCtx, vm: SecurityViewModel, title: String, action: String, danger: Boolean, text: String) {
     var password by remember { mutableStateOf("") }
     var secretKey by remember { mutableStateOf("") }
-    val needsSecretKey = ctx.state.secretKeyRequired && !ctx.state.secretKeyStored
     val submit = { vm.confirmDialog(password, secretKey.ifBlank { null }, ctx.state.secretKeyRequired) }
     DecisionSheet(
         onDismiss = vm::closeDialog,
@@ -962,7 +975,7 @@ private fun ConfirmPasswordDialog(ctx: UiCtx, vm: SecurityViewModel, title: Stri
         // Verification sits right above the actions.
         Column(verticalArrangement = Arrangement.spacedBy(Space.m)) {
             PasswordField(password, { password = it; vm.dialogError = null }, "Master password", onImeAction = submit)
-            if (needsSecretKey) TextInput(secretKey, { secretKey = it }, "Secret Key", mono = true)
+            SecretKeyField(secretKeyAsk(ctx, vm), secretKey, { secretKey = it }, submit)
         }
     }
 }
@@ -1026,7 +1039,7 @@ fun TwoStepRequiredScreen(ctx: UiCtx) {
             }
             else -> {
                 TotpCard(ctx, vm, on = false)
-                if (status.emailAvailable) EmailCard(vm, on = false, available = true, email = status.email, needsSecretKey = needsSecretKey(ctx))
+                if (status.emailAvailable) EmailCard(vm, on = false, available = true, email = status.email, askKey = secretKeyAsk(ctx, vm))
                 Card("Security keys") {
                     Text(
                         "You can also add a hardware security key or a passkey in the web vault. This app can't use one to sign in yet, so set up another method too if you sign in here.",

@@ -195,6 +195,10 @@ fun ConflictSheet(ctx: UiCtx, itemId: String, close: () -> Unit) {
                 ChoiceRow(o.title, o.detail, chosen == o.choice, { chosen = o.choice }, enabled = !busy, icon = o.icon)
             }
         }
+        // Attached files stay where they are: a new item can't take them along.
+        if (chosen == ConflictChoice.Both && mine != null && io.passauth.app.data.Attachments.read(mine).isNotEmpty()) {
+            PromptText(if (deleted) OfflineChanges.FILES_GONE else OfflineChanges.FILES_STAY)
+        }
     }
 }
 

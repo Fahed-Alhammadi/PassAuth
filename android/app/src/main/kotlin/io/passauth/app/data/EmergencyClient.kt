@@ -53,6 +53,9 @@ interface EmergencyCrypto {
 /** The account one emergency operation works on, pinned at its start: record [record] on [server], its user [userId]. */
 data class EmergencyAccount(val record: String, val server: String, val userId: String)
 
+/** The master password as typed to confirm something, with a Secret Key when the form asked for one (null: the one this phone keeps). */
+class MasterProof(val password: String, val secretKey: String? = null)
+
 /**
  * What the emergency client needs from the app (the repository; fakes in tests): requests on an
  * account's session, its keys while unlocked, its own sync, and this device's memory of the
@@ -72,7 +75,8 @@ interface EmergencyEnv {
 
     /** [a]'s vaults as last synced; empty when it is locked or no longer the active account. */
     fun vaults(a: EmergencyAccount): List<VaultInfo>
-    suspend fun reauth(a: EmergencyAccount, password: String): String
+    /** A reauth token for [proof]. */
+    suspend fun reauth(a: EmergencyAccount, proof: MasterProof): String
     /** Replace the keys of these personal vaults (only while their members are this account alone). */
     suspend fun rotateVaultKeys(a: EmergencyAccount, ids: List<String>): RotationReport
 
@@ -283,9 +287,9 @@ class EmergencyClient(private val env: EmergencyEnv) {
     }
 
     /** "Use the server's list" with the master password: exactly what was reviewed is written forward. */
-    suspend fun useServerRoster(reviewed: ServerRoster, password: String) {
+    suspend fun useServerRoster(reviewed: ServerRoster, proof: MasterProof) {
         val a = pinned()
-        env.reauth(a, password)
+        env.reauth(a, proof)
         val lists = grants(a)
         val c = crypto(a)
         var current: Roster? = Emergency.EMPTY_ROSTER
@@ -310,9 +314,9 @@ class EmergencyClient(private val env: EmergencyEnv) {
     }
 
     /** "Start a new list" with the master password, when the server's roster doesn't open with the account's key. */
-    suspend fun startNewRoster(password: String) {
+    suspend fun startNewRoster(proof: MasterProof) {
         val a = pinned()
-        env.reauth(a, password)
+        env.reauth(a, proof)
         val lists = grants(a)
         if (openRoster(a, lists).problem != "unreadable") throw UserException("Your server's list of emergency contacts opens again. Reload the page.")
         try {
@@ -559,22 +563,22 @@ class EmergencyClient(private val env: EmergencyEnv) {
         }
     }
 
-    /** A reauth token for [password], as the server wants for approving and shortening the wait. */
-    private suspend fun reauthHeader(a: EmergencyAccount, password: String) = mapOf("x-reauth-token" to env.reauth(a, password))
+    /** A reauth token for [proof], as the server wants for approving and shortening the wait. */
+    private suspend fun reauthHeader(a: EmergencyAccount, proof: MasterProof) = mapOf("x-reauth-token" to env.reauth(a, proof))
 
     /** Change the waiting period; a shorter one needs the master password. */
-    suspend fun changeWait(id: String, waitDays: Long, password: String? = null): Grant {
+    suspend fun changeWait(id: String, waitDays: Long, proof: MasterProof? = null): Grant {
         val a = pinned()
-        return grantOf(env.call(a, path(id), buildJsonObject { put("wait_days", waitDays) }, "PUT", if (password != null) reauthHeader(a, password) else emptyMap()))
+        return grantOf(env.call(a, path(id), buildJsonObject { put("wait_days", waitDays) }, "PUT", if (proof != null) reauthHeader(a, proof) else emptyMap()))
     }
 
     suspend fun acceptGrant(id: String): Grant = grantOf(env.call(pinned(), path(id, "/accept"), null, "POST"))
     suspend fun requestAccess(id: String): Grant = grantOf(env.call(pinned(), path(id, "/request"), null, "POST"))
 
     /** Approve a request now; needs the master password. */
-    suspend fun approveGrant(id: String, password: String): Grant {
+    suspend fun approveGrant(id: String, proof: MasterProof): Grant {
         val a = pinned()
-        return grantOf(env.call(a, path(id, "/approve"), null, "POST", reauthHeader(a, password)))
+        return grantOf(env.call(a, path(id, "/approve"), null, "POST", reauthHeader(a, proof)))
     }
     suspend fun rejectGrant(id: String): Grant = grantOf(env.call(pinned(), path(id, "/reject"), null, "POST"))
 

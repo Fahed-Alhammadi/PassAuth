@@ -3,6 +3,8 @@ package io.passauth.app.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /*
  * Offline changes (ARCHITECTURE "Offline changes (waiting to sync)"): an item created, edited or
@@ -116,6 +118,10 @@ object OfflineChanges {
     const val HAS_WAITING_CHANGE = "This item has a change waiting to sync. Try again once it's sent."
     const val TRASHED_OFFLINE = "This item is in the trash. Restoring it needs a connection."
     const val UNREADABLE = "PassAuth couldn't read the changes waiting on this device. Try again once you're online."
+    const val SIGN_IN_STOPPED = "You weren't signed in. The waiting changes are still on this phone."
+    const val SAME_ACCOUNT_KEEPS = "They are kept only if you sign in to the same account again."
+    const val FILES_STAY = "The attached files stay with the original item. The new item doesn't have them."
+    const val FILES_GONE = "The attached files were deleted with the item. The new item doesn't have them."
     const val WAITING = "Waiting to sync"
     const val CONFLICT = "Changed on another device"
     const val DISCARD = "Discard this change"
@@ -262,11 +268,44 @@ object OfflineChanges {
         return SendFailure.Held(words(e))
     }
 
-    /** "Keep both" / "Save mine as a new item": this phone's version as a new item in the same vault. */
+    /**
+     * "Keep both" / "Save mine as a new item": this phone's version as a new item in the same vault, without the
+     * attached files: they are encrypted for the original item, and removing one from a copy would delete it there.
+     */
     fun asNew(c: OfflineChange, newItemId: String, newChangeId: String, rename: (JsonObject) -> JsonObject): OfflineChange = c.copy(
         id = newChangeId, kind = ChangeKind.Create, itemId = newItemId, baseRevision = null,
-        item = c.item?.let(rename), sent = null, state = ChangeState.Waiting, reason = null,
+        item = c.item?.let { JsonObject(rename(it) - "attachments") }, sent = null, state = ChangeState.Waiting, reason = null,
     )
+
+    /**
+     * [c] with the file list of the server's item as it is now ([server] null: not there, or it can't be read): files are
+     * added and removed only online, so an offline change never has a newer list than the server's.
+     */
+    fun withServerFiles(c: OfflineChange, server: Item?): OfflineChange {
+        val item = c.item ?: return c
+        server ?: return c
+        val files = server.extra["attachments"]
+        if (files == item["attachments"]) return c
+        return c.copy(item = JsonObject(if (files == null) item - "attachments" else item + ("attachments" to files)))
+    }
+
+    /**
+     * The list kept on a signed-out record ([moved]) joined to [list] when the same account signs in on another one. An
+     * item changed in both keeps the change of [list]; the other one becomes a new item (ids from [newIds]: item, change).
+     */
+    fun joined(list: OfflineList, moved: List<OfflineChange>, newIds: (OfflineChange) -> Pair<String, String>): OfflineList {
+        var out = list
+        for (c in moved) {
+            val both = out.of(c.itemId) != null
+            if (both && c.item == null) continue
+            val (item, change) = newIds(c)
+            out = out.copy(changes = out.changes + if (!both) c else asNew(c, item, change) { o -> JsonObject(o + ("name" to JsonPrimitive(name(o) + COPY_SUFFIX))) })
+        }
+        return out
+    }
+
+    /** The item's name in its JSON ("" when it has none). */
+    fun name(item: JsonObject): String = (item["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
     /** "Keep mine" / "Move to trash anyway": the change again, now over the server's [revision]. */
     fun over(c: OfflineChange, revision: Long?): OfflineChange =
@@ -286,7 +325,7 @@ object OfflineChanges {
             add("Username", ml?.username.orEmpty(), tl?.username.orEmpty())
             add("Password", ml?.password.orEmpty(), tl?.password.orEmpty(), secret = true)
             add("Websites", ml?.urls.orEmpty().joinToString("\n") { it.url }, tl?.urls.orEmpty().joinToString("\n") { it.url })
-            add("Authenticator key", ml?.totp.orEmpty(), tl?.totp.orEmpty(), secret = true)
+            add("Setup key", ml?.totp.orEmpty(), tl?.totp.orEmpty(), secret = true)
             val mp = ml?.passkeys.orEmpty().size
             val tp = tl?.passkeys.orEmpty().size
             if (mp + tp > 0) add("Passkeys", mp.toString(), tp.toString())

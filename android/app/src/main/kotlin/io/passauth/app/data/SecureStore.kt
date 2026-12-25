@@ -17,14 +17,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.SerializationException
 
 /** DataStore serializer that keeps the whole [Stored] JSON encrypted with a Keystore key. */
-private object StoredSerializer : Serializer<Stored> {
+private class StoredSerializer(private val seal: (ByteArray) -> ByteArray, private val open: (ByteArray) -> ByteArray) : Serializer<Stored> {
     override val defaultValue = Stored()
 
     override suspend fun readFrom(input: InputStream): Stored {
         val blob = input.readBytes()
         if (blob.isEmpty()) return defaultValue
         return try {
-            val plain = Keystore.decrypt(Keystore.storeKey(), blob)
+            val plain = open(blob)
             AppJson.decodeFromString(Stored.serializer(), plain.decodeToString()).migrated()
         } catch (e: SerializationException) {
             throw CorruptionException("stored state unreadable", e)
@@ -35,7 +35,7 @@ private object StoredSerializer : Serializer<Stored> {
 
     override suspend fun writeTo(t: Stored, output: OutputStream) {
         val plain = AppJson.encodeToString(Stored.serializer(), t).encodeToByteArray()
-        output.write(Keystore.encrypt(Keystore.storeKey(), plain))
+        output.write(seal(plain))
     }
 }
 
@@ -44,15 +44,28 @@ private object StoredSerializer : Serializer<Stored> {
  * encrypted cache of each account's last `/sync` response (ciphertext from the
  * server, so the vault opens offline).
  */
-class SecureStore(private val context: Context, scope: CoroutineScope) {
+class SecureStore internal constructor(
+    filesDir: File,
+    private val noBackupDir: File,
+    scope: CoroutineScope,
+    /** The store key's encryption (fakes in tests). */
+    private val seal: (ByteArray) -> ByteArray,
+    private val open: (ByteArray) -> ByteArray,
+) {
+    constructor(context: Context, scope: CoroutineScope) : this(
+        context.filesDir, context.noBackupFilesDir, scope,
+        seal = { Keystore.encrypt(Keystore.storeKey(), it) },
+        open = { Keystore.decrypt(Keystore.storeKey(), it) },
+    )
+
     private val store: DataStore<Stored> = DataStoreFactory.create(
-        serializer = StoredSerializer,
+        serializer = StoredSerializer(seal, open),
         corruptionHandler = ReplaceFileCorruptionHandler {
             Log.w("PassAuth", "Stored state could not be decrypted; starting fresh")
             Stored()
         },
         scope = scope,
-        produceFile = { File(context.filesDir, "datastore/passauth.bin") },
+        produceFile = { File(filesDir, "datastore/passauth.bin") },
     )
 
     val data = store.data
@@ -71,11 +84,7 @@ class SecureStore(private val context: Context, scope: CoroutineScope) {
 
     // ------------------------------------------------------------ sync cache
 
-    private val copies = CopyFiles(
-        File(context.noBackupFilesDir, "vault"),
-        seal = { Keystore.encrypt(Keystore.storeKey(), it) },
-        open = { Keystore.decrypt(Keystore.storeKey(), it) },
-    )
+    private val copies = CopyFiles(File(noBackupDir, "vault"), seal, open)
 
     /** The offline copy this phone checked with the account's keys ([CopyFiles.writeChecked]). */
     fun writeCache(id: String, json: String) = copies.writeChecked(id, json)
@@ -89,11 +98,7 @@ class SecureStore(private val context: Context, scope: CoroutineScope) {
 
     fun dropRefreshed(id: String) = copies.dropRefreshed(id)
 
-    private fun memory(id: String, kind: String) = SealedFile(
-        File(File(context.noBackupFilesDir, "vault"), "$id.$kind"),
-        seal = { Keystore.encrypt(Keystore.storeKey(), it) },
-        open = { Keystore.decrypt(Keystore.storeKey(), it) },
-    )
+    private fun memory(id: String, kind: String) = SealedFile(File(File(noBackupDir, "vault"), "$id.$kind"), seal, open)
 
     /** The highest item edit counters this phone saw of account [id] ([ItemRevs]), with the offline copy. */
     fun revs(id: String): SealedFile = memory(id, "revs")
@@ -120,11 +125,7 @@ class SecureStore(private val context: Context, scope: CoroutineScope) {
     // ------------------------------------------------------- profile pictures
 
     /** Each account's profile picture, sealed with the store key ([AvatarCache]). */
-    val avatars = AvatarCache(
-        File(context.noBackupFilesDir, "avatars"),
-        seal = { Keystore.encrypt(Keystore.storeKey(), it) },
-        open = { Keystore.decrypt(Keystore.storeKey(), it) },
-    )
+    val avatars = AvatarCache(File(noBackupDir, "avatars"), seal, open)
 }
 
 /**

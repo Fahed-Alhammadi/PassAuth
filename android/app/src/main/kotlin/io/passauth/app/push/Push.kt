@@ -151,7 +151,7 @@ class PushRegistrar(
         }
     }
 
-    /** Sign-out (or switched off): remove this session's row (best effort, at most [timeoutMs]). */
+    /** Switched off: remove this session's row (best effort, at most [timeoutMs]). */
     suspend fun unregister(ids: List<String>, timeoutMs: Long = 3_000) {
         synchronized(_registered) { ids.forEach { _registered.remove(it) } }
         withTimeoutOrNull(timeoutMs) {
