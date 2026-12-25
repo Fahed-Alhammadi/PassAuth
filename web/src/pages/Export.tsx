@@ -50,7 +50,7 @@ export function leftOutText(consents: readonly ConsentVault[], blocked: readonly
   const names = consents.map((c) => `"${cleanText(c.name) || "Shared vault"}"`);
   if (blocked.length) names.push(blocked.length === 1 ? "1 vault PassAuth couldn't open or verify" : `${blocked.length} vaults PassAuth couldn't open or verify`);
   if (!names.length) return null;
-  return `Not in this export, because they aren't opened on this device: ${names.join(", ")}. Accept or check them in Settings, Vaults & sharing first if you need them.`;
+  return `Not in this export, because they aren't opened on this device: ${names.join(", ")}. Accept or check them in Settings, under Vaults, first if you need them.`;
 }
 
 /** Export the vault to a file, unless the server's admin turned export off (policy `disable_export`). */

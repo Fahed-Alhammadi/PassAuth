@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from "react";
 import { tidyGeneratorSettings, type GeneratorSettings } from "./generator";
 import { localGet, localSet } from "./local-store";
+import { WEB_LOCK_MINUTES } from "./policies";
 
 const ICONS = "passauth.showIcons";
 const listeners = new Set<() => void>();
@@ -69,6 +70,28 @@ export const useTheme = () =>
     listeners.add(cb);
     return () => listeners.delete(cb);
   }, getTheme);
+
+const LOCK = "passauth.lockMinutes";
+
+/** The idle lock chosen in this browser, in minutes (`webLockMinutes` applies the server's limit). */
+export function getLockMinutes(): number {
+  const n = Number(localGet(LOCK) ?? NaN);
+  return Number.isInteger(n) && n >= 1 && n <= WEB_LOCK_MINUTES ? n : WEB_LOCK_MINUTES;
+}
+export function setLockMinutes(minutes: number) {
+  localSet(LOCK, String(minutes));
+  listeners.forEach((l) => l());
+}
+/** Also follows a change made in another tab, so a shorter time holds there too. */
+export const useLockMinutes = () =>
+  useSyncExternalStore((cb) => {
+    listeners.add(cb);
+    window.addEventListener("storage", cb);
+    return () => {
+      listeners.delete(cb);
+      window.removeEventListener("storage", cb);
+    };
+  }, getLockMinutes);
 
 const GENERATOR = "passauth.generator";
 

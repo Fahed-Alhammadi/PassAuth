@@ -259,6 +259,8 @@ export interface SyncResponse {
   items: SyncItemRow[];
   /** Pending invitations, always the full list (full and delta answers); servers without `vault_invitations` omit it. */
   invitations?: SyncInvitation[];
+  /** Emergency access requests waiting for this account's answer (0 when none; older servers omit it). */
+  emergency_waiting?: unknown;
   /** Delta sync: opaque, sent back unchanged as `GET /sync?since=` (servers without `delta_sync` omit it). */
   cursor?: string;
   /** Delta answers only: items deleted for good or moved out of a vault since the cursor. Applied before `items`. */

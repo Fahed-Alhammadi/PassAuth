@@ -68,7 +68,7 @@ Open your `DOMAIN` (or `http://localhost:8080`) and create your account.
 
 Open `/admin` on your server (e.g. `https://vault.example.com/admin`) and sign in with `PASSAUTH_ADMIN_USERNAME` and `PASSAUTH_ADMIN_PASSWORD`. This sign-in is only for the admin page: it is not a vault account and can't open anyone's vault. There you can:
 
-- manage users and send invitations,
+- manage users (search, or show only accounts without two-step login, disabled ones or ones with an unconfirmed address) and send invitations. Every open invitation has a link to copy, also when the email didn't go out. For someone the confirmation email never reaches, send a new link or, if you know them, mark their address as confirmed: others can then find the account by it and share vaults with it,
 - open or close sign-ups, or limit them to email domains,
 - set up email delivery and send a test email,
 - choose whether accounts must confirm their email address before they can sign in (this also holds existing accounts that never confirmed theirs; it rests while email is off), whether the server fetches website icons, and how much it logs,
@@ -85,6 +85,8 @@ Open `/admin` on your server (e.g. `https://vault.example.com/admin`) and sign i
 - turn push notifications for sign-in requests on or off, and choose the push relay (see [Push notifications](#push-notifications)).
 
 These settings are saved in the database and take effect at once, without a restart.
+
+On a new server the **Overview** lists what is left to set up (address, sign-ups, email, two-step login for this page, backups) until everything is done or you hide the list. It also warns when `DOMAIN` doesn't lead to the address you opened the page at.
 
 **Protect the admin page.** Two extra locks, both recommended:
 
@@ -116,7 +118,7 @@ Tell PassAuth which header carries each visitor's real address, so rate limits w
 
 - Caddy: `IP_HEADER=X-Forwarded-For`
 - nginx: add `proxy_set_header X-Real-IP $remote_addr;` and set `IP_HEADER=X-Real-IP`
-- nginx and file attachments: nginx accepts only 1 MB request bodies by default. Set `client_max_body_size` to at least the admin page's largest file (100m by default) and preferably `proxy_request_buffering off;`, or uploads of larger files fail.
+- nginx and file attachments: nginx accepts only 1 MB request bodies by default. Set `client_max_body_size` to at least the admin page's largest file (100m by default) and preferably `proxy_request_buffering off;`, or uploads of larger files fail. Replacing a shared vault's key (also when someone is removed) sends the whole vault in one request of up to 64 MB, so `100m` covers that too.
 
 PassAuth believes that header only from proxies on the same machine or a private network (loopback, `10.x`, `172.16–31.x`, `192.168.x`, IPv6 ULA). If your proxy connects from another address, list it in `TRUSTED_PROXIES`.
 

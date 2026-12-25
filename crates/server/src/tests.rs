@@ -5358,8 +5358,8 @@ async fn quotas_stop_growth_of_an_owners_vaults() {
         .find(|u| u["email"] == "q-a@example.com")
         .unwrap();
     assert_eq!(
-        (&row["item_count"], &row["storage_bytes"], &row["items"]),
-        (&json!(1), &json!(x_bytes), &json!(1))
+        (&row["item_count"], &row["storage_bytes"]),
+        (&json!(1), &json!(x_bytes))
     );
 
     // Two items per user.

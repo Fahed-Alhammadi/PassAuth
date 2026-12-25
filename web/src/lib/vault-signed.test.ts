@@ -63,7 +63,9 @@ import {
   login,
   logout,
   register,
+  removalTooLarge,
   removeMember,
+  removeMemberKeepKey,
   requireCurrentServer,
   purgeItem,
   resignVault,
@@ -117,7 +119,7 @@ interface World {
   revision: number;
   identity: Map<string, core.IdentityRecord | null>;
   pins: Map<string, { key_pins: string | null; seq: number }>;
-  vault: { id: string; meta: string; epoch: number; rosters: string[]; members: Map<string, Member>; items: Map<string, ItemRow> };
+  vault: { id: string; meta: string; epoch: number; rosters: string[]; members: Map<string, Member>; items: Map<string, ItemRow>; pending?: boolean };
   calls: { method: string; path: string; body: unknown }[];
   /** Answers for the next matching request (an error, thrown once). */
   next: { path: string; error: Error; before?: () => void }[];
@@ -162,7 +164,7 @@ function vaultRow(userId: string) {
     role: m.role,
     wrapped_key: m.wrapped_key,
     key_kind: m.key_kind,
-    rotation_pending: 0,
+    rotation_pending: w.vault.pending ? 1 : 0,
     ...(w.noEpoch ? {} : { key_epoch: w.vault.epoch }),
     seq: 1,
     member_roster: rosterLatest(),
@@ -295,6 +297,13 @@ async function handle(path: string, opts: Opts): Promise<unknown> {
     w.revision++;
     return { revision: w.revision, status: prev?.status ?? "invited" };
   }
+  const drop = new RegExp(`^/vaults/${vid}/members/([^/]+)$`).exec(path);
+  if (drop && method === "DELETE" && drop[1] !== w.me) {
+    if (!w.vault.members.delete(drop[1])) throw err(404, "not_found");
+    w.vault.pending = true;
+    w.revision++;
+    return { revision: w.revision };
+  }
   const remove = new RegExp(`^/vaults/${vid}/members/([^/]+)/remove$`).exec(path);
   if (path === `/vaults/${vid}/rotate` || remove) {
     if (b.key_epoch !== w.vault.epoch) throw err(409, "vault_key_changed");
@@ -323,6 +332,7 @@ async function handle(path: string, opts: Opts): Promise<unknown> {
     for (const it of items) w.vault.items.set(it.id, { ...w.vault.items.get(it.id)!, item_key: it.key, data: it.data, revision: w.vault.items.get(it.id)!.revision + 1 });
     if (typeof b.meta === "string") w.vault.meta = b.meta;
     w.vault.epoch++;
+    w.vault.pending = false;
     w.revision++;
     return { revision: w.revision, key_epoch: w.vault.epoch, vault_seq: 2, member_roster_seq: w.vault.rosters.length };
   }
@@ -636,6 +646,47 @@ describe("signed sharing in the vault", () => {
     expect(w.calls.some((c) => c.path.endsWith(`/members/${id("bob")}/remove`))).toBe(true);
     expect([...w.vault.members.keys()]).toEqual([id("alice")]);
     expect(w.vault.epoch).toBe(1);
+  });
+
+  it("a vault too large to send whole: nobody is removed until the second step is asked for, and the key is still due", async () => {
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    const bob = id("bob");
+    const deletes = () => w.calls.filter((c) => c.method === "DELETE").length;
+    w.next.push({ path: `/vaults/${vid()}/members/${bob}/remove`, error: err(413, "too_large") });
+    const refused = await removeMember(vid(), bob).then(
+      () => null,
+      (e) => e,
+    );
+    expect(removalTooLarge(refused)).toBe(true);
+    expect([w.vault.members.has(bob), deletes(), getState().pendingRotations]).toEqual([true, 0, []]);
+
+    await removeMemberKeepKey(vid(), bob);
+    expect([w.vault.members.has(bob), deletes(), w.vault.epoch]).toEqual([false, 1, 0]);
+    expect(getState().pendingRotations).toEqual([vid()]);
+    // Removed elsewhere already: done, not an error.
+    await removeMemberKeepKey(vid(), bob);
+
+    // The key still can't be replaced, and the message says what to do; once it fits, it can (after the review).
+    const replace = () => confirming((c) => rotateVaultKey(vid(), { confirmed: c }));
+    w.next.push({ path: `/vaults/${vid()}/rotate`, error: err(413, "too_large") });
+    await expect(replace()).rejects.toThrow("too large for its key to be replaced. Empty the trash");
+    await replace();
+    expect(w.vault.epoch).toBe(1);
+    expect(getState().pendingRotations).toEqual([]);
+  });
+
+  it("a change of access never invites someone again who was removed since the list was shown", async () => {
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "read", { confirmed: c }));
+    const bob = id("bob");
+    const posts = () => w.calls.filter((c) => c.method === "POST" && c.path === `/vaults/${vid()}/members`).length;
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c, existing: true }));
+    expect([w.vault.members.get(bob)!.role, posts()]).toEqual(["write", 2]);
+    // Another admin removed Bob meanwhile, and this page still lists him.
+    w.vault.members.delete(bob);
+    await expect(shareVault(vid(), found("bob"), "admin", { existing: true })).rejects.toThrow("isn't in the vault any more");
+    expect([w.vault.members.has(bob), posts()]).toEqual([false, 2]);
   });
 
   it("never opens a vault whose share doesn't match its row, and shows why", async () => {

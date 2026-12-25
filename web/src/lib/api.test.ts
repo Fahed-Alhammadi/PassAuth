@@ -28,6 +28,9 @@ describe("error wording", () => {
     expect(friendlyError(err(409, "vault_key_changed", "x"))).toBe("Someone replaced this vault's key just now. Try again.");
     expect(friendlyError(err(413, "too_large", "attachments can be at most 1 MB"))).toBe("This is larger than your server allows.");
     // Known messages under a generic code.
+    expect(friendlyError(err(409, "conflict", "this person has too many invitations waiting; ask them to accept or decline some first"))).toBe(
+      "This person has too many invitations waiting. Ask them to accept or decline some, then try again.",
+    );
     expect(friendlyError(err(400, "bad_request", "invalid code"))).toBe("That code didn't work. Enter the code that's showing now and try again.");
     expect(friendlyError(err(400, "expired", "start setup first"))).toBe("The setup expired. Cancel and start setup again.");
     // errorMessage (used where the text is put into a sentence) words them the same.

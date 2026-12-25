@@ -8,8 +8,9 @@ vi.hoisted(() => {
 
 import { ApiError, SERVER_UPDATE_NEEDED, UnreachableError } from "../lib/api";
 import { UNEXPECTED_RESPONSE, emptyItem, kindOf, type ItemKind } from "../lib/types";
-import { WRONG_UNLOCK } from "../lib/vault";
+import { WRONG_CREDENTIALS, WRONG_UNLOCK } from "../lib/vault";
 import { exportedItems, leftOutText, unopenedText } from "./Export";
+import { wrongEntry } from "./Login";
 import { openProblem, problem } from "./SendView";
 import { unlockProblem } from "./Unlock";
 
@@ -25,6 +26,20 @@ describe("a failed unlock", () => {
     }
     expect(unlockProblem(new UnreachableError(), true).text).toMatch(/Can't reach your PassAuth server/);
     expect(unlockProblem(new Error(WRONG_UNLOCK), false)).toEqual({ askKey: false, text: "That master password is wrong. Check it and try again." });
+    // The Secret Key field was on screen: either can be the wrong one.
+    expect(unlockProblem(new Error(WRONG_UNLOCK), false, true).text).toContain("master password or Secret Key doesn't match");
+    expect(unlockProblem(new UnreachableError(), false, true).text).not.toContain("Secret Key");
+  });
+});
+
+describe("a refused sign-in", () => {
+  it("names every entry that can be wrong, not only the master password", () => {
+    for (const e of [new Error(WRONG_CREDENTIALS), new ApiError(401, "invalid_credentials", "x")]) {
+      expect(wrongEntry(e, false, false)).toEqual({ askKey: false, text: "The email or master password doesn't match. Check both, then try again." });
+      expect(wrongEntry(e, true, false)).toEqual({ askKey: false, text: expect.stringContaining("or Secret Key doesn't match. Compare") });
+      expect(wrongEntry(e, false, true)).toEqual({ askKey: true, text: expect.stringContaining("changed on another device") });
+    }
+    for (const e of [new UnreachableError(), new ApiError(403, "email_not_verified", "x"), new Error("secret_key_required")]) expect(wrongEntry(e, true, true)).toBeNull();
   });
 });
 

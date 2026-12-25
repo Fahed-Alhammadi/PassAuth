@@ -3,9 +3,21 @@ import { Link, Navigate, useNavigate, useParams } from "react-router";
 import QRCode from "qrcode";
 import { Wordmark } from "../components/Logo";
 import { CodeField, RecoveryCodesModal } from "../components/TwoStep";
-import { ConfirmDialog, CopyButton, ErrorText, Icon, Modal, PasswordInput, SheetActions, toast } from "../components/ui";
+import { ConfirmDialog, CopyButton, ErrorText, Icon, Modal, PasswordInput, SheetActions, copyText, toast } from "../components/ui";
 import { EVENT_TYPES, type ActivityEvent, type DescribeContext } from "../lib/activity";
-import { hasFeature, usePublicConfig } from "../lib/api";
+import {
+  domainProblem,
+  hideSetup,
+  inviteLink,
+  markBackups,
+  publicDomain,
+  setupMarks,
+  setupSteps,
+  signupsOpenToAll,
+  type SetupConfig,
+  type SetupStep,
+} from "../lib/admin-setup";
+import { ABOUT_LINKS } from "../components/About";
 import { clientId } from "../lib/platform";
 import { normalizeRelayUrl, relayUrlProblem } from "../lib/push-relay";
 import { formatBytes } from "../lib/sizes";
@@ -22,19 +34,21 @@ interface Overview {
   items: number;
   /**
    * The least free space, in bytes, on the disks that hold the database and the attachment files (null when there is
-   * none to measure; older servers omit it). Below the `min_free_disk_mb` reserve the server stores nothing new.
+   * none to measure). Below the `min_free_disk_mb` reserve the server stores nothing new.
    */
-  disk_free_bytes?: number | null;
-  config: {
-    domain: string;
+  disk_free_bytes: number | null;
+  /** Accounts that never confirmed their email address. */
+  users_unconfirmed: number;
+  config: SetupConfig & {
     database: "sqlite" | "postgresql";
-    signups_allowed: boolean;
-    signups_domains: string[] | string | null;
     signups_verify: boolean;
-    smtp_enabled: boolean;
     admin_login: "password" | "token";
     admin_2fa: boolean;
     admin_networks: boolean;
+    /** Whether `ADMIN_TOKEN` is a hash (false also when it isn't used). */
+    admin_token_hashed: boolean;
+    /** Whether the server has a folder for attachment files. */
+    attachments_storage: boolean;
   };
 }
 
@@ -70,20 +84,18 @@ interface Settings {
   icons: boolean;
   signups_verify: boolean;
   smtp: Smtp | null;
-  /** Days items stay in the trash before they are deleted for good; 0 = never (older servers omit it). */
-  trash_days?: number;
-  /** Password health may ask Have I Been Pwned (older servers omit it). */
-  breach_check?: boolean;
-  /** Sign-in request push notifications to phones (older servers omit the three). */
-  push_enabled?: boolean;
+  /** Password health may ask Have I Been Pwned. */
+  breach_check: boolean;
+  /** Sign-in request push notifications to phones. */
+  push_enabled: boolean;
   /** The push relay's address. */
-  push_relay_url?: string;
+  push_relay_url: string;
   /** The relay used when none is set: the publisher's. */
-  push_relay_default?: string;
-  /** Range and default of every limit by name; the limits' values are fields of the same name (older servers omit both). */
-  ranges?: Record<string, LimitRange>;
+  push_relay_default: string;
+  /** Range and default of every limit by name; the limits' values are fields of the same name. */
+  ranges: Record<string, LimitRange>;
   /** Default of every on/off setting by name (Send, account policies); their values are booleans of the same name. */
-  switches?: Record<string, { default: boolean }>;
+  switches: Record<string, { default: boolean }>;
   [limit: string]: unknown;
 }
 
@@ -95,11 +107,9 @@ interface User {
   disabled: number;
   created_at: number;
   last_seen: number | null;
-  /** Items in the vaults the user owns (older name of `item_count`). */
-  items: number;
-  /** What counts against the quotas: items and bytes (encrypted) in the vaults the user owns, trash included (older servers omit them). */
-  item_count?: number;
-  storage_bytes?: number;
+  /** What counts against the quotas: items and bytes (encrypted) in the vaults the user owns, trash included. */
+  item_count: number;
+  storage_bytes: number;
   two_factor: number;
 }
 
@@ -107,6 +117,8 @@ interface Invite {
   email: string;
   created_at: number;
   expires_at: number;
+  /** What the invitation email opens; it holds no secret. */
+  link: string;
 }
 
 class AdminError extends Error {
@@ -206,9 +218,7 @@ function relative(t: number) {
 
 function signupText(c: Overview["config"]) {
   if (!c.signups_allowed) return "Invite only";
-  const domains = Array.isArray(c.signups_domains) ? c.signups_domains : c.signups_domains ? String(c.signups_domains).split(",") : [];
-  const list = domains.map((d) => d.trim()).filter(Boolean);
-  return list.length ? `Open to ${list.join(", ")}` : "Open to anyone";
+  return signupsOpenToAll(c) ? "Open to anyone" : `Open to ${c.signups_domains.join(", ")}`;
 }
 
 // ------------------------------------------------------------------- page
@@ -428,8 +438,6 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
   const [settings, setSettings] = useState<Settings | null>(null);
   const [twoStep, setTwoStep] = useState<TwoStep | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // Servers with the activity log: the Activity card, and "Show activity" for each user.
-  const activityLog = hasFeature(usePublicConfig(), "activity_log");
   const [activityUser, setActivityUser] = useState("");
 
   /** Run an admin call; a 401 or 404 here means the token or panel is gone. */
@@ -492,9 +500,7 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
   }
 
   const withoutTwoStep = users.filter((u) => !u.disabled && !u.two_factor).length;
-  const ranges = !!settings.ranges;
-  const shown = ADMIN_SECTIONS.filter((x) => (x.key !== "activity" || activityLog) && (!("limits" in x) || ranges));
-  if (section !== undefined && !shown.some((x) => x.key === section)) return <Navigate to="/admin" replace />;
+  if (section !== undefined && !ADMIN_SECTIONS.some((x) => x.key === section)) return <Navigate to="/admin" replace />;
   const current = (section ?? "overview") as AdminSectionKey;
   const meta = ADMIN_SECTIONS.find((x) => x.key === current)!;
   const limits = (groups: string[]) => <LimitsCard key={`limits-${current}`} only={groups} settings={settings} call={call} reload={load} withoutTwoStep={withoutTwoStep} />;
@@ -526,25 +532,30 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
           users={users}
           call={call}
           reload={load}
-          onShowActivity={
-            activityLog
-              ? (id) => {
-                  setActivityUser(id);
-                  navigate("/admin/activity");
-                }
-              : undefined
-          }
+          smtp={overview.config.smtp_enabled}
+          onShowActivity={(id) => {
+            setActivityUser(id);
+            navigate("/admin/activity");
+          }}
         />
       );
       break;
     case "invitations":
-      body = <InvitesCard invites={invites} smtp={overview.config.smtp_enabled} domain={overview.config.domain} call={call} reload={load} />;
+      body = <InvitesCard invites={invites} config={overview.config} call={call} reload={load} />;
       break;
     case "signups":
       body = (
         <>
           <SignupsCard config={overview.config} call={call} reload={load} />
-          <SettingsCard key="verify" only={["verify"]} settings={settings} call={call} reload={load} />
+          <SettingsCard
+            key="verify"
+            only="verify"
+            settings={settings}
+            unconfirmed={overview.users_unconfirmed}
+            smtp={overview.config.smtp_enabled}
+            call={call}
+            reload={load}
+          />
         </>
       );
       break;
@@ -558,15 +569,15 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
       body = limits(["Storage", "Attachments", "Sync and trash", "History and activity"]);
       break;
     case "features":
-      body = (
-        <>
-          <SettingsCard key="features" only={["icons", "breach", "push"]} settings={settings} call={call} reload={load} />
-          {limits(["Send", "Emergency access"])}
-        </>
-      );
+      body = limits(["Optional services", "Send", "Emergency access"]);
       break;
     case "email":
-      body = <EmailCard smtp={settings.smtp} call={call} reload={load} />;
+      body = (
+        <>
+          <DomainWarning config={overview.config} />
+          <EmailCard smtp={settings.smtp} unconfirmed={overview.users_unconfirmed} call={call} reload={load} />
+        </>
+      );
       break;
     case "security":
       body = <AdminSecurityCard twoStep={twoStep} networks={overview.config.admin_networks} call={call} reload={load} />;
@@ -574,8 +585,8 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
     default:
       body = (
         <>
-          <OverviewCard o={overview} />
-          <SettingsCard key="log" only={["log", "trash"]} settings={settings} call={call} reload={load} />
+          <OverviewCard o={overview} twoStep={twoStep.enabled} />
+          <SettingsCard key="log" only="log" settings={settings} call={call} reload={load} />
         </>
       );
   }
@@ -585,8 +596,7 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
       <div className={`sections${section === undefined ? " is-index" : ""}`}>
         <nav className="sections-rail" aria-label="Administration sections">
           {ADMIN_GROUPS.map((g) => {
-            const items = shown.filter((x) => x.group === g);
-            if (!items.length) return null;
+            const items = ADMIN_SECTIONS.filter((x) => x.group === g);
             return (
               <div key={g} className="rail-group" role="group" aria-labelledby={`rail-${g}`}>
                 <h2 id={`rail-${g}`} className="rail-group-title">
@@ -630,7 +640,7 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
   );
 }
 
-/** Admin sections, grouped by task; keys are the URL (`/admin/<key>`). `limits`: only on servers that report `ranges`. */
+/** Admin sections, grouped by task; keys are the URL (`/admin/<key>`). */
 const ADMIN_SECTIONS = [
   { key: "overview", group: "Server", label: "Overview", intro: "What this server holds, how it's set up, and how much it logs." },
   { key: "email", group: "Server", label: "Email delivery", intro: "The mail server PassAuth sends codes, invitations and alerts through." },
@@ -639,22 +649,156 @@ const ADMIN_SECTIONS = [
   { key: "invitations", group: "People", label: "Invitations", intro: "Invite people by email, even while sign-ups are closed." },
   { key: "signups", group: "People", label: "Sign-ups", intro: "Who can create an account on this server." },
   { key: "activity", group: "People", label: "Activity", intro: "Sign-ins, account and sharing changes on this server, newest first." },
-  { key: "sign-in", group: "Rules", label: "Sign-in and passwords", intro: "Sessions, sign-in limits and the rules every account must follow.", limits: true },
-  { key: "storage", group: "Rules", label: "Storage and data", intro: "How much people can store, and how long deleted items and history are kept.", limits: true },
-  { key: "features", group: "Rules", label: "Features", intro: "Optional features you can turn on or off for everyone.", limits: true },
+  { key: "sign-in", group: "Rules", label: "Sign-in and passwords", intro: "Sessions, sign-in limits and the rules every account must follow." },
+  { key: "storage", group: "Rules", label: "Storage and data", intro: "How much people can store, and how long deleted items and history are kept." },
+  { key: "features", group: "Rules", label: "Features", intro: "Optional features you can turn on or off for everyone." },
 ] as const;
 type AdminSectionKey = (typeof ADMIN_SECTIONS)[number]["key"];
 const ADMIN_GROUPS = ["Server", "People", "Rules"] as const;
 
 type Call = <T>(path: string, opts?: { method?: string; body?: unknown }) => Promise<T>;
 
-function OverviewCard({ o }: { o: Overview }) {
+/** `DOMAIN` against the address this page was opened at, with the line to put into .env. */
+function DomainWarning({ config }: { config: SetupConfig }) {
+  const origin = window.location.origin;
+  const problem = domainProblem(config.domain, origin);
+  if (!problem) return null;
+  const line = `DOMAIN=${origin}`;
+  return (
+    <div className={`alert stack-s ${problem === "broken" ? "alert-warn" : "alert-info"}`} role="note" data-domain-problem={problem}>
+      <span className="wrap-anywhere">
+        {problem === "broken" ? (
+          <>
+            <strong>Links in emails and invitations don't work for other people.</strong> They lead to {config.domain}, and you opened this page at {origin}. Put
+            the address people open into the server's .env file, then run <code className="mono">docker compose up -d</code>. If it's the one you're using now:
+          </>
+        ) : (
+          <>
+            Links in emails lead to {config.domain}, and you opened this page at {origin}. That's fine if people use the first address. If they use this one, change
+            the server's .env file and run <code className="mono">docker compose up -d</code>. Security keys registered for the old address then stop working, so
+            tell people to add another two-step method first:
+          </>
+        )}
+      </span>
+      <div className="secret-box">
+        <code className="mono grow wrap-anywhere">{line}</code>
+        <button type="button" className="btn btn-sm" onClick={() => void copyText(line, "Line copied")}>
+          Copy
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const BACKUP_GUIDE = `${ABOUT_LINKS.source}/blob/main/docs/SELF_HOSTING.md#back-up`;
+const SETUP_TEXT: Record<SetupStep, { title: string; text: string; to?: string; open?: string }> = {
+  address: { title: "Set the address people open", text: "DOMAIN in the server's .env file, for example https://vault.example.com. Links in emails and security keys need it." },
+  signups: { title: "Close sign-ups", text: "Once your people have joined. Until then anyone who finds this server can create an account.", to: "/admin/signups", open: "Sign-ups" },
+  email: { title: "Set up email", text: "For security alerts, invitations and codes. Send yourself a test there.", to: "/admin/email", open: "Email delivery" },
+  "two-step": { title: "Turn on two-step login for this page", text: "Then the admin password alone doesn't open it.", to: "/admin/security", open: "Admin security" },
+  backups: { title: "Set up backups", text: "PassAuth can't check this one: tick it when they run." },
+};
+
+/** "Finish setting up": the steps of a new server, until all are done or the admin hides the list (in this browser). */
+function SetupChecklist({ config, twoStep, onHide }: { config: SetupConfig; twoStep: boolean; onHide: () => void }) {
+  const [backups, setBackups] = useState(() => setupMarks().backups);
+  const steps = setupSteps(config, twoStep, backups);
+  const done = steps.filter((x) => x.done).length;
+  return (
+    <section className="card" aria-labelledby="setup-title" data-setup>
+      <div className="card-head">
+        <h2 id="setup-title">Finish setting up</h2>
+        <button type="button" className="btn btn-text btn-sm" onClick={onHide}>
+          Hide this list
+        </button>
+      </div>
+      <p className="card-text">
+        {done} of {steps.length} done.
+      </p>
+      <div className="fields" role="list" aria-label="Setup steps">
+        {steps.map(({ step, done }) => {
+          const t = SETUP_TEXT[step];
+          return (
+            <div key={step} role="listitem">
+              <span className="tile" aria-hidden="true">
+                {done && <Icon name="check" />}
+              </span>
+              <span className="grow">
+                <span className="row-title">
+                  {t.title}
+                  <span className="sr-only">{done ? ", done" : ", not done yet"}</span>
+                </span>
+                {(!done || step === "backups") && <span className="row-sub">{t.text}</span>}
+              </span>
+              {step === "backups" && (
+                <>
+                  <a className="btn btn-text btn-sm" href={BACKUP_GUIDE} target="_blank" rel="noreferrer">
+                    How to
+                  </a>
+                  <label className="check small">
+                    <input
+                      type="checkbox"
+                      checked={backups}
+                      onChange={(e) => {
+                        markBackups(e.target.checked);
+                        setBackups(e.target.checked);
+                      }}
+                    />
+                    <span>Done</span>
+                  </label>
+                </>
+              )}
+              {!done && t.to && (
+                <Link className="btn btn-sm" to={t.to}>
+                  {t.open}
+                </Link>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function OverviewCard({ o, twoStep }: { o: Overview; twoStep: boolean }) {
   const c = o.config;
+  const [marks, setMarks] = useState(setupMarks);
+  const checklist = !marks.hidden && setupSteps(c, twoStep, marks.backups).some((x) => !x.done);
   return (
     <div className="stack">
       <p className="small muted">PassAuth server version {o.version}</p>
-      {c.admin_login === "token" && (
+      <DomainWarning config={c} />
+      {checklist && (
+        <SetupChecklist
+          config={c}
+          twoStep={twoStep}
+          onHide={() => {
+            hideSetup();
+            setMarks(setupMarks());
+          }}
+        />
+      )}
+      {!checklist && signupsOpenToAll(c) && publicDomain(c.domain) && (
+        <div className="alert alert-info stack-s" role="note" data-open-signups>
+          <span>Anyone who finds this server can create an account. If everyone who should be here has joined, close sign-ups.</span>
+          <div>
+            <Link className="btn btn-sm" to="/admin/signups">
+              Sign-ups
+            </Link>
+          </div>
+        </div>
+      )}
+      {!c.attachments_storage && (
         <div className="alert alert-info" role="note">
+          This server has no folder it can write attachment files to, so nobody can add files to items. The server's log says why. Check that its data volume is
+          mounted and writable, or set ATTACHMENTS_DIR in the server's .env file to a folder on its data
+          volume, for example <code className="mono">/data/attachments</code>, and run <code className="mono">docker compose up -d</code>.
+        </div>
+      )}
+      {c.admin_login === "token" && (
+        <div className={`alert ${c.admin_token_hashed ? "alert-info" : "alert-warn"}`} role="note">
+          {!c.admin_token_hashed && "Your admin token is stored as plain text in the server's .env file: anyone who can read that file can sign in here. "}
           You sign in with ADMIN_TOKEN. To sign in with a user name and password instead, set PASSAUTH_ADMIN_USERNAME and PASSAUTH_ADMIN_PASSWORD in the
           server's .env file and run <code className="mono">docker compose up -d</code>. ADMIN_TOKEN can then be removed.
         </div>
@@ -690,8 +834,14 @@ function OverviewCard({ o }: { o: Overview }) {
           </div>
           <div>
             <dt>Email verification on sign-up</dt>
-            <dd>{c.signups_verify ? "Required" : "Not required"}</dd>
+            <dd>{c.signups_verify ? (c.smtp_enabled ? "Required" : "Off while email is off") : "Not required"}</dd>
           </div>
+          {o.users_unconfirmed > 0 && (
+            <div>
+              <dt>Accounts with an unconfirmed address</dt>
+              <dd>{o.users_unconfirmed.toLocaleString()}</dd>
+            </div>
+          )}
           <div>
             <dt>Email (SMTP)</dt>
             <dd>{c.smtp_enabled ? <span className="badge badge-ok">On</span> : <span className="badge">Off</span>}</dd>
@@ -703,7 +853,7 @@ function OverviewCard({ o }: { o: Overview }) {
               {c.admin_2fa ? " + code" : ""}
             </dd>
           </div>
-          {typeof o.disk_free_bytes === "number" && Number.isFinite(o.disk_free_bytes) && (
+          {o.disk_free_bytes !== null && (
             <div>
               <dt>Free disk space</dt>
               <dd>{formatBytes(Math.max(0, o.disk_free_bytes))}</dd>
@@ -718,7 +868,7 @@ function OverviewCard({ o }: { o: Overview }) {
 // ---------------------------------------------------------------- sign-ups
 
 function SignupsCard({ config, call, reload }: { config: Overview["config"]; call: Call; reload: () => Promise<void> }) {
-  const current = Array.isArray(config.signups_domains) ? config.signups_domains : config.signups_domains ? String(config.signups_domains).split(",") : [];
+  const current = config.signups_domains;
   const [allowed, setAllowed] = useState(config.signups_allowed);
   const [domains, setDomains] = useState(current.join(", "));
   const [busy, setBusy] = useState(false);
@@ -776,20 +926,39 @@ function SignupsCard({ config, call, reload }: { config: Overview["config"]; cal
 
 // ------------------------------------------------------------------ users
 
+const USER_FILTERS = {
+  all: { label: "All accounts", match: () => true },
+  "no-two-step": { label: "No two-step login", match: (u: User) => !u.two_factor },
+  disabled: { label: "Disabled", match: (u: User) => !!u.disabled },
+  unconfirmed: { label: "Email not confirmed", match: (u: User) => !u.email_verified },
+} as const;
+
+/** Whether the mail server took an email the admin page asked for. */
+interface EmailResult {
+  email_sent: boolean;
+  email_error: string | null;
+}
+
 function UsersCard({
   users,
+  smtp,
   call,
   reload,
   onShowActivity,
 }: {
   users: User[];
+  /** Whether this server can send email. */
+  smtp: boolean;
   call: Call;
   reload: () => Promise<void>;
-  /** Show the Activity card for this user (servers with the activity log). */
-  onShowActivity?: (userId: string) => void;
+  /** Show the Activity card for this user. */
+  onShowActivity: (userId: string) => void;
 }) {
-  // Servers with quotas report each user's storage.
-  const storage = users.some((u) => typeof u.storage_bytes === "number");
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<keyof typeof USER_FILTERS>("all");
+  const q = query.trim().toLowerCase();
+  const list = users.filter((u) => USER_FILTERS[filter].match(u) && (!q || u.email.toLowerCase().includes(q) || u.name.toLowerCase().includes(q)));
+  const [confirming, setConfirming] = useState<User | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
@@ -800,8 +969,10 @@ function UsersCard({
     setBusy(u.id);
     setError(null);
     try {
-      await call(`/users/${encodeURIComponent(u.id)}${path}`, { method: "POST" });
-      toast(done);
+      const r = await call<Partial<EmailResult> | null>(`/users/${encodeURIComponent(u.id)}${path}`, { method: "POST" });
+      // Only the confirmation email answers with this.
+      if (r?.email_sent === false) setError(`The email to ${u.email} wasn't sent. ${sentence(r.email_error ?? "")}`.trim());
+      else toast(done);
       await reload();
     } catch (e) {
       if (e instanceof AdminError && e.status === 404) {
@@ -809,6 +980,8 @@ function UsersCard({
         await reload();
       } else if (!(e instanceof AdminError && e.status === 401)) {
         setError((e as Error).message);
+        // Somebody else changed the account meanwhile (e.g. its address is confirmed by now): show it as it is.
+        if (e instanceof AdminError && e.status === 409) await reload();
       }
     } finally {
       setBusy(null);
@@ -819,11 +992,41 @@ function UsersCard({
     <section className="card" aria-labelledby="users-title">
       <div className="card-head">
         <h2 id="users-title">Accounts</h2>
-        <span className="small muted">{users.length === 1 ? "1 account" : `${users.length.toLocaleString()} accounts`}</span>
+        <span className="small muted" role="status">
+          {list.length < users.length && `${list.length.toLocaleString()} of `}
+          {users.length === 1 ? "1 account" : `${users.length.toLocaleString()} accounts`}
+        </span>
       </div>
+      {users.length > 0 && (
+        <div className="inline-form">
+          <label className="field">
+            <span>Search</span>
+            <input className="input" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name or email" autoComplete="off" spellCheck={false} />
+          </label>
+          <label className="field">
+            <span>Show</span>
+            <select className="select" value={filter} onChange={(e) => setFilter(e.target.value as keyof typeof USER_FILTERS)}>
+              {Object.entries(USER_FILTERS).map(([key, f]) => (
+                <option key={key} value={key}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
       <ErrorText error={error} />
       {users.length === 0 ? (
-        <p className="muted">No one has created an account yet. Invite someone below.</p>
+        <div className="stack-s">
+          <p className="muted">No one has created an account yet.</p>
+          <div>
+            <Link className="btn" to="/admin/invitations">
+              Invite someone
+            </Link>
+          </div>
+        </div>
+      ) : list.length === 0 ? (
+        <p className="muted">No account matches.</p>
       ) : (
         <div className="table-wrap">
           <table className="table users-table">
@@ -834,11 +1037,9 @@ function UsersCard({
                 <th scope="col" className="col-wide">
                   Items
                 </th>
-                {storage && (
-                  <th scope="col" className="col-wide">
-                    Storage
-                  </th>
-                )}
+                <th scope="col" className="col-wide">
+                  Storage
+                </th>
                 <th scope="col" className="col-wide">
                   Last seen
                 </th>
@@ -849,7 +1050,7 @@ function UsersCard({
               </tr>
             </thead>
             <tbody>
-              {users.map((u) => {
+              {list.map((u) => {
                 const open = managing === u.id;
                 return (
                   <Fragment key={u.id}>
@@ -862,17 +1063,15 @@ function UsersCard({
                           <div className="grow">
                             <div className="row-title">{u.name || u.email}</div>
                             {u.name && <div className="row-sub">{u.email}</div>}
-                            {!u.email_verified && <div className="row-sub">Email not verified</div>}
+                            {!u.email_verified && <div className="row-sub">Email not confirmed</div>}
                           </div>
                         </div>
                       </td>
                       <td>{u.two_factor ? <span className="badge badge-ok">On</span> : <span className="badge">Off</span>}</td>
-                      <td className="col-wide num">{(u.item_count ?? u.items).toLocaleString()}</td>
-                      {storage && (
-                        <td className="col-wide num" title="Encrypted size of the items in the vaults this user owns, trash included">
-                          {typeof u.storage_bytes === "number" ? formatBytes(u.storage_bytes) : ""}
-                        </td>
-                      )}
+                      <td className="col-wide num">{u.item_count.toLocaleString()}</td>
+                      <td className="col-wide num" title="Encrypted size of the items in the vaults this user owns, trash included">
+                        {formatBytes(u.storage_bytes)}
+                      </td>
                       <td className="col-wide" title={u.last_seen ? formatDateTime(u.last_seen) : undefined}>
                         {u.last_seen ? relative(u.last_seen) : <span className="muted">Never</span>}
                       </td>
@@ -885,7 +1084,7 @@ function UsersCard({
                     </tr>
                     {open && (
                       <tr className="row-detail">
-                        <td colSpan={storage ? 7 : 6}>
+                        <td colSpan={7}>
                           <div className="card-actions">
                             {u.disabled ? (
                               <button type="button" className="btn btn-sm" disabled={busy === u.id} onClick={() => act(u, "/enable", `${u.email} can sign in again`)}>
@@ -905,10 +1104,23 @@ function UsersCard({
                             <button type="button" className="btn btn-sm" disabled={busy === u.id} onClick={() => act(u, "/sessions/revoke", `${u.email} is signed out on every device`)}>
                               Sign out everywhere
                             </button>
-                            {onShowActivity && (
-                              <button type="button" className="btn btn-sm" onClick={() => onShowActivity(u.id)}>
-                                Show activity
-                              </button>
+                            <button type="button" className="btn btn-sm" onClick={() => onShowActivity(u.id)}>
+                              Show activity
+                            </button>
+                            {!u.email_verified && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={busy === u.id || !smtp}
+                                  onClick={() => act(u, "/email/resend", `A new confirmation link is on its way to ${u.email}`)}
+                                >
+                                  Resend confirmation
+                                </button>
+                                <button type="button" className="btn btn-sm" disabled={busy === u.id} onClick={() => setConfirming(u)}>
+                                  Mark email as confirmed…
+                                </button>
+                              </>
                             )}
                             {u.two_factor > 0 && (
                               <button type="button" className="btn btn-sm" disabled={busy === u.id} onClick={() => setResetting(u)}>
@@ -919,6 +1131,9 @@ function UsersCard({
                               Delete account…
                             </button>
                           </div>
+                          {!u.email_verified && !smtp && (
+                            <p className="small muted">Email is off, so no confirmation link can be sent. The account can sign in without it.</p>
+                          )}
                         </td>
                       </tr>
                     )}
@@ -928,6 +1143,29 @@ function UsersCard({
             </tbody>
           </table>
         </div>
+      )}
+      {confirming && (
+        <ConfirmDialog
+          title="Mark this address as confirmed?"
+          subtitle={confirming.email}
+          icon="mail"
+          action="Mark as confirmed"
+          busyAction="Saving…"
+          onClose={() => setConfirming(null)}
+          onConfirm={async () => {
+            const u = confirming;
+            await call(`/users/${encodeURIComponent(u.id)}/email/confirm`, { method: "POST" });
+            setConfirming(null);
+            toast(`${u.email} is confirmed`);
+            await reload();
+          }}
+        >
+          <p className="card-text">
+            You vouch that this address belongs to the person with this account. Others on this server can then find the account by this address and share vaults
+            with it. If someone else signed up with the address, those vaults would go to the wrong person.
+          </p>
+          <p className="small muted">Do this only if you know the person and confirmed it with them. If email works, sending a new link is safer.</p>
+        </ConfirmDialog>
       )}
       {deleting && <DeleteUserModal user={deleting} call={call} onClose={() => setDeleting(null)} onDeleted={reload} />}
       {resetting && <ResetTwoFactorModal user={resetting} call={call} onClose={() => setResetting(null)} onDone={reload} />}
@@ -948,7 +1186,7 @@ function ResetTwoFactorModal({ user, call, onClose, onDone }: { user: User; call
     setError(null);
     try {
       const r = await call<{ email_sent?: boolean }>(`/users/${encodeURIComponent(user.id)}/two-factor/reset`, { method: "POST" });
-      toast(r?.email_sent ? `Two-step login turned off for ${user.email}. They were emailed.` : `Two-step login turned off for ${user.email}`);
+      toast(r?.email_sent ? `Two-step login turned off for ${user.email}. An email about it is on its way to them.` : `Two-step login turned off for ${user.email}`);
       onClose();
       await onDone();
     } catch (err) {
@@ -1016,8 +1254,8 @@ function DeleteUserModal({ user, call, onClose, onDeleted }: { user: User; call:
       }}
     >
       <p className="card-text">
-        This permanently deletes the account, every vault they own and all items in those vaults ({user.items.toLocaleString()}{" "}
-        {user.items === 1 ? "item" : "items"}). They lose access to vaults shared with them. This cannot be undone.
+        This permanently deletes the account, every vault they own and all items in those vaults ({user.item_count.toLocaleString()}{" "}
+        {user.item_count === 1 ? "item" : "items"}). They lose access to vaults shared with them. This cannot be undone.
       </p>
     </ConfirmDialog>
   );
@@ -1025,39 +1263,44 @@ function DeleteUserModal({ user, call, onClose, onDeleted }: { user: User; call:
 
 // ---------------------------------------------------------------- invites
 
-function InvitesCard({ invites, smtp, domain, call, reload }: { invites: Invite[]; smtp: boolean; domain: string; call: Call; reload: () => Promise<void> }) {
+function InvitesCard({ invites, config, call, reload }: { invites: Invite[]; config: SetupConfig; call: Call; reload: () => Promise<void> }) {
+  const smtp = config.smtp_enabled;
   const [email, setEmail] = useState("");
-  const [busy, setBusy] = useState(false);
+  /** The address an invitation is being sent to. */
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [result, setResult] = useState<(EmailResult & { email: string; link: string }) | null>(null);
   const now = Date.now() / 1000;
+  const linkOf = (i: { email: string; link: string }) => inviteLink(i.link, i.email, config, window.location.origin);
 
   async function invite(e: FormEvent) {
     e.preventDefault();
     const addr = email.trim();
     if (!addr.includes("@")) return setError("Enter a full email address, such as name@example.com.");
-    setBusy(true);
+    if (await send(addr)) setEmail("");
+  }
+
+  /** Invite, or invite again: the 7 days start over. Waits for the mail server (up to 20 seconds). */
+  async function send(addr: string): Promise<boolean> {
+    setBusy(addr);
     setError(null);
-    setNotice(null);
+    setResult(null);
     try {
-      const r = await call<{ invited: string; email_sent: boolean }>("/invites", { body: { email: addr } });
-      setEmail("");
-      setNotice(
-        r.email_sent
-          ? `Invitation sent to ${r.invited}. It is valid for 7 days.`
-          : `Invitation saved for ${r.invited}, but email is not set up on this server. Send them this link yourself: ${domain}/register?email=${encodeURIComponent(r.invited)}`,
-      );
+      const r = await call<EmailResult & { invited: string; link: string }>("/invites", { body: { email: addr } });
+      setResult({ ...r, email: r.invited });
       await reload();
+      return true;
     } catch (err) {
       if (!(err instanceof AdminError && err.status === 401)) setError((err as Error).message);
+      return false;
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
   async function revoke(addr: string) {
     setError(null);
-    setNotice(null);
+    setResult(null);
     try {
       await call(`/invites/${encodeURIComponent(addr)}`, { method: "DELETE" });
       toast(`Invitation for ${addr} revoked`);
@@ -1068,51 +1311,79 @@ function InvitesCard({ invites, smtp, domain, call, reload }: { invites: Invite[
   }
 
   return (
-    <section className="card" aria-labelledby="inv-title">
-      <h2 id="inv-title">Invite someone</h2>
-      <p className="card-text">
-        Invited people can create an account even when sign-ups are closed.{" "}
-        {smtp ? "They receive an email with a sign-up link." : "Email is off, so share the sign-up link with them yourself."}
-      </p>
-      <form className="inline-form" onSubmit={invite}>
-        <label className="field">
-          <span>Email address</span>
-          <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" placeholder="name@example.com" />
-        </label>
-        <button type="submit" className="btn btn-primary" disabled={busy}>
-          {busy ? "Sending invitation…" : smtp ? "Send invitation" : "Create invitation"}
-        </button>
-      </form>
-      <ErrorText error={error} />
-      {notice && (
-        <div className="alert alert-ok wrap-anywhere" role="status">
-          {notice}
-        </div>
-      )}
-      {invites.length === 0 ? (
-        <p className="muted">There are no open invitations.</p>
-      ) : (
-        <div className="fields" role="list" aria-label="Open invitations">
-          {invites.map((i) => (
-            <div key={i.email} role="listitem">
-              <span className="tile" aria-hidden="true">
-                <Icon name="mail" />
-              </span>
-              <span className="grow">
-                <span className="row-title">{i.email}</span>
-                <span className="row-sub" title={`Invited ${formatDateTime(i.created_at)}, expires ${formatDateTime(i.expires_at)}`}>
-                  Invited {formatDate(i.created_at)}. {i.expires_at < now ? "The invitation has expired." : `Expires ${formatDate(i.expires_at)}.`}
-                </span>
-              </span>
-              {i.expires_at < now && <span className="badge badge-warn">Expired</span>}
-              <button type="button" className="btn btn-text btn-danger btn-sm" onClick={() => revoke(i.email)} aria-label={`Revoke invitation for ${i.email}`}>
-                Revoke
+    <>
+      <DomainWarning config={config} />
+      <section className="card" aria-labelledby="inv-title">
+        <h2 id="inv-title">Invite someone</h2>
+        <p className="card-text">
+          Invited people can create an account even when sign-ups are closed.{" "}
+          {smtp ? "They receive an email with a sign-up link." : "Email is off, so share the sign-up link with them yourself."}
+        </p>
+        <form className="inline-form" onSubmit={invite}>
+          <label className="field">
+            <span>Email address</span>
+            <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" placeholder="name@example.com" />
+          </label>
+          <button type="submit" className="btn btn-primary" disabled={busy !== null}>
+            {busy !== null && busy === email.trim() ? "Sending invitation…" : smtp ? "Send invitation" : "Create invitation"}
+          </button>
+        </form>
+        <ErrorText error={error} />
+        {result && (
+          <div className={`alert stack-s wrap-anywhere ${smtp && !result.email_sent ? "alert-warn" : "alert-ok"}`} role="status">
+            <span>
+              {result.email_sent
+                ? `Invitation sent to ${result.email}. It is valid for 7 days. If the email doesn't arrive, send them this link yourself:`
+                : smtp
+                  ? `${result.email} is invited for 7 days, but the email wasn't sent. ${sentence(result.email_error ?? "")} Send them this link yourself:`
+                  : `${result.email} is invited for 7 days. This server doesn't send email, so send them this link yourself:`}
+            </span>
+            <div className="secret-box">
+              <code className="mono grow wrap-anywhere">{linkOf(result)}</code>
+              <button type="button" className="btn btn-sm" onClick={() => void copyText(linkOf(result), "Link copied")}>
+                Copy link
               </button>
             </div>
-          ))}
-        </div>
-      )}
-    </section>
+          </div>
+        )}
+        {invites.length === 0 ? (
+          <p className="muted">There are no open invitations.</p>
+        ) : (
+          <div className="fields" role="list" aria-label="Open invitations">
+            {invites.map((i) => (
+              <div key={i.email} role="listitem" className="row-wraps">
+                <span className="tile" aria-hidden="true">
+                  <Icon name="mail" />
+                </span>
+                <span className="grow">
+                  <span className="row-title">{i.email}</span>
+                  <span className="row-sub" title={`Invited ${formatDateTime(i.created_at)}, expires ${formatDateTime(i.expires_at)}`}>
+                    Invited {formatDate(i.created_at)}. {i.expires_at < now ? "The invitation has expired." : `Expires ${formatDate(i.expires_at)}.`}
+                  </span>
+                </span>
+                {i.expires_at < now && <span className="badge badge-warn">Expired</span>}
+                <button type="button" className="btn btn-text btn-sm" onClick={() => void copyText(linkOf(i), "Link copied")} aria-label={`Copy link for ${i.email}`}>
+                  Copy link
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-text btn-sm"
+                  title="The invitation is then valid for 7 more days"
+                  disabled={busy !== null}
+                  onClick={() => void send(i.email)}
+                  aria-label={`${smtp ? "Send again" : "Renew"}: invitation for ${i.email}`}
+                >
+                  {busy === i.email ? "Sending…" : smtp ? "Send again" : "Renew"}
+                </button>
+                <button type="button" className="btn btn-text btn-danger btn-sm" onClick={() => revoke(i.email)} aria-label={`Revoke invitation for ${i.email}`}>
+                  Revoke
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </>
   );
 }
 
@@ -1263,59 +1534,36 @@ function ActivityCard({ users, call, user, onUser }: { users: User[]; call: Call
   );
 }
 
-/** "Empty trash after" choices in days; 0 keeps the trash until someone empties it. */
-const TRASH_DAYS = [0, 30, 60, 90];
-
-type ServerSetting = "verify" | "icons" | "breach" | "push" | "log" | "trash";
-
-/** Some of the server's own settings (`PUT /admin/settings` takes any subset), so each section saves only what it shows. */
-export function SettingsCard({ only, settings, call, reload }: { only: ServerSetting[]; settings: Settings; call: Call; reload: () => Promise<void> }) {
-  const has = (k: ServerSetting) => only.includes(k);
+/** One of the server's own settings (`PUT /admin/settings` takes any subset), in a card with its own button. */
+function SettingsCard({
+  only,
+  settings,
+  unconfirmed = 0,
+  smtp = false,
+  call,
+  reload,
+}: {
+  only: "verify" | "log";
+  settings: Settings;
+  /** Accounts that never confirmed their address: what turning confirmation on means for them. */
+  unconfirmed?: number;
+  smtp?: boolean;
+  call: Call;
+  reload: () => Promise<void>;
+}) {
   const [level, setLevel] = useState(settings.log_level);
-  const [icons, setIcons] = useState(settings.icons);
   const [verify, setVerify] = useState(settings.signups_verify);
-  const hasBreach = has("breach") && typeof settings.breach_check === "boolean";
-  const [breach, setBreach] = useState(settings.breach_check ?? true);
-  const hasPush = has("push") && typeof settings.push_enabled === "boolean";
-  const [push, setPush] = useState(settings.push_enabled ?? true);
-  const [relay, setRelay] = useState(settings.push_relay_url ?? "");
-  const relayProblem = hasPush ? relayUrlProblem(relay) : null;
-  const relayChanged = hasPush && normalizeRelayUrl(relay) !== settings.push_relay_url;
-  // Only servers that can empty the trash by themselves report trash_days; with `ranges` it is set under Limits.
-  const trashDaysNow = typeof settings.trash_days === "number" ? settings.trash_days : undefined;
-  const hasTrash = has("trash") && trashDaysNow !== undefined && !settings.ranges;
-  const [trashDays, setTrashDays] = useState(trashDaysNow ?? 0);
-  const trashChoices = TRASH_DAYS.includes(trashDaysNow ?? 0) ? TRASH_DAYS : [...TRASH_DAYS, trashDaysNow!].sort((a, b) => a - b);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const changed =
-    (has("log") && level !== settings.log_level) ||
-    (has("icons") && icons !== settings.icons) ||
-    (has("verify") && verify !== settings.signups_verify) ||
-    (hasBreach && breach !== settings.breach_check) ||
-    (hasPush && (push !== settings.push_enabled || relayChanged)) ||
-    (hasTrash && trashDays !== trashDaysNow);
+  const log = only === "log";
+  const changed = log ? level !== settings.log_level : verify !== settings.signups_verify;
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (relayProblem) {
-      setError(relayProblem);
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
-      await call("/settings", {
-        method: "PUT",
-        body: {
-          ...(has("log") ? { log_level: level } : {}),
-          ...(has("icons") ? { icons } : {}),
-          ...(has("verify") ? { signups_verify: verify } : {}),
-          ...(hasBreach ? { breach_check: breach } : {}),
-          ...(hasPush ? { push_enabled: push, ...(relayChanged ? { push_relay_url: normalizeRelayUrl(relay) } : {}) } : {}),
-          ...(hasTrash ? { trash_days: trashDays } : {}),
-        },
-      });
+      await call("/settings", { method: "PUT", body: log ? { log_level: level } : { signups_verify: verify } });
       await reload();
       toast("Changes saved");
     } catch (err) {
@@ -1326,71 +1574,10 @@ export function SettingsCard({ only, settings, call, reload }: { only: ServerSet
   }
 
   return (
-    <section className="card" aria-labelledby={`settings-title-${only[0]}`}>
-      <h2 id={`settings-title-${only[0]}`}>{has("verify") ? "Confirm email addresses" : has("log") ? "Server log" : "Optional services"}</h2>
+    <section className="card" aria-labelledby={`settings-title-${only}`}>
+      <h2 id={`settings-title-${only}`}>{log ? "Server log" : "Confirm email addresses"}</h2>
       <form className="stack" onSubmit={save}>
-        {has("verify") && (
-          <label className="setting">
-            <span className="setting-text">
-              <span className="setting-title">New accounts must confirm their email address</span>
-              <span className="setting-desc">Needs email delivery (Server → Email delivery). Without email, new accounts are confirmed automatically.</span>
-            </span>
-            <input type="checkbox" role="switch" className="switch" checked={verify} onChange={(e) => setVerify(e.target.checked)} />
-          </label>
-        )}
-        {has("icons") && (
-          <label className="setting">
-            <span className="setting-text">
-              <span className="setting-title">Show website icons</span>
-              <span className="setting-desc">The server fetches each website's icon for the apps. It learns which websites' icons are asked for, never anything in a vault. When off, apps show the first letter instead.</span>
-            </span>
-            <input type="checkbox" role="switch" className="switch" checked={icons} onChange={(e) => setIcons(e.target.checked)} />
-          </label>
-        )}
-        {hasBreach && (
-          <label className="setting">
-            <span className="setting-text">
-              <span className="setting-title">Check passwords against Have I Been Pwned</span>
-              <span className="setting-desc">Lets people find out in Password health whether their passwords appear in known data breaches, sending only the first 5 characters of each password's SHA-1 hash from their device (never a password, and never through this server).</span>
-            </span>
-            <input type="checkbox" role="switch" className="switch" checked={breach} onChange={(e) => setBreach(e.target.checked)} />
-          </label>
-        )}
-        {hasPush && (
-          <>
-            <label className="setting">
-              <span className="setting-text">
-                <span className="setting-title">Push notifications for sign-in requests</span>
-                <span className="setting-desc">
-                  When someone asks to sign in to an account on a new device, the account's phones get a notification, even while the app is closed.
-                  It goes through the push relay, which only sees the phone's push token and when to notify: never the account, its email or anything in
-                  a vault. When off, the apps see requests only while they're open.
-                </span>
-              </span>
-              <input type="checkbox" role="switch" className="switch" checked={push} onChange={(e) => setPush(e.target.checked)} />
-            </label>
-            <label className="field">
-              <span>Push relay address</span>
-              <input
-                className="input"
-                type="url"
-                inputMode="url"
-                value={relay}
-                onChange={(e) => setRelay(e.target.value)}
-                placeholder={settings.push_relay_default ?? "https://"}
-                spellCheck={false}
-                autoComplete="off"
-                disabled={!push}
-                aria-invalid={relayProblem ? true : undefined}
-              />
-              <span className="field-hint">
-                The relay passes each notification on to Apple. Change it only if you run a relay of your own
-                {settings.push_relay_default ? ` (the default is ${settings.push_relay_default})` : ""}.
-              </span>
-            </label>
-          </>
-        )}
-        {has("log") && (
+        {log ? (
           <label className="field">
             <span>How much to log</span>
             <select className="select" value={level} onChange={(e) => setLevel(e.target.value)}>
@@ -1403,31 +1590,35 @@ export function SettingsCard({ only, settings, call, reload }: { only: ServerSet
             </select>
             <span className="field-hint">How much the server writes to its log (docker compose logs). Vault contents and passwords are never logged.</span>
           </label>
-        )}
-        {hasTrash && (
-          <label className="field">
-            <span>Empty trash after</span>
-            <select className="select" value={trashDays} onChange={(e) => setTrashDays(Number(e.target.value))}>
-              {trashChoices.map((d) => (
-                <option key={d} value={d}>
-                  {d === 0 ? "Never" : `${d} days`}
-                </option>
-              ))}
-            </select>
-            <span className="field-hint">
-              Items that stay in the trash longer than this are deleted for good, for every account on this server. With Never, items stay in the trash
-              until someone deletes them.
-            </span>
-          </label>
+        ) : (
+          <>
+            <label className="setting">
+              <span className="setting-text">
+                <span className="setting-title">Accounts must confirm their email address before they can sign in</span>
+                <span className="setting-desc">
+                  Applies to new accounts and to existing ones that never confirmed theirs. It works only while email delivery is on (Server → Email delivery).
+                </span>
+              </span>
+              <input type="checkbox" role="switch" className="switch" checked={verify} onChange={(e) => setVerify(e.target.checked)} />
+            </label>
+            {unconfirmed > 0 && (
+              <div className={`alert small ${verify && smtp ? "alert-warn" : "alert-info"}`} role="note">
+                {unconfirmed === 1 ? "1 account hasn't" : `${unconfirmed.toLocaleString()} accounts haven't`} confirmed {unconfirmed === 1 ? "its" : "their"} address.{" "}
+                {!smtp
+                  ? "While email is off, that doesn't stop anyone from signing in."
+                  : verify
+                    ? `${unconfirmed === 1 ? "It" : "They"} can't sign in until then. People → Users can send a new link.`
+                    : `With this on, ${unconfirmed === 1 ? "it" : "they"} couldn't sign in until then.`}
+              </div>
+            )}
+          </>
         )}
         <ErrorText error={error} />
         <div className="card-actions">
           <button type="submit" className="btn btn-primary" disabled={busy || !changed}>
-            {busy ? "Saving…" : "Save changes"}
+            {busy ? "Saving…" : log ? "Save log setting" : "Save confirmation setting"}
           </button>
-          <span className="small muted">
-            Takes effect immediately and replaces {[has("verify") && "SIGNUPS_VERIFY", has("icons") && "ICON_SERVICE", hasPush && "PASSAUTH_PUSH", has("log") && "LOG_LEVEL"].filter(Boolean).join(" and ") || "the setting"} from the server's .env file.
-          </span>
+          <span className="small muted">Takes effect immediately and replaces {log ? "LOG_LEVEL" : "SIGNUPS_VERIFY"} from the server's .env file.</span>
         </div>
       </form>
     </section>
@@ -1520,6 +1711,24 @@ const POLICY_SWITCHES: SwitchField[] = [
   },
 ];
 
+const SERVICES: SwitchField[] = [
+  {
+    name: "icons",
+    label: "Show website icons",
+    hint: "The server fetches each website's icon for the apps. It learns which websites' icons are asked for, never anything in a vault. When off, apps show the first letter instead.",
+  },
+  {
+    name: "breach_check",
+    label: "Check passwords against Have I Been Pwned",
+    hint: "Lets people find out in Password health whether their passwords appear in known data breaches, sending only the first 5 characters of each password's SHA-1 hash from their device (never a password, and never through this server).",
+  },
+  {
+    name: "push_enabled",
+    label: "Push notifications for sign-in requests",
+    hint: "When someone asks to sign in to an account on a new device, the account's phones get a notification, even while the app is closed. It goes through the push relay, which only sees the phone's push token and when to notify: never the account, its email or anything in a vault. When off, the apps see requests only while they're open.",
+  },
+];
+
 const SENDS: SwitchField = {
   name: "sends",
   label: "Allow Send",
@@ -1538,11 +1747,23 @@ const EMERGENCY_ACCESS: SwitchField = {
   hint: "People can name trusted contacts who may ask to view their vaults after a waiting period. While this is off, nobody can add contacts, ask for access or view a vault through it.",
 };
 
-/**
- * The limits and policies, by group. A field is shown only when the server reports its value and range, a switch only
- * when the server reports its value.
- */
-const LIMIT_GROUPS: { title: string; note?: string; fields: LimitField[]; switches?: SwitchField[]; switchesFirst?: true }[] = [
+/** The limits, policies and optional features, by group. */
+const LIMIT_GROUPS: {
+  title: string;
+  note?: string;
+  fields: LimitField[];
+  switches?: SwitchField[];
+  switchesFirst?: true;
+  /** The push relay's address, under the switches. */
+  relay?: true;
+}[] = [
+  {
+    title: "Optional services",
+    note: "What you save here replaces ICON_SERVICE, PASSAUTH_PUSH and PASSAUTH_PUSH_RELAY_URL from the server's .env file.",
+    switches: SERVICES,
+    relay: true,
+    fields: [],
+  },
   {
     title: "Sign-in",
     fields: [
@@ -1656,7 +1877,7 @@ const LIMIT_GROUPS: { title: string; note?: string; fields: LimitField[]; switch
  * Lifetimes, attempt limits, quotas, sync settings, account policies and Send (`GET /admin/settings` values,
  * `ranges` and `switches`); saves only what changed, after asking for the switches that need it.
  */
-function LimitsCard({
+export function LimitsCard({
   only,
   settings,
   call,
@@ -1670,14 +1891,10 @@ function LimitsCard({
   reload: () => Promise<void>;
   withoutTwoStep: number;
 }) {
-  const ranges = settings.ranges ?? {};
+  const ranges = settings.ranges;
   const savedValue = (name: string) => settings[name] as number;
   const savedSwitch = (name: string) => settings[name] as boolean;
-  const groups = LIMIT_GROUPS.filter((g) => only.includes(g.title)).map((g) => ({
-    ...g,
-    fields: g.fields.filter((f) => ranges[f.name] && typeof settings[f.name] === "number"),
-    switches: (g.switches ?? []).filter((sw) => typeof settings[sw.name] === "boolean"),
-  })).filter((g) => g.fields.length > 0 || g.switches.length > 0);
+  const groups = LIMIT_GROUPS.filter((g) => only.includes(g.title)).map((g) => ({ ...g, switches: g.switches ?? [] }));
   const fields = groups.flatMap((g) => g.fields);
   const switches = groups.flatMap((g) => g.switches);
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((f) => [f.name, String(savedValue(f.name))])));
@@ -1691,7 +1908,11 @@ function LimitsCard({
   const switchOf = (sw: SwitchField) => on[sw.name] ?? savedSwitch(sw.name);
   const changed = fields.filter((f) => valueOf(f) !== String(savedValue(f.name)));
   const changedSwitches = switches.filter((sw) => switchOf(sw) !== savedSwitch(sw.name));
-  const unsaved = changed.length + changedSwitches.length;
+  const [relay, setRelay] = useState(settings.push_relay_url);
+  const hasRelay = groups.some((g) => g.relay);
+  const relayProblem = hasRelay ? relayUrlProblem(relay) : null;
+  const relayChanged = hasRelay && normalizeRelayUrl(relay) !== settings.push_relay_url;
+  const unsaved = changed.length + changedSwitches.length + (relayChanged ? 1 : 0);
   const erasesIps = changedSwitches.some((sw) => sw.name === "event_ip" && !switchOf(sw));
 
   function problem(f: LimitField): string | null {
@@ -1712,6 +1933,7 @@ function LimitsCard({
     const found = Object.fromEntries(changed.flatMap((f) => (problem(f) ? [[f.name, problem(f)!]] : [])));
     setErrors(found);
     if (Object.keys(found).length) return;
+    if (relayProblem) return setError(relayProblem);
     // Erasing the kept IP addresses, or requiring two-step login: ask first.
     const asks = changedSwitches.filter((sw) => sw.confirm && switchOf(sw) === sw.confirm.when);
     if (asks.length) return setConfirming(asks);
@@ -1724,7 +1946,8 @@ function LimitsCard({
     try {
       const numbers = Object.fromEntries(changed.map((f) => [f.name, Number(valueOf(f))]));
       const flags = Object.fromEntries(changedSwitches.map((sw) => [sw.name, switchOf(sw)]));
-      await call("/settings", { method: "PUT", body: { ...numbers, ...flags } });
+      await call("/settings", { method: "PUT", body: { ...numbers, ...flags, ...(relayChanged ? { push_relay_url: normalizeRelayUrl(relay) } : {}) } });
+      setRelay(normalizeRelayUrl(relay));
       // As the server stores them ("090" is 90), so they don't show as unsaved.
       setValues((v) => ({ ...v, ...Object.fromEntries(Object.entries(numbers).map(([name, n]) => [name, String(n)])) }));
       await reload();
@@ -1804,7 +2027,27 @@ function LimitsCard({
               </div>
             )}
             {!g.switchesFirst && g.switches.map(switchRow)}
-            {g.note && g.fields.length > 0 && <p className="small muted">{g.note}</p>}
+            {g.relay && (
+              <label className="field">
+                <span>Push relay address</span>
+                <input
+                  className="input"
+                  type="url"
+                  inputMode="url"
+                  value={relay}
+                  onChange={(e) => setRelay(e.target.value)}
+                  placeholder={settings.push_relay_default}
+                  spellCheck={false}
+                  autoComplete="off"
+                  disabled={!on.push_enabled}
+                  aria-invalid={relayProblem ? true : undefined}
+                />
+                <span className="field-hint">
+                  The relay passes each notification on to Apple. Change it only if you run a relay of your own (the default is {settings.push_relay_default}).
+                </span>
+              </label>
+            )}
+            {g.note && <p className="small muted">{g.note}</p>}
           </fieldset>
         ))}
         <div className={`save-bar${unsaved > 0 ? " is-dirty" : ""}`}>
@@ -1846,7 +2089,7 @@ function LimitsCard({
 
 const DEFAULT_PORTS: Record<SmtpSecurity, number> = { starttls: 587, force_tls: 465, off: 25 };
 
-function EmailCard({ smtp, call, reload }: { smtp: Smtp | null; call: Call; reload: () => Promise<void> }) {
+function EmailCard({ smtp, unconfirmed, call, reload }: { smtp: Smtp | null; /** Accounts that never confirmed their address. */ unconfirmed: number; call: Call; reload: () => Promise<void> }) {
   const [host, setHost] = useState(smtp?.host ?? "");
   const [security, setSecurity] = useState<SmtpSecurity>(smtp?.security ?? "starttls");
   const [port, setPort] = useState(smtp && smtp.port !== DEFAULT_PORTS[smtp.security] ? String(smtp.port) : "");
@@ -2013,8 +2256,14 @@ function EmailCard({ smtp, call, reload }: { smtp: Smtp | null; call: Call; relo
         >
           <p className="card-text">
             The saved mail server details are removed. New accounts are then confirmed without an email, invitations aren't emailed and email codes for two-step
-            login stop working.
+            login stop working. Nobody is emailed about a new sign-in or a request for emergency access any more.
           </p>
+          {unconfirmed > 0 && (
+            <p className="card-text">
+              {unconfirmed === 1 ? "1 account hasn't confirmed its address. It" : `${unconfirmed.toLocaleString()} accounts haven't confirmed their address. They`} can
+              sign in without it while email is off, but others can't share vaults with {unconfirmed === 1 ? "it" : "them"}.
+            </p>
+          )}
         </ConfirmDialog>
       )}
     </section>

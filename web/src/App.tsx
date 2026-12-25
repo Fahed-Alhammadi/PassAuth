@@ -5,6 +5,7 @@ import { SheetActions, ToastHost } from "./components/ui";
 import { SERVER_UPDATE_NEEDED, usePolicies } from "./lib/api";
 import { watchIdle } from "./lib/idle";
 import { getDesktop } from "./lib/platform";
+import { useLockMinutes } from "./lib/prefs";
 import { SIGN_IN_PATH, signedOutState } from "./lib/routes";
 import { webLockMinutes } from "./lib/policies";
 import { server } from "./lib/server";
@@ -73,7 +74,7 @@ export function RequireUnlocked() {
   const loc = useLocation();
   const { maxVaultTimeoutMinutes } = usePolicies();
   // The keys may stay in memory behind the two-step screen: the idle lock covers them there too.
-  useAutoLock(status === "unlocked" || (status === "two-step" && holdsKeys()), webLockMinutes(maxVaultTimeoutMinutes));
+  useAutoLock(status === "unlocked" || (status === "two-step" && holdsKeys()), webLockMinutes(maxVaultTimeoutMinutes, useLockMinutes()));
   if (signingOut) return <Splash text="Signing out…" />;
   if (status === "logged-out") return <Navigate to={SIGN_IN_PATH} replace state={signedOutState(loc.pathname)} />;
   if (status === "two-step") return <TwoStepRequiredPage />;
@@ -140,8 +141,8 @@ function Unreachable() {
 }
 
 /**
- * Lock after `minutes` without interaction (this tab only): 15, or the server's longest vault timeout when that is
- * shorter (policy). The desktop app's own vault timeout replaces it.
+ * Lock after `minutes` without interaction (this tab only): the time chosen in Settings (at most 15 minutes), or the
+ * server's longest vault timeout when that is shorter (policy). The desktop app's own vault timeout replaces it.
  */
 function useAutoLock(active: boolean, minutes: number) {
   useEffect(() => {

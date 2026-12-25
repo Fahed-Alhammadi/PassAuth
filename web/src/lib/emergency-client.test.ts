@@ -46,6 +46,7 @@ const h = vi.hoisted(() => {
     rosterSeq: 0,
     fills: [] as string[],
     confirms: 0,
+    ownerEmailed: undefined as boolean | undefined,
     confirmHook: null as null | ((id: string) => void),
   };
   const grantAt = (id: string) => {
@@ -78,16 +79,19 @@ const h = vi.hoisted(() => {
       Object.assign(grantAt(id), { missing_vaults: [] });
       return grantAt(id);
     }
+    m = /^\/emergency-access\/([^/]+)\/request$/.exec(path);
+    if (m) return { ...grantAt(decodeURIComponent(m[1])), ...(server.ownerEmailed === undefined ? {} : { owner_emailed: server.ownerEmailed }) };
     if (/^\/vaults\/v1\/members$/.test(path)) return { members: [{ user_id: "me", email: "me@example.com", name: "Me", role: "owner", public_key: "pk-me" }] };
     throw new ApiError(404, "not_found", `no fake for ${method} ${path}`);
   }
-  const features = { features: ["emergency_access", "emergency_vault_keys"] };
+  const features = { features: ["emergency_access", "signed_sharing"] };
   return {
     ApiError,
     UnreachableError,
     account,
     server,
     api,
+    config: features as { features: string[] } | null,
     features,
     state: { userId: "me", status: "unlocked", vaults: [{ id: "v1", role: "owner", kind: "account", key: {}, epoch: 0 }] },
     reauth: vi.fn(async (password: string) => {
@@ -105,8 +109,9 @@ vi.mock("./api", () => ({
   friendlyError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   hasErrorCode: (e: unknown, code: string) => e instanceof h.ApiError && e.code === code,
   hasFeature: (config: { features?: string[] } | null, f: string) => !!config?.features?.includes(f),
-  knownPublicConfig: () => h.features,
-  loadPublicConfig: async () => h.features,
+  knownPublicConfig: () => h.config,
+  loadPublicConfig: async () => h.config,
+  serverTooOld: (config: { features?: string[] } | null) => config !== null && !config.features?.includes("signed_sharing"),
 }));
 vi.mock("./vault", () => ({
   getAccount: () => h.account,
@@ -118,7 +123,7 @@ vi.mock("./vault", () => ({
   sync: async () => {},
 }));
 
-const { confirmAgain, confirmContact, fillEmergencyKeys, loadServerRoster, removeContact, rosterState, startNewRoster, useServerRoster } = await import(
+const { confirmAgain, confirmContact, fillEmergencyKeys, loadServerRoster, removeContact, requestAccess, rosterState, startNewRoster, useServerRoster } = await import(
   "./emergency-client"
 );
 
@@ -158,6 +163,31 @@ beforeEach(() => {
     removeItem: (k: string) => void store.delete(k),
   });
   Object.assign(h.server, { grants: [], roster: null, rosterSeq: 0, fills: [], confirms: 0, confirmHook: null });
+});
+
+describe("asking for access", () => {
+  it("says whether the server can email the owner, and nothing when an older one doesn't say", async () => {
+    h.server.grants = [grantJson("g1", { status: "confirmed" })];
+    for (const [sent, want] of [[true, true], [false, false], [undefined, null]] as const) {
+      h.server.ownerEmailed = sent;
+      expect(await requestAccess("g1")).toEqual({ ownerEmailed: want });
+    }
+  });
+});
+
+describe("which servers get keys", () => {
+  it("none while the server isn't known, or when it is one this app refuses", async () => {
+    h.server.grants = [grantJson("g1", { status: "accepted", grantor_key: null })];
+    const g = readGrant(h.server.grants[0])!;
+    h.config = null;
+    await expect(confirmContact(g)).rejects.toBeInstanceOf(h.UnreachableError);
+    h.config = { features: ["emergency_access", "emergency_vault_keys"] };
+    await expect(confirmContact(g)).rejects.toThrow("needs an update");
+    expect(h.server.confirms).toBe(0);
+    h.config = h.features;
+    await confirmContact(g);
+    expect(h.server.confirms).toBe(1);
+  });
 });
 
 describe("the roster, between the app and the server", () => {

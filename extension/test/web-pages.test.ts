@@ -1,0 +1,580 @@
+// @vitest-environment happy-dom
+// More of the web vault's pages in a page with a DOM: signing in and what helps when that fails, emergency access,
+// members of a vault, the lock time, and the admin page. Left out of the type check like web-vault-page.test.ts.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ToastHost } from "@web/components/ui";
+import { readPolicies } from "@web/lib/policies";
+import { act, createElement, Fragment } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+type Call = { path: string; method: string; body?: Record<string, unknown> };
+const h = vi.hoisted(() => {
+  globalThis.fetch = async () => {
+    throw new TypeError("no network in tests");
+  };
+  return {
+    state: {} as Record<string, unknown>,
+    subs: new Set<() => void>(),
+    calls: [] as string[],
+    config: {} as Record<string, unknown>,
+    /** The server's answers by "METHOD path"; an Error is thrown. */
+    answers: {} as Record<string, unknown>,
+    api: [] as Call[],
+    login: (): unknown => ({ done: true }),
+    members: [] as Record<string, unknown>[],
+    removal: null as unknown,
+    /** What an email for two-step login waits for. */
+    mail: null as Promise<void> | null,
+    /** The pin of every other person. */
+    pin: "match",
+  };
+});
+
+vi.mock("@web/lib/vault", async (importOriginal) => {
+  const orig = await importOriginal<object>();
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (fn: () => void) => {
+    h.subs.add(fn);
+    return () => h.subs.delete(fn);
+  };
+  const failing = async (call: string, error: unknown = null) => {
+    h.calls.push(call);
+    if (error) throw error;
+  };
+  return {
+    ...orig,
+    getState: () => h.state,
+    useVault: () =>
+      useSyncExternalStore(
+        subscribe,
+        () => h.state,
+        () => h.state,
+      ),
+    onVaultChange: subscribe,
+    sync: async () => {},
+    lock: () => h.calls.push("lock"),
+    getAccount: () => ({ fingerprint: () => "own-key-fingerprint" }),
+    fingerprint: (key: string) => `fp-${key}`,
+    identityFingerprint: () => "identity-fingerprint",
+    login: async () => {
+      const r = h.login();
+      if (r instanceof Error) throw r;
+      return r;
+    },
+    lastEmail: () => "sam@example.test",
+    usesKeptKey: () => false,
+    rememberedSecretKey: () => null,
+    sendTwoFactorEmail: async (token: string) => {
+      h.calls.push(`mail ${token}`);
+      await h.mail;
+    },
+    verifyTwoFactor: async (_token: string, provider: string, code: string) => {
+      h.calls.push(`verify ${provider} ${code}`);
+      return "done";
+    },
+    signsSharing: () => true,
+    personState: () => ({ status: h.pin, verified: false, signing: true, fingerprint: "bob-fingerprint", hash: "h", pinnedEmail: "bob@example.test" }),
+    loadMembers: async () => ({ members: h.members, keyEpoch: 0, roster: null, rosterSeq: 1 }),
+    shareVault: (vaultId: string, who: { user_id: string }, role: string, opts: { existing?: boolean }) => failing(`share ${vaultId} ${who.user_id} ${role}${opts.existing ? " existing" : ""}`),
+    removeMember: (vaultId: string, user: string) => failing(`remove ${vaultId} ${user}`, h.removal),
+    removeMemberKeepKey: (vaultId: string, user: string) => failing(`drop ${vaultId} ${user}`),
+  };
+});
+vi.mock("@web/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  usePublicConfig: () => h.config,
+  usePolicies: () => readPolicies(h.config as never),
+  api: async (path: string, opts: { method?: string; body?: Record<string, unknown> } = {}) => {
+    const method = opts.method ?? (opts.body === undefined ? "GET" : "POST");
+    h.api.push({ path, method, body: opts.body });
+    const a = h.answers[`${method} ${path}`];
+    if (a instanceof Error) throw a;
+    return a ?? (path === "/account" ? ACCOUNT : {});
+  },
+}));
+const ACCOUNT = { user_id: "u", email: "sam@example.test", name: "Sam", email_verified: true, two_factor: [], passkeys: [] };
+
+const { routes } = await import("@web/App");
+const { createMemoryRouter, RouterProvider } = await import("@web-router");
+const { initSync } = await import("@web/wasm/passauth_core");
+const { ApiError } = await import("@web/lib/api");
+const { WRONG_CREDENTIALS } = await import("@web/lib/vault");
+
+let root: Root;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  initSync({ module: readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../web/src/wasm/passauth_core_bg.wasm")) });
+  localStorage.clear();
+  sessionStorage.clear();
+  Object.assign(h, { calls: [], api: [], answers: {}, members: [], removal: null, mail: null, pin: "match", login: () => ({ done: true }) });
+  h.config = { features: ["signed_sharing", "emergency_access"], email_enabled: true, signups_allowed: true };
+  h.state = {
+    status: "unlocked",
+    email: "sam@example.test",
+    userId: "u",
+    name: "Sam",
+    emailVerified: true,
+    vaults: [{ id: "fam", name: "Family", role: "owner", kind: "account", rosterSeq: 1, key: {} }],
+    items: [],
+    revision: 1,
+    warnings: [],
+    pendingRotations: [],
+    invitations: [],
+    policyViolations: [],
+    emergencyNotice: null,
+    emergencyWaiting: 0,
+    blockedVaults: [],
+    consents: [],
+    keyChanges: [],
+    signingNotice: null,
+    unopenable: [],
+    deviceRecordUnreadable: false,
+    serverOutdated: false,
+    offlineChanges: [],
+    offlineNotice: null,
+    lockedReason: null,
+    signingOut: false,
+    unsavedSecretKey: null,
+  };
+  document.body.innerHTML = "<div id=app></div>";
+  root = createRoot(document.getElementById("app") as HTMLElement);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/** The app at `path`, from the start (nothing left of a page opened before). */
+async function open(path: string) {
+  await act(async () => root.render(null));
+  const router = createMemoryRouter(routes, { initialEntries: [path] });
+  await act(async () => root.render(createElement(Fragment, null, createElement(RouterProvider, { router }), createElement(ToastHost))));
+  await act(async () => {});
+}
+const all = <T extends HTMLElement = HTMLElement>(selector: string) => [...document.querySelectorAll<T>(selector)];
+const text = (selector = "body") => document.querySelector(selector)?.textContent ?? "";
+function control(label: string): HTMLButtonElement {
+  const found = all<HTMLButtonElement>("button, a").filter((el) => (el.getAttribute("aria-label") ?? el.textContent ?? "").trim() === label);
+  const el = found.find((x) => x.closest("dialog")) ?? found[0];
+  if (!el) throw new Error(`no control "${label}" in: ${text()}`);
+  return el;
+}
+const click = (label: string) => act(async () => control(label).click());
+async function put(el: HTMLElement | null, value: string) {
+  if (!el) throw new Error("no field");
+  const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  });
+}
+const field = (selector: string) => document.querySelector<HTMLElement>(selector);
+
+// ---------------------------------------------------------------- sign-in
+
+async function signIn() {
+  h.state = { ...h.state, status: "logged-out" };
+  await open("/");
+  await put(field("input[type=password]"), "wrong horse");
+  await click("Sign in");
+}
+
+test("a refused sign-in doesn't blame the master password alone", async () => {
+  h.login = () => new Error(WRONG_CREDENTIALS);
+  await signIn();
+  expect(text(".alert-error")).toBe("The email or master password doesn't match. Check both, then try again.");
+  await click("Can't sign in?");
+  expect(text("dialog")).toContain("Nobody can reset it");
+  expect(text("dialog")).toContain("A recovery code replaces only the second step");
+});
+
+test("an address that isn't confirmed: a new link can be asked for, and nothing is promised", async () => {
+  h.login = () => new ApiError(403, "email_not_verified", "x");
+  await signIn();
+  await click("Send a new link");
+  expect(h.api.at(-1)).toEqual({ path: "/auth/verify-email/resend", method: "POST", body: { email: "sam@example.test" } });
+  expect(text()).toContain("If sam@example.test needs confirming, a new link is on its way.");
+});
+
+test("an expired confirmation link asks for the address", async () => {
+  h.answers["POST /auth/verify-email"] = new ApiError(400, "bad_request", "invalid or expired link");
+  await open("/verify-email?token=old");
+  await act(async () => {});
+  await click("Send a new link");
+  expect(text()).toContain("Enter the email address of your account.");
+  await put(field("input[type=email]"), "kim@example.test");
+  await click("Send a new link");
+  expect(h.api.at(-1)?.body).toEqual({ email: "kim@example.test" });
+});
+
+test("the email code: asking for it is the first step, once, and then the field appears", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  h.login = () => ({ done: false, twoFactorToken: "tok", providers: ["email", "recovery"] });
+  await signIn();
+  expect(field("#two-step-code")).toBeNull();
+  expect(h.calls).toEqual([]);
+  await click("Email me a code");
+  expect(h.calls).toEqual(["mail tok"]);
+  expect(text()).toContain("We sent a code to sam@example.test");
+  expect(document.activeElement).toBe(field("#two-step-code"));
+  expect(control("Send again in 30 s").disabled).toBe(true);
+  await act(async () => vi.advanceTimersByTime(30_000));
+  await click("Send again");
+  expect(h.calls).toEqual(["mail tok", "mail tok"]);
+  await put(field("#two-step-code"), "123456");
+  await click("Verify and sign in");
+  expect(h.calls.at(-1)).toBe("verify email 123456");
+});
+
+test("an email asked for by a sign-in that was left doesn't count for the next one", async () => {
+  h.login = () => ({ done: false, twoFactorToken: "one", providers: ["email", "recovery"] });
+  let arrive = () => {};
+  h.mail = new Promise<void>((r) => {
+    arrive = r;
+  });
+  await signIn();
+  await click("Email me a code");
+  await click("Use a different account");
+  h.login = () => ({ done: false, twoFactorToken: "two", providers: ["email", "recovery"] });
+  await put(field("input[type=password]"), "wrong horse");
+  await click("Sign in");
+  await act(async () => arrive());
+  expect(text()).not.toContain("We sent a code");
+  h.mail = null;
+  await click("Email me a code");
+  expect(h.calls).toEqual(["mail one", "mail two"]);
+  expect(text()).toContain("We sent a code");
+});
+
+// ------------------------------------------------------- emergency access
+
+const person = (id: string) => ({ id, email: `${id}@example.test`, name: "", public_key: `key-${id}` });
+const grant = (status: string, extra: Record<string, unknown> = {}) => ({
+  id: "g",
+  status,
+  wait_days: 7,
+  created_at: 1,
+  updated_at: 1,
+  requested_at: null,
+  approved_at: null,
+  auto_approve_at: null,
+  grantor: person("u"),
+  grantee: person("bob"),
+  ...extra,
+});
+
+test("a waiting request shows above the items and in the menu, until it is answered", async () => {
+  h.state = { ...h.state, emergencyWaiting: 1 };
+  await open("/vault/all");
+  expect(text("[data-emergency-waiting]")).toContain("Unless you reject it");
+  expect(text(".sidebar-foot")).toContain("1 request for emergency access");
+  expect(all("[data-emergency-waiting] button")).toEqual([]);
+  h.answers["GET /emergency-access"] = { as_grantor: [grant("requested")], as_grantee: [] };
+  await click("Review the request");
+  expect(control("Reject request")).toBeDefined();
+  expect(text(".rail-status.is-count")).toBe("1");
+});
+
+test("the fingerprint to read out is on the page the dialog names, and matches what the other side sees", async () => {
+  h.answers["GET /emergency-access"] = { as_grantor: [grant("accepted")], as_grantee: [] };
+  await open("/settings/emergency");
+  expect(text()).toContain("Your key fingerprint");
+  expect(text()).toContain("own-key-fingerprint");
+  expect(text()).not.toContain("identity-fingerprint");
+  await click("Check and confirm…");
+  expect(text("dialog")).toContain("fp-key-bob");
+  expect(text("dialog")).toContain("open Emergency access");
+  expect(text("dialog")).not.toContain("doesn't send email");
+});
+
+test("without email the owner is warned, and the contact isn't told that they were emailed", async () => {
+  h.config = { ...h.config, email_enabled: false };
+  h.answers["GET /emergency-access"] = { as_grantor: [grant("accepted")], as_grantee: [grant("confirmed", { id: "g2", grantor: person("ann"), grantee: person("u") })] };
+  h.answers["POST /emergency-access/g2/request"] = { ...grant("requested"), owner_emailed: false };
+  await open("/settings/emergency");
+  expect(text()).toContain("This server doesn't send email. When a contact asks for access");
+  await click("Check and confirm…");
+  expect(text("dialog")).toContain("they get access without you knowing");
+  await click("Cancel");
+  await click("Ask for access…");
+  expect(text("dialog")).toContain("sees your request only when they open PassAuth");
+  await click("Ask for access");
+  expect(text(".toast")).toContain("This server doesn't send email, so tell ann@example.test");
+});
+
+// --------------------------------------------------------------- settings
+
+test("the lock time follows the choice, and the server's limit wins", async () => {
+  await open("/settings/preferences");
+  const select = () => all<HTMLSelectElement>('[aria-labelledby="lock-title"] select')[0];
+  expect([...select().options].map((o) => o.value)).toEqual(["1", "5", "15"]);
+  expect(select().value).toBe("15");
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  await put(select(), "5");
+  expect(localStorage.getItem("passauth.lockMinutes")).toBe("5");
+  await act(async () => vi.advanceTimersByTime(4 * 60_000));
+  expect(h.calls).not.toContain("lock");
+  await act(async () => vi.advanceTimersByTime(60_000));
+  expect(h.calls).toContain("lock");
+  vi.useRealTimers();
+  h.config = { ...h.config, policies: { max_vault_timeout_minutes: 3 } };
+  await open("/settings/preferences");
+  expect(select().value).toBe("3");
+  expect([...select().options].map((o) => o.value)).toEqual(["1", "3"]);
+  // Ten minutes were chosen as the server's limit, which is gone now: the list shows the lock that is in force.
+  localStorage.setItem("passauth.lockMinutes", "10");
+  h.config = { ...h.config, policies: {} };
+  await open("/settings/preferences");
+  expect(select().value).toBe("10");
+});
+
+test("the Account page says that the address can't be changed", async () => {
+  await open("/settings/account");
+  expect(text()).toContain("The address of an account can't be changed yet.");
+});
+
+const member = (id: string, role: string, status = "active") => ({ user_id: id, email: `${id}@example.test`, name: "", role, status, public_key: `key-${id}`, key_kind: "sealed", share: {} });
+async function manage() {
+  await open("/settings/vaults");
+  await click("Manage and share");
+}
+
+test("a member's access is changed in the list, after a question; never the owner's, and not while their keys changed", async () => {
+  h.members = [member("u", "owner"), member("bob", "read")];
+  await manage();
+  const roles = () => all<HTMLSelectElement>(".member-role");
+  expect(roles()).toHaveLength(1);
+  await put(roles()[0], "write");
+  expect(text("dialog")).toContain('From "Can view" to "Can edit"');
+  expect(text("dialog")).toContain("bob-fingerprint");
+  expect(h.calls).toEqual([]);
+  await click("Change access");
+  expect(h.calls).toEqual(["share fam bob write existing"]);
+  h.pin = "changed";
+  await manage();
+  expect(roles()[0].disabled).toBe(true);
+});
+
+test("an admin of a vault can't change another admin", async () => {
+  h.state = { ...h.state, vaults: [{ id: "fam", name: "Family", role: "admin", kind: "sealed", rosterSeq: 1, key: {} }] };
+  h.members = [member("ann", "owner"), member("u", "admin"), member("bob", "admin"), member("kim", "read")];
+  await manage();
+  expect(all(".member-role").map((s) => s.getAttribute("aria-label"))).toEqual(["Access of bob@example.test"]);
+});
+
+test("a vault too large to send: the second step is asked for, never taken by itself", async () => {
+  h.members = [member("u", "owner"), member("bob", "read")];
+  h.removal = new ApiError(413, "too_large", "x");
+  await manage();
+  await click("Remove bob@example.test");
+  await click("Remove from vault");
+  expect(text("dialog")).toContain("nobody was removed");
+  expect(text("dialog")).toContain("it works until it is replaced");
+  expect(h.calls).toEqual(["remove fam bob"]);
+  await click("Remove access, keep the key");
+  expect(h.calls).toEqual(["remove fam bob", "drop fam bob"]);
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
+// ------------------------------------------------------------- admin page
+
+const user = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  email: `${id}@example.test`,
+  name: "",
+  email_verified: 1,
+  disabled: 0,
+  created_at: 1,
+  last_seen: null,
+  item_count: 2,
+  storage_bytes: 10,
+  two_factor: 1,
+  ...extra,
+});
+interface AdminWorld {
+  config?: Record<string, unknown>;
+  users?: unknown[];
+  invites?: unknown[];
+  twoStep?: boolean;
+  answers?: Record<string, [number, unknown]>;
+}
+/** The admin page at `path`, signed in, with a server of its own; returns the requests it got. */
+async function admin(path: string, w: AdminWorld = {}) {
+  sessionStorage.setItem("pa.admin", "session");
+  const overview = {
+    version: "1",
+    users: 1,
+    vaults: 1,
+    items: 1,
+    disk_free_bytes: null,
+    users_unconfirmed: 0,
+    config: {
+      domain: location.origin,
+      domain_set: true,
+      database: "sqlite",
+      signups_allowed: false,
+      signups_domains: [],
+      signups_verify: true,
+      smtp_enabled: true,
+      admin_login: "password",
+      admin_2fa: false,
+      admin_networks: false,
+      admin_token_hashed: false,
+      attachments_storage: true,
+      ...w.config,
+    },
+  };
+  const num = (value: number) => ({ min: 0, max: 1000, default: value });
+  const settings = {
+    log_level: "info",
+    log_levels: ["info", "debug"],
+    icons: true,
+    signups_verify: true,
+    smtp: null,
+    breach_check: true,
+    push_enabled: true,
+    push_relay_url: "https://push.example.com",
+    push_relay_default: "https://push.example.com",
+    sends: true,
+    send_max_days: 31,
+    emergency_access: true,
+    ranges: { send_max_days: num(31) },
+    switches: {},
+  };
+  const answers: Record<string, unknown> = {
+    "GET /overview": overview,
+    "GET /users": { users: w.users ?? [user("ann")] },
+    "GET /invites": { invites: w.invites ?? [] },
+    "GET /settings": settings,
+    "GET /2fa": { enabled: !!w.twoStep, recovery_codes_left: 8 },
+  };
+  const sent: Call[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: { method: string; body?: string }) => {
+    const p = String(url).replace("/api/admin", "");
+    if (init.method !== "GET") sent.push({ path: p, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
+    const [status, body] = w.answers?.[`${init.method} ${p}`] ?? [200, answers[`${init.method} ${p}`] ?? { ok: true }];
+    return new Response(JSON.stringify(body), { status });
+  });
+  await open(path);
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  return sent;
+}
+
+test("Features: one save button sends every change of the page at once", async () => {
+  const sent = await admin("/admin/features");
+  const saves = () => all<HTMLButtonElement>("button[type=submit]");
+  expect(saves().map((b) => b.textContent)).toEqual(["Save changes"]);
+  const toggle = (label: string) =>
+    act(async () =>
+      all("label.setting")
+        .find((l) => l.textContent?.startsWith(label))
+        ?.querySelector("input")
+        ?.click(),
+    );
+  await toggle("Show website icons");
+  await toggle("Allow Send");
+  await put(field("input[type=url]"), "http://insecure.example.com");
+  await click("Save changes");
+  expect(sent).toEqual([]);
+  expect(text(".save-bar .alert-error")).not.toBe("");
+  await put(field("input[type=url]"), "https://relay.example.org/");
+  expect(text(".save-bar")).toContain("3 changes not saved yet");
+  await click("Save changes");
+  expect(sent).toEqual([{ path: "/settings", method: "PUT", body: { icons: false, sends: false, push_relay_url: "https://relay.example.org" } }]);
+});
+
+test("Invitations: the link is always there, and a failed email is said with its reason", async () => {
+  const link = `${location.origin}/register?email=kim%40example.test`;
+  const sent = await admin("/admin/invitations", {
+    invites: [{ email: "lee@example.test", created_at: 1, expires_at: 9e9, link: `${location.origin}/register?email=lee%40example.test` }],
+    answers: { "POST /invites": [200, { invited: "kim@example.test", email_sent: false, email_error: "the mail server refused the address", link }] },
+  });
+  await put(field("input[type=email]"), "kim@example.test");
+  await click("Send invitation");
+  expect(text("[role=status].alert-warn")).toContain("the email wasn't sent. The mail server refused the address. Send them this link yourself:");
+  expect(text("[role=status].alert-warn code")).toBe(link);
+  const copied: string[] = [];
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async (t: string) => void copied.push(t) } });
+  await click("Copy link for lee@example.test");
+  expect(copied).toEqual([`${location.origin}/register?email=lee%40example.test`]);
+  await click("Send again: invitation for lee@example.test");
+  expect(sent.map((c) => c.body)).toEqual([{ email: "kim@example.test" }, { email: "lee@example.test" }]);
+});
+
+test("DOMAIN left at its default is said on Overview, Email delivery and Invitations, and links use this page's address", async () => {
+  vi.stubGlobal("location", new URL("https://vault.example.test/admin"));
+  const invites = [{ email: "lee@example.test", created_at: 1, expires_at: 9e9, link: "http://localhost:8080/register?email=lee%40example.test" }];
+  for (const page of ["overview", "email", "invitations"]) {
+    await admin(`/admin/${page}`, { config: { domain: "http://localhost:8080", domain_set: false }, invites });
+    expect(field("[data-domain-problem]")?.dataset.domainProblem, page).toBe("broken");
+    expect(text("[data-domain-problem] code.grow"), page).toBe("DOMAIN=https://vault.example.test");
+  }
+  const copied: string[] = [];
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async (t: string) => void copied.push(t) } });
+  await click("Copy link for lee@example.test");
+  expect(copied).toEqual(["https://vault.example.test/register?email=lee%40example.test"]);
+});
+
+test("Users: search and filters, and what helps an account that never confirmed its address", async () => {
+  const users = [user("ann"), user("bob", { two_factor: 0 }), user("kim", { email_verified: 0, name: "Kim Lee" })];
+  const sent = await admin("/admin/users", {
+    users,
+    answers: { "POST /users/kim/email/resend": [200, { ok: true, email_sent: false, email_error: "connection refused" }] },
+  });
+  const rows = () => all(".users-table .row-title").map((r) => r.textContent);
+  await put(field(".inline-form select"), "no-two-step");
+  expect(rows()).toEqual(["bob@example.test"]);
+  await put(field(".inline-form select"), "all");
+  await put(field("input[type=search]"), "lee");
+  expect(rows()).toEqual(["Kim Lee"]);
+  expect(text(".card-head")).toContain("1 of 3 accounts");
+  await click("Manage kim@example.test");
+  await click("Resend confirmation");
+  expect(text(".alert-error")).toBe("The email to kim@example.test wasn't sent. Connection refused.");
+  await click("Mark email as confirmed…");
+  expect(text("dialog")).toContain("Others on this server can then find the account by this address");
+  expect(sent.map((c) => c.path)).toEqual(["/users/kim/email/resend"]);
+  await click("Mark as confirmed");
+  expect(sent.map((c) => c.path)).toEqual(["/users/kim/email/resend", "/users/kim/email/confirm"]);
+});
+
+test("Users: with email off the resend button stays, off, with the reason; an empty list leads to Invitations", async () => {
+  await admin("/admin/users", { users: [user("kim", { email_verified: 0 })], config: { smtp_enabled: false } });
+  await click("Manage kim@example.test");
+  expect(control("Resend confirmation").disabled).toBe(true);
+  expect(text(".row-detail")).toContain("Email is off");
+  await admin("/admin/users", { users: [] });
+  await click("Invite someone");
+  expect(text("#section-title")).toBe("Invitations");
+});
+
+test("Overview: the setup list, hidden for good on request; open sign-ups are still named then", async () => {
+  vi.stubGlobal("location", new URL("https://vault.example.test/admin"));
+  const config = { domain: "https://vault.example.test", signups_allowed: true, smtp_enabled: false };
+  await admin("/admin/overview", { config });
+  expect(text("[data-setup]")).toContain("1 of 5 done.");
+  expect(field("[data-open-signups]")).toBeNull();
+  await act(async () => field("[data-setup] input[type=checkbox]")?.click());
+  expect(text("[data-setup]")).toContain("2 of 5 done.");
+  await click("Hide this list");
+  expect(field("[data-setup]")).toBeNull();
+  expect(text("[data-open-signups]")).toContain("Anyone who finds this server can create an account.");
+  await admin("/admin/overview", { config });
+  expect(field("[data-setup]")).toBeNull();
+});
+
+test("Overview: a plain-text admin token and a missing folder for files are said, only when they apply", async () => {
+  await admin("/admin/overview", { config: { admin_login: "token", attachments_storage: false } });
+  expect(text()).toContain("stored as plain text");
+  expect(text()).toContain("no folder it can write attachment files to");
+  await admin("/admin/overview", { config: { admin_login: "token", admin_token_hashed: true } });
+  expect(text()).toContain("You sign in with ADMIN_TOKEN");
+  expect(text()).not.toContain("plain text");
+  await admin("/admin/overview");
+  expect(text()).not.toContain("ADMIN_TOKEN");
+  expect(text()).not.toContain("attachment files");
+});

@@ -467,7 +467,7 @@ export const NOT_YET_SIGNED = "Not yet signed";
 export const MEMBERS_SIGNED_UPDATE = "This vault's members are signed, and this device can't sign changes right now. Reload the page, then try again.";
 export const FIRST_SIGNED = "First time this vault is signed: compare these fingerprints with the people.";
 export const AUTOMATIC_NEEDS_REVIEW =
-  "This vault's list of members isn't signed yet, so PassAuth didn't replace its key automatically. Open the vault in Settings, Vaults & sharing, and replace its key there.";
+  "This vault's list of members isn't signed yet, so PassAuth didn't replace its key automatically. Open the vault in Settings, under Vaults, and replace its key there.";
 
 /**
  * An unsigned shared vault before this device finished the account's first signed sync (the server hasn't shown it

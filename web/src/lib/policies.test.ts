@@ -20,6 +20,7 @@ import {
   timeoutWithin,
   violationsKey,
   webLockMinutes,
+  webLockOptions,
   type Policies,
 } from "./policies";
 import { configureServer } from "./server";
@@ -197,6 +198,22 @@ describe("vault timeout", () => {
     expect(webLockMinutes(5)).toBe(5);
     expect(webLockMinutes(15)).toBe(15);
     expect(webLockMinutes(240)).toBe(15);
+  });
+
+  it("lets a browser choose a shorter idle lock, never one above the server's limit or 15 minutes", () => {
+    expect(webLockMinutes(0, 1)).toBe(1);
+    expect(webLockMinutes(3, 5)).toBe(3);
+    expect(webLockMinutes(3, 1)).toBe(1);
+    expect(webLockMinutes(240, 60)).toBe(15);
+    const minutes = (max: number) => webLockOptions(max).map(([v]) => v);
+    expect(minutes(0)).toEqual([1, 5, 15]);
+    expect(minutes(240)).toEqual([1, 5, 15]);
+    expect(minutes(10)).toEqual([1, 5, 10]);
+    expect(minutes(1)).toEqual([1]);
+    // Chosen while the limit was 10: still the lock in force after the limit went, so it has to be in the list.
+    expect(webLockMinutes(0, 10)).toBe(10);
+    expect(webLockOptions(0, 10).map(([v]) => v)).toEqual([1, 5, 10, 15]);
+    expect(webLockOptions(3, 10).map(([v]) => v)).toEqual([1, 3]);
   });
 });
 

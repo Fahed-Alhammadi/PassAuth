@@ -9,11 +9,14 @@ import { signOut } from "../components/OfflineChanges";
 /**
  * What to show after a failed unlock, and whether to ask for the Secret Key. `savedKeyOnly`: the attempt used the key
  * saved here without the field being shown; only when that key or the password was wrong may the key be out of date
- * (the server being out of reach says nothing about it).
+ * (the server being out of reach says nothing about it). `keyShown`: the field was on screen, so a wrong entry can be
+ * either of the two.
  */
-export function unlockProblem(err: unknown, savedKeyOnly: boolean): { askKey: boolean; text: string } {
+export function unlockProblem(err: unknown, savedKeyOnly: boolean, keyShown = false): { askKey: boolean; text: string } {
   if (savedKeyOnly && errorMessage(err) === WRONG_UNLOCK)
     return { askKey: true, text: `${WRONG_UNLOCK} If your Secret Key changed on another device, enter the new one from your Emergency Kit.` };
+  if (keyShown && errorMessage(err) === WRONG_UNLOCK)
+    return { askKey: false, text: "The master password or Secret Key doesn't match. Compare the Secret Key with the one in your Emergency Kit." };
   return { askKey: false, text: friendlyError(err) };
 }
 
@@ -36,7 +39,7 @@ export function UnlockPage() {
     try {
       await unlock(password, needsKey ? typed || stored : null);
     } catch (err) {
-      const problem = unlockProblem(err, needsKey && !!stored && !typed && !askKey);
+      const problem = unlockProblem(err, needsKey && !!stored && !typed && !askKey, askKey);
       if (problem.askKey) setAskKey(true);
       setError(problem.text);
       setBusy(false);

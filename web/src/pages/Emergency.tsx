@@ -3,7 +3,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useState, type FormE
 import { Link, useParams } from "react-router";
 import { ReadOnlyFiles } from "../components/Attachments";
 import { StartNewListButton, UseServerListButton } from "../components/EmergencyRoster";
-import { ConfirmDialog, ConfirmPassword, ErrorText, Icon, Modal, PasswordInput, SheetActions, SiteIcon, toast } from "../components/ui";
+import { ConfirmDialog, ConfirmPassword, CopyButton, ErrorText, Icon, Modal, PasswordInput, SheetActions, SiteIcon, toast } from "../components/ui";
 import { friendlyError, hasFeature, usePublicConfig } from "../lib/api";
 import { readAttachments } from "../lib/attachments";
 import {
@@ -47,7 +47,7 @@ import {
 } from "../lib/emergency-client";
 import { emergencyAttachmentPath } from "../lib/files";
 import { KIND_LABEL, kindOf } from "../lib/types";
-import { fingerprint } from "../lib/vault";
+import { fingerprint, getAccount, useVault } from "../lib/vault";
 import { ItemFields } from "./Vault";
 import "../styles/files.css";
 
@@ -62,14 +62,23 @@ function safeFingerprint(publicKey: string): string | null {
   }
 }
 
+/** For the owner, on a server that sends no email. */
+const NO_EMAIL_OWNER =
+  "This server doesn't send email. When a contact asks for access, only PassAuth tells you, with a notice in the web vault. If you don't open it before the waiting period ends, they get access without you knowing. Choose a period longer than you usually stay away.";
+
 type Lists = { asGrantor: Grant[]; asGrantee: Grant[] };
 
 /** Settings → Emergency access (`/settings/emergency`, where the server's emails link). */
 export function EmergencyTab() {
   const config = usePublicConfig();
-  // Servers from before emergency keys took the account key itself: this app neither confirms nor views with them.
-  const outdated = hasFeature(config, "emergency_access") && !hasFeature(config, "emergency_vault_keys");
-  const enabled = hasFeature(config, "emergency_access") && !outdated;
+  const enabled = hasFeature(config, "emergency_access");
+  // Known to send no email: the waiting period then passes silently unless the owner opens PassAuth.
+  const noEmail = config !== null && !config.email_enabled;
+  // A request that arrives, or is answered on another device, while this page is open.
+  const { emergencyWaiting } = useVault();
+  // What a person who names this account checks with them: the same digest as in `ContactRow` (the encryption key alone,
+  // not Account's identity fingerprint), from this app's own key.
+  const ownFingerprint = getAccount()?.fingerprint() ?? null;
   const [lists, setLists] = useState<Lists | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [roster, setRoster] = useState<RosterState | null>(null);
@@ -87,15 +96,15 @@ export function EmergencyTab() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, emergencyWaiting]);
 
   return (
     <>
       <section className="card" aria-labelledby="ea-title">
         <h2 id="ea-title">Emergency access</h2>
         <p className="card-text">
-          Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You're told at once and have the waiting
-          period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.
+          Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You then have the
+          waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.
         </p>
         <p className="small muted">
           The waiting period is a rule of your server, not of the encryption. Once someone has had access, they keep what they saw. If you stop trusting
@@ -103,16 +112,15 @@ export function EmergencyTab() {
           later compromised. Change the passwords that matter too.
         </p>
       </section>
-      {outdated ? (
+      {!enabled && (
         <div className="alert alert-info" role="note">
-          Your PassAuth server needs an update before emergency contacts can be confirmed or their vaults viewed. Ask the server's admin.
+          Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. Ask the server's admin if you need it.
         </div>
-      ) : (
-        !enabled && (
-          <div className="alert alert-info" role="note">
-            Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. Ask the server's admin if you need it.
-          </div>
-        )
+      )}
+      {enabled && noEmail && (
+        <div className="alert alert-warn" role="note">
+          {NO_EMAIL_OWNER}
+        </div>
       )}
       <ErrorText error={error} />
       {roster?.problem && (
@@ -134,6 +142,7 @@ export function EmergencyTab() {
             key={g.id}
             grant={g}
             enabled={enabled}
+            noEmail={noEmail}
             unlisted={!!roster?.confirmAgain.has(g.id)}
             removed={!!roster?.removed.has(g.id)}
             reload={load}
@@ -146,8 +155,21 @@ export function EmergencyTab() {
         <h2 id="ea-trusting">People who trust you</h2>
         {lists && lists.asGrantee.length === 0 && <p className="card-text">Nobody has named you as their emergency contact.</p>}
         {lists?.asGrantee.map((g) => (
-          <TrustingRow key={g.id} grant={g} enabled={enabled} reload={load} />
+          <TrustingRow key={g.id} grant={g} enabled={enabled} noEmail={noEmail} reload={load} />
         ))}
+        {ownFingerprint && (
+          <div className="field">
+            <span>Your key fingerprint</span>
+            <div className="secret-box">
+              <div className="fingerprint grow">{ownFingerprint}</div>
+              <CopyButton value={ownFingerprint} label="Copy fingerprint" />
+            </div>
+            <span className="field-hint">
+              Someone who names you checks this fingerprint with you before confirming you. Read it to them in person or on a call. It isn't the identity
+              fingerprint on your Account page, which is for sharing vaults.
+            </span>
+          </div>
+        )}
       </section>
       {!lists && !error && (
         <p className="muted" role="status">
@@ -236,12 +258,14 @@ function GrantRow({ grant: g, who, status, children }: { grant: Grant; who: stri
 function ContactRow({
   grant: g,
   enabled,
+  noEmail,
   unlisted,
   removed,
   reload,
 }: {
   grant: Grant;
   enabled: boolean;
+  noEmail: boolean;
   unlisted: boolean;
   removed: boolean;
   reload: () => Promise<void>;
@@ -351,12 +375,18 @@ function ContactRow({
           <div className="alert alert-warn small" role="note">
             {confirmMeaning(who, g.v1Exposed)}
           </div>
+          {noEmail && (
+            <div className="alert alert-warn small" role="note">
+              {NO_EMAIL_OWNER}
+            </div>
+          )}
           {fp ? (
             <div className="field">
               <span>{who}'s key fingerprint</span>
               <div className="fingerprint">{fp}</div>
               <span className="field-hint">
-                Ask {who} to open Settings, then Account, and read you their fingerprint, in person or on a call. Confirm only if it matches exactly.
+                Ask {who} to open Emergency access in the settings of the web vault or a phone app, and to read you "Your key fingerprint" from there, in person
+                or on a call. Confirm only if it matches exactly. The fingerprint on their Account page is a different one.
               </span>
             </div>
           ) : (
@@ -392,7 +422,8 @@ function ContactRow({
               <span>{who}'s key fingerprint</span>
               <div className="fingerprint">{fp}</div>
               <span className="field-hint">
-                Ask {who} to open Settings, then Account, and read you their fingerprint, in person or on a call. Confirm only if it matches exactly.
+                Ask {who} to open Emergency access in the settings of the web vault or a phone app, and to read you "Your key fingerprint" from there, in person
+                or on a call. Confirm only if it matches exactly. The fingerprint on their Account page is a different one.
               </span>
             </div>
           ) : (
@@ -457,7 +488,7 @@ function ContactRow({
             // The row goes with the reload, so the outcome is a toast; the vault notices keep asking for any key left.
             toast(
               done.failed
-                ? `${who} was removed, but the keys of your personal vaults weren't changed yet. Finish it in Settings, under Vaults & sharing.`
+                ? `${who} was removed, but the keys of your personal vaults weren't changed yet. Finish it in Settings, under Vaults.`
                 : done.rotated
                   ? "Emergency contact removed and vault keys changed"
                   : "Emergency contact removed",
@@ -557,7 +588,7 @@ function WaitDialog({ grant: g, who, onClose, onSaved }: { grant: Grant; who: st
 }
 
 /** Someone who named the account (the account is the contact). */
-function TrustingRow({ grant: g, enabled, reload }: { grant: Grant; enabled: boolean; reload: () => Promise<void> }) {
+function TrustingRow({ grant: g, enabled, noEmail, reload }: { grant: Grant; enabled: boolean; noEmail: boolean; reload: () => Promise<void> }) {
   const [asking, setAsking] = useState<"decline" | "request" | "remove" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -620,15 +651,21 @@ function TrustingRow({ grant: g, enabled, reload }: { grant: Grant; enabled: boo
           busyAction="Asking…"
           onClose={() => setAsking(null)}
           onConfirm={async () => {
-            await requestAccess(g.id);
+            const { ownerEmailed } = await requestAccess(g.id);
             setAsking(null);
-            toast(`${who} was told about your request`);
+            toast(
+              ownerEmailed === false
+                ? `Request sent. This server doesn't send email, so tell ${who} about it yourself if you can.`
+                : `Request sent.${ownerEmailed ? ` ${who} gets an email about it.` : ""}`,
+            );
             await reload();
           }}
         >
           <p className="card-text">
-            {who} is emailed at once. Unless they reject it, you can view their own vaults in {daysText(g.waitDays)}. Ask only if they really can't reach their
-            vaults themselves.
+            {noEmail
+              ? `This server doesn't send email, so ${who} sees your request only when they open PassAuth. Tell them yourself too if you can.`
+              : `${who} gets an email about it and sees it in PassAuth.`}{" "}
+            Unless they reject it, you can view their own vaults in {daysText(g.waitDays)}. Ask only if they really can't reach their vaults themselves.
           </p>
         </ConfirmDialog>
       )}

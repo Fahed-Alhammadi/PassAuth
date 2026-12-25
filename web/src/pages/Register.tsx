@@ -115,7 +115,7 @@ export function RegisterPage() {
                 {done.verify ? "Go to sign in" : busy ? "Opening vault…" : "Open my vault"}
               </button>
             </SheetActions>
-            {!done.secretKey && !kitSaved && <p className="small muted">You can also save the kit later in Settings, then Security.</p>}
+            {!done.secretKey && !kitSaved && <p className="small muted">You can also save the kit later in Settings, under Password and keys.</p>}
           </div>
         </div>
       </main>

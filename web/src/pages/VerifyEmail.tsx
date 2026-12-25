@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { LogoMark } from "../components/Logo";
-import { api, friendlyError } from "../lib/api";
+import { ResendLink } from "../components/ResendLink";
+import { api, friendlyError, usePublicConfig } from "../lib/api";
 import { SIGN_IN_PATH } from "../lib/routes";
 
 const requests = new Map<string, Promise<unknown>>();
@@ -14,6 +15,8 @@ function verifyOnce(token: string) {
 export function VerifyEmailPage() {
   const [params] = useSearchParams();
   const [state, setState] = useState<"working" | "ok" | string>("working");
+
+  const emailEnabled = usePublicConfig()?.email_enabled;
 
   const token = params.get("token");
   useEffect(() => {
@@ -36,9 +39,16 @@ export function VerifyEmailPage() {
             {state === "ok" ? (
               <p className="card-text">Your email address is confirmed. You can sign in now.</p>
             ) : (
-              <div className="alert alert-error" role="alert">
-                {state}
-              </div>
+              <>
+                <div className="alert alert-error" role="alert">
+                  {state}
+                </div>
+                {emailEnabled === false ? (
+                  <p className="card-text">This server doesn't send email at the moment, so you can sign in without confirming your address.</p>
+                ) : (
+                  <ResendLink />
+                )}
+              </>
             )}
             <Link className="btn btn-accent btn-block" to={SIGN_IN_PATH}>
               Go to sign in
