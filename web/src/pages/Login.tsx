@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { LoginPhrase } from "../components/DeviceSignIn";
 import { LogoMark } from "../components/Logo";
-import { ErrorText, Icon, PasswordField, SheetActions, type IconName } from "../components/ui";
+import { ResendLink } from "../components/ResendLink";
+import { ErrorText, Icon, Modal, PasswordField, SheetActions, type IconName } from "../components/ui";
 import { SERVER_UPDATE_NEEDED, errorMessage, friendlyError, hasErrorCode, hasFeature, serverTooOld, usePublicConfig } from "../lib/api";
 import { CODE_FORMAT, CODE_STOPPED, DEVICE_LOGIN_FEATURE, codeDigits, countdown, wrongCodeText, type DeviceLoginRun, type DeviceLoginState } from "../lib/device-login";
 import { startDeviceLogin } from "../lib/device-login-client";
@@ -48,6 +49,24 @@ function usableProviders(providers: string[], handOff: boolean) {
   return providers.filter((p) => p in PROVIDER_LABEL && here(p));
 }
 
+/**
+ * What a refused sign-in says when an entry is wrong, or null for any other failure. The server can't say which one it
+ * is, so every field on screen is named (`friendlyError` would blame the master password). `keyShown`: the Secret Key
+ * field is on screen; `keptKey`: it isn't, and a key saved in this browser was used, which may be an old one (it changes
+ * with the master password), so the page asks for it (`askKey`).
+ */
+export function wrongEntry(err: unknown, keyShown: boolean, keptKey: boolean): { askKey: boolean; text: string } | null {
+  if (errorMessage(err) !== WRONG_CREDENTIALS && !hasErrorCode(err, "invalid_credentials")) return null;
+  if (!keyShown && !keptKey) return { askKey: false, text: "The email or master password doesn't match. Check both, then try again." };
+  const text = "The email, master password or Secret Key doesn't match.";
+  return keyShown
+    ? { askKey: false, text: `${text} Compare the Secret Key with the one in your Emergency Kit.` }
+    : { askKey: true, text: `${text} If your Secret Key changed on another device, enter the new one from your Emergency Kit.` };
+}
+
+/** Pause before another two-step email can be asked for. */
+const MAIL_PAUSE_MS = 30_000;
+
 /** The current time, ticking every `ms` while `ms` is set. */
 function useNow(ms: number | null) {
   const [now, setNow] = useState(() => Date.now());
@@ -76,7 +95,12 @@ export function LoginPage() {
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  /** The sign-in was refused because this address isn't confirmed yet. */
+  const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
+  const [helping, setHelping] = useState(false);
+  /** Two-step codes by email: when the last one was sent (null: none yet), and whether one is on its way. */
+  const [mailedAt, setMailedAt] = useState<number | null>(null);
+  const [mailing, setMailing] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   /** Signing in with another device's approval: where the request stands (null: the master password form). */
   const [device, setDevice] = useState<DeviceLoginState | null>(null);
@@ -91,6 +115,9 @@ export function LoginPage() {
   const handOff = !!desktop?.securityKeyHandOff && hasFeature(config, KEY_PAGE_FEATURE);
   /** Desktop: the key page is open in the browser and the app waits for its answer. */
   const [waitingKey, setWaitingKey] = useState(false);
+
+  const now = useNow(twoFactor && mailedAt !== null ? 1000 : null);
+  const mailPause = mailedAt === null ? 0 : Math.min(MAIL_PAUSE_MS / 1000, Math.max(0, Math.ceil((mailedAt + MAIL_PAUSE_MS - now) / 1000)));
 
   // Leaving the page ends a request that is still waiting, and drops a sign-in waiting for its two-step login.
   useEffect(
@@ -110,6 +137,7 @@ export function LoginPage() {
     const usable = usableProviders(providers, handOff);
     setTwoFactor({ token, providers: usable });
     setProvider(usable[0] ?? "recovery");
+    setMailedAt(null);
     setHint(
       providers.includes("passkey") && !usable.includes("passkey") && usable.every((p) => p === "recovery")
         ? "This account uses a security key for two-step login, which this app doesn't support yet. Use a recovery code, or sign in with the web vault in a browser."
@@ -122,7 +150,6 @@ export function LoginPage() {
     setTwoFactor(null);
     setCode("");
     setError(null);
-    setNotice(null);
     setDevice({ step: "confirm", email: email.trim() });
   }
 
@@ -138,6 +165,7 @@ export function LoginPage() {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    setUnconfirmed(null);
     const typed = secretKey.trim();
     const remembered = typed ? null : rememberedSecretKey(email);
     try {
@@ -145,16 +173,16 @@ export function LoginPage() {
       if (r.done) nav(next, { replace: true });
       else showTwoStep(r.twoFactorToken, r.providers);
     } catch (err) {
-      const msg = errorMessage(err);
-      if (msg === "secret_key_required") {
+      const wrong = wrongEntry(err, needSecretKey, !typed && usesKeptKey(email));
+      if (errorMessage(err) === "secret_key_required") {
         setNeedSecretKey(true);
         setError("This account uses a Secret Key. Enter it from your Emergency Kit.");
       } else if (hasErrorCode(err, "email_not_verified")) {
         setError("Confirm your email address first. Check your inbox for the verification link.");
-      } else if (msg === WRONG_CREDENTIALS && !typed && usesKeptKey(email)) {
-        // The Secret Key saved in this browser may be an old one (it changes with the master password).
-        setNeedSecretKey(true);
-        setError("Wrong master password or Secret Key. If your Secret Key changed on another device, enter the new one from your Emergency Kit.");
+        setUnconfirmed(email.trim());
+      } else if (wrong) {
+        if (wrong.askKey) setNeedSecretKey(true);
+        setError(wrong.text);
       } else setError(friendlyError(err));
     } finally {
       setBusy(false);
@@ -170,7 +198,7 @@ export function LoginPage() {
     }
     deviceRun.current?.cancel();
     setError(null);
-    setNotice(null);
+    setUnconfirmed(null);
     setHint(null);
     setTwoFactor(null);
     setDevice({ step: "asking" });
@@ -194,13 +222,13 @@ export function LoginPage() {
     setTwoFactor(null);
     setCode("");
     setError(null);
-    setNotice(null);
     setHint(null);
   }
 
   async function submitCode(e: FormEvent) {
     e.preventDefault();
     if (!twoFactor) return;
+    if (askMail) return emailCode();
     setBusy(true);
     setError(null);
     try {
@@ -214,12 +242,16 @@ export function LoginPage() {
   }
 
   async function emailCode() {
-    if (!twoFactor) return;
+    if (!twoFactor || mailing) return;
+    setMailing(true);
+    setError(null);
     try {
       await sendTwoFactorEmail(twoFactor.token);
-      setNotice(`We sent a code to ${email}.`);
+      setMailedAt(Date.now());
     } catch (err) {
       setError(friendlyError(err));
+    } finally {
+      setMailing(false);
     }
   }
 
@@ -261,6 +293,8 @@ export function LoginPage() {
   }
 
   const usePasskey = provider === "passkey";
+  /** The email code is chosen and none was sent yet: asking for it is the step to take, not typing one. */
+  const askMail = provider === "email" && mailedAt === null;
 
   const pickProvider = (p: string) => (keyPageWaiter.cancel(), setProvider(p), setCode(""), setError(null));
   const startOver = () => {
@@ -269,7 +303,6 @@ export function LoginPage() {
     setTwoFactor(null);
     setCode("");
     setError(null);
-    setNotice(null);
     setHint(null);
     cancelPendingSignIn();
   };
@@ -326,8 +359,15 @@ export function LoginPage() {
                   ? "PassAuth opens your server's page in the browser. Touch your security key or use your passkey there."
                   : "Insert or tap your security key, or use the fingerprint, face or PIN prompt on this device."}
               </p>
+            ) : askMail ? (
+              <p className="card-text wrap-anywhere">PassAuth sends a code to {email.trim()}. Enter it here to finish signing in.</p>
             ) : (
               <div className="field">
+                {provider === "email" && (
+                  <div className="alert alert-ok small wrap-anywhere" role="status">
+                    We sent a code to {email.trim()}. Look in the spam folder too.
+                  </div>
+                )}
                 <label htmlFor="two-step-code">{provider === "recovery" ? "Recovery code" : provider === "email" ? "Code from the email" : "6-digit code from your authenticator app"}</label>
                 <input
                   id="two-step-code"
@@ -341,8 +381,8 @@ export function LoginPage() {
                   required
                 />
                 {provider === "email" && (
-                  <button type="button" className="btn btn-text editor-add" onClick={emailCode}>
-                    <Icon name="mail" /> Email me a code
+                  <button type="button" className="btn btn-text editor-add" onClick={() => void emailCode()} disabled={mailing || mailPause > 0}>
+                    <Icon name="mail" /> {mailing ? "Sending…" : mailPause > 0 ? `Send again in ${mailPause} s` : "Send again"}
                   </button>
                 )}
               </div>
@@ -350,11 +390,6 @@ export function LoginPage() {
             {hint && (
               <div className="alert alert-info" role="note">
                 {hint}
-              </div>
-            )}
-            {notice && (
-              <div className="alert alert-ok" role="status">
-                {notice}
               </div>
             )}
             <label className="check small">
@@ -383,6 +418,10 @@ export function LoginPage() {
                 <button type="button" className="btn btn-accent btn-block" disabled={busy} onClick={securityKey} autoFocus>
                   {busy ? "Waiting for your security key…" : "Use security key"}
                 </button>
+              ) : askMail ? (
+                <button className="btn btn-accent btn-block" disabled={mailing}>
+                  {mailing ? "Sending…" : "Email me a code"}
+                </button>
               ) : (
                 <button className="btn btn-accent btn-block" disabled={busy || !code}>
                   {busy ? "Verifying…" : "Verify and sign in"}
@@ -400,7 +439,7 @@ export function LoginPage() {
             onCancel={stopDevice}
           />
         ) : device ? (
-          <DevicePanel state={device} onRetry={startDevice} onCancel={stopDevice} />
+          <DevicePanel email={email.trim()} state={device} onRetry={startDevice} onCancel={stopDevice} />
         ) : (
           <form className="auth-panel stack" onSubmit={submit}>
             <label className="field">
@@ -434,6 +473,7 @@ export function LoginPage() {
               </label>
             )}
             <ErrorText error={outdated ? SERVER_UPDATE_NEEDED : error} />
+            {unconfirmed && <ResendLink key={unconfirmed} email={unconfirmed} />}
             <SheetActions
               quiet={
                 <>
@@ -447,6 +487,9 @@ export function LoginPage() {
                       Create an account
                     </Link>
                   )}
+                  <button type="button" className="btn btn-text" onClick={() => setHelping(true)}>
+                    Can't sign in?
+                  </button>
                 </>
               }
             >
@@ -466,23 +509,82 @@ export function LoginPage() {
           </p>
         )}
       </div>
+      {helping && <SignInHelp canUseDevice={canUseDevice} onClose={() => setHelping(false)} />}
     </main>
   );
 }
 
+/** "Can't sign in?": what still works for each thing that can be missing, and what nobody can do. */
+function SignInHelp({ canUseDevice, onClose }: { canUseDevice: boolean; onClose: () => void }) {
+  const config = usePublicConfig();
+  const [resend, setResend] = useState(false);
+  return (
+    <Modal title="Can't sign in?" icon="lifebuoy" onClose={onClose}>
+      <div className="stack">
+        <section className="stack-s">
+          <h3>You forgot your master password</h3>
+          <p className="card-text">Nobody can reset it, not even the server's admin: it is what encrypts your vault. What can still help:</p>
+          <ul className="stack-s sheet-list">
+            <li>Look at your Emergency Kit, if you wrote the password on it.</li>
+            <li>
+              Open PassAuth on a phone or computer where you're still signed in. If a fingerprint, your face or a PIN unlocks it there, you can still see your
+              logins.
+            </li>
+            {canUseDevice && <li>If a device still unlocks, choose "Sign in with another device" here and approve it there.</li>}
+            <li>Ask your emergency contact, if you named one. After the waiting period they can view your personal vaults, but not change anything.</li>
+          </ul>
+        </section>
+        <section className="stack-s">
+          <h3>You don't have your Secret Key</h3>
+          <p className="card-text">It is in the Emergency Kit you saved. The server doesn't have it.</p>
+        </section>
+        <section className="stack-s">
+          <h3>You lost your second step</h3>
+          <p className="card-text">
+            Choose "Recovery code" after your master password. A recovery code replaces only the second step, never the master password. Without one, ask the
+            server's admin to reset two-step login for you.
+          </p>
+        </section>
+        {config?.email_enabled && (
+          <section className="stack-s">
+            <h3>The confirmation email never came</h3>
+            {resend ? (
+              <ResendLink />
+            ) : (
+              <div>
+                <button type="button" className="btn" onClick={() => setResend(true)}>
+                  Send a new link…
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+      <SheetActions
+        quiet={
+          <button type="button" className="btn btn-text" onClick={onClose}>
+            Close
+          </button>
+        }
+      />
+    </Modal>
+  );
+}
+
 /** A request on its way, waiting for its answer, or ended without a sign-in. */
-function DevicePanel({ state, onRetry, onCancel }: { state: DeviceLoginState; onRetry: () => void; onCancel: () => void }) {
+function DevicePanel({ email, state, onRetry, onCancel }: { email: string; state: DeviceLoginState; onRetry: () => void; onCancel: () => void }) {
   const now = useNow(state.step === "waiting" ? 1000 : null);
   const backToPassword = (
     <button type="button" className="btn btn-text" onClick={onCancel}>
       Use your master password
     </button>
   );
-  const ended = (message: string) => (
+  const ended = (message: string, unconfirmed = false) => (
     <div className="auth-panel stack">
       <div className="alert alert-error" role="alert">
         {message}
       </div>
+      {unconfirmed && <ResendLink email={email} />}
       <SheetActions quiet={backToPassword}>
         <button type="button" className="btn btn-accent btn-block" onClick={onRetry} autoFocus>
           Try again
@@ -512,7 +614,7 @@ function DevicePanel({ state, onRetry, onCancel }: { state: DeviceLoginState; on
               ) : (
                 "This request is about to expire."
               )}{" "}
-              Nothing on your other device? Unlock PassAuth there, or open Settings, then Sessions.
+              Nothing on your other device? Unlock PassAuth there, or open Settings, under Devices.
             </p>
           </div>
           <SheetActions
@@ -532,7 +634,7 @@ function DevicePanel({ state, onRetry, onCancel }: { state: DeviceLoginState; on
     case "used":
       return ended("This request was already used. Start a new one.");
     case "failed":
-      return ended(friendlyError(state.error));
+      return ended(friendlyError(state.error), hasErrorCode(state.error, "email_not_verified"));
     default:
       // Asking, signing in, or handing over to two-step login.
       return (
