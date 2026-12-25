@@ -144,7 +144,7 @@ fun Tile(text: String = "", icon: ImageVector? = null, size: Dp = 40.dp, onCard:
             val sp = with(LocalDensity.current) { (size * 0.42f).toSp() }
             Text(
                 (text.trim().firstOrNull() ?: '?').uppercase(),
-                color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, fontSize = sp, maxLines = 1,
+                color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, fontSize = sp, lineHeight = sp * 1.3f, maxLines = 1,
             )
         }
     }
@@ -421,7 +421,7 @@ fun DecisionSheet(
     ) {
         CompositionLocalProvider(LocalOnSheet provides true) {
             // Its own window: its messages are announced from here.
-            AnnouncerHost { Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+            AnnouncerHost { Column(Modifier.pageWidth()) {
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = Space.l),
                     verticalArrangement = Arrangement.spacedBy(Space.l),

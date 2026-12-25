@@ -74,7 +74,8 @@ import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Radius
 import io.passauth.app.ui.theme.Space
 
-/** Text sized in dp: drawn inside fixed-size shapes, so it must not grow with the system font scale. */
+/** Text sized in dp: drawn inside fixed-size shapes, so it must not grow with the system font scale.
+ * Set the line height too: the theme's grows with the scale and would push the text down. */
 @Composable
 private fun fixedSp(size: Dp) = with(androidx.compose.ui.platform.LocalDensity.current) { size.toSp() }
 
@@ -105,7 +106,7 @@ fun Avatar(text: String, size: Dp = 36.dp, modifier: Modifier = Modifier, image:
             Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(size))
         } else {
             // Sized to the circle, not the font scale (the account menu button has its own description).
-            Text(text, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = fixedSp(size * 0.38f), maxLines = 1)
+            Text(text, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = fixedSp(size * 0.38f), lineHeight = fixedSp(size * 0.5f), maxLines = 1)
         }
     }
 }
@@ -147,6 +148,7 @@ fun SiteIcon(host: String, name: String, server: String, enabled: Boolean, icons
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = fixedSp(size * 0.42f),
+                lineHeight = fixedSp(size * 0.55f),
             )
         }
     }
