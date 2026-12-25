@@ -12,18 +12,32 @@
 //     for that same origin; a forged message is exactly equivalent to doing so
 //     and still requires the user's confirmation in PassAuth's UI.
 //   - Replies go only to this window, which the requesting page already owns.
+//
+// A sign-in the page keeps open behind its user name field (conditional
+// mediation) is only kept here, in the isolated world: the background asks for it
+// when PassAuth's inline menu lists its rows, and sends the answer when the user
+// chose a passkey there. Until then the page hears nothing, not even that the
+// request arrived, so it can't tell a locked vault from one without a passkey.
 
 import { capPasskeyNames } from "../shared/limits";
 import type { BridgeToPageMessage, CreateRequest, GetRequest, PasskeyErrorJSON, PasskeyRuntimeMessage } from "../shared/passkey-types";
 
 // Minimal local typing so this file does not depend on @types/chrome.
-declare const chrome: { runtime: { sendMessage(message: unknown): Promise<unknown> } };
+declare const chrome: {
+  runtime: {
+    sendMessage(message: unknown): Promise<unknown>;
+    onMessage: { addListener(fn: (message: unknown, sender: unknown, respond: (reply: unknown) => void) => void): void };
+  };
+};
 
 type Reply = Omit<BridgeToPageMessage, "source" | "id">;
 
 let installed = false;
 /** Requests sent to PassAuth and not answered yet: when the page goes away they are cancelled (their window closes). */
 const inFlight = new Set<string>();
+/** The page's open conditional sign-ins, newest last. */
+const waiting = new Map<string, GetRequest>();
+let listening = false;
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -50,6 +64,31 @@ async function forward(message: PasskeyRuntimeMessage): Promise<Reply> {
   }
 }
 
+/** What the background asks about the open conditional sign-ins (shared/protocol.ts `BridgeCommandApi`). Listens only once there is one. */
+function listenForChoice(): void {
+  if (listening) return;
+  listening = true;
+  chrome.runtime.onMessage.addListener((command, _sender, respond) => {
+    if (!isObj(command)) return;
+    // Only for the origin the background checked.
+    const mine = command.origin === self.origin;
+    if (command.type === "passkey:waiting") {
+      const [bridgeId, options] = [...waiting].at(-1) ?? [];
+      if (!mine || bridgeId === undefined) return respond(null);
+      // PassAuth may open a window for it from now on: told when the page goes away.
+      inFlight.add(bridgeId);
+      respond({ bridgeId, options });
+    } else if (command.type === "passkey:answer") {
+      const id = String(command.bridgeId);
+      if (!mine || !isObj(command.result) || !waiting.delete(id)) return respond(false);
+      inFlight.delete(id);
+      const answer: BridgeToPageMessage = { source: "passauth-bridge", id, result: command.result as unknown as NonNullable<Reply["result"]> };
+      window.postMessage(answer, self.origin);
+      respond(true);
+    }
+  });
+}
+
 export function installPasskeyBridge(): void {
   if (installed) return;
   installed = true;
@@ -66,7 +105,16 @@ export function installPasskeyBridge(): void {
     if (!isObj(data) || data.source !== "passauth-page") return;
     const { id, kind, options } = data;
     if (typeof id !== "string" || id.length === 0 || id.length > 100) return;
+    if (kind === "conditional") {
+      // PassAuth signs in only for a tab's top page with an origin of its own; for the rest the browser's request is all there is.
+      if (!isObj(options) || window.top !== window || self.origin === "null" || self.origin !== location.origin) return;
+      waiting.set(id, options as unknown as GetRequest);
+      listenForChoice();
+      return;
+    }
     if (kind === "cancel") {
+      // An open conditional sign-in the background never asked about: nothing to tell it.
+      if (waiting.delete(id) && !inFlight.delete(id)) return;
       // Nothing to do if the extension can't be reached: then no confirmation window is open either.
       void chrome.runtime.sendMessage({ type: "passkey:cancel", bridgeId: id } satisfies PasskeyRuntimeMessage).catch(() => {});
       return;

@@ -3,12 +3,13 @@
  * so the website can't read what it shows. A nonce ties each menu to the tab and frame that opened it
  * (`menu:<nonce>`), and to the first menu frame that uses it (nonces.ts). What the menu lists follows the field it
  * was opened on (`kind`): the logins for the page (last used first), on one-time-code fields those with a code and
- * the code itself, on card and identity fields the cards and identities. Its footer opens PassAuth at a new item
+ * the code itself, on card and identity fields the cards and identities. On a login field whose page keeps a passkey
+ * sign-in open (conditional mediation), the passkeys for it come first (passkey-handler.ts). Its footer opens PassAuth at a new item
  * ("New login", `popupRoute`) and, on new-password fields, fills a generated password ("Use a strong password"),
  * which is kept as a pending save so the save prompt follows the sign-up (`fillStrongPassword`, which the right-click
  * menu's "Fill a strong password" uses too). "⋯" hides the menu on the site (sites.ts) or opens PassAuth. A fill that
  * fails leaves its reason for the popup (fill-problems.ts). A fill takes only an item the menu was given as a row
- * (`offered`). The menu frame never posts to the page: what it tells the content script that placed it (Tab or Esc:
+ * (`offered`, `offeredPasskeys`). The menu frame never posts to the page: what it tells the content script that placed it (Tab or Esc:
  * focus back to the field; a finger or pen touched it) comes here with its nonce and goes on to the field's
  * document only.
  */
@@ -30,6 +31,7 @@ import { noteGenerated } from "./generated";
 import { byLastUsed, lastUsedMap } from "./last-used";
 import { countMatching, matching } from "./matching";
 import { forgetNonce, ownsNonce, thisFrame } from "./nonces";
+import { type MenuPage, menuPasskeys, signInFromMenu } from "./passkey-handler";
 import { type Expiring, store } from "./pending";
 import { rememberGenerated } from "./save-prompt";
 import { sameSiteAsTab, senderUrl } from "./senders";
@@ -60,6 +62,8 @@ interface InlineMenu extends Expiring {
   maxLength?: number;
   /** The item ids the menu was given as rows (`inline:items`): the only ones `inline:fill` takes. */
   offered?: string[];
+  /** The same for passkeys: the credential ids `inline:passkey` takes. */
+  offeredPasskeys?: string[];
 }
 const menus = store<InlineMenu>("menu:");
 /** At most this many offered ids are kept per menu (the rows of every refresh while it is open). */
@@ -67,6 +71,9 @@ const MAX_OFFERED = 500;
 
 /** The fill note for a row the menu couldn't fill: the same words whatever went wrong (the reason is in PassAuth). */
 const FILL_FAILED = pageText`PassAuth couldn't fill this page. Open PassAuth for details.`;
+
+/** The same when a passkey sign-in from the menu failed. */
+const PASSKEY_FAILED = pageText`PassAuth couldn't sign you in with the passkey. Open PassAuth for details.`;
 
 /**
  * page:inlineInfo: whether to show PassAuth's icon in this frame's fields, and whether PassAuth is locked. Off when
@@ -147,6 +154,12 @@ const closeMenu = (m: InlineMenu, refocus?: { nonce: string }) => toTabQuietly(m
 /** The field's frame, as fills address it. */
 const fieldFrame = (m: InlineMenu) => ({ frameId: m.frameId, ...(m.documentId ? { documentId: m.documentId } : {}), url: m.url });
 
+/** The field's document, for a passkey sign-in it keeps open. */
+function menuPage(m: InlineMenu): MenuPage | null {
+  const origin = parse(m.url)?.origin;
+  return origin ? { tabId: m.tabId, ...fieldTarget(m), origin } : null;
+}
+
 const two = (s: string) => {
   const n = Number(s);
   return Number.isInteger(n) && n > 0 ? String(n % 100).padStart(2, "0") : "";
@@ -175,10 +188,12 @@ export async function items(sender: Sender, nonce: string): Promise<InlineItems>
   const list = await rows(sender, nonce);
   // The rows offered: inline:fill takes only these. Kept with the menu (the ones of earlier refreshes too).
   const ids = list.items.map((i) => i.id);
-  if (ids.length) {
+  const passkeys = (list.passkeys ?? []).map((p) => p.id);
+  const more = (had: string[] | undefined, now: string[]) => [...new Set([...(had ?? []), ...now])].slice(-MAX_OFFERED);
+  if (ids.length || passkeys.length) {
     await serial(async () => {
       const m = await menus.get(nonce);
-      if (m) await menus.put(nonce, { ...m, offered: [...new Set([...(m.offered ?? []), ...ids])].slice(-MAX_OFFERED) });
+      if (m) await menus.put(nonce, { ...m, offered: more(m.offered, ids), offeredPasskeys: more(m.offeredPasskeys, passkeys) });
     });
   }
   return list;
@@ -215,7 +230,16 @@ async function rows(sender: Sender, nonce: string): Promise<InlineItems> {
     return { ...base, locked: false, items: rows };
   }
   let logins = byLastUsed(await matching(sender.tab?.url ?? ""), used);
-  if (kind !== "otp") return { ...base, locked: false, items: logins.map(vault.summarize) };
+  if (kind !== "otp") {
+    const page = kind === "login" ? menuPage(m) : null;
+    const passkeys = page ? await menuPasskeys(page) : [];
+    return {
+      ...base,
+      locked: false,
+      items: logins.map(vault.summarize),
+      ...(passkeys.length ? { passkeys: passkeys.map((p) => ({ id: p.id, item: { ...vault.summarize(p.entry), subtitle: p.userName } })) } : {}),
+    };
+  }
   logins = logins.filter((e) => e.item.login?.totp);
   const codes = logins.flatMap((e) => {
     try {
@@ -246,6 +270,28 @@ export async function fillFromMenu(sender: Sender, nonce: string, id: string) {
     // The menu has closed: say so in the page (always the same words, so the page learns nothing), the reason stays in PassAuth.
     await noteFillProblem(m.tabId, e).catch(logged("Keeping the fill problem"));
     await notifyTab(m.tabId, FILL_FAILED);
+    throw e;
+  }
+}
+
+/**
+ * inline:passkey: sign in with the chosen passkey: it answers the sign-in the page keeps open (the nonce is used up).
+ * The website gets the answer or nothing at all; a failure shows a note in the page, its reason stays in PassAuth.
+ */
+export async function passkeyFromMenu(sender: Sender, nonce: string, credentialId: string) {
+  const m = await menuFor(nonce, sender, true);
+  const page = menuPage(m);
+  if (!page || !m.offeredPasskeys?.includes(credentialId)) {
+    await closeMenu(m);
+    throw notAllowed();
+  }
+  await touch();
+  await closeMenu(m);
+  try {
+    await signInFromMenu(page, credentialId);
+  } catch (e) {
+    await noteFillProblem(m.tabId, e).catch(logged("Keeping the fill problem"));
+    await notifyTab(m.tabId, PASSKEY_FAILED);
     throw e;
   }
 }

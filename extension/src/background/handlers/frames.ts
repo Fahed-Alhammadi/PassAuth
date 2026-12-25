@@ -8,7 +8,7 @@ import { MAX_PASSWORD, MAX_USERNAME } from "../../shared/limits";
 import type { InlineFrameApi, SaveFrameApi } from "../../shared/protocol";
 import type { SaveEdits } from "../../shared/types";
 import { all, isRecord, num, oneOf, optional, text, token, yesNo } from "../checks";
-import { close, fillFromMenu, generate, hide, items, touched as menuTouched, newItem, openFromMenu, returnFocus, unlockFromMenu } from "../inline-menu";
+import { close, fillFromMenu, generate, hide, items, touched as menuTouched, newItem, openFromMenu, passkeyFromMenu, returnFocus, unlockFromMenu } from "../inline-menu";
 import type { CheckedHandlers } from "../router";
 import { answer, details, gone, offer, touched as promptTouched, resize } from "../save-prompt";
 import type { SenderKind } from "../senders";
@@ -22,6 +22,12 @@ export const inlineHandlers = {
   "inline:items": { from: INLINE, parse: nonceOnly, run: ({ nonce }, sender) => items(sender, nonce) },
   // A fill restarts the vault timeout itself (inline-menu.ts): opening or closing the menu must not.
   "inline:fill": { from: INLINE, parse: (m) => all({ nonce: token(m.nonce), id: text(m.id, 128) }), run: ({ nonce, id }, sender) => fillFromMenu(sender, nonce, id) },
+  // A credential id has at most 1023 bytes (WebAuthn): 1364 characters of base64url.
+  "inline:passkey": {
+    from: INLINE,
+    parse: (m) => all({ nonce: token(m.nonce), id: text(m.id, 1364) }),
+    run: ({ nonce, id }, sender) => passkeyFromMenu(sender, nonce, id),
+  },
   "inline:close": {
     from: INLINE,
     parse(m) {

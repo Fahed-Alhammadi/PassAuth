@@ -4,6 +4,7 @@
 // window again without a fresh user gesture, for a while).
 
 import { beforeEach, expect, test, vi } from "vitest";
+import type { MenuPage } from "../src/background/passkey-handler";
 import { b64uEncode } from "../src/background/passkeys";
 import { codeOf, PASSWORD_REQUIRED } from "../src/shared/errors";
 import type { CreateRequest, GetRequest, PasskeyRuntimeReply } from "../src/shared/passkey-types";
@@ -47,7 +48,7 @@ vi.mock("../src/shared/windows", () => ({
   },
 }));
 
-const { BACKOFF_MS, backedOff, cancelPasskey, cancelPasskeysInTab, decide, handlePasskey, pendingRequest, timeoutOf, unlockedRequest, MAX_TIMEOUT_MS } = await import(
+const { BACKOFF_MS, backedOff, cancelPasskey, cancelPasskeysInTab, decide, handlePasskey, menuPasskeys, pendingRequest, signInFromMenu, timeoutOf, unlockedRequest, MAX_TIMEOUT_MS } = await import(
   "../src/background/passkey-handler"
 );
 
@@ -546,4 +547,116 @@ test("a window that unlocked PassAuth stays open until the passkey is saved (clo
   }
   expect(closedBefore).toBe(0);
   expect(removed).toHaveBeenCalledTimes(1);
+});
+
+// ------------------------------------------------------------------ conditional sign-in, chosen in the inline menu (ext-bg-7)
+
+const page = (t: number, over: Partial<MenuPage> = {}): MenuPage => ({ tabId: t, frameId: 0, documentId: "doc-1", origin: ORIGIN, ...over });
+/** The page's bridge: keeps `options` open (null: nothing) and collects the answers. */
+function bridge(options: Record<string, unknown> | null, takes = true) {
+  const fake = installedChrome();
+  fake.sentToTabs.length = 0;
+  const answers: any[] = [];
+  fake.setTabResponder(({ message }) => {
+    if (message.type === "passkey:waiting") return options && { bridgeId: "c1", options };
+    if (message.type !== "passkey:answer") return null;
+    if (takes) answers.push(message);
+    return takes;
+  });
+  return { answers, fake };
+}
+const only = async (t: number) => (await menuPasskeys(page(t)))[0]!.id;
+
+test("the menu lists the passkeys the open request takes, and asks only the document it was opened in", async () => {
+  await withPasskey();
+  const { fake } = bridge(getOptions() as any);
+  const t = ++tab;
+  expect((await menuPasskeys(page(t))).map((p) => [p.userName, p.entry.id])).toStrictEqual([["alex@example.com", "e1"]]);
+  expect(fake.sentToTabs).toStrictEqual([{ tabId: t, message: { type: "passkey:waiting", origin: ORIGIN }, options: { documentId: "doc-1" } }]);
+  // Another passkey allowed, another site's RP ID, an odd request, no request: nothing, and no error.
+  for (const o of [getOptions({ allowCredentials: [{ type: "public-key", id: "AAAA" }] }), getOptions({ rpId: "other.example" }), getOptions({ rpId: "com" }), { challenge: 5 }, null]) {
+    bridge(o as any);
+    expect(await menuPasskeys(page(t))).toStrictEqual([]);
+  }
+  // Frames aren't asked at all.
+  const inFrame = bridge(getOptions() as any);
+  expect(await menuPasskeys(page(t, { frameId: 3 }))).toStrictEqual([]);
+  expect(inFrame.fake.sentToTabs).toStrictEqual([]);
+});
+
+test("choosing one signs in without another window; UV only when the user was verified recently", async () => {
+  await withPasskey();
+  const opened = w.opened.length;
+  for (const [uv, verified, expected] of [
+    ["preferred", false, 0],
+    ["preferred", true, UV],
+    ["required", true, UV],
+    ["discouraged", true, 0],
+  ] as const) {
+    v.data.verified = verified;
+    const { answers } = bridge(getOptions({ userVerification: uv }) as any);
+    const t = ++tab;
+    await signInFromMenu(page(t), await only(t));
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).toMatchObject({ origin: ORIGIN, bridgeId: "c1" });
+    expect(flags(answers[0]) & UV, `${uv} ${verified}`).toBe(expected);
+  }
+  expect(w.opened.length).toBe(opened);
+});
+
+test("required and not verified: the window asks for the master password; Cancel leaves the site's request open", async () => {
+  await withPasskey();
+  const { answers } = bridge(getOptions({ userVerification: "required" }) as any);
+  const t = ++tab;
+  const choose = async () => {
+    const before = w.opened.length;
+    const done = signInFromMenu(page(t), await only(t));
+    await vi.waitFor(() => expect(w.opened.length).toBe(before + 1));
+    return { id: idOf(w.opened.at(-1)), done };
+  };
+  const first = await choose();
+  expect(await pendingRequest(first.id)).toMatchObject({ kind: "get", needsPassword: true, candidates: [{ userName: "alex@example.com" }] });
+  expect(codeOf(await decide(first.id, true).catch((e) => e))).toBe(PASSWORD_REQUIRED);
+  await decide(first.id, false);
+  await first.done;
+  expect(answers).toHaveLength(0);
+
+  const second = await choose();
+  await decide(second.id, true, undefined, false, "pw");
+  await second.done;
+  expect(flags(answers[0]) & UV).toBe(UV);
+
+  // The page aborts its request while the window is open: nothing is signed.
+  v.data.verified = false;
+  const third = await choose();
+  cancelPasskey(t, 0, "c1");
+  await third.done;
+  expect(await pendingRequest(third.id)).toBe(null);
+  expect(answers).toHaveLength(1);
+});
+
+test("nothing is signed while locked, for a passkey the request doesn't take, or after a lock in between", async () => {
+  await withPasskey();
+  const { answers } = bridge(getOptions({ userVerification: "required" }) as any);
+  const t = ++tab;
+  const id = await only(t);
+  v.data.open = false;
+  expect(codeOf(await signInFromMenu(page(t), id).catch((e) => e))).toBe("locked");
+  v.data.open = true;
+  await expect(signInFromMenu(page(t), "AAAA")).rejects.toThrow("isn't waiting");
+  const before = w.opened.length;
+  const done = signInFromMenu(page(t), id).catch((e) => e);
+  await vi.waitFor(() => expect(w.opened.length).toBe(before + 1));
+  v.data.generation++;
+  await decide(idOf(w.opened.at(-1)), true, undefined, false, "pw");
+  expect(await done).toBeInstanceOf(Error);
+  expect(answers).toHaveLength(0);
+  // The site stopped waiting: said, and the tab is free for the next request.
+  bridge(getOptions() as any, false);
+  await expect(signInFromMenu(page(t), id)).rejects.toThrow("isn't waiting");
+  bridge(null);
+  await expect(signInFromMenu(page(t), id)).rejects.toThrow("isn't waiting");
+  const r = await signIn(t, true);
+  await decide(r.id!, false);
+  await r.reply;
 });

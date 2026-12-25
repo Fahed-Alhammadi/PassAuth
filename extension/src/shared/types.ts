@@ -564,6 +564,11 @@ export interface InlineItems {
   locked: boolean;
   /** Logins for the page (last used first); on one-time-code fields those with a code; cards; identities. */
   items: ItemSummary[];
+  /**
+   * Passkeys for the sign-in the page keeps open behind this field, the one used last first (background/passkey-handler.ts
+   * `menuPasskeys`): `item` is the login each is in, with the passkey's own user name as subtitle.
+   */
+  passkeys?: { id: string; item: ItemSummary }[];
   kind?: InlineKind;
   /** The page's host, for the list's label ("2 logins for example.com"). */
   site?: string;

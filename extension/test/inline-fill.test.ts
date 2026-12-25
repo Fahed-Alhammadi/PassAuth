@@ -48,6 +48,7 @@ const v = vi.hoisted(() => {
     createItem: async () => "new-id",
     updateItem: nothing,
     lockStatus: async () => (data.unlocked ? "unlocked" : "locked"),
+    passkeyVerified: async () => false,
   };
 });
 vi.mock("../src/background/vault", () => v);
@@ -55,6 +56,7 @@ vi.mock("../src/background/vault", () => v);
 const { onMessage } = await import("../src/background/router");
 const { fillItem } = await import("../src/background/fill");
 const { onTabUpdated } = await import("../src/background/save-prompt");
+const { createPasskey } = await import("../src/background/passkeys");
 const fake = installedChrome();
 fake.chrome.runtime.onMessage.addListener(onMessage);
 
@@ -314,6 +316,57 @@ describe("the inline menu's rows and actions", () => {
     expect(sent("fill")).toStrictEqual([]);
   });
 
+  /** A login with a passkey for shop.example, and a page that keeps a sign-in open (conditional mediation). */
+  async function waitingPage() {
+    const { passkey } = await createPasskey(
+      { rp: { name: "Shop" }, user: { id: "AQID", name: "alex", displayName: "Alex" }, challenge: "AAAA", pubKeyCredParams: [{ type: "public-key", alg: -7 }] },
+      "https://shop.example",
+    );
+    const entry = login("p");
+    entry.item.login!.passkeys = [passkey];
+    v.data.entries = [login("a"), entry];
+    const answers: SentToTab[] = [];
+    fake.setTabResponder((s: SentToTab) => {
+      if (s.message.type === "passkey:waiting") return { bridgeId: "c1", options: { challenge: "AAAA" } };
+      if (s.message.type !== "passkey:answer") return null;
+      answers.push(s);
+      return true;
+    });
+    return { id: passkey.credential_id, answers };
+  }
+
+  test("ext-bg-7: on a login field of a page that waits for a passkey, the menu lists it, and choosing it answers the page once", async () => {
+    const { id, answers } = await waitingPage();
+    const nonce = await openMenu({ kind: "login" });
+    const { data } = await fake.deliver({ type: "inline:items", nonce }, menuFrame);
+    expect(data.passkeys).toMatchObject([{ id, item: { name: "p", subtitle: "alex" } }]);
+    expect(data.items).toHaveLength(2);
+    // Another frame with the nonce, a login's id as a passkey, and the passkey as a login: refused.
+    expect(await fake.deliver({ type: "inline:passkey", nonce, id }, { ...menuFrame, frameId: 10, documentId: "doc-other" })).toMatchObject({ ok: false, code: "not_allowed" });
+    expect(answers).toHaveLength(0);
+    expect(await fake.deliver({ type: "inline:passkey", nonce, id }, menuFrame)).toMatchObject({ ok: true });
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).toMatchObject({ options: { documentId: "doc-0-https://shop.example" }, message: { origin: "https://shop.example", bridgeId: "c1", result: { id } } });
+    expect(await fake.deliver({ type: "inline:passkey", nonce, id }, menuFrame)).toMatchObject({ ok: false, code: "expired" });
+    expect(answers).toHaveLength(1);
+  });
+
+  test("ext-bg-7: a passkey is offered only while unlocked, only on a login field, and only a listed one is taken", async () => {
+    const { id, answers } = await waitingPage();
+    v.data.unlocked = false;
+    let nonce = await openMenu({ kind: "login" });
+    const locked = (await fake.deliver({ type: "inline:items", nonce }, menuFrame)).data;
+    expect(locked).toMatchObject({ locked: true, items: [] });
+    expect(locked.passkeys).toBe(undefined);
+    expect(sent("passkey:waiting"), "a locked PassAuth doesn't even ask").toStrictEqual([]);
+    v.data.unlocked = true;
+    expect(await fake.deliver({ type: "inline:passkey", nonce, id }, menuFrame)).toMatchObject({ ok: false, code: "not_allowed" });
+    nonce = await openMenu({ kind: "new-password" });
+    expect((await fake.deliver({ type: "inline:items", nonce }, { ...menuFrame, documentId: "doc-menu-2" })).data.passkeys).toBe(undefined);
+    expect(await fake.deliver({ type: "inline:passkey", nonce, id }, { ...menuFrame, documentId: "doc-menu-2" })).toMatchObject({ ok: false, code: "not_allowed" });
+    expect(answers).toHaveLength(0);
+  });
+
   test("M-1: Tab, Esc and a touch in the menu reach the field's document through the worker, with the menu's nonce", async () => {
     v.data.entries = [login("a")];
     frames();
@@ -486,5 +539,13 @@ describe("the save prompt after a page load (no content script asks)", () => {
       vi.useRealTimers();
     }
     expect(tries).toBe(3);
+  });
+
+  test("only the passkey bridge heard it (it is there before the content script and says nothing to this): asked again", async () => {
+    await fake.deliver({ type: "page:submitted", username: "alex", password: "pw-4" }, page(0));
+    let tries = 0;
+    fake.setTabResponder(() => (++tries < 2 ? undefined : null));
+    await onTabUpdated(TAB.id, { status: "complete" }, { url: TAB.url });
+    expect(tries).toBe(2);
   });
 });

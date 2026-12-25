@@ -1,11 +1,15 @@
 // PassAuth WebAuthn shim — MAIN world, document_start. Bundle as an IIFE.
 //
-// Wraps navigator.credentials.create/get for `publicKey` requests (except
-// conditional mediation) and routes them to the PassAuth content-script bridge
-// (content/passkey-bridge.ts) via window.postMessage. The bridge either returns
-// a WebAuthn JSON result, an error, or asks us to fall back to the browser's
-// native implementation. Nothing is exposed on `window`; the only data the page
-// ever receives is a normal PublicKeyCredential-like result or DOMException.
+// Wraps navigator.credentials.create/get for `publicKey` requests and routes
+// them to the PassAuth content-script bridge (content/passkey-bridge.ts) via
+// window.postMessage. The bridge either returns a WebAuthn JSON result, an
+// error, or asks us to fall back to the browser's native implementation. A
+// sign-in the site keeps open behind its user name field (conditional mediation)
+// goes to the browser as always, and is only made known to the bridge: PassAuth
+// answers it when the user picks one of its passkeys in the menu under the field
+// (`conditional`). A conditional create is the browser's alone. Nothing is
+// exposed on `window`; the only data the page ever receives is a normal
+// PublicKeyCredential-like result or DOMException.
 
 import type { AuthenticationResponseJSON, BridgeToPageMessage, PasskeyKind, RegistrationResponseJSON } from "../shared/passkey-types";
 
@@ -30,6 +34,8 @@ import type { AuthenticationResponseJSON, BridgeToPageMessage, PasskeyKind, Regi
   const objectToString = Object.prototype.toString;
   const setTimer = w.setTimeout.bind(w);
   const clearTimer = w.clearTimeout.bind(w);
+  const Aborter = w.AbortController;
+  const Signal = w.AbortSignal;
 
   const ACK_TIMEOUT_MS = 1500; // no bridge ack within this window → native
   const DEFAULT_TIMEOUT_MS = 120_000;
@@ -250,10 +256,88 @@ import type { AuthenticationResponseJSON, BridgeToPageMessage, PasskeyKind, Regi
     });
   }
 
+  /**
+   * A conditional sign-in: the browser's own request runs as if PassAuth weren't here (with the site's signal passed
+   * on), and the first answer counts. The bridge says nothing until the user has chosen a PassAuth passkey, so the page
+   * can't tell a locked vault, one without a passkey or no answer at all apart: the request just stays open. When PassAuth
+   * answers, the browser's request is aborted; when the browser answers (or refuses), PassAuth forgets the request.
+   */
+  function conditional(options: CredOptions, callNative: (options: CredOptions) => Promise<Credential | null>): Promise<Credential | null> {
+    const signal = options.signal;
+    let serialized: unknown;
+    try {
+      // An aborted signal, or something that isn't one, is the browser's to answer.
+      serialized = signal === undefined || (signal instanceof Signal && !signal.aborted) ? jsonify(options.publicKey) : null;
+    } catch {
+      serialized = null;
+    }
+    // Nothing PassAuth could answer: the browser says what is wrong with it.
+    if (!serialized || typeof (serialized as { challenge?: unknown }).challenge !== "string") return callNative(options);
+
+    const id = newId();
+    const targetOrigin = w.location.origin === "null" ? "*" : w.location.origin;
+    const own = new Aborter();
+    return new Promise<Credential | null>((resolve, reject) => {
+      let over = false;
+      /** True for the one who ends the request. */
+      const finish = (): boolean => {
+        if (over) return false;
+        over = true;
+        pending.delete(id);
+        signal?.removeEventListener("abort", onAbort);
+        return true;
+      };
+      const forget = (): void => post({ source: "passauth-page", id, kind: "cancel" }, targetOrigin);
+      function onAbort(): void {
+        if (!finish()) return;
+        forget();
+        const reason = abortReason(signal!);
+        reject(reason);
+        own.abort(reason);
+      }
+
+      let native: Promise<Credential | null>;
+      try {
+        // Everything else as the site passed it (inherited members too).
+        native = callNative(Object.create(options, { signal: { value: own.signal, enumerable: true } }) as CredOptions);
+      } catch (e) {
+        native = Promise.reject(e);
+      }
+      native.then(
+        (credential) => {
+          if (!finish()) return;
+          forget();
+          resolve(credential);
+        },
+        (e: unknown) => {
+          if (!finish()) return;
+          forget();
+          reject(e);
+        },
+      );
+
+      pending.set(id, (reply) => {
+        if (!reply.result) return;
+        let credential: PublicKeyCredential;
+        try {
+          credential = toCredential("get", reply.result);
+        } catch {
+          return; // not a usable answer: the request stays open
+        }
+        if (!finish()) return;
+        resolve(credential);
+        own.abort();
+      });
+      signal?.addEventListener("abort", onAbort);
+      post({ source: "passauth-page", id, kind: "conditional", options: serialized }, targetOrigin);
+    });
+  }
+
+  const isPublicKey = (options: unknown): options is CredOptions =>
+    !!options && typeof options === "object" && !!(options as CredOptions).publicKey && typeof (options as CredOptions).publicKey === "object";
+
   function shouldIntercept(options: unknown): options is CredOptions {
-    if (!options || typeof options !== "object") return false;
-    const o = options as CredOptions;
-    return !!o.publicKey && typeof o.publicKey === "object" && o.mediation !== "conditional";
+    return isPublicKey(options) && options.mediation !== "conditional";
   }
 
   // ---------------------------------------------------------------- install
@@ -268,6 +352,9 @@ import type { AuthenticationResponseJSON, BridgeToPageMessage, PasskeyKind, Regi
     get: function get(this: CredentialsContainer, ...args: [CredentialRequestOptions?]) {
       const callNative = () => Reflect.apply(nativeGet, this, args) as Promise<Credential | null>;
       const options: unknown = args[0];
+      if (this instanceof CredentialsContainer && isPublicKey(options) && options.mediation === "conditional") {
+        return conditional(options, (o) => Reflect.apply(nativeGet, this, [o]) as Promise<Credential | null>);
+      }
       if (!(this instanceof CredentialsContainer) || !shouldIntercept(options)) return callNative();
       return intercept("get", options, callNative);
     },
