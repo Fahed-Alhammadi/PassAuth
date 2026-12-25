@@ -8,7 +8,7 @@
 import type { Item, ItemKind } from "@web/lib/types";
 import { OFFLINE_CHANGES_PREFIX, POPUP_ROUTE_KEY, POPUP_VIEW_KEY, VIEW_KEEP_MS } from "../shared/storage-keys";
 import type { PopupRouteRequest } from "../shared/types";
-import type { Route } from "./ctx";
+import type { Prefill, Route } from "./ctx";
 
 export interface ListFilter {
   query: string;
@@ -80,6 +80,13 @@ function validDraft(d: unknown): Draft | null {
 const KINDS = new Set<ItemKind>(["login", "note", "card", "identity", "ssh_key"]);
 const str = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length < 200;
 
+/** What a new item starts with, as far as it has a known shape (never a password: that is only in the draft). */
+function validPrefill(p: unknown): Prefill | null {
+  const x = (p && typeof p === "object" ? p : {}) as Partial<Record<keyof Prefill, unknown>>;
+  const prefill = { ...(str(x.url) ? { url: x.url } : {}), ...(typeof x.username === "string" && x.username ? { username: x.username.slice(0, 1024) } : {}) };
+  return Object.keys(prefill).length ? prefill : null;
+}
+
 /** A stored route, if it still has a known shape. */
 function validRoute(r: unknown): Route | null {
   const x = r as Partial<Record<string, unknown>> | null;
@@ -89,7 +96,10 @@ function validRoute(r: unknown): Route | null {
   if (x.tab !== "vault") return null;
   if (x.page === "list") return LIST;
   if ((x.page === "item" || x.page === "edit" || x.page === "history") && str(x.id)) return { tab: "vault", page: x.page, id: x.id };
-  if (x.page === "new" && KINDS.has(x.kind as ItemKind)) return { tab: "vault", page: "new", kind: x.kind as ItemKind };
+  if (x.page === "new" && KINDS.has(x.kind as ItemKind)) {
+    const prefill = validPrefill(x.prefill);
+    return { tab: "vault", page: "new", kind: x.kind as ItemKind, ...(prefill ? { prefill } : {}) };
+  }
   if (x.page === "changes") return { tab: "vault", page: "changes" };
   if (x.page === "conflict" && str(x.id)) return { tab: "vault", page: "conflict", id: x.id };
   if (x.page === "addSite" && typeof x.url === "string" && /^https?:\/\//i.test(x.url) && x.url.length < 2048) return { tab: "vault", page: "addSite", url: x.url };
@@ -102,8 +112,7 @@ export function routeFor(ask: unknown): Route | null {
   if (!a || typeof a !== "object") return null;
   if (a.page === "generator") return { tab: "generator" };
   if (a.page === "new" && (a.kind === "login" || a.kind === "card" || a.kind === "identity")) {
-    const prefill = { ...(str(a.url) ? { url: a.url } : {}), ...(typeof a.username === "string" && a.username ? { username: a.username.slice(0, 1024) } : {}) };
-    return { tab: "vault", page: "new", kind: a.kind, prefill };
+    return { tab: "vault", page: "new", kind: a.kind, prefill: validPrefill(a) ?? {} };
   }
   return null;
 }
@@ -117,15 +126,17 @@ export async function takeStart(account: string): Promise<Start> {
   const now = Date.now();
   const fresh = !!view && view.account === account && typeof view.at === "number" && now - view.at < VIEW_KEEP_MS && now >= view.at;
   const filter = fresh && view.filter ? { ...NO_FILTER, ...view.filter } : NO_FILTER;
+  draft = null;
   if (asked) return { route: asked, filter, scroll: 0 };
   const route = (fresh && validRoute(view.route)) || LIST;
-  const draft = fresh ? validDraft(view.draft) : null;
+  const kept = fresh ? validDraft(view.draft) : null;
+  // Only for the editor it was typed in. It stays the open editor's draft, so the next write keeps it although nothing was typed since.
+  if (kept && kept.key === editorKey(route)) draft = kept;
   return {
     route,
     filter,
     scroll: fresh && typeof view.scroll === "number" ? view.scroll : 0,
-    // Only for the editor it was typed in.
-    ...(draft && draft.key === editorKey(route) ? { draft } : {}),
+    ...(draft ? { draft } : {}),
   };
 }
 
@@ -159,7 +170,10 @@ export function flushView() {
   clearTimeout(timer);
   if (!due || !last) return;
   due = false;
-  const v: ViewState = { ...last, ...(draft ? { draft } : {}), at: Date.now() };
+  const { route } = last;
+  // A generated password for a new login is kept with the draft only.
+  const stored: Route = route.tab === "vault" && route.page === "new" && route.prefill?.password ? { ...route, prefill: validPrefill(route.prefill) ?? {} } : route;
+  const v: ViewState = { ...last, route: stored, ...(draft ? { draft } : {}), at: Date.now() };
   void chrome.storage.session.set({ [POPUP_VIEW_KEY]: v }).catch(() => {});
 }
 

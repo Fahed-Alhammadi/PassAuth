@@ -6,6 +6,8 @@ import type { PopupState } from "../shared/types";
 export interface Prefill {
   url?: string;
   username?: string;
+  /** A generated password ("Save as new login"). Never part of a stored route. */
+  password?: string;
 }
 
 export type Route =
@@ -22,14 +24,23 @@ export type Route =
   | { tab: "generator" }
   | { tab: "settings"; section?: string };
 
-export type CopyRequest = { text: string } | { id: string; field: "username" | "password" | "totp" };
+/** What a list row or an item page copies through the background. */
+export type CopyField = "username" | "password" | "totp" | "cardNumber" | "cardCode";
+
+export type CopyRequest =
+  | { text: string }
+  | { id: string; field: CopyField }
+  /** A generated password: also kept under "Recent" on the Generator page. */
+  | { generated: string };
+
+/** Show a note: a short confirmation, or with "error" why something failed (stays until closed or the next action). "" clears both. */
+export type Notify = (text: string, kind?: "error") => void;
 
 export interface Ctx {
   state: PopupState;
   /** Copy through the background (cleared after the user's delay); resolves true when it worked. */
   copy: (req: CopyRequest, label: string) => Promise<boolean>;
-  /** A short note in the popup's one live region. */
-  notify: (text: string) => void;
+  notify: Notify;
   go: (route: Route) => void;
   /** Reload popup state (after lock, log out, settings changes). */
   reload: () => void;
@@ -37,6 +48,8 @@ export interface Ctx {
   signOut: () => void;
   /** Sign-ins on other devices put off with "Not now" (a notice above the list offers them again). */
   signIns?: { putOff: number; review: () => void };
+  /** Right after a master-password unlock: the hint that a PIN unlocks faster (shown until it is dismissed or followed once). */
+  pinHint?: { open: () => void; dismiss: () => void };
 }
 
 /** The text to show for a failed request (the background already words its errors for people). */
@@ -60,12 +73,20 @@ export function parseUrl(url: string): URL | null {
   }
 }
 
+export const sameOrigin = (a: string, b: string) => {
+  const origin = parseUrl(a)?.origin;
+  return !!origin && origin === parseUrl(b)?.origin;
+};
+
 export const seconds = (s: number) => (s < 60 ? `${s} seconds` : `${s / 60} minute${s > 60 ? "s" : ""}`);
+
+/** Whether this page is PassAuth's own window (not the toolbar popup). */
+export const isPopOut = () => new URLSearchParams(location.search).has("popout");
 
 /** The page the user is on: the popup's window, or (when popped out) the last focused browser window. */
 export async function activeTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.url?.startsWith("http") || !new URLSearchParams(location.search).has("popout")) return tab;
+  if (tab?.url?.startsWith("http") || !isPopOut()) return tab;
   const win = await chrome.windows?.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
   if (!win?.id) return tab;
   const [other] = await chrome.tabs.query({ active: true, windowId: win.id });
@@ -85,6 +106,8 @@ export function splitCode(code: string): [string, string] {
 /** Two-step methods as every PassAuth app names them. */
 export const PROVIDER_TITLES: Record<string, string> = { totp: "Authenticator app", email: "Email code", passkey: "Security key or passkey", recovery: "Recovery code" };
 export const PROVIDER_ICONS: Record<string, "phone" | "mail" | "key" | "note"> = { totp: "phone", email: "mail", passkey: "key", recovery: "note" };
+/** The account has a security key, but its server has no key page: said under the choice of methods. */
+export const KEY_NOT_OFFERED = "Your server doesn't offer security keys in the extension. Use another method or the web vault.";
 /** What "Use security key" does (the server's key page in a PassAuth window: background/two-step-key.ts). */
 export const KEY_PAGE_TEXT = "PassAuth opens your server's page in the browser. Touch your security key or use your passkey there.";
 /** Under "Waiting for your security key…" in every PassAuth app. */

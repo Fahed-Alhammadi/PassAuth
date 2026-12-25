@@ -104,3 +104,26 @@ test("the open popup reloads its list when the worker rewrites the account's mat
   expect(seen).toStrictEqual([true, false, false, false, true]);
   expect(vaultChanged({ "index:a1": {} }, "session", "")).toBe(false);
 });
+
+test("a draft and a new login's prefilled values survive reopening again and again without typing", async () => {
+  const route = { tab: "vault", page: "new", kind: "login", prefill: { url: "https://example.com", username: "alex" } } as const;
+  const reopen = async (r: Awaited<ReturnType<typeof takeStart>>["route"]) => {
+    // The popup's screens save the view when they are drawn; closing the popup writes it.
+    saveView({ account: "a1", route: r, filter: NO_FILTER, scroll: 0 });
+    flushView();
+    await new Promise((done) => setTimeout(done, 5));
+    return takeStart("a1");
+  };
+  const newId = crypto.randomUUID();
+  saveDraft({ key: "new:login", item: { ...emptyItem("login"), name: "Typed" }, newId });
+  let start = await reopen(route);
+  for (let n = 0; n < 2; n++) {
+    expect(start.draft).toMatchObject({ item: { name: "Typed" }, newId });
+    expect(start.route).toStrictEqual(route);
+    start = await reopen(start.route);
+  }
+  // Another page starts without it.
+  saveDraft(null);
+  expect((await reopen(route)).draft).toBeUndefined();
+  dropPendingView();
+});
