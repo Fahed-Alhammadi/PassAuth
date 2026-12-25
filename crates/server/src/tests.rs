@@ -1228,6 +1228,33 @@ async fn icons_serve_cached_entries() {
     assert_eq!(resp.headers()["cache-control"], "public, max-age=86400");
 }
 
+/// A site that can't be reached (here: its name doesn't exist) is asked again a few
+/// minutes later, with and without a disk cache; only an answer counts for a day.
+#[tokio::test]
+async fn icons_of_unreachable_sites_are_forgotten_soon() {
+    for on_disk in [false, true] {
+        let mut config = test_config().await;
+        let dir =
+            std::env::temp_dir().join(format!("passauth-icons-{}", uuid::Uuid::new_v4().simple()));
+        config.icon_service = true;
+        config.icon_cache_dir = on_disk.then(|| dir.display().to_string());
+        let state = App::new(config).await.unwrap();
+        let app = crate::router(state.clone());
+        let host = "no-such-site.example";
+        for _ in 0..2 {
+            let resp = get_raw(&app, &format!("/api/icons/{host}")).await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            assert_eq!(resp.headers()["cache-control"], "public, max-age=300");
+        }
+        assert!(!dir.join(host).exists(), "no miss for a day on disk");
+        // Reached later: the answer replaces it.
+        state.icons.store(host, None).await;
+        let resp = get_raw(&app, &format!("/api/icons/{host}")).await;
+        assert_eq!(resp.headers()["cache-control"], "public, max-age=86400");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[tokio::test]
 async fn admin_can_close_signups() {
     let app = app().await;
