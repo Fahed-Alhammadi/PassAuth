@@ -468,6 +468,8 @@ let departures = 0;
 interface Asked {
   generation: number;
   departures: number;
+  /** Whether the new session is only kept, and its vault stays locked (see `verifyTwoFactorPasskey`). */
+  staysLocked?: () => Promise<boolean>;
 }
 const askedNow = (): Asked => ({ generation, departures });
 
@@ -722,10 +724,13 @@ export async function verifyTwoFactor(token: string, provider: string, code: str
   await finishTwoStep(result, remember, asked, server);
 }
 
-/** The second step with a security key: the assertion the server's key page returned (two-step-key.ts). */
-export async function verifyTwoFactorPasskey(token: string, credential: Record<string, unknown>, remember: boolean) {
+/**
+ * The second step with a security key: the assertion the server's key page returned (two-step-key.ts). `staysLocked`:
+ * asked right before the vault would open; true leaves it signed in and locked ("Immediately" with no PassAuth window open).
+ */
+export async function verifyTwoFactorPasskey(token: string, credential: Record<string, unknown>, remember: boolean, staysLocked?: () => Promise<boolean>) {
   const server = pendingFor(token);
-  const asked = askedNow();
+  const asked: Asked = { ...askedNow(), ...(staysLocked ? { staysLocked } : {}) };
   const result = await api<LoginFinishResponse>("/auth/2fa/passkey/finish", { body: { two_factor_token: token, credential, remember }, auth: false });
   await finishTwoStep(result, remember, asked, server);
 }
@@ -810,8 +815,9 @@ async function keepSession(
   if (departures !== asked.departures) return gone();
   const id = await storeSession(from, server, meOf(acct), email, tokens);
   await keep(id);
+  const locked = (await asked.staysLocked?.()) ?? false;
   if (departures !== asked.departures) return gone(id);
-  if (generation !== asked.generation) throw lockedError();
+  if (locked || generation !== asked.generation) throw lockedError();
   return id;
 }
 
@@ -1463,12 +1469,13 @@ function openVault(id: string, cached?: StoredSync): Promise<void> {
  * to the unlocked account, like a typed login waiting to be saved, goes too.
  * Not called when the service worker merely reloads the keys from the session.
  */
-let keysDropped: (accountId?: string, why?: "lock") => void = () => {};
+let keysDropped: (accountId?: string, why?: "lock", signInWaits?: boolean) => void = () => {};
 /**
  * `fn(accountId, why)`: the keys of that one account went (a lost session); without it, the active account's or every
  * account's. `why` "lock": the accounts stay signed in and active (else: signed out, switched, another server).
+ * `signInWaits`: a sign-in in the security key window goes on (`lockAll`).
  */
-export function setKeysDroppedHandler(fn: (accountId?: string, why?: "lock") => void) {
+export function setKeysDroppedHandler(fn: typeof keysDropped) {
   keysDropped = fn;
 }
 
@@ -1527,8 +1534,8 @@ export async function logout() {
   else await local.set({ tokens: null, sessionEnded: false }, id);
 }
 
-/** Forget the loaded keys in memory only (the session stays, so switching back is instant). */
-function unload() {
+/** Forget the loaded keys in memory only (the session stays, so switching back is instant). `signInWaits`: see `lockAll`. */
+function unload(signInWaits = false) {
   generation++;
   for (const v of vaults) v.key.free();
   vaults = [];
@@ -1580,7 +1587,7 @@ function unload() {
   account = null;
   currentId = "";
   bundle = null;
-  dropPendingSignIn();
+  if (!signInWaits) dropPendingSignIn();
 }
 
 export async function switchAccount(id: string) {
@@ -1620,11 +1627,13 @@ export async function cancelAddAccount() {
  * Vault timeout and Lock: lock every account. The keys leave the session in one call, and the memory is emptied again
  * once nothing is left to restore from: a restore that started while this ran (it holds the new generation, so it
  * doesn't notice the lock itself) either finds no keys or is undone here. A lock always wins.
+ * `signInWaits`: only the popup closed, because a sign-in went on in the security key window (timeout.ts): every vault is
+ * locked, and what that sign-in needs to finish (the keys derived for it, no vault's) stays.
  */
-export async function lockAll() {
-  keysDropped(undefined, "lock");
+export async function lockAll(signInWaits = false) {
+  keysDropped(undefined, "lock", signInWaits);
   // Before anything else (and before the first await): a restore still on its way sees the new generation and gives up.
-  unload();
+  unload(signInWaits);
   restoring = null;
   const { accounts } = await local.get();
   const ids = Object.keys(accounts);
@@ -1632,7 +1641,7 @@ export async function lockAll() {
   const keys = [...ids.flatMap((id) => [...sessionKeysOf(id), verifiedKey(id)]), POPUP_VIEW_KEY];
   await scratch.remove(keys);
   for (const [id, a] of Object.entries(accounts)) if (a.persistedKeys) await local.set({ persistedKeys: null }, id);
-  unload();
+  unload(signInWaits);
   restoring = null;
   // With the timeout "never" such a restore may have put the keys from disk back into the session.
   await scratch.remove(keys);
@@ -1650,15 +1659,16 @@ export async function anyUnlocked() {
 /**
  * Vault timeout with the "sign out" action: sign every account out (they stay listed) and forget their offline copies.
  * What this browser remembers to notice a rollback (storage.ts `deviceMemory`) stays: it goes only with the account.
+ * `signInWaits`: see `lockAll`.
  */
-export async function logoutAll() {
+export async function logoutAll(signInWaits = false) {
   departures++;
   const { accounts } = await local.get();
   // Queued with the lock, before the sessions go one by one (see `clearUnlocked`).
   const gone = Promise.all([deviceUnlocks.removeAll(), pinCopies.remove(Object.keys(accounts))]);
-  await lockAll();
+  await lockAll(signInWaits);
   await gone;
-  keysDropped();
+  keysDropped(undefined, undefined, signInWaits);
   // Signed out here first; the sessions then end on the servers with the tokens as they were (in the background, all at
   // once: a server that doesn't answer never holds up the sign-out).
   for (const [id, a] of Object.entries(accounts)) if (a.tokens) await local.set({ tokens: null }, id);

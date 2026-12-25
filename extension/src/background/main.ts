@@ -31,8 +31,8 @@ import { onMessage } from "./router";
 import { dropSavesLogged, forgetTab as forgetSaves, setSavesChangedHandler, onTabUpdated as showPendingSave } from "./save-prompt";
 import { forgetSignInRequests, refreshSignInRequests } from "./sign-in-requests";
 import { deviceUnlocks } from "./storage";
-import { lockCheck, onAlarm, onBrowserStart, onConnect, onIdleState } from "./timeout";
-import { onKeyTabUpdated, onKeyWindowGone, resetKeySignIn, setKeySignInFinisher } from "./two-step-key";
+import { keyWaitOver, lockCheck, onAlarm, onBrowserStart, onConnect, onIdleState, popupGone } from "./timeout";
+import { endKeySignIn, onKeyTabUpdated, onKeyWindowGone, resetKeySignIn, setKeySignInFinisher, setKeyWaitOverHandler } from "./two-step-key";
 import * as vault from "./vault";
 
 // Local storage holds session tokens, Secret Keys, two-step "remember" tokens and (with the timeout "Never") the
@@ -55,12 +55,13 @@ void replaceSystemLock().then((changed) => (changed ? touch(true) : undefined), 
 vault.setLockCheck(lockCheck);
 // A login waiting to be saved: the toolbar icon shows a dot.
 setSavesChangedHandler(refreshBadge);
-vault.setKeysDroppedHandler((id, why) => {
+vault.setKeysDroppedHandler((id, why, signInWaits) => {
   dropSavesLogged(why);
   // An inline menu open in a page lists this account's logins.
   void closeMenus().catch(logged("Closing the inline menus"));
-  // Signed out, switched or another server: a security key window of the sign-in before has nothing to finish.
-  if (!id && why !== "lock") void resetKeySignIn().catch(logged("Closing the security key window"));
+  // Locked, signed out, switched or another server: a security key window of the sign-in before has nothing to finish.
+  // (Unless only the popup closed because that window took the focus.)
+  if (!id && !signInWaits) void (why === "lock" ? endKeySignIn() : resetKeySignIn()).catch(logged("Closing the security key window"));
   void forgetGenerated(id).catch(logged("Forgetting generated passwords"));
   // Lock, sign-out, switch (or this account's session ended): the live-sync socket closes with the keys.
   if (!id || id === liveAccount()) stopLive();
@@ -74,7 +75,9 @@ vault.setOpenedHandler(() => void ensureLive().catch(logged("Starting live sync"
 // Signed out elsewhere (refresh token refused): this account's keys go too.
 setSessionLostHandler((id) => void vault.clearUnlocked(id).catch(logged("Dropping the keys of a signed-out account")));
 // A security key's assertion from the server's key page finishes the popup's sign-in here (two-step-key.ts).
-setKeySignInFinisher((token, credential, remember) => vault.verifyTwoFactorPasskey(token, credential, remember));
+// With "Immediately" and no PassAuth window open it ends signed in and locked, and the timeout applies as usual.
+setKeySignInFinisher((token, credential, remember) => vault.verifyTwoFactorPasskey(token, credential, remember, popupGone));
+setKeyWaitOverHandler(keyWaitOver);
 // The server requires two-step login first (403 two_step_required): the popup says so.
 setTwoStepHandler(noteTwoStepRequired);
 // Offline changes: whether each request reached the server (saves wait while it doesn't; sent when it answers again).

@@ -1,5 +1,6 @@
 // What main.ts ends together with the keys: inline menus open in a page close at a lock, a sign-out and a switch; the
-// security key window of an unfinished sign-in closes at a switch, and stays at a lock.
+// security key window of an unfinished sign-in closes with them. (That the popup closing for it is no lock:
+// key-sign-in.test.ts.)
 
 import { beforeEach, expect, test, vi } from "vitest";
 import { EXTENSION_ID, installedChrome, resetChrome } from "./chrome";
@@ -36,13 +37,22 @@ test.each(Object.keys(ENDS) as (keyof typeof ENDS)[])("%s: a menu listing this a
   expect(menus()).toHaveLength(0);
 });
 
-test("the security key window of a sign-in goes when the user switches accounts", async () => {
-  const w = { id: "h", tabId: 7, windowId: 70, done: "https://vault.test/two-step/key/done", challenge: "AQ", state: "s", purpose: "login" };
-  await fake.session.set({ [KEY_WAIT_KEY]: w });
+const waiting = (purpose: string) => ({ [KEY_WAIT_KEY]: { id: "h", tabId: 7, windowId: 70, done: "https://vault.test/two-step/key/done", challenge: "AQ", state: "s", purpose } });
+const waits = () => fake.session.data.has(KEY_WAIT_KEY);
+
+test.each(["lock", "switch"] as const)("%s: the security key window of a sign-in goes (its keys are gone)", async (what) => {
+  await fake.session.set(waiting("login"));
+  await ENDS[what]();
+  await settle();
+  expect(waits()).toBe(false);
+});
+
+test("the security key window for an approval from another device stays at a lock, and goes when the user switches accounts", async () => {
+  await fake.session.set(waiting("device"));
   await vault.lockAll();
   await settle();
-  expect(fake.session.data.has(KEY_WAIT_KEY)).toBe(true);
+  expect(waits()).toBe(true);
   await vault.switchAccount("a2");
   await settle();
-  expect(fake.session.data.has(KEY_WAIT_KEY)).toBe(false);
+  expect(waits()).toBe(false);
 });

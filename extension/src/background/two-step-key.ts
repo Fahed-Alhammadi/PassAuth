@@ -10,13 +10,15 @@
  * One hand-off at a time. A result counts only while waiting, only once, only from the window's own tab and only when
  * the assertion signed the challenge of the options this worker opened. Closing the window is "cancelled". The window
  * moves focus away, which closes the toolbar popup: the wait and the sign-in run here; the popup asks for the outcome
- * when it opens again (`keySignInStatus`). The record of the open window is kept in session storage, so a worker that
+ * when it opens again (`keySignInStatus`). With "Lock after: Immediately" that closing locks everything else, but not
+ * this sign-in (`keySignInWaits`, timeout.ts); when the wait is over and no PassAuth window is open, the timeout runs
+ * then (`setKeyWaitOverHandler`). A lock ends the sign-in and closes its window (`endKeySignIn`). The record of the open window is kept in session storage, so a worker that
  * restarted meanwhile still closes the window and reports "Sign-in expired" (the derived keys were in its memory);
  * while waiting a heartbeat keeps the worker awake.
  */
 import { fromBase64Url } from "@web/lib/base64";
 import { KEY_DONE_PATH, KEY_PAGE_FEATURE, KEY_PAGE_MISMATCH, keyPageUrl, parseReturnFragment, publicKeyOf, signedChallenge } from "@web/lib/key-page";
-import { AppError, EXPIRED, FAILED, messageOf } from "../shared/errors";
+import { AppError, codeOf, EXPIRED, FAILED, LOCKED, messageOf } from "../shared/errors";
 import { logged } from "../shared/log";
 import type { KeySignInStatus, TwoFactorChallenge } from "../shared/types";
 import { openCentered } from "../shared/windows";
@@ -53,6 +55,11 @@ interface Waiting {
   /** Who waits: the popup's sign-in (finished in this worker) or the device sign-in window. */
   purpose: "login" | "device";
 }
+
+/** The window of the popup's sign-in is being opened right now: the popup closes before the browser says that it is there. */
+let openingLogin = false;
+/** Locks and sign-outs so far: one while the window is being opened ends that sign-in. */
+let ended = 0;
 
 export type KeyOutcome = { credential: Json } | { cancelled: true } | { expired: true };
 
@@ -117,6 +124,9 @@ async function settle(w: Waiting, outcome: KeyOutcome, closeWindow = true): Prom
  * page that isn't https on the options' `rpId` host and the connected server's host, before anything opens.
  */
 export async function openKeyPage(token: string, purpose: "login" | "device", accountId?: string): Promise<{ outcome: Promise<KeyOutcome> }> {
+  const since = ended;
+  // The popup's sign-in needs the keys this worker derived, which a lock drops; another device's approval doesn't.
+  const over = () => purpose === "login" && ended !== since;
   const start = await api<{ options?: unknown; key_page?: unknown } | null>("/auth/2fa/passkey/start", {
     body: { two_factor_token: token },
     auth: false,
@@ -130,24 +140,35 @@ export async function openKeyPage(token: string, purpose: "login" | "device", ac
   const challenge = publicKeyOf(options)?.challenge;
   if (!page || !url || typeof challenge !== "string") throw new AppError(FAILED, KEY_PAGE_MISMATCH);
   await cancelKeyPage();
-  const win = await openCentered(url, KEY_WINDOW).catch(() => undefined);
-  const tabId = win?.tabs?.[0]?.id ?? (win?.id !== undefined ? (await chrome.tabs.query({ windowId: win.id }).catch(() => []))[0]?.id : undefined);
-  if (win?.id === undefined || tabId === undefined) {
-    if (win?.id !== undefined) await chrome.windows.remove(win.id).catch(() => {});
-    throw new AppError(FAILED, NO_WINDOW_TEXT);
+  if (over()) throw new AppError(EXPIRED, EXPIRED_TEXT);
+  openingLogin = purpose === "login";
+  try {
+    const win = await openCentered(url, KEY_WINDOW).catch(() => undefined);
+    const tabId = win?.tabs?.[0]?.id ?? (win?.id !== undefined ? (await chrome.tabs.query({ windowId: win.id }).catch(() => []))[0]?.id : undefined);
+    if (win?.id === undefined || tabId === undefined) {
+      if (win?.id !== undefined) await chrome.windows.remove(win.id).catch(() => {});
+      throw new AppError(FAILED, NO_WINDOW_TEXT);
+    }
+    const w: Waiting = { id: crypto.randomUUID(), tabId, windowId: win.id, done: new URL(KEY_DONE_PATH, url).href, challenge, state: page.state, purpose };
+    await chrome.storage.session.set({ [KEY_WAIT_KEY]: w });
+    if (over()) {
+      await chrome.storage.session.remove(KEY_WAIT_KEY).catch(logged("Forgetting the security key window"));
+      await chrome.windows.remove(w.windowId).catch(() => {});
+      throw new AppError(EXPIRED, EXPIRED_TEXT);
+    }
+    // Wrapped: an async function would otherwise wait for the outcome itself.
+    const outcome = new Promise<KeyOutcome>((resolve) => {
+      current = {
+        w,
+        resolve,
+        beat: setInterval(() => void chrome.runtime.getPlatformInfo().catch(() => {}), BEAT_MS),
+        timer: setTimeout(() => void settle(w, { expired: true }).catch(logged("Ending a security key wait")), KEY_WAIT_MS),
+      };
+    });
+    return { outcome };
+  } finally {
+    openingLogin = false;
   }
-  const w: Waiting = { id: crypto.randomUUID(), tabId, windowId: win.id, done: new URL(KEY_DONE_PATH, url).href, challenge, state: page.state, purpose };
-  await chrome.storage.session.set({ [KEY_WAIT_KEY]: w });
-  // Wrapped: an async function would otherwise wait for the outcome itself.
-  const outcome = new Promise<KeyOutcome>((resolve) => {
-    current = {
-      w,
-      resolve,
-      beat: setInterval(() => void chrome.runtime.getPlatformInfo().catch(() => {}), BEAT_MS),
-      timer: setTimeout(() => void settle(w, { expired: true }).catch(logged("Ending a security key wait")), KEY_WAIT_MS),
-    };
-  });
-  return { outcome };
 }
 
 /** Cancel the open hand-off (the popup's Cancel, a new hand-off): its window closes. */
@@ -197,7 +218,13 @@ export async function onKeyWindowGone(ids: { windowId?: number; tabId?: number }
 // ------------------------------------------------------------ the popup's sign-in
 
 /** The popup's sign-in waiting on the key window (the popup closes meanwhile): its challenge to show again, and how it went. */
-let signIn: { email: string; challenge: TwoFactorChallenge; status: "waiting" | "cancelled" | "failed"; error?: string } | null = null;
+interface KeySignIn {
+  email: string;
+  challenge: TwoFactorChallenge;
+  status: "waiting" | "cancelled" | "failed";
+  error?: string;
+}
+let signIn: KeySignIn | null = null;
 /** Finishes a sign-in with the assertion (vault.ts `verifyTwoFactorPasskey`); set by the worker, so this module doesn't import the vault. */
 let finishSignIn: (token: string, credential: Json, remember: boolean) => Promise<void> = async () => {
   throw new AppError(EXPIRED, EXPIRED_TEXT);
@@ -206,6 +233,18 @@ export function setKeySignInFinisher(fn: typeof finishSignIn) {
   finishSignIn = fn;
 }
 
+/** Run when the wait is over, however it ended (timeout.ts: "Immediately", if no PassAuth window is open by then). */
+let waitOver: () => Promise<void> = async () => {};
+export function setKeyWaitOverHandler(fn: () => Promise<void>) {
+  waitOver = fn;
+}
+
+/**
+ * Whether the popup's sign-in waits in the security key window (or that window is being opened): the popup closed because
+ * the window took the focus. Not any more once the key answered or the window closed, and never after a worker restart.
+ */
+export const keySignInWaits = (): boolean => openingLogin || current?.w.purpose === "login";
+
 /** A hand-off whose waiter was lost with a restarted worker ended: the popup says the sign-in expired. */
 function orphaned() {
   signIn = { email: signIn?.email ?? "", challenge: signIn?.challenge ?? { token: "", providers: [] }, status: "failed", error: EXPIRED_TEXT };
@@ -213,21 +252,39 @@ function orphaned() {
 
 /** "Use security key" in the popup's two-step login: opens the key window and finishes the sign-in here. */
 export async function startKeySignIn(email: string, challenge: TwoFactorChallenge, remember: boolean): Promise<void> {
-  const { outcome: waitFor } = await openKeyPage(challenge.token, "login");
-  const mine = { email, challenge, status: "waiting" as const };
+  let opened: Awaited<ReturnType<typeof openKeyPage>>;
+  try {
+    opened = await openKeyPage(challenge.token, "login");
+  } catch (e) {
+    // The popup may have closed while the window was being opened.
+    void waitOver().catch(logged("The vault timeout after a security key sign-in"));
+    throw e;
+  }
+  const mine: KeySignIn = { email, challenge, status: "waiting" };
   signIn = mine;
-  void waitFor.then(async (outcome) => {
-    if (signIn !== mine) return;
-    if ("credential" in outcome) {
-      try {
-        await finishSignIn(challenge.token, outcome.credential, remember);
-        if (signIn === mine) signIn = null;
-      } catch (e) {
-        if (signIn === mine) signIn = { ...mine, status: "failed", error: messageOf(e) };
-      }
-    } else if ("expired" in outcome) signIn = { ...mine, status: "failed", error: TIMED_OUT_TEXT };
-    else signIn = { ...mine, status: "cancelled" };
-  });
+  void opened.outcome
+    .then((outcome) => finish(mine, outcome, remember))
+    .finally(waitOver)
+    .catch(logged("Ending a security key sign-in"));
+}
+
+/** What came of the key window for the sign-in `mine`. */
+async function finish(mine: KeySignIn, outcome: KeyOutcome, remember: boolean): Promise<void> {
+  // Ended by a lock or a sign-out, or another one started: nothing to do.
+  if (signIn !== mine || mine.status !== "waiting") return;
+  const { challenge } = mine;
+  if ("credential" in outcome) {
+    try {
+      await finishSignIn(challenge.token, outcome.credential, remember);
+      if (signIn === mine) signIn = null;
+    } catch (e) {
+      if (signIn !== mine) return;
+      // Locked meanwhile, or "Immediately" with no PassAuth window open: signed in, and the popup asks to unlock.
+      if (codeOf(e) === LOCKED) signIn = null;
+      else if (mine.status === "waiting") signIn = { ...mine, status: "failed", error: messageOf(e) };
+    }
+  } else if ("expired" in outcome) signIn = { ...mine, status: "failed", error: TIMED_OUT_TEXT };
+  else signIn = { ...mine, status: "cancelled" };
 }
 
 /**
@@ -247,8 +304,20 @@ export async function keySignInStatus(): Promise<KeySignInStatus | null> {
   return { status: s.status, email: s.email, ...challenge, ...(s.error ? { error: s.error } : {}) };
 }
 
+/**
+ * A lock (Lock, the timeout, the system's lock): the derived keys the popup's sign-in needs are gone, so its window closes
+ * and the popup says why it starts again. A sign-in approved from another device goes on: it needs none of them.
+ */
+export async function endKeySignIn(): Promise<void> {
+  ended++;
+  if (signIn) Object.assign(signIn, { challenge: { token: "", providers: [] }, status: "failed", error: signIn.error ?? EXPIRED_TEXT });
+  const w = await storedWaiting();
+  if (w?.purpose === "login") await settle(w, { cancelled: true });
+}
+
 /** A new sign-in starts (vault.ts `login`): any open key window closes and the earlier sign-in's outcome is forgotten. */
 export async function resetKeySignIn(): Promise<void> {
+  ended++;
   signIn = null;
   await cancelKeyPage();
   signIn = null;
@@ -268,4 +337,5 @@ export function _restartForTests() {
   }
   current = null;
   signIn = null;
+  openingLogin = false;
 }
