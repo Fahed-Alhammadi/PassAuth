@@ -126,7 +126,13 @@ pub async fn open(url: &str, max_connections: u32) -> Result<Db> {
         .max_connections(max)
         .connect(url)
         .await
-        .context("connecting to database")?;
+        .with_context(|| {
+            if is_postgres(url) {
+                "connecting to database".to_owned()
+            } else {
+                "connecting to database (if it was just restored, its file may belong to another user: run `sudo chown -R PUID:PGID ./data` on the host with the PUID and PGID from .env, default 1000:1000)".to_owned()
+            }
+        })?;
     if url.starts_with("sqlite") {
         for pragma in [
             "PRAGMA journal_mode = WAL",
@@ -159,6 +165,8 @@ const MIGRATIONS: &[(i64, &[&str])] = &[
     (16, SCHEMA_V16),
     (17, SCHEMA_V17),
     (18, SCHEMA_V18),
+    (19, SCHEMA_V19),
+    (20, SCHEMA_V20),
 ];
 
 /// Server-wide settings the admin can change at runtime (override the env defaults).
@@ -336,7 +344,8 @@ const SCHEMA_V10: &[&str] = &[
 /// approval became the second step, and only cleared on old rows; `sealed_key` is the account key sealed by
 /// the approving app to `requester_public_key`, kept only until the new device takes
 /// it. Status: `pending` → `approved` | `denied` | `expired`; `approved` → `used`
-/// (exchanged once) | `expired`. Rows go a day after they expire.
+/// (exchanged once) | `expired`. Rows go a day after they expire. `answered_at` is kept
+/// for the record only: nothing reads it.
 const SCHEMA_V11: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS auth_requests (
         id TEXT PRIMARY KEY,
@@ -417,6 +426,8 @@ const SCHEMA_V13: &[&str] = &[
 /// signed), and each vault's signed member roster: the
 /// latest in `vaults.member_roster` (version `member_roster_seq`, 0 = none) and every
 /// version in `vault_rosters`, so apps can check the chain of who changed it.
+/// `users.identity_at` and `vault_rosters.signer_id` are kept for the record only:
+/// nothing reads them.
 const SCHEMA_V14: &[&str] = &[
     "ALTER TABLE users ADD COLUMN signing_key TEXT",
     "ALTER TABLE users ADD COLUMN identity_signature TEXT",
@@ -494,6 +505,27 @@ const SCHEMA_V18: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS push_tokens_token ON push_tokens (token)",
 ];
 
+/// The account's first sign-in (`users.first_sign_in_at`, NULL = never): the only one
+/// from a new device that sends no email about it. Accounts from before count as having
+/// signed in.
+const SCHEMA_V19: &[&str] = &[
+    "ALTER TABLE users ADD COLUMN first_sign_in_at BIGINT",
+    "UPDATE users SET first_sign_in_at = created_at",
+];
+
+/// Retrying a refresh whose answer got lost (`auth::refresh`): when the session's
+/// tokens were last rotated (`refreshed_at`) and how often the token before them may
+/// still be presented (`refresh_retries`, 0 once one of the new tokens was used).
+/// `spent_refresh_tokens`: SHA-256 of refresh tokens a retry replaced unused; one of
+/// them turning up revokes its session. Rows of ended sessions go with the sweeper.
+const SCHEMA_V20: &[&str] = &[
+    "ALTER TABLE sessions ADD COLUMN refreshed_at BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE sessions ADD COLUMN refresh_retries BIGINT NOT NULL DEFAULT 0",
+    "CREATE TABLE IF NOT EXISTS spent_refresh_tokens (
+        token_hash TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL)",
+];
+
 /// Migration 12: the ids of vaults deleted before it, as far as the database still
 /// names them (their activity log above all), go into `vault_ids` too.
 pub(crate) const RETIRE_KNOWN_VAULT_IDS: &str = "INSERT INTO vault_ids (id, created_at)
@@ -556,7 +588,7 @@ async fn migrate(db: &Db) -> Result<()> {
 pub const SCRUB_PENDING: &str = "scrub_pending";
 
 /// The database file of a SQLite `url` on disk.
-fn sqlite_file(url: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn sqlite_file(url: &str) -> Option<std::path::PathBuf> {
     let path = url.strip_prefix("sqlite:")?;
     let path = path.strip_prefix("//").unwrap_or(path);
     let path = path.split('?').next().unwrap_or_default();

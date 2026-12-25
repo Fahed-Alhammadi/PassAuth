@@ -22,9 +22,17 @@ fn directives(level: &str) -> String {
     }
 }
 
+/// The filter `LOG_LEVEL` asks for; `info` when it is missing, blank or invalid.
+fn starting_filter(value: Option<&str>) -> EnvFilter {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .and_then(|v| EnvFilter::try_new(v).ok())
+        .unwrap_or_else(|| EnvFilter::new(directives("info")))
+}
+
 pub fn init(json: bool) {
-    let filter =
-        EnvFilter::try_from_env("LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new(directives("info")));
+    let filter = starting_filter(std::env::var("LOG_LEVEL").ok().as_deref());
     let (filter, handle) = reload::Layer::new(filter);
     let registry = tracing_subscriber::registry().with(filter);
     if json {
@@ -58,4 +66,18 @@ pub fn set_level(level: &str) -> Result<()> {
         handle.reload(EnvFilter::new(directives(level)))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blank_log_level_means_info() {
+        let info = EnvFilter::new(directives("info")).to_string();
+        for value in [None, Some(""), Some("  "), Some("a=b=c")] {
+            assert_eq!(starting_filter(value).to_string(), info, "{value:?}");
+        }
+        assert_eq!(starting_filter(Some("warn")).to_string(), "warn");
+    }
 }

@@ -8,6 +8,8 @@
 #   - the admin password from a root-only secret file (PASSAUTH_ADMIN_PASSWORD_FILE) works, and
 #     so does one only PUID can read; a variable set together with its _FILE form and a
 #     missing file are refused with exit code 64
+#   - the database address and the listening address from secret files work too, also when only
+#     PUID can read them, and a database restored as root is given back to PUID:PGID
 # Usage: scripts/docker-smoke.sh [image]   (default passauth:dev)
 set -euo pipefail
 
@@ -91,6 +93,32 @@ for owner in 0:0 1234:2345; do
   admin_sign_in secret-file-admin-password
   docker rm -fv "$run-secret" >/dev/null
 done
+
+start_from_files() { # start_from_files: database and listening address from files, on port 8081
+  docker run -d --name "$run-secret" --env-file "$secret_env" -p "127.0.0.1:${port}:8081" \
+    -e DATABASE_URL_FILE=/run/secrets/db -e BIND_FILE=/run/secrets/bind \
+    -v "$run-secret:/data" -v "$run-secrets:/run/secrets:ro" "${hardened[@]}" \
+    --cap-add CHOWN --cap-add SETUID --cap-add SETGID "$image" >/dev/null
+  wait_healthy || { docker logs "$run-secret" 2>&1 | tail -n 30 >&2; fail "$1: did not become healthy"; }
+  docker exec "$run-secret" /usr/local/bin/passauth-server healthcheck || fail "$1: the health check failed"
+  local owner
+  owner="$(docker run --rm -v "$run-secret:/data" busybox:1.37 stat -c '%u:%g' /data/from-file.db)"
+  [ "$owner" = "1234:2345" ] || fail "$1: the database file belongs to $owner, expected 1234:2345"
+  docker rm -f "$run-secret" >/dev/null
+}
+echo "== database and listening address from secret files"
+for owner in 0:0 1234:2345; do
+  echo "   secret files owned by $owner, mode 0400"
+  docker volume rm "$run-secret" >/dev/null 2>&1 || true
+  docker run --rm -v "$run-secrets:/s" busybox:1.37 sh -c \
+    "echo 'sqlite:///data/from-file.db?mode=rwc' >/s/db && echo 0.0.0.0:8081 >/s/bind && chown $owner /s/db /s/bind && chmod 0400 /s/db /s/bind"
+  start_from_files "address files ($owner)"
+done
+echo "== a database restored as root"
+docker run --rm -v "$run-secrets:/s" busybox:1.37 chown 0:0 /s/db /s/bind
+docker run --rm -v "$run-secret:/data" busybox:1.37 sh -c \
+  'rm -f /data/from-file.db-wal /data/from-file.db-shm && chown 0:0 /data/from-file.db && chmod 0600 /data/from-file.db'
+start_from_files "restored database"
 
 refused() { # refused <what> <extra docker run args...>
   local what="$1" out status=0

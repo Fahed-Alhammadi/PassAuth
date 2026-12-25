@@ -43,6 +43,9 @@ mod imp {
             for dir in crate::config::data_dirs()? {
                 own(Path::new(&dir), uid, gid)?;
             }
+            for file in crate::config::database_files()? {
+                own_file(&file, uid, gid)?;
+            }
         }
         switch_user(uid, gid)
     }
@@ -77,6 +80,28 @@ mod imp {
             format!(
                 "could not give {} to PUID:PGID {uid}:{gid}: {CAPS}, or run `sudo chown -R {uid}:{gid}` on that folder on the host",
                 dir.display()
+            )
+        })
+    }
+
+    /// Give one database file to `uid:gid` when it belongs to someone else: a backup
+    /// copied into a folder that is theirs already (`own` stops there). A file that
+    /// isn't there, or that root can't look at (a closed folder of theirs), is left alone.
+    fn own_file(file: &Path, uid: u32, gid: u32) -> Result<()> {
+        let Ok(meta) = std::fs::symlink_metadata(file) else {
+            return Ok(());
+        };
+        if !meta.is_file() || (meta.uid() == uid && meta.gid() == gid) {
+            return Ok(());
+        }
+        eprintln!(
+            "passauth: giving {} to PUID:PGID {uid}:{gid}",
+            file.display()
+        );
+        lchown(file, Some(uid), Some(gid)).with_context(|| {
+            format!(
+                "could not give {} to PUID:PGID {uid}:{gid}: {CAPS}, or run `sudo chown {uid}:{gid}` on that file on the host",
+                file.display()
             )
         })
     }

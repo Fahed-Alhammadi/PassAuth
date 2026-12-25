@@ -93,9 +93,8 @@ COPY --from=builder --chown=1000:1000 /rootfs/ /
 COPY --from=builder /passauth-server /usr/local/bin/passauth-server
 COPY --from=web /repo/web/dist /web-vault
 
-ENV BIND=0.0.0.0:8080 \
-    DATABASE_URL=sqlite:///data/passauth.db?mode=rwc \
-    WEB_VAULT_DIR=/web-vault
+# No ENV for BIND, DATABASE_URL or WEB_VAULT_DIR: the server's own defaults (config.rs) are
+# the image's paths, and a value set here would clash with its _FILE form (Docker secrets).
 
 VOLUME ["/data"]
 EXPOSE 8080
