@@ -36,6 +36,10 @@ the new device.
 - Fill with the keyboard: Ctrl+Shift+L (⌘+Shift+L on a Mac). Press it again within five seconds for the next login. Open the
   extension with Ctrl+Shift+Y (⌘+Shift+Y), and copy a new password with Ctrl+Shift+9 (⌘+Shift+9).
 - After you sign in somewhere new, it offers to save the login, or to add the site to a login you already have.
+- The popup closes when you click elsewhere. To keep it open, use **Open in a window** at the top right: the window follows the tab
+  you are on and stays open after filling.
+- Passwords you copied from the generator stay under **Recent** on the Generator page until PassAuth locks.
+- To unlock faster, set a PIN under **Settings → Account security**. It works until you close the browser.
 - To stop the browser from offering to save passwords itself, turn on **Make PassAuth your default password manager** in the
   extension's settings.
 
