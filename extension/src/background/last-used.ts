@@ -35,9 +35,12 @@ export async function lastUsedMap(accountId: string): Promise<Record<string, num
   return ((await chrome.storage.local.get(k))[k] ?? {}) as Record<string, number>;
 }
 
-/** Forget an account's history (sign-out, account removal). */
-export async function forgetLastUsed(accountId: string): Promise<void> {
-  if (accountId) await chrome.storage.local.remove(key(accountId));
+/** Forget an account's history (sign-out, account removal). In the same queue: a fill still being noted never brings it back. */
+export function forgetLastUsed(accountId: string): Promise<void> {
+  if (!accountId) return Promise.resolve();
+  const next = queue.then(() => chrome.storage.local.remove(key(accountId)));
+  queue = next.catch(() => {});
+  return next;
 }
 
 /** Most recently used first; items never used keep their current order after them. */
