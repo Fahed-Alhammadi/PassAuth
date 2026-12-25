@@ -119,11 +119,13 @@ export type PageToBridgeMessage =
   | { source: "passauth-page"; id: string; kind: "create"; options: CreateRequest }
   | { source: "passauth-page"; id: string; kind: "get"; options: GetRequest }
   /** The page's request was aborted or timed out: close PassAuth's confirmation. */
-  | { source: "passauth-page"; id: string; kind: "cancel" };
+  | { source: "passauth-page"; id: string; kind: "cancel" }
+  /** Whether PassAuth can hold passkeys for this page (asked when the device has no authenticator of its own). */
+  | { source: "passauth-page"; id: string; kind: "available" };
 
 /**
  * bridge -> page, via window.postMessage. Exactly one of `ack`, `result`,
- * `fallback`, `error` is set. `ack` is sent immediately on receipt so the page
+ * `fallback`, `error`, `available` is set. `ack` is sent immediately on receipt so the page
  * can fall back to the browser quickly when no bridge is listening.
  */
 export interface BridgeToPageMessage {
@@ -133,6 +135,8 @@ export interface BridgeToPageMessage {
   result?: RegistrationResponseJSON | AuthenticationResponseJSON;
   fallback?: true;
   error?: PasskeyErrorJSON;
+  /** The answer to "available": an account is signed in (locked or not: the page isn't told). */
+  available?: boolean;
 }
 
 // ---------------------------------------------------------------- bridge <-> background
@@ -143,7 +147,8 @@ export type PasskeyRuntimeMessage =
   /** `activated`: the page had a recent click or key press (transient user activation, read in the isolated world). */
   | { type: "passkey:get"; options: GetRequest; origin: string; topLevel: boolean; bridgeId: string; activated: boolean }
   /** `gone`: the page is going away (navigation, reload, closing), rather than the page aborting its request. */
-  | { type: "passkey:cancel"; bridgeId: string; gone?: boolean };
+  | { type: "passkey:cancel"; bridgeId: string; gone?: boolean }
+  | { type: "passkey:available" };
 
 /** background -> bridge reply. */
 export type PasskeyRuntimeReply = { result: RegistrationResponseJSON | AuthenticationResponseJSON } | { fallback: true } | { error: PasskeyErrorJSON };

@@ -789,3 +789,15 @@ test('save prompt "Edit": edits never apply to "add this site to" (nothing typed
     expect(updates).toHaveLength(0);
   });
 });
+
+test("passkey:available: an account signed in, the same locked or unlocked; only for a tab's top page with a real origin", async () => {
+  const ask = async (sender: Record<string, unknown>) => (await fake.deliver({ type: "passkey:available" }, sender)) as { available: boolean };
+  for (const unlocked of [true, false]) {
+    v.data.unlocked = unlocked;
+    expect(await ask(page(0))).toStrictEqual({ available: true });
+  }
+  expect(await ask(page(3))).toStrictEqual({ available: false });
+  expect(await ask({ ...page(0), origin: "null" })).toStrictEqual({ available: false });
+  fake.local.data.clear();
+  expect(await ask(page(0))).toStrictEqual({ available: false });
+});

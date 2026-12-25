@@ -11,7 +11,7 @@ import { all, isRecord, none, optional, text, token, whole, yesNo } from "../che
 import { claimFill } from "../fill";
 import { inlineInfo, openInline } from "../inline-menu";
 import { noteContextField } from "../menus";
-import { cancelPasskey, handlePasskey } from "../passkey-handler";
+import { cancelPasskey, handlePasskey, passkeysOffered } from "../passkey-handler";
 import type { CheckedHandlers, Sender } from "../router";
 import { formDone, onSubmitted, rememberUser } from "../save-prompt";
 import { type SenderKind, senderOrigin } from "../senders";
@@ -120,5 +120,10 @@ export const bridgeHandlers = {
       cancelPasskey(from.tabId, from.frameId, bridgeId, gone);
       return undefined;
     },
+  },
+  "passkey:available": {
+    parse: () => ({}),
+    // PassAuth answers only a tab's top page (passkey-handler.ts), with a real web origin.
+    run: async (_req, from) => ({ available: from.frameId === 0 && senderOrigin(from.sender) !== null && (await passkeysOffered()) }),
   },
 } satisfies BridgeHandlers;

@@ -283,10 +283,29 @@ import type { AuthenticationResponseJSON, BridgeToPageMessage, PasskeyKind, Regi
     });
   }
 
+  /** Whether PassAuth can hold passkeys here (top page only, an account signed in). No bridge or no answer in time: no. */
+  function passAuthAvailable(): Promise<boolean> {
+    if (w.top !== w) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const id = newId();
+      const finish = (yes: boolean): void => {
+        pending.delete(id);
+        clearTimer(timer);
+        resolve(yes);
+      };
+      const timer = setTimer(() => finish(false), ACK_TIMEOUT_MS);
+      pending.set(id, (reply) => finish(reply.available === true));
+      post({ source: "passauth-page", id, kind: "available" }, w.location.origin === "null" ? "*" : w.location.origin);
+    });
+  }
+
   const uvpaa = Object.getOwnPropertyDescriptor(PublicKeyCredential, "isUserVerifyingPlatformAuthenticatorAvailable");
+  const nativeUvpaa = uvpaa?.value as (() => Promise<boolean>) | undefined;
   defineProperty(PublicKeyCredential, "isUserVerifyingPlatformAuthenticatorAvailable", {
-    value: function isUserVerifyingPlatformAuthenticatorAvailable() {
-      return Promise.resolve(true);
+    // The device's own authenticator first; without one, PassAuth when it is there to answer.
+    value: async function isUserVerifyingPlatformAuthenticatorAvailable() {
+      const native = nativeUvpaa ? await Promise.resolve(Reflect.apply(nativeUvpaa, PublicKeyCredential, [])).catch(() => false) : false;
+      return native || passAuthAvailable();
     },
     writable: uvpaa?.writable ?? true,
     enumerable: uvpaa?.enumerable ?? true,

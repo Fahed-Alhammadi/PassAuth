@@ -271,6 +271,8 @@ export interface BridgeApi {
   "passkey:get": Rpc<{ options: GetRequest; bridgeId: string; activated: boolean }, PasskeyRuntimeReply>;
   /** `gone`: the page went away (pagehide), rather than aborting its request. */
   "passkey:cancel": Rpc<{ bridgeId: string; gone: boolean }, void>;
+  /** Whether PassAuth can hold passkeys for this page: an account is signed in, locked or not (the page is never told which). */
+  "passkey:available": Rpc<None, { available: boolean }>;
 }
 
 // ------------------------------------------------------------ background → content script (chrome.tabs.sendMessage)
