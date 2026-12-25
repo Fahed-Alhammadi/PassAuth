@@ -437,3 +437,25 @@ async fn an_abandoned_write_keeps_its_turn_until_sqlite_is_done() {
     assert_eq!(written, ["large"], "a commit once begun counts");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Lists that are only read answer during a long write.
+#[tokio::test]
+async fn emergency_access_is_listed_during_a_long_write() {
+    let Some((app, state, dir)) = on_sqlite().await else {
+        return;
+    };
+    register(&app, "busy-g@example.com", "pw-busy-1234").await;
+    let t = token(&app, "busy-g@example.com", "pw-busy-1234").await;
+    let long = long_write(&state, 300).await;
+    let list = call(
+        &app,
+        Method::GET,
+        "/api/emergency-access",
+        Some(&t),
+        json!(null),
+    )
+    .await;
+    assert_eq!(list.0, StatusCode::OK, "{list:?}");
+    drop(long);
+    let _ = std::fs::remove_dir_all(&dir);
+}

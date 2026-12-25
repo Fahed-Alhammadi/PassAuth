@@ -725,7 +725,7 @@ impl Grant {
 /// roster of contacts (null until their apps store one) with its sequence number.
 /// Read in one snapshot.
 async fn list(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.snapshot().await?;
     if is_postgres(&state.config.database_url) {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
