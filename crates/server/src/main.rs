@@ -771,15 +771,14 @@ async fn backup(target: String) -> Result<()> {
 }
 
 fn hash_admin_token() -> Result<()> {
-    use argon2::password_hash::{PasswordHasher, SaltString, rand_core::OsRng};
+    use argon2::PasswordHasher;
     let mut token = String::new();
     eprint!("Admin token: ");
     std::io::stdin().read_line(&mut token)?;
     let token = token.trim_end_matches(['\r', '\n']);
     anyhow::ensure!(token.len() >= 16, "use at least 16 characters");
-    let salt = SaltString::generate(&mut OsRng);
     let hash = argon2::Argon2::default()
-        .hash_password(token.as_bytes(), &salt)
+        .hash_password(token.as_bytes())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("{hash}");
     Ok(())

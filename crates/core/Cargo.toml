@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# 0.6 on purpose: opaque-ke 4 takes the random source of rand_core 0.6. Moves with the next opaque-ke.
 rand_core06 = { package = "rand_core", version = "0.6", features = ["getrandom"] }
 sha2_v10 = { package = "sha2", version = "0.10" }
 # `zeroize`: wipe Argon2's working memory (the blocks and the initial hash) after each run.

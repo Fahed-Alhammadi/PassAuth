@@ -125,10 +125,9 @@ impl AdminLogin {
                 "ADMIN_TOKEN is ignored because PASSAUTH_ADMIN_PASSWORD is set; you can remove it from .env"
             );
         }
-        use argon2::password_hash::{PasswordHasher, SaltString};
-        let salt = SaltString::generate(&mut OsRng);
+        use argon2::PasswordHasher;
         let hash = argon2::Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
+            .hash_password(password.as_bytes())
             .map_err(|e| anyhow::anyhow!("hashing the admin password: {e}"))?
             .to_string();
         Ok(Self::Password {

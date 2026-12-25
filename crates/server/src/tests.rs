@@ -1059,6 +1059,56 @@ async fn admin_token_still_signs_in() {
     assert_eq!(s, StatusCode::OK);
 }
 
+/// `ADMIN_TOKEN` hashes stay in `.env` for years: those made with argon2 0.5 (servers up to 0.22)
+/// must keep opening the admin page. The first is the output of 0.22.1's `hash-admin-token`; the
+/// others came from argon2 0.5.3 with settings that other tools use.
+#[tokio::test]
+async fn admin_token_hashes_made_with_argon2_0_5_still_sign_in() {
+    const TOKEN: &str = "legacy-admin-token-from-0.22";
+    for hash in [
+        "$argon2id$v=19$m=19456,t=2,p=1$4x9veymd4KASpcHKnhUURw$RkpXPcw0hdz3r6WI+k1l4P8XqAUlIydPsbX6R4XEAOQ",
+        "$argon2id$v=19$m=65540,t=3,p=4$U5JW90bOys8nLz8mCQlIbg$GoJOCGbTRD5zcfC6R8X+Y/zOyWteIJ8wIWYUWVC7ov0",
+        "$argon2id$v=19$m=65540,t=3,p=4$2M2nwK4laQKL5Kl4vyOIyA$oXxIZ6CAw0PJXV9DkKHgw82DQuXCDWbQXkHtQmNF9dSI5JtPm6661b8srY946G03EnUt/viuMXvAEFFhExMDNA",
+        "$argon2i$v=19$m=4096,t=3,p=1$K53O1+bcGx0saiMboDl9XQ$g6UcEJsDvQyd5uODmtC3MHc3a9Trwvtjx0QBQh3IigI",
+        "$argon2d$v=19$m=4096,t=3,p=1$sGdBppA5fTzJdSQj/R9ffA$oe+i+XviO+CfeiZQXa1RWuH/i1fqxyAUbVbyZs7MiYQ",
+    ] {
+        let app = crate::router(
+            App::new(Config {
+                admin_token: Some(hash.into()),
+                ..test_config().await
+            })
+            .await
+            .unwrap(),
+        );
+        // A wrong token, and the hash itself, are refused.
+        for (token, want) in [
+            ("legacy-admin-token-from-0.23", StatusCode::UNAUTHORIZED),
+            (hash, StatusCode::UNAUTHORIZED),
+            (TOKEN, StatusCode::OK),
+        ] {
+            let login = json!({ "token": token });
+            let (s, v) = call(&app, Method::POST, "/api/admin/login", None, login).await;
+            assert_eq!(s, want, "{hash}: {v}");
+            if s == StatusCode::OK {
+                let session = v["token"].as_str();
+                let (s, _) =
+                    call(&app, Method::GET, "/api/admin/users", session, json!(null)).await;
+                assert_eq!(s, StatusCode::OK, "{hash}");
+            }
+        }
+        // Scripts send it as the bearer token.
+        let (s, _) = call(
+            &app,
+            Method::GET,
+            "/api/admin/users",
+            Some(TOKEN),
+            json!(null),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{hash}");
+    }
+}
+
 #[tokio::test]
 async fn admin_settings_apply_at_once_and_are_saved() {
     let dir = std::env::temp_dir().join(format!("passauth-test-{}", uuid::Uuid::new_v4().simple()));

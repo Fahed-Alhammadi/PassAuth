@@ -3,7 +3,8 @@
 //! session token. There are deliberately no settings here that execute programs or
 //! touch the filesystem.
 
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::{Argon2, PasswordVerifier};
 use axum::extract::{FromRequestParts, Path, State};
 use axum::http::{HeaderMap, request::Parts};
 use axum::routing::{delete, get, post, put};
