@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   MALFORMED,
   cleanText,
-  diffIsClean,
   isTrustMemoryKey,
   listedAs,
   memoryKey,
@@ -250,7 +249,6 @@ describe("wording", () => {
     expect(peopleNames(["u1", "u2", "u9"], nameOf)).toEqual(["a@x", "Bea", "someone your server lists"]);
     expect(peopleNames(["u8", "u9"], nameOf)).toEqual(["2 people your server lists"]);
     expect(membersDifferText(["u1", "u9"], nameOf)).toBe("The server lists members your vault's signed member list doesn't: a@x, someone your server lists. PassAuth didn't change the key.");
-    expect(diffIsClean({ unknown: [], identity_changed: [], role_changed: [], missing: ["u3"] })).toBe(true);
   });
 
   it("reads a members_changed answer", () => {

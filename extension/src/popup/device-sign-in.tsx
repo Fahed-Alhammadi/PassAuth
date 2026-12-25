@@ -14,6 +14,7 @@
 
 import { LogoMark } from "@web/components/Logo";
 import { ErrorText, SheetActions } from "@web/components/ui";
+import { toBase64 } from "@web/lib/base64";
 import {
   type Approval,
   CODE_FORMAT,
@@ -41,8 +42,6 @@ import { type StepStart, TwoStepForm } from "./two-step";
 
 /** Shown when an approval doesn't open with this request's key, or doesn't fit the account. */
 const KEY_UNUSABLE = "This sign-in couldn't be finished: the approval doesn't match the request this browser made. Start again, and check that both devices show the same words.";
-
-const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 
 /** The query of a PassAuth window started for "Sign in with another device" (`?popout=1&device=1&email=…`). */
 export function deviceSignInEmail(): string | null {
@@ -117,7 +116,7 @@ async function confirmCode(o: Opened, code: string): Promise<CodeResult> {
         refreshToken: s.refresh_token,
         bundle: s.bundle,
         accountId: o.approved.accountId,
-        keys: b64(unlocked.toSessionBytes()),
+        keys: toBase64(unlocked.toSessionBytes()),
         ...(secretKey ? { secretKey } : {}),
         ...(s.remember_token ? { rememberToken: s.remember_token } : {}),
       };

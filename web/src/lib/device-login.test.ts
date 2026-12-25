@@ -12,7 +12,6 @@ import {
   accessCode,
   answerErrorOutcome,
   approval,
-  base64url,
   checkCode,
   claimedText,
   codeDigits,
@@ -121,7 +120,6 @@ afterEach(() => {
 
 describe("access codes", () => {
   it("are base64url without padding", () => {
-    expect(base64url(new Uint8Array([0xfb, 0xff]))).toBe("-_8");
     const code = accessCode(new Uint8Array(ACCESS_CODE_BYTES).fill(0xff));
     expect(code).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(code.length).toBeGreaterThanOrEqual(22);

@@ -30,6 +30,7 @@
  * Pure (no WASM, no network, no React): the core and the server come in as arguments. Unit-tested in
  * `device-login.test.ts`; `device-login-client.ts` wires it to the app.
  */
+import { toBase64Url } from "./base64";
 import { oneLine } from "./text";
 import { isBundle, type Bundle } from "./types";
 
@@ -113,17 +114,10 @@ export type DeviceLoginState =
 const FINAL = new Set<DeviceLoginState["step"]>(["two-step", "confirm", "done", "denied", "expired", "used", "cancelled", "failed"]);
 export const isFinal = (s: DeviceLoginState) => FINAL.has(s.step);
 
-/** base64url without padding. */
-export function base64url(bytes: Uint8Array): string {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
 /** The secret the new device keeps to poll its request: random bytes in base64url (at least 128 bits). */
 export function accessCode(random: Uint8Array): string {
   if (random.length < 16) throw new Error("an access code needs at least 128 random bits");
-  return base64url(random);
+  return toBase64Url(random);
 }
 
 /** `{id, expires_at}` of a new request. The server's `fingerprint_phrase` is left out on purpose (see the top). */

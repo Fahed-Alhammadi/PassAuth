@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { fromBase64Url, toBase64Url } from "./base64";
 import {
   APP_RETURN,
   KEY_DONE_PATH,
   KeyPageWaiter,
-  b64urlToBytes,
-  bytesToB64url,
   CONTEXT_ENDED,
   allowedRequest,
   challengeOf,
@@ -20,8 +19,8 @@ import {
   validState,
 } from "./key-page";
 
-const CHALLENGE = bytesToB64url(new Uint8Array(32).map((_, i) => i * 7 + 1));
-const OTHER_CHALLENGE = bytesToB64url(new Uint8Array(32).fill(9));
+const CHALLENGE = toBase64Url(new Uint8Array(32).map((_, i) => i * 7 + 1));
+const OTHER_CHALLENGE = toBase64Url(new Uint8Array(32).fill(9));
 /** The start answer's `options` as the server sends them (webauthn-rs: `{publicKey: …}`). */
 const OPTIONS = {
   publicKey: {
@@ -35,8 +34,8 @@ const OPTIONS = {
 const KEY_PAGE = "https://vault.example.com/two-step/key";
 const SERVER = "https://vault.example.com";
 const HOST = "vault.example.com";
-const STATE = bytesToB64url(new Uint8Array(16).fill(5));
-const OTHER_STATE = bytesToB64url(new Uint8Array(16).fill(6));
+const STATE = toBase64Url(new Uint8Array(16).fill(5));
+const OTHER_STATE = toBase64Url(new Uint8Array(16).fill(6));
 
 /** An assertion as the key page hands it back, signed over `challenge` (only clientDataJSON matters here). */
 function assertion(challenge = CHALLENGE, type = "webauthn.get") {
@@ -55,15 +54,15 @@ const fragment = (params: Record<string, string>) => "#" + new URLSearchParams(p
 describe("base64url", () => {
   it("round-trips bytes and JSON (UTF-8)", () => {
     const bytes = new Uint8Array([0, 251, 255, 62, 63, 1]);
-    expect(b64urlToBytes(bytesToB64url(bytes))).toEqual(bytes);
-    expect(bytesToB64url(bytes)).not.toMatch(/[+/=]/);
+    expect(fromBase64Url(toBase64Url(bytes))).toEqual(bytes);
+    expect(toBase64Url(bytes)).not.toMatch(/[+/=]/);
     const json = jsonToB64url({ name: "Schlüssel ✓" });
-    expect(JSON.parse(new TextDecoder().decode(b64urlToBytes(json)!))).toEqual({ name: "Schlüssel ✓" });
+    expect(JSON.parse(new TextDecoder().decode(fromBase64Url(json)!))).toEqual({ name: "Schlüssel ✓" });
   });
   it("refuses padding, other alphabets and impossible lengths", () => {
-    expect(b64urlToBytes("AA==")).toBeNull();
-    expect(b64urlToBytes("A+/B")).toBeNull();
-    expect(b64urlToBytes("AAAAA")).toBeNull();
+    expect(fromBase64Url("AA==")).toBeNull();
+    expect(fromBase64Url("A+/B")).toBeNull();
+    expect(fromBase64Url("AAAAA")).toBeNull();
   });
 });
 
@@ -76,7 +75,7 @@ describe("the app opens the key page", () => {
     expect(params.get("v")).toBe("1");
     expect(params.get("return")).toBe("app");
     expect(params.get("state")).toBe(state);
-    expect(JSON.parse(new TextDecoder().decode(b64urlToBytes(params.get("options")!)!))).toEqual(OPTIONS);
+    expect(JSON.parse(new TextDecoder().decode(fromBase64Url(params.get("options")!)!))).toEqual(OPTIONS);
     expect(keyPageUrl(KEY_PAGE, OPTIONS, "page", SERVER)!.url).toMatch(/&return=page&state=/);
   });
   it("a fresh 16-byte random state for every hand-off", () => {
@@ -84,7 +83,7 @@ describe("the app opens the key page", () => {
     const b = keyPageUrl(KEY_PAGE, OPTIONS, "app", SERVER)!.state;
     expect(a).not.toBe(b);
     expect(validState(a)).toBe(true);
-    expect(b64urlToBytes(a)!.length).toBe(16);
+    expect(fromBase64Url(a)!.length).toBe(16);
   });
   it("accepts the bare publicKey object too", () => {
     expect(keyPageUrl(KEY_PAGE, OPTIONS.publicKey, "app", SERVER)).not.toBeNull();
@@ -181,7 +180,7 @@ describe("the key page reads its fragment", () => {
     expect(parse(fragment({ ...good, options: "%%%" }))).toBeNull();
     expect(parse(fragment({ ...good, options: jsonToB64url([1, 2]) }))).toBeNull();
     expect(parse(fragment({ ...good, options: jsonToB64url({ publicKey: { rpId: "x" } }) }))).toBeNull();
-    expect(parse(fragment({ ...good, options: bytesToB64url(new TextEncoder().encode("{not json")) }))).toBeNull();
+    expect(parse(fragment({ ...good, options: toBase64Url(new TextEncoder().encode("{not json")) }))).toBeNull();
     expect(parse(`#${"a".repeat(40_000)}`)).toBeNull();
   });
   it("knows its own paths", () => {
@@ -288,7 +287,7 @@ describe("the app's waiter", () => {
     await expect(new KeyPageWaiter().expect(OPTIONS, "short")).rejects.toThrow();
   });
   it("challengeOf decodes the options' challenge", () => {
-    expect(challengeOf(OPTIONS)).toEqual(b64urlToBytes(CHALLENGE));
+    expect(challengeOf(OPTIONS)).toEqual(fromBase64Url(CHALLENGE));
   });
 });
 

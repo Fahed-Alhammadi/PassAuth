@@ -7,6 +7,9 @@
  * newer copy, that copy is kept. The pure parts, unit-tested in item-revs.test.ts; vault.ts applies them where items
  * are decrypted.
  */
+import { ROLLBACK_KEPT, ROLLBACK_SHOWN } from "@web/lib/vault-checks";
+
+export { ROLLBACK_ITEM as ROLLBACK_ITEM_TEXT, ROLLBACK_KEPT as ROLLBACK_KEPT_TEXT, ROLLBACK_SHOWN as ROLLBACK_TEXT } from "@web/lib/vault-checks";
 
 /** Marked items: "kept" = the newer copy this browser had is shown; "older" = none was here, the server's is shown. */
 export type RolledBack = "kept" | "older";
@@ -23,10 +26,6 @@ export interface StoredRevMemory {
   itemRevs?: Record<string, number>;
   rolledBack?: Record<string, RolledBack>;
 }
-
-export const ROLLBACK_ITEM_TEXT = "Your server sent an older version of this item.";
-export const ROLLBACK_KEPT_TEXT = "Your server sent older versions of some items. PassAuth kept the newer copies it had.";
-export const ROLLBACK_TEXT = "Your server sent older versions of some items.";
 
 export const emptyRevMemory = (): RevMemory => ({ revs: new Map(), rolledBack: new Map() });
 
@@ -129,5 +128,5 @@ export function rollbackNotice(m: RevMemory, shown: { has(id: string): boolean }
   const ids = [...m.rolledBack.entries()].filter(([id]) => shown.has(id)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   if (!ids.length) return null;
   const kept = ids.some(([, how]) => how === "kept");
-  return { text: kept ? ROLLBACK_KEPT_TEXT : ROLLBACK_TEXT, key: JSON.stringify(ids) };
+  return { text: kept ? ROLLBACK_KEPT : ROLLBACK_SHOWN, key: JSON.stringify(ids) };
 }

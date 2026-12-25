@@ -270,7 +270,7 @@ const ITEM_REVS_PREFIX = "pa.item-revs.";
 const MANIFESTS_PREFIX = "pa.vault-manifests.";
 /** When this device first saw each trashed item in the trash (`manifest.ts`), and the features each server listed (`vault.ts`). */
 const TRASH_SEEN_PREFIX = "pa.trash-seen.";
-const FEATURES_PREFIX = "pa.server-features.";
+export const FEATURES_PREFIX = "pa.server-features.";
 /** Whether a local-storage key holds trust memory (kept when the desktop app changes server: it is per server and account). */
 export const isTrustMemoryKey = (key: string) =>
   key.startsWith(MEMORY_PREFIX) || key.startsWith(PINS_PREFIX) || key.startsWith(SEEN_PREFIX) || key.startsWith(ITEM_REVS_PREFIX) || key.startsWith(MANIFESTS_PREFIX) || key.startsWith(TRASH_SEEN_PREFIX) || key.startsWith(FEATURES_PREFIX);
@@ -566,8 +566,6 @@ export interface MemberDiff {
   role_changed: string[];
   missing: string[];
 }
-
-export const diffIsClean = (d: MemberDiff) => d.unknown.length === 0 && d.identity_changed.length === 0 && d.role_changed.length === 0;
 
 /** Someone by a user id, as the people they are (a pinned email first, then the listed email or name); never the raw id. */
 export type NameOf = (userId: string) => string | null;

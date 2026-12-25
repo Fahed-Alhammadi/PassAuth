@@ -370,7 +370,7 @@ const tokenOf = (r: { trust: import("../src/background/signed-sharing").Trust })
 test("checkVault: a signed share of an accepted vault verifies; the signer is pinned (first seen), the epoch kept, the roster remembered", async () => {
   const w = world();
   const r = await check(w, signedRow(w));
-  expect(r.trust).toMatchObject({ state: "ok", signer: { email: "alice@example.com", pinned: false, firstSeen: true, verified: false, fingerprint: ident("alice").fingerprint } });
+  expect(r.trust).toMatchObject({ state: "ok", signer: { email: "alice@example.com", pinned: false, verified: false, fingerprint: ident("alice").fingerprint } });
   expect(r.signed).toBe(true);
   expect(r.roster).toBe(w.v1);
   expect(core.pinCheck(r.pins, w.aliceSigner.publicIdentity(), "alice@example.com")).toBe("match");
@@ -571,7 +571,7 @@ test("M3: names and emails from the server are cleaned; the pinned email comes f
   const w = world();
   const pins = core.pinSet(w.accepted(), w.aliceSigner.publicIdentity(), "alice@example.com", true, 1000);
   const r = await check(w, signedRow(w, "write", { signer: w.snapshot(w.aliceSigner.publicIdentity(), "ceo@evil.example‮", "The CEO") }), { pins });
-  expect(r.trust).toMatchObject({ state: "ok", signer: { email: "alice@example.com", pinned: true, listedAs: "ceo@evil.example", verified: true, firstSeen: false } });
+  expect(r.trust).toMatchObject({ state: "ok", signer: { email: "alice@example.com", pinned: true, listedAs: "ceo@evil.example", verified: true } });
   // First seen: the server's email, not pinned, never verified.
   const first = await check(w, signedRow(w, "write", { signer: w.snapshot(w.aliceSigner.publicIdentity(), "alice@example.com", "Alice\u0007") }));
   expect(first.trust).toMatchObject({ state: "ok", signer: { email: "alice@example.com", pinned: false, listedAs: "Alice", verified: false } });
@@ -593,7 +593,7 @@ test("a pinned person's changed key stops the vault; trusting it (pinned again) 
     changed: { kind: "changed", userId: who("alice").user_id, email: "alice@example.com", fingerprint: ident("alice").fingerprint },
   });
   pins = core.pinSet(pins, w.aliceSigner.publicIdentity(), "alice@example.com", true, 3000);
-  expect((await check(w, signedRow(w), { pins })).trust).toMatchObject({ state: "ok", signer: { verified: true, firstSeen: false, pinned: true } });
+  expect((await check(w, signedRow(w), { pins })).trust).toMatchObject({ state: "ok", signer: { verified: true, pinned: true } });
 });
 
 test("trust memory: merged, never overwritten (higher pins version, higher roster per vault, union of signed marks); another account's is never read", () => {

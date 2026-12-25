@@ -4,6 +4,7 @@
  * base64url strings, which newer browsers convert natively
  * (`parseCreationOptionsFromJSON` / `toJSON`); older ones get the same shape by hand.
  */
+import { fromBase64, toBase64Url } from "./base64";
 
 export class WebAuthnError extends Error {
   constructor(
@@ -29,19 +30,14 @@ export function webauthnSupported(): boolean {
 
 type Json = Record<string, unknown>;
 
+/** The server's options, with or without padding; throws when malformed. */
 function fromB64url(s: string): ArrayBuffer {
-  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out.buffer;
+  return fromBase64(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4)).buffer;
 }
 
 function toB64url(buf: ArrayBuffer | null): string | null {
   if (!buf) return null;
-  let bin = "";
-  for (const b of new Uint8Array(buf)) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return toBase64Url(new Uint8Array(buf));
 }
 
 /** Replace base64url ids with buffers in a descriptor list (`excludeCredentials` / `allowCredentials`). */

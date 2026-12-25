@@ -19,47 +19,73 @@
  */
 import type { Snapshot } from "@web/lib/delta";
 import type { SyncItemRow, SyncVaultRow } from "@web/lib/types";
+import {
+  CLOCK_SLACK as CLOCK_TOLERANCE,
+  dueTrash as dueTrashOf,
+  UNOPENABLE_ITEM as ITEM_LOCKED_TITLE,
+  NEWER_ITEM_NOTE as ITEM_NEWER_NOTE,
+  NEWER_ITEM as ITEM_NEWER_TITLE,
+  isLink,
+  LOG_REQUESTS,
+  USE_SERVER_COPY as MANIFEST_ACCEPT_ACTION,
+  USE_SERVER_COPY_BODY as MANIFEST_ACCEPT_BODY,
+  USE_SERVER_COPY_TITLE as MANIFEST_ACCEPT_TITLE,
+  MANIFEST_BUSY as MANIFEST_BUSY_TEXT,
+  USE_SERVER_COPY_NO_RECORD_BODY as MANIFEST_FORGET_BODY,
+  MANIFEST_HELD as MANIFEST_HELD_TEXT,
+  VAULT_UNOPENABLE as MANIFEST_ITEM_TEXT,
+  VAULT_NOT_CHECKED as MANIFEST_NOT_CHECKED_TEXT,
+  VAULT_WARNING_READER as MANIFEST_READER_TEXT,
+  MANIFEST_TRIES,
+  MANIFEST_UNCHECKED as MANIFEST_UNCHECKED_TEXT,
+  VAULT_WARNING as MANIFEST_WARNING_TEXT,
+  MEMORY_RESET as MEMORY_RESET_ACTION,
+  MEMORY_RESET_BODY,
+  MEMORY_UNREADABLE as MEMORY_UNREADABLE_TEXT,
+  TRASH_FLOOR_DAYS,
+  ZERO_LINK,
+} from "@web/lib/vault-checks";
+
+/** The texts, limits and link form every client shares, under this file's names. */
+export {
+  CLOCK_TOLERANCE,
+  ITEM_LOCKED_TITLE,
+  ITEM_NEWER_NOTE,
+  ITEM_NEWER_TITLE,
+  isLink,
+  LOG_REQUESTS,
+  MANIFEST_ACCEPT_ACTION,
+  MANIFEST_ACCEPT_BODY,
+  MANIFEST_ACCEPT_TITLE,
+  MANIFEST_BUSY_TEXT,
+  MANIFEST_FORGET_BODY,
+  MANIFEST_HELD_TEXT,
+  MANIFEST_ITEM_TEXT,
+  MANIFEST_NOT_CHECKED_TEXT,
+  MANIFEST_READER_TEXT,
+  MANIFEST_TRIES,
+  MANIFEST_UNCHECKED_TEXT,
+  MANIFEST_WARNING_TEXT,
+  MEMORY_RESET_ACTION,
+  MEMORY_RESET_BODY,
+  MEMORY_UNREADABLE_TEXT,
+  TRASH_FLOOR_DAYS,
+};
 
 /** `/api/config` feature: the server keeps manifests (and sends `manifest`, `manifest_seq`, `manifest_prev`, `manifest_ok`, `data_sha256`). */
 export const MANIFEST_FEATURE = "vault_manifest";
 
-export const MANIFEST_WARNING_TEXT = "Your server's copy of this vault doesn't match its record of changes. Items may be missing, restored or out of date.";
 /**
  * Under the warning, when the served copy can't be accepted as it is (its record doesn't describe the served items):
  * the extension writes no new record, so someone with write access reviews it in the web vault or the desktop app.
  */
 export const MANIFEST_REVIEW_TEXT = "Open the web vault or the desktop app to review this vault.";
-/** The same case for an account that can only read the vault. */
-export const MANIFEST_READER_TEXT = "Someone who can edit this vault can review it.";
-/** "Use the server's copy": the action (offered whenever the served copy checks out on its own), and its confirmation. */
-export const MANIFEST_ACCEPT_ACTION = "Use the server's copy";
-export const MANIFEST_ACCEPT_TITLE = "Use the server's copy?";
-export const MANIFEST_ACCEPT_BODY =
-  "PassAuth will accept this vault as the server has it now, including anything that is missing, restored or out of date. Do this only if you know why it changed, for example after the server was restored from a backup.";
 /** The served copy still can't be accepted after a fresh fetch (it changed meanwhile, or never could). */
 export const MANIFEST_NOT_ACCEPTABLE_TEXT = "The server's copy of this vault can't be accepted as it is.";
-/**
- * "Use the server's copy" when the server shows no record for a vault that had one: accepting forgets what this browser
- * remembered, so the confirmation says what that means (the same text in every client).
- */
-export const MANIFEST_FORGET_BODY =
-  "Your server no longer shows a record of changes for this vault. If you continue, PassAuth stops checking this vault for missing, restored or out-of-date items until a new record is started.";
-/** The quiet note such a vault carries afterwards, until it has a record again. */
-export const MANIFEST_NOT_CHECKED_TEXT = "This vault isn't being checked for missing or restored items.";
 /** The fresh fetch after the confirmation needs the other confirmation (a record where none was shown, or none where one was): nothing is accepted under a text that didn't say so. */
 export const MANIFEST_CHANGED_TEXT = "The server's copy of this vault changed just now, so it wasn't accepted. Check what the popup shows now.";
-/**
- * A vault that holds an item this account's keys don't open (the same text in every client; no instruction to delete:
- * the item may open on another device or in a newer version). Nothing is held for it: the vault's record itself
- * checked out.
- */
-export const MANIFEST_ITEM_TEXT = "An item in this vault can't be opened.";
 /** Under it, for an account with write access: where such an item can be deleted (the extension has no such delete). */
 export const MANIFEST_ITEM_WHERE_TEXT = "It can be deleted for good in the web vault or the desktop app.";
-/** The list's rows for items that aren't shown (the same texts in every client). */
-export const ITEM_LOCKED_TITLE = "Item that can't be opened";
-export const ITEM_NEWER_TITLE = "Item from a newer version of PassAuth";
-export const ITEM_NEWER_NOTE = "Update PassAuth to see this item.";
 
 /**
  * Why a row didn't open, from what the core threw: "newer" when the row decrypted (its key and data are authentic)
@@ -70,25 +96,12 @@ export const ITEM_NEWER_NOTE = "Update PassAuth to see this item.";
 export function openFailure(e: unknown): "newer" | "locked" {
   return e instanceof Error && e.message.startsWith("json: ") ? "newer" : "locked";
 }
-/** A write into a vault no server's answer was checked for yet. */
-export const MANIFEST_UNCHECKED_TEXT = "PassAuth couldn't check this vault with your server yet. Try again in a moment.";
-/** What this browser remembers can't be read (after three tries and a whole sync), with the way out. */
-export const MEMORY_UNREADABLE_TEXT = "PassAuth can't read this device's record of your vaults.";
-export const MEMORY_RESET_ACTION = "Reset on this device";
-export const MEMORY_RESET_BODY = "PassAuth will trust what your server shows now and start a new record on this device.";
 /** Reads that must fail in a row (with a whole sync among them) before the reset is offered. */
 export const MEMORY_UNREAD_TRIES = 3;
-/** A write refused here because the vault's warning is unresolved. */
-export const MANIFEST_HELD_TEXT = "This vault can't be changed until its warning is resolved.";
-/** A write that met other writes into the vault three times. */
-export const MANIFEST_BUSY_TEXT = "This vault changed on another device. Try again.";
 
 /** Error codes of the two refusals above (shared/errors.ts style). */
 export const MANIFEST_HELD = "manifest_held";
 export const MANIFEST_BUSY = "manifest_busy";
-
-/** A write gives up after this many tries in total (the first one included). */
-export const MANIFEST_TRIES = 3;
 
 /** Trashed items deleted in one request, at most (the web vault's import batch size). */
 const PURGE_BATCH = 250;
@@ -219,13 +232,6 @@ export interface MemoryEntry {
 }
 
 export type ManifestMemory = Map<string, MemoryEntry>;
-
-const LINK = /^[A-Za-z0-9_-]{43}$/;
-/** The link of 32 zero bytes: what a first manifest names as its predecessor, never a manifest's own link. */
-const ZERO_LINK = "A".repeat(43);
-
-/** A link as it travels (base64url of 32 bytes). */
-export const isLink = (v: unknown): v is string => typeof v === "string" && LINK.test(v);
 
 const isRemembered = (v: unknown): v is Remembered => {
   const r = v as Partial<Remembered> | null;
@@ -391,20 +397,12 @@ export function acceptVault(key: Pick<ManifestKey, "manifestAccept">, row: SyncV
 }
 
 /**
- * How many requests one check may spend on a vault's manifest log: 25 pages of up to 2000 entries each (a log with
- * more pages doesn't connect).
- */
-export const LOG_REQUESTS = 25;
-
-/** The log couldn't be fetched (no answer, a 5xx, a 429…): the sync answer isn't checked and isn't used. */
-export class LogUnavailable extends Error {}
-
-/**
  * The vault's manifest log after `after`, page by page. `fetchPage(after)` resolves to the endpoint's answer, rejects
- * with `LogUnavailable` when there is none, and resolves to null for a 404 or 400 (an answer: the log doesn't exist
- * for this device). Resolves to the well-typed entries, each exactly as the server sent it (`isLogEntry`: what the
- * core counts, and what the web vault passes on; anything else in a list is left out, never fatal), or to null when
- * the log doesn't connect: no log, an answer that isn't one, or more pages than `LOG_REQUESTS`.
+ * when there is none (this then rejects with the same error: the sync answer isn't checked and isn't used), and
+ * resolves to null for a 404 or 400 (an answer: the log doesn't exist for this device). Resolves to the well-typed
+ * entries, each exactly as the server sent it (`isLogEntry`: what the core counts, and what the web vault passes on;
+ * anything else in a list is left out, never fatal), or to null when the log doesn't connect: no log, an answer that
+ * isn't one, or more pages than `LOG_REQUESTS`.
  */
 export async function collectLog(after: number, fetchPage: (after: number) => Promise<unknown>): Promise<unknown[] | null> {
   const all: unknown[] = [];
@@ -506,12 +504,6 @@ export function mayStart(o: {
   return o.items.every((i) => typeof i.data === "string" || typeof i.data_sha256 === "string");
 }
 
-const DAY = 86400;
-/** The server's clock and this browser's may differ by this much (seconds) for old trash to be deleted from here. */
-export const CLOCK_TOLERANCE = DAY;
-/** An item is never deleted for good from here before this browser saw it in the trash for this many days. */
-export const TRASH_FLOOR_DAYS = 7;
-
 /**
  * Item id → this browser's clock (Unix seconds) when it first saw the item in the trash. The server's word alone
  * (`server_time`, `trash_days`, `deleted_at`) never deletes anything from here: an item is deleted for good only
@@ -538,33 +530,10 @@ export function noteTrash(seen: TrashSeen, rows: Iterable<SyncItemRow>, now: num
   return next;
 }
 
-/**
- * The vault's trashed rows this browser deletes for good now. All of these must hold:
- * - the server's rule says the row is due: `trash_days >= 1` and `deleted_at < server_time - trash_days days`
- *   (strictly, as the server's own sweeper and every other client count), from the answer's own clock and setting
- *   (none when the answer names no clock);
- * - this browser has itself seen the row in the trash for at least max(`trash_days`, `TRASH_FLOOR_DAYS`) days by its
- *   own clock (`seen`, `now`): never less than a week, whatever setting the server names;
- * - the server's clock and this browser's agree within a day.
- * So a server that lies about its clock, its setting or a row's `deleted_at` can't have the trash emptied: at worst
- * it delays it. (Right after an update nothing is due until this browser has watched the trash for the period.)
- */
+/** The vault's trashed rows this browser deletes for good now, by the rule every client shares (`@web/lib/vault-checks`). */
 export function dueTrash(rows: Iterable<SyncItemRow>, vaultId: string, served: Served, seen: TrashSeen, now: number): SyncItemRow[] {
-  const { serverTime, trashDays } = served;
-  if (serverTime === null || trashDays === null || trashDays < 1 || !Number.isSafeInteger(now) || now < 0) return [];
-  const keep = trashDays * DAY;
-  const watched = Math.max(trashDays, TRASH_FLOOR_DAYS) * DAY;
-  if (!Number.isSafeInteger(keep) || Math.abs(serverTime - now) > CLOCK_TOLERANCE) return [];
-  const out: SyncItemRow[] = [];
-  for (const r of rows) {
-    if (r.vault_id !== vaultId) continue;
-    const at = whole(r.deleted_at);
-    const first = seen.get(r.id);
-    if (at === null || at < 1 || first === undefined) continue;
-    // Subtractions only: nothing here can leave the whole numbers.
-    if (serverTime - at > keep && now - first >= watched) out.push(r);
-  }
-  return out;
+  const own = [...rows].filter((r) => r.vault_id === vaultId);
+  return dueTrashOf(own, served.serverTime, served.trashDays, (id) => seen.get(id), now);
 }
 
 /** How many trashed items one purge request names: 250, or the server's `limits.max_import_items` when that is less. */

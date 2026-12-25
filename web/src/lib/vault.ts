@@ -78,6 +78,7 @@ import { openInvitations, type Invitation } from "./invitations";
 import { ROLLBACK_KEPT, ROLLBACK_SHOWN, RevMemory, revOf } from "./item-revs";
 import {
   ACCEPT_NO_ANSWER,
+  LOG_REQUESTS,
   MANIFEST_BUSY,
   MANIFEST_HELD,
   MANIFEST_NOT_READY,
@@ -116,6 +117,7 @@ import {
 import * as signed from "./signed-sharing";
 import { RaceError, ReviewNeededError, type Confirmation, type Consent, type InvitationTrust, type KeyChange, type ReviewView, type VaultTrust, type Verdicts } from "./signed-sharing";
 import {
+  FEATURES_PREFIX,
   ACCOUNT_MISMATCH,
   ASK_OWNER_TO_SIGN,
   KEY_REPLACEMENTS_LIMIT,
@@ -593,7 +595,6 @@ export async function boot() {
   }
 }
 
-const FEATURES_PREFIX = "pa.server-features.";
 const featuresKey = () => {
   let origin: string;
   try {
@@ -1588,7 +1589,6 @@ class LogUnavailable extends Error {
 }
 
 /** Requests for one vault's manifest log at most (25 × 2000 entries); a log that needs more pages doesn't connect. */
-const LOG_REQUESTS = 25;
 
 /**
  * A vault's manifest log after `after` (`GET /vaults/{id}/manifest-log`), all pages: null when the server's answer is

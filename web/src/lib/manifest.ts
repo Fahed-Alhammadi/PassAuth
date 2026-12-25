@@ -15,6 +15,8 @@
  * - `mayStart`, `dueTrash`: when a first manifest is started and which trashed items an app deletes for the server
  *   (its sweeper leaves such vaults alone).
  *
+ * The texts, limits and rules the extension shares (`dueTrash` among them) are in `vault-checks.ts`.
+ *
  * The web vault never asks for `trash=summary`, so its rows always carry `data`.
  */
 import type * as core from "../wasm/passauth_core";
@@ -22,29 +24,14 @@ import { manifestLink as coreLink } from "../wasm/passauth_core";
 import { hasErrorCode } from "./api";
 import type { KeyValueStore } from "./signing";
 import type { Role, SyncItemRow, SyncVaultRow } from "./types";
+import { MANIFEST_HELD, ZERO_LINK, isLink } from "./vault-checks";
 
-/** Shown on a vault whose items don't match its manifest, or whose manifest went back. */
-export const VAULT_WARNING = "Your server's copy of this vault doesn't match its record of changes. Items may be missing, restored or out of date.";
-/** Under the warning, for members who can't write, when the server's copy can't be accepted on this device alone. */
-export const VAULT_WARNING_READER = "Someone who can edit this vault can review it.";
-/**
- * The notice of a vault that holds an item its key can't open (the vault's record itself may check out: such a row is
- * counted in it). It never says to delete the item: a server can make an item fail to open on one device, and deleting
- * it removes it for everyone.
- */
-export const VAULT_UNOPENABLE = "An item in this vault can't be opened.";
-/** How a row that doesn't decrypt is listed, and its one action. */
-export const UNOPENABLE_ITEM = "Item that can't be opened";
+export * from "./vault-checks";
+
+/** The one action of a row that isn't shown (`UNOPENABLE_ITEM`, `NEWER_ITEM`), and its confirmations. */
 export const DELETE_FOR_GOOD = "Delete for good";
 export const DELETE_UNOPENABLE_BODY =
   "This item can't be opened on this device. It may still open on another device or in a newer version of PassAuth. Deleting it removes it for everyone.";
-/**
- * How a row is listed that decrypts but holds an item this app can't read (a type or format a later release added).
- * Its one action, "Delete for good", is for the vault's owners and admins only: anyone who can write can add such
- * rows, and they stop a key replacement.
- */
-export const NEWER_ITEM = "Item from a newer version of PassAuth";
-export const NEWER_ITEM_NOTE = "Update PassAuth to see this item.";
 export const DELETE_NEWER_BODY =
   "This item was saved by a newer version of PassAuth. Update PassAuth to see it. Deleting it removes it for everyone.";
 /** Why a vault's key can't be replaced while it holds such rows, and what to do. */
@@ -56,35 +43,10 @@ export const NEWER_ITEMS_REKEY =
  * what it can't parse after decrypting comes as "json: …". Only someone holding the vault key can make such a row.
  */
 export const isNewerItemError = (e: unknown): boolean => e instanceof Error && e.message.startsWith("json:");
-/** This device's record of the vaults' manifests can't be read (after `UNREADABLE_READS` tries and a whole sync). */
-export const MEMORY_UNREADABLE = "PassAuth can't read this device's record of your vaults.";
-export const MEMORY_RESET = "Reset on this device";
-export const MEMORY_RESET_BODY = "PassAuth will trust what your server shows now and start a new record on this device.";
 /** "Use the server's copy" when the server answered but no fresh copy of the whole account could be taken from it. */
 export const ACCEPT_NO_ANSWER = "PassAuth couldn't get this vault from your server just now. Try again in a moment.";
-export const USE_SERVER_COPY = "Use the server's copy";
-export const USE_SERVER_COPY_TITLE = "Use the server's copy?";
-export const USE_SERVER_COPY_BODY =
-  "PassAuth will accept this vault as the server has it now, including anything that is missing, restored or out of date. Do this only if you know why it changed, for example after the server was restored from a backup.";
-/**
- * The confirmation when accepting would forget the vault's memory: the server shows no record for a vault that had
- * one, so from then on nothing is checked for it until a new record is started.
- */
-export const USE_SERVER_COPY_NO_RECORD_BODY =
-  "Your server no longer shows a record of changes for this vault. If you continue, PassAuth stops checking this vault for missing, restored or out-of-date items until a new record is started.";
-/** The quiet note on a vault after such an acceptance, until it has a record again. */
-export const VAULT_NOT_CHECKED = "This vault isn't being checked for missing or restored items.";
-/** A write refused here because the vault's warning is unresolved. */
-export const MANIFEST_HELD = "This vault can't be changed until its warning is resolved.";
-/** A write into a vault whose check couldn't be finished (its record couldn't be fetched, or this device's memory can't be read). */
-export const MANIFEST_UNCHECKED = "PassAuth couldn't check this vault with your server yet. Try again in a moment.";
-/** A write that met other writes three times in a row. */
-export const MANIFEST_BUSY = "This vault changed on another device. Try again.";
 /** A new baseline for a vault whose manifest is gone, while some member's app is too old to keep one. */
 export const MANIFEST_NOT_READY = "This can't be done until every member's apps are up to date.";
-
-/** Sends of one user action at most, when the vault keeps changing under it (409 `manifest_conflict`). */
-export const MANIFEST_TRIES = 3;
 
 /** The core's verdicts. "none": no manifest and none seen; the last three leave the vault unresolved. */
 export type ManifestStatus = "none" | "ok" | "rollback" | "mismatch" | "incomplete";
@@ -158,11 +120,6 @@ export const manifestRaced = (e: unknown): boolean => hasErrorCode(e, "manifest_
 
 const STATUSES = new Set<string>(["none", "ok", "rollback", "mismatch", "incomplete", "need_log"]);
 
-/** A manifest link as it travels: base64url of 32 bytes. */
-export const isLink = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
-
-/** The link no manifest has (32 zero bytes): what a vault's first manifest names as the one it replaces. */
-export const ZERO_LINK = "A".repeat(43);
 /** A link this device may remember: a manifest's, never the all-zero one (the core refuses that as a memory). */
 const isMemoryLink = (v: unknown): v is string => isLink(v) && v !== ZERO_LINK;
 
@@ -403,44 +360,11 @@ export const baselineSeq = (row: Pick<SyncVaultRow, "manifest_seq">): number => 
  */
 export const linkStored = (sent: Pick<ManifestEntry, "link"> | null | undefined, answered: unknown): boolean => !!sent && isLink(answered) && answered === sent.link;
 
-/** An app never deletes an item it has seen in the trash for fewer days than this, whatever the server says. */
-export const TRASH_FLOOR_DAYS = 7;
-
-/** The server's clock and this device's may differ by this much (seconds) for old trash to be deleted here. */
-export const CLOCK_SLACK = 86400;
-
 /**
  * Whether a row is in the trash: exactly when its `deleted_at` is not null (the one rule of every app and of the
  * core; a missing field reads as null).
  */
 export const isTrashedRow = (row: Pick<SyncItemRow, "deleted_at">): boolean => (row.deleted_at ?? null) !== null;
-
-/**
- * The trashed items of a vault that this device deletes for good. All of these hold (review 9: the server's word
- * alone never empties a trash):
- * - the server's rule, with its clock and retention: in the trash for longer than `trashDays` (at least 1; none when
- *   the server keeps the trash forever or didn't say);
- * - this device itself has seen the item in the trash for at least that long and never less than `TRASH_FLOOR_DAYS`
- *   days, by its own clock (`seen`: when it first saw each row trashed, `TrashSeen`), whatever retention the server names;
- * - the two clocks agree within a day.
- */
-export function dueTrash(
-  rows: readonly SyncItemRow[],
-  serverTime: number | undefined,
-  trashDays: number | undefined,
-  seen: (id: string) => number | undefined,
-  now: number,
-): SyncItemRow[] {
-  const whole = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
-  if (!whole(serverTime) || !whole(trashDays) || !whole(now)) return [];
-  const keep = trashDays * 86400;
-  if (!Number.isSafeInteger(keep) || Math.abs(serverTime - now) > CLOCK_SLACK) return [];
-  const watched = Math.max(trashDays, TRASH_FLOOR_DAYS) * 86400;
-  return rows.filter((r) => {
-    const first = seen(r.id);
-    return whole(r.deleted_at) && r.deleted_at < serverTime - keep && whole(first) && now - first >= watched;
-  });
-}
 
 /** Whether this app deletes a vault's due trash after a sync: the vault checked out, has a manifest, and the account may write. */
 export const mayPurge = (row: SyncVaultRow, status: ManifestStatus | undefined): boolean => status === "ok" && manifestSeq(row) > 0 && canWrite(row.role);

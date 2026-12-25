@@ -14,6 +14,7 @@
  */
 
 import { readAttachments } from "@web/lib/attachments";
+import { fromBase64, toBase64 } from "@web/lib/base64";
 import { afterWrite, applyOwnWrite, knownSeq, mergeSync, noticeAction, type OwnWrite, type Snapshot, type SyncNotice, sameCiphertext, vaultKeyChanged } from "@web/lib/delta";
 import { approval, type SignInRequest, secretKeyToKeep } from "@web/lib/device-login";
 import { WEAK_BITS } from "@web/lib/health";
@@ -436,9 +437,6 @@ export function pendingSignIn(): PendingSignIn | null {
   const { email, challenge, emailed } = pendingStep;
   return { email, challenge, emailed };
 }
-
-const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
-const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 /** Set by the service worker: runs the "Immediately" vault timeout if the popup closed while the worker was asleep. */
 let lockCheck: () => Promise<void> = async () => {};
@@ -884,7 +882,7 @@ export async function unlock(password: string, secretKey?: string) {
 
 async function persistUnlocked() {
   if (!account || !bundle) return;
-  const data: SessionData = { accountId: bundle.account_id, keys: b64(account.toSessionBytes()), bundle };
+  const data: SessionData = { accountId: bundle.account_id, keys: toBase64(account.toSessionBytes()), bundle };
   await session.set(data, currentId);
   await persistForNever();
 }
@@ -1201,7 +1199,7 @@ function sessionAccount(s: SessionData): core.Account | null {
   if (!s.bundle) return null;
   let acct: core.Account;
   try {
-    acct = core.accountFromSessionBytes(s.accountId, unb64(s.keys));
+    acct = core.accountFromSessionBytes(s.accountId, fromBase64(s.keys));
   } catch {
     return null;
   }

@@ -14,15 +14,10 @@ import * as core from "../wasm/passauth_core";
 import type { KeyValueStore } from "./signing";
 import type { Item } from "./types";
 
+export { ROLLBACK_ITEM, ROLLBACK_KEPT, ROLLBACK_SHOWN } from "./vault-checks";
+
 export const REVS_PREFIX = "pa.item-revs.";
 export const revsKey = (scope: string) => `${REVS_PREFIX}${scope}`;
-
-/** Shown on an item the server sent older than this device saw. */
-export const ROLLBACK_ITEM = "Your server sent an older version of this item.";
-/** Sync notice when every rolled-back item had a newer copy here, which is shown instead. */
-export const ROLLBACK_KEPT = "Your server sent older versions of some items. PassAuth kept the newer copies it had.";
-/** Sync notice when some rolled-back item is shown as the server sent it. */
-export const ROLLBACK_SHOWN = "Your server sent older versions of some items.";
 
 /** Ids remembered at most (the most recently seen stay). */
 export const REVS_MAX = 20_000;

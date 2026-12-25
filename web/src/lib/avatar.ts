@@ -9,13 +9,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { api } from "./api";
-
-/** Largest picture the server and the core take (core `MAX_AVATAR_BYTES`). */
-export const MAX_AVATAR_BYTES = 256 * 1024;
-/** Side of the square picture, in pixels. */
-export const AVATAR_SIZE = 256;
-/** JPEG qualities tried in turn until the picture fits. */
-export const AVATAR_QUALITIES = [0.85, 0.75, 0.65, 0.55, 0.45, 0.35, 0.25] as const;
+import { AVATAR_SIZE, encodeWithinLimit, squareCrop } from "./avatar-image";
 
 export interface AvatarState {
   /** The `avatar_seq` the shown picture belongs to (-1: none known yet). */
@@ -124,24 +118,6 @@ export function useAvatarUrl(): string | null {
 }
 
 // ------------------------------------------------------------- set / remove
-
-/** The centred square of a `width`×`height` image (its source rectangle). */
-export function squareCrop(width: number, height: number): { sx: number; sy: number; side: number } {
-  const side = Math.min(width, height);
-  return { sx: Math.floor((width - side) / 2), sy: Math.floor((height - side) / 2), side };
-}
-
-export const AVATAR_TOO_BIG = "This picture can't be made small enough. Choose another one.";
-
-/** Encode at falling qualities until the result is at most `max` bytes. */
-export async function encodeWithinLimit(encode: (quality: number) => Promise<Blob | null>, max = MAX_AVATAR_BYTES): Promise<Uint8Array> {
-  for (const q of AVATAR_QUALITIES) {
-    const blob = await encode(q);
-    if (!blob) break;
-    if (blob.size <= max) return new Uint8Array(await blob.arrayBuffer());
-  }
-  throw new Error(AVATAR_TOO_BIG);
-}
 
 export const AVATAR_UNREADABLE = "This file isn't a picture PassAuth can read. Choose a JPEG, PNG or WebP image.";
 

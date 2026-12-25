@@ -19,6 +19,7 @@
  * This file holds the checks (core calls only, no storage and no network but the `fetchRosters` it is given), the
  * device-local memory's shape and merge rule, and the texts; vault.ts runs them and keeps the results.
  */
+import { toBase64Url } from "@web/lib/base64";
 import type { SyncInvitation, SyncVaultRow } from "@web/lib/types";
 import * as core from "../wasm/passauth_core";
 
@@ -186,8 +187,6 @@ export interface SignerView {
   fingerprint: string;
   /** The user marked exactly these keys as compared ("Verified"). */
   verified: boolean;
-  /** First time this account sees these keys (pinned now, not compared). */
-  firstSeen: boolean;
 }
 
 /** A pinned person's keys that changed (or a known email under a new account), and the identity the user may trust. */
@@ -469,9 +468,7 @@ export interface StampContext {
 /** SHA-256 (base64url) of a text. */
 async function sha256(text: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-  let s = "";
-  for (const b of d) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return toBase64Url(d);
 }
 
 /** A digest of the key pins (without `version`, which sealing sets): any pin, epoch, tombstone or grandfathered change changes it. */
@@ -562,7 +559,6 @@ function signerView(share: ShareInfo, info: core.IdentityInfo, status: string, p
     deleted: share.signer_deleted,
     fingerprint: info.fingerprint,
     verified: status === "match" && pinned?.verified === true,
-    firstSeen: status !== "match",
   };
 }
 

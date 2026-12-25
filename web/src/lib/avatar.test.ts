@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { AVATAR_TOO_BIG, MAX_AVATAR_BYTES, createAvatarStore, encodeWithinLimit, initialsOf, squareCrop, type AvatarDeps } from "./avatar";
+import { createAvatarStore, initialsOf, type AvatarDeps } from "./avatar";
+import { AVATAR_TOO_BIG, MAX_AVATAR_BYTES, encodeWithinLimit, squareCrop } from "./avatar-image";
 
 function fakeDeps(answer: { avatar: string | null; avatar_seq: number } | (() => Promise<never>)) {
   let n = 0;

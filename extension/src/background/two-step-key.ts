@@ -14,7 +14,8 @@
  * restarted meanwhile still closes the window and reports "Sign-in expired" (the derived keys were in its memory);
  * while waiting a heartbeat keeps the worker awake.
  */
-import { b64urlToBytes, KEY_DONE_PATH, KEY_PAGE_FEATURE, KEY_PAGE_MISMATCH, keyPageUrl, parseReturnFragment, publicKeyOf, signedChallenge } from "@web/lib/key-page";
+import { fromBase64Url } from "@web/lib/base64";
+import { KEY_DONE_PATH, KEY_PAGE_FEATURE, KEY_PAGE_MISMATCH, keyPageUrl, parseReturnFragment, publicKeyOf, signedChallenge } from "@web/lib/key-page";
 import { AppError, EXPIRED, FAILED, messageOf } from "../shared/errors";
 import { logged } from "../shared/log";
 import type { KeySignInStatus, TwoFactorChallenge } from "../shared/types";
@@ -174,7 +175,7 @@ function readDone(w: Waiting, url: string): KeyOutcome | null {
   if (!result || result.state !== w.state) return null;
   if (!("credential" in result)) return { cancelled: true };
   const signed = signedChallenge(result.credential);
-  const expected = b64urlToBytes(w.challenge);
+  const expected = fromBase64Url(w.challenge);
   return signed && expected && sameBytes(signed, expected) ? { credential: result.credential } : null;
 }
 

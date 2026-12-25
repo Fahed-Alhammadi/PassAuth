@@ -9,12 +9,13 @@ vi.hoisted(() => {
 });
 
 import { routes } from "../App";
-import { CONTEXT_ENDED, CONTEXT_WARNING, bytesToB64url, jsonToB64url, parseKeyPageFragment, type KeyPageContext } from "../lib/key-page";
+import { toBase64Url } from "../lib/base64";
+import { CONTEXT_ENDED, CONTEXT_WARNING, jsonToB64url, parseKeyPageFragment, type KeyPageContext } from "../lib/key-page";
 import { KeyPageView, TwoStepKeyDonePage, TwoStepKeyPage, type Step } from "./TwoStepKey";
 
-const STATE = bytesToB64url(new Uint8Array(16).fill(4));
+const STATE = toBase64Url(new Uint8Array(16).fill(4));
 const OPTIONS = {
-  publicKey: { challenge: bytesToB64url(new Uint8Array(32).fill(3)), rpId: "vault.example.com", allowCredentials: [{ type: "public-key", id: "AAEC" }] },
+  publicKey: { challenge: toBase64Url(new Uint8Array(32).fill(3)), rpId: "vault.example.com", allowCredentials: [{ type: "public-key", id: "AAEC" }] },
 };
 const HASH = `v=1&options=${jsonToB64url(OPTIONS)}&return=app&state=${STATE}`;
 const REQUEST = parseKeyPageFragment(`#${HASH}`, "vault.example.com")!;
