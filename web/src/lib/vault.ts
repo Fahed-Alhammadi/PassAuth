@@ -65,6 +65,7 @@ import {
   SERVER_UPDATE_NEEDED,
   serverTooOld,
   setTokens,
+  signOutSession,
   type PublicConfig,
 } from "./api";
 import { stripAttachments } from "./attachments";
@@ -137,6 +138,7 @@ import {
   LIST_UNREADABLE,
   OfflineChangeError,
   CONFLICT_TEXT,
+  TRASHED_TEXT,
   HAS_CHANGE,
   MAX_TRIES,
   NEEDS_CONNECTION,
@@ -163,6 +165,7 @@ import {
   type SentBody,
   type ServerRow,
 } from "./offline-changes";
+import { addPendingKey, clearPendingKeys, dropPendingKey, loadPendingKeys, pendingKeyKey, pendingKeys, settlePendingKeys } from "./pending-key";
 import { getDesktop, secretStore } from "./platform";
 import { server } from "./server";
 import { encryptedSizeBound } from "./sizes";
@@ -325,6 +328,15 @@ export interface State {
    * account and was removed. Null otherwise.
    */
   offlineNotice: string | null;
+  /** Status "locked" right after a sign-in: the session is good, but the vault couldn't be loaded, and why. */
+  lockedReason: string | null;
+  /** Signing out: the keys are gone and the server is being told (at most `SIGN_OUT_MS`). */
+  signingOut: boolean;
+  /**
+   * A new Secret Key this account uses that the user hasn't confirmed as saved: shown until they do
+   * (`secretKeySaved`), again after unlocking, and also when the server's answer to the change got lost.
+   */
+  unsavedSecretKey: { email: string; key: string } | null;
 }
 
 const initial: State = {
@@ -350,6 +362,9 @@ const initial: State = {
   serverOutdated: false,
   offlineChanges: [],
   offlineNotice: null,
+  lockedReason: null,
+  signingOut: false,
+  unsavedSecretKey: null,
 };
 let state: State = initial;
 let account: core.Account | null = null;
@@ -499,6 +514,35 @@ export function rememberedSecretKey(email: string): string | null {
 export function rememberSecretKey(email: string, sk: string | null) {
   secretStore.set(secretKeyKey(email), sk);
 }
+
+/** Keys changes on their way: their own answer shows the new key, and no sync judges it meanwhile. */
+let changingKeys = 0;
+
+/**
+ * The server's bundle for the account: when it was made with a Secret Key that is still pending (`pending-key.ts`: the
+ * answer to the change got lost, or the user hasn't confirmed the key yet), that key is remembered. Returns it.
+ */
+function settlePendingKey(b: Bundle, email: string): string | null {
+  if (changingKeys || !email) return null;
+  const key = settlePendingKeys(email, b.wrapped_account_key);
+  if (key && rememberedSecretKey(email) !== key) rememberSecretKey(email, key);
+  return key;
+}
+
+/** The user has saved the new Secret Key: it is no longer pending. */
+export function secretKeySaved(email: string, key: string) {
+  dropPendingKey(email, key);
+  if (state.unsavedSecretKey?.key === key) set({ unsavedSecretKey: null });
+}
+
+// Confirmed as saved in another tab: it isn't asked here again.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    const shown = state.unsavedSecretKey;
+    if (shown && e.key === pendingKeyKey(shown.email) && !pendingKeys(shown.email).some((p) => p.key === shown.key)) set({ unsavedSecretKey: null });
+  });
+}
+
 export function lastEmail(): string {
   return secretStore.get(EMAIL_KEY) ?? "";
 }
@@ -541,6 +585,7 @@ export async function boot() {
         /* unusable: the first sync after unlocking fetches everything */
       }
     }
+    settlePendingKey(bundle, sync.user.email);
     set({ status: "locked", email: sync.user.email, userId: sync.user.id, name: sync.user.name, emailVerified: sync.user.email_verified });
   } catch (e) {
     // The server requires two-step login and the account has none: the session stays, for setting a method up.
@@ -732,6 +777,9 @@ function dropKeys() {
   offlineHint = false;
   heldSeen = new Map();
   if (state.offlineChanges.length || state.offlineNotice) set({ offlineChanges: [], offlineNotice: null });
+  if (state.unsavedSecretKey) set({ unsavedSecretKey: null });
+  if (state.lockedReason) set({ lockedReason: null });
+  liveTries = 0;
   if (old.length || state.items.length || state.invitations.length || state.blockedVaults.length || state.consents.length || state.unopenable.length || state.deviceRecordUnreadable)
     set({ vaults: [], items: [], invitations: [], blockedVaults: [], consents: [], keyChanges: [], signingNotice: null, unopenable: [], deviceRecordUnreadable: false });
   old.forEach((v) => v.key.free());
@@ -756,6 +804,16 @@ async function kdfMinimums(): Promise<{ memory?: number; iterations?: number }> 
   return { memory: p.minKdfMemoryMib, iterations: p.minKdfIterations };
 }
 
+/** Sign-up got no clear answer: the account may exist, with a Secret Key only this device has. */
+export const NEW_ACCOUNT_UNCONFIRMED =
+  "Your server didn't answer, so it isn't clear whether your account was made. Try signing in: PassAuth kept your new Secret Key and shows it once you're in.";
+/** The same for a keys change that turned the Secret Key on. */
+export const NEW_KEY_UNCONFIRMED =
+  "Your server didn't answer, so it isn't clear whether your Secret Key was turned on. PassAuth kept the new key and shows it here as soon as your server confirms it.";
+
+/** The server itself said no, so nothing was changed. Anything else (no answer, a proxy's, one that can't be read) may follow a change that was made. */
+const refusedByServer = (e: unknown): boolean => e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408;
+
 export async function register(email: string, name: string, password: string, withSecretKey: boolean): Promise<RegisterResult> {
   await requireCurrentServer();
   const kdf = await kdfMinimums();
@@ -772,12 +830,23 @@ export async function register(email: string, name: string, password: string, wi
     const vk = nv.takeKey();
     const meta = vk.encryptMeta(vaultId, { name: "Personal" });
     vk.free();
-    const done = await api<{ email_verification_required: boolean }>("/auth/register/finish", {
-      auth: false,
-      body: { registration_id: init.registration_id, upload, bundle: created.bundle, name, vault: { id: vaultId, meta, wrapped_key: nv.wrapped } },
-    });
-    if (created.secretKey) rememberSecretKey(email, created.secretKey);
-    return { secretKey: created.secretKey ?? null, emailVerificationRequired: done.email_verification_required };
+    const secretKey = created.secretKey ?? null;
+    // Kept from before the server makes the account until the user saved it (`secretKeySaved`).
+    if (secretKey) await addPendingKey(email, secretKey, String((created.bundle as Bundle).wrapped_account_key));
+    let done: { email_verification_required: boolean };
+    try {
+      done = await api<{ email_verification_required: boolean }>("/auth/register/finish", {
+        auth: false,
+        body: { registration_id: init.registration_id, upload, bundle: created.bundle, name, vault: { id: vaultId, meta, wrapped_key: nv.wrapped } },
+      });
+    } catch (e) {
+      if (!secretKey) throw e;
+      if (!refusedByServer(e)) throw new Error(NEW_ACCOUNT_UNCONFIRMED);
+      dropPendingKey(email, secretKey);
+      throw e;
+    }
+    if (secretKey) rememberSecretKey(email, secretKey);
+    return { secretKey, emailVerificationRequired: done.email_verification_required };
   } finally {
     master.free();
     acct.free();
@@ -844,12 +913,25 @@ function loginAnswer(body: unknown, want: "sign-in" | "session" | "reauth"): Log
   return a;
 }
 
-async function opaqueLogin(email: string, password: string, secretKey: string | null, purpose?: "reauth") {
+/** `secretKeys`: the ones to try, in order (more than one only while a new one is pending, `signInKeys`). */
+async function opaqueLogin(email: string, password: string, secretKeys: string[], purpose?: "reauth") {
   if (purpose !== "reauth") await requireCurrentServer();
   const pre = readPrelogin(await api("/auth/prelogin", { body: { email }, auth: false }));
   if (!pre) throw new Error(UNEXPECTED_RESPONSE);
-  if (pre.secret_key_required && !secretKey) throw new Error("secret_key_required");
-  const sk = pre.secret_key_required && secretKey ? normalizeSecretKey(secretKey) : undefined;
+  if (!pre.secret_key_required) return opaqueAttempt(email, password, undefined, pre, purpose);
+  const tries = [...new Set(secretKeys.map(normalizeSecretKey))];
+  if (!tries.length) throw new Error("secret_key_required");
+  for (;;) {
+    const sk = tries.shift() as string;
+    try {
+      return await opaqueAttempt(email, password, sk, pre, purpose);
+    } catch (e) {
+      if (!tries.length || !(e instanceof Error && e.message === WRONG_CREDENTIALS)) throw e;
+    }
+  }
+}
+
+async function opaqueAttempt(email: string, password: string, sk: string | undefined, pre: NonNullable<ReturnType<typeof readPrelogin>>, purpose?: "reauth") {
   const master = core.deriveMasterKeys(password, sk, pre.account_id, pre.kdf, pre.secret_key_required);
   const start = core.opaqueLoginStart(master);
   let resp: { login_id: string; message: string };
@@ -882,8 +964,22 @@ async function opaqueLogin(email: string, password: string, secretKey: string | 
   }
 }
 
+/**
+ * The Secret Keys to sign in with: the one given. When that is the one remembered here (or none is), a new one whose
+ * answer got lost comes first: it was made later than the one remembered.
+ */
+async function signInKeys(email: string, secretKey: string | null): Promise<string[]> {
+  const given = secretKey ? [secretKey] : [];
+  if (secretKey && secretKey !== rememberedSecretKey(email)) return given;
+  await loadPendingKeys(email);
+  return [...pendingKeys(email).map((p) => p.key), ...given];
+}
+
+/** Whether a sign-in without a typed Secret Key uses one kept here, which may not be the account's (any more). */
+export const usesKeptKey = (email: string): boolean => !!rememberedSecretKey(email) || pendingKeys(email).length > 0;
+
 export async function login(email: string, password: string, secretKey: string | null): Promise<LoginOutcome> {
-  const { master, result, secretKey: sk } = await opaqueLogin(email, password, secretKey);
+  const { master, result, secretKey: sk } = await opaqueLogin(email, password, await signInKeys(email, secretKey));
   if (sk) rememberSecretKey(email, sk);
   if (result.two_factor_required) {
     holdPending({ kind: "password", master });
@@ -958,8 +1054,28 @@ async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse)
   }
   set({ email: result.email, userId: result.user_id });
   void refreshPublicConfig();
-  if (!(await openVault())) return;
-  connectSocket();
+  await openSignedIn();
+}
+
+/** Before the reason, on the unlock page a sign-in ends at when the vault couldn't be loaded. */
+export const SIGNED_IN_NOT_LOADED = "You're signed in, but your vault couldn't be loaded.";
+
+/**
+ * Open the vault after a sign-in. When the first sync fails the session is still good, so the keys go and the vault is
+ * locked, with the reason: unlocking tries again (as a failed unlock does), without a second session on the server.
+ * Thrown on only when the server ended the session.
+ */
+async function openSignedIn(): Promise<void> {
+  const gen = generation;
+  try {
+    if (await openVault()) connectSocket();
+  } catch (e) {
+    if (!getTokens()) throw e;
+    // Locked meanwhile: nothing left to do.
+    if (gen !== generation) return;
+    dropKeys();
+    set({ status: "locked", lockedReason: `${SIGNED_IN_NOT_LOADED} ${friendlyError(e)}` });
+  }
 }
 
 /** Shown when an approved sign-in's sealed key doesn't open with this device's request key, or doesn't fit the account. */
@@ -1047,7 +1163,7 @@ export async function confirmDeviceLogin(code: string): Promise<DeviceCodeResult
   account = opened;
   set({ email: result.email, userId: result.user_id });
   void refreshPublicConfig();
-  if (await openVault()) connectSocket();
+  await openSignedIn();
   return { kind: "done", email: result.email };
 }
 
@@ -1061,6 +1177,7 @@ export function endSession(accessToken: string) {
  * login first: the gate is showing and the keys stay for `continueAfterTwoStep`. Other failures are thrown.
  */
 async function openVault(): Promise<boolean> {
+  await loadPendingKeys(state.email);
   await openVaultChanges();
   try {
     await sync();
@@ -1133,6 +1250,9 @@ export function setEmergencyNotice(text: string | null) {
   if (state.emergencyNotice !== text) set({ emergencyNotice: text });
 }
 
+/** Thrown by `unlock` when the master password or Secret Key is wrong (and by nothing else it does). */
+export const WRONG_UNLOCK = "Wrong master password or Secret Key.";
+
 /** Unlock a locked session locally (the bundle is already cached). */
 export async function unlock(password: string, secretKey: string | null) {
   if (!bundle) throw new Error("Sign in again to unlock this vault.");
@@ -1142,7 +1262,7 @@ export async function unlock(password: string, secretKey: string | null) {
   try {
     account = master.unlock(bundle);
   } catch {
-    throw new Error("Wrong master password or Secret Key.");
+    throw new Error(WRONG_UNLOCK);
   } finally {
     master.free();
   }
@@ -1183,10 +1303,12 @@ export async function restoreUnlocked(accountId: string, keys: Uint8Array) {
 
 /** Fresh proof of the master password for sensitive settings. */
 export async function reauth(password: string): Promise<string> {
+  // A key change whose answer got lost: the server's bundle says whether the account uses the new Secret Key now.
+  if (account && bundle && !bundle.secret_key_enabled && pendingKeys(state.email).length) await sync().catch(() => {});
   // Before the first sync of a session (the two-step screen at start-up) the bundle isn't known: the server's
   // prelogin says whether the Secret Key is needed, and the one this app remembers is used then.
   const sk = bundle && !bundle.secret_key_enabled ? null : rememberedSecretKey(state.email);
-  const { master, result } = await opaqueLogin(state.email, password, sk, "reauth");
+  const { master, result } = await opaqueLogin(state.email, password, sk ? [sk] : [], "reauth");
   master.free();
   if (typeof result.reauth_token !== "string" || !result.reauth_token) throw new Error("reauth_required");
   return result.reauth_token;
@@ -1199,13 +1321,37 @@ export function lock(everywhere = true) {
   if (everywhere) channel?.postMessage({ type: "lock" });
 }
 
-export async function logout() {
-  try {
-    await api("/auth/logout", { method: "POST" });
-  } catch {
-    /* already gone */
-  }
-  resetToLoggedOut();
+/** How long signing out waits for the server, which may not answer at all. */
+export const SIGN_OUT_MS = 5000;
+
+/**
+ * Sign out: the keys and everything shown go at once, then the server is told (waiting `SIGN_OUT_MS` at most), then
+ * the session is forgotten here, whatever the server said.
+ */
+export function logout(): Promise<void> {
+  signingOut ??= signOutHere().finally(() => {
+    signingOut = null;
+  });
+  return signingOut;
+}
+let signingOut: Promise<void> | null = null;
+
+async function signOutHere() {
+  const tokens = getTokens();
+  // Said before the lock: "locked" alone would bring up the unlock page, and the desktop app would open the vault again
+  // with the keys it keeps for "never".
+  set({ signingOut: true });
+  if (state.status === "unlocked" || account) lock();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    tokens ? signOutSession(tokens).catch(() => {}) : null,
+    new Promise<void>((done) => {
+      timer = setTimeout(done, SIGN_OUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  // Not when the session ended here meanwhile (and maybe a new one began).
+  if (state.signingOut) resetToLoggedOut();
 }
 
 /**
@@ -1576,7 +1722,11 @@ function adopt(snap: Snapshot, checked: Verdicts, checks: Map<string, VaultCheck
   // Kept with or without delta sync: the vault rows (their manifests) and item rows are what writes start from.
   synced = snap;
   // Kept only when it is this unlocked account's own bundle (round 5: never another account id's).
-  if (acct.matchesBundle(snap.bundle)) bundle = snap.bundle;
+  if (acct.matchesBundle(snap.bundle)) {
+    bundle = snap.bundle;
+    const key = settlePendingKey(bundle, state.email);
+    if (key && state.unsavedSecretKey?.key !== key) set({ unsavedSecretKey: { email: state.email, key } });
+  }
   const memory = manifestMemoryFor(acct);
   const statuses = new Map<string, ManifestStatus>();
   const pending = new Set<string>();
@@ -2451,12 +2601,21 @@ const RECONNECT_MIN = 3000;
 const RECONNECT_MAX = 120_000;
 let reconnectDelay = RECONNECT_MIN;
 let onlineListener: (() => void) | null = null;
+/** Live connections tried since the vault was unlocked. */
+let liveTries = 0;
+
+/** Live sync is back after a gap: nothing tells what changed meanwhile, so the server is asked for its revision. */
+async function syncIfMoved(current: () => boolean) {
+  const r = await api<{ revision?: unknown } | null>("/sync/revision");
+  if (current() && typeof r?.revision === "number" && r.revision !== state.revision) await sync();
+}
 
 function connectSocket() {
   socket?.close();
   const t = getTokens();
   // The server refuses live sync until two-step login is set up (`continueAfterTwoStep` connects).
   if (!t || state.status === "two-step") return;
+  const again = liveTries++ > 0;
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     // Offline: don't hammer the network; reconnect when the browser/OS reports a connection again.
     if (!onlineListener && typeof window !== "undefined") {
@@ -2475,6 +2634,7 @@ function connectSocket() {
     reconnectDelay = RECONNECT_MIN;
     // Anything announced while this app wasn't connected (sign-in requests) is listed again.
     if (socket === ws) emitLive({ type: "connected" });
+    if (again) void syncIfMoved(() => socket === ws && state.status === "unlocked").catch(() => {});
   };
   ws.onmessage = (e) => {
     let msg: { type?: string; origin?: unknown; id?: unknown } | null;
@@ -3118,8 +3278,8 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
     heldSeen.set(changeId, checkedSyncs);
     await update({ state: "held", reason });
   };
-  const conflict = (why: "changed" | "deleted" | "moved") =>
-    update({ state: "conflict", reason: why === "deleted" ? DELETED_TEXT : why === "moved" ? MOVED_TEXT : CONFLICT_TEXT });
+  const conflict = (why: "changed" | "deleted" | "trashed" | "moved") =>
+    update({ state: "conflict", reason: { changed: CONFLICT_TEXT, deleted: DELETED_TEXT, trashed: TRASHED_TEXT, moved: MOVED_TEXT }[why] });
   const done = async () => {
     if (current()) await storeChanges(removeChange(changes, changeId));
   };
@@ -3256,7 +3416,7 @@ export async function discardChange(itemId: string): Promise<void> {
 export interface ConflictView {
   change: OfflineChange;
   kind: ConflictKind;
-  /** The server's current version (null: deleted on another device). */
+  /** The server's current version (null: deleted for good on another device). */
   other: VaultEntry | null;
   /** The item is in another vault now (moved on another device). */
   moved: boolean;
@@ -3276,7 +3436,8 @@ export function conflictView(itemId: string): ConflictView | null {
 export async function resolveChange(itemId: string, answer: Resolution): Promise<void> {
   const c = changeFor(changes, itemId);
   if (!c) return;
-  const next = resolveConflict(changes, c.id, answer, serverRow(itemId), core.newId());
+  const stored = serverItems.find((x) => x.id === itemId)?.item ?? null;
+  const next = resolveConflict(changes, c.id, answer, serverRow(itemId), core.newId(), stored);
   heldSeen.delete(c.id);
   await storeChanges(next);
   kickSender();
@@ -4063,8 +4224,31 @@ export async function resignVault(vaultId: string, opts: ChangeOptions = {}) {
 
 // ---------------------------------------------------- password / Secret Key
 
+const PENDING_CHECK_MS = 30_000;
+
+/** After a keys change without a clear answer: sync until the server's bundle says what became of the new Secret Key. */
+function watchPendingKey(email: string, gen: number) {
+  setTimeout(() => {
+    if (gen !== generation || !account || state.unsavedSecretKey || !pendingKeys(email).length) return;
+    void sync()
+      .catch(() => {})
+      .then(() => watchPendingKey(email, gen));
+  }, PENDING_CHECK_MS);
+}
+
+/** Whether the server's bundle for the account is the one with this `wrapped_account_key`; null when it doesn't say. */
+async function serverUsesBundle(wrapped: string): Promise<boolean | null> {
+  try {
+    const answer = await api("/sync");
+    return isSyncResponse(answer) ? answer.bundle.wrapped_account_key === wrapped : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Change master password and/or Secret Key setting. Returns the new Secret Key, if any. The new keys follow the server's
+ * Change master password and/or Secret Key setting. Returns the new Secret Key, if any; it is shown
+ * (`State.unsavedSecretKey`) until the user confirms that it is saved. The new keys follow the server's
  * key-derivation minimums, so a change with the same password fixes a `kdf` policy violation.
  */
 export async function changeKeys(currentPassword: string, newPassword: string, withSecretKey: boolean): Promise<string | null> {
@@ -4076,18 +4260,43 @@ export async function changeKeys(currentPassword: string, newPassword: string, w
   const existing = bundle.secret_key_enabled ? rememberedSecretKey(state.email) : null;
   const next = account.rewrapWithKdf(bundle, newPassword, withSecretKey, existing ?? undefined, kdf.memory, kdf.iterations);
   const master = next.takeMaster();
+  const email = state.email;
+  const created = next.secretKey ?? null;
+  const wrapped = String((next.bundle as Bundle).wrapped_account_key);
+  changingKeys++;
   try {
     const start = core.opaqueRegisterStart(master);
     const resp = expectStrings(await api("/account/keys/start", { body: { message: start.message } }), "message");
     const upload = core.opaqueRegisterFinish(start.state, master, resp.message);
-    await api("/account/keys/finish", { body: { upload, bundle: next.bundle }, headers: { "x-reauth-token": reauthToken } });
+    // From here on the server may use the new Secret Key: kept until the user saved it (`secretKeySaved`).
+    if (created) await addPendingKey(email, created, wrapped);
+    try {
+      await api("/account/keys/finish", { body: { upload, bundle: next.bundle }, headers: { "x-reauth-token": reauthToken } });
+    } catch (e) {
+      if (refusedByServer(e)) {
+        if (created) dropPendingKey(email, created);
+        throw e;
+      }
+      // No answer: the change may have been made all the same. When that can't be told now, the pending key stays and
+      // the next sync, start-up or sign-in tells (`settlePendingKey`).
+      const made = await serverUsesBundle(wrapped);
+      if (!made && created) watchPendingKey(email, generation);
+      if (made === null && created) throw new Error(NEW_KEY_UNCONFIRMED);
+      if (!made) throw e;
+    }
     bundle = next.bundle as Bundle;
-    if (!withSecretKey) rememberSecretKey(state.email, null);
-    else if (next.secretKey) rememberSecretKey(state.email, next.secretKey);
+    if (!withSecretKey) {
+      rememberSecretKey(email, null);
+      clearPendingKeys(email);
+    } else if (created) {
+      rememberSecretKey(email, created);
+      if (account) set({ unsavedSecretKey: { email, key: created } });
+    }
     // New keys may meet policies the old ones didn't (Secret Key, key derivation).
     void refreshPolicyViolations().catch(() => {});
-    return next.secretKey ?? null;
+    return created;
   } finally {
+    changingKeys--;
     master.free();
     next.takeAccount().free();
     next.free();

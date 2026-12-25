@@ -1,12 +1,13 @@
-import { isTrashed } from "../lib/types";
+import { isTrashed, kindOf, type Item } from "../lib/types";
 import { useState, type FormEvent } from "react";
 import { ErrorText, Icon, PasswordField, toast } from "../components/ui";
 import { friendlyError, usePolicies } from "../lib/api";
 import { anyAttachments, stripAttachments } from "../lib/attachments";
 import { downloadFile } from "../lib/kit";
+import { isDesktop } from "../lib/platform";
 import { exportAllowed } from "../lib/policies";
 import { cleanText } from "../lib/signing";
-import { exportVaultCsv, exportVaultEncrypted, exportVaultJson, reauth, useVault, type BlockedVault, type ConsentVault } from "../lib/vault";
+import { exportVaultCsv, exportVaultEncrypted, exportVaultJson, reauth, useVault, type BlockedVault, type ConsentVault, type UnopenableItem } from "../lib/vault";
 import "../styles/tools.css";
 
 type Format = "encrypted" | "json" | "csv";
@@ -14,18 +15,40 @@ type Format = "encrypted" | "json" | "csv";
 const FORMATS: { value: Format; title: string; text: string }[] = [
   { value: "encrypted", title: "Password-protected JSON", text: "Everything in your vaults, encrypted with an export password you choose. Recommended." },
   { value: "json", title: "JSON", text: "Everything in your vaults, unencrypted." },
-  { value: "csv", title: "CSV", text: "Logins and secure notes only, unencrypted. Opens in spreadsheets and most password managers." },
+  {
+    value: "csv",
+    title: "CSV",
+    text: "Logins and secure notes only, unencrypted. Passkeys, custom fields, tags and password history are left out. Opens in spreadsheets and most password managers.",
+  },
 ];
 
 const save = (name: string, text: string, type: string) => downloadFile(name, text, type);
 
+/** The items a file in this format holds: a CSV has no place for cards, identities and SSH keys (the core skips them). */
+export const exportedItems = (items: readonly Item[], format: Format): Item[] =>
+  format === "csv" ? items.filter((i) => ["login", "note"].includes(kindOf(i))) : [...items];
+
+/** The items (outside the trash) that can't be opened on this device, and so aren't in any export. Null when there are none. */
+export function unopenedText(unopenable: readonly Pick<UnopenableItem, "deletedAt" | "kind">[]): string | null {
+  const live = unopenable.filter((u) => u.deletedAt === null);
+  const newer = live.filter((u) => u.kind === "newer").length;
+  const broken = live.length - newer;
+  const count = (n: number) => (n === 1 ? "1 item" : `${n} items`);
+  const parts = [
+    ...(newer ? [`${count(newer)} from a newer version of PassAuth`] : []),
+    ...(broken ? [`${count(broken)} that can't be opened`] : []),
+  ];
+  if (!parts.length) return null;
+  return `Not in this export: ${parts.join(", ")}.${newer ? " Update PassAuth to export the newer items." : ""}`;
+}
+
 /**
  * The vaults this export leaves out because they aren't opened here (signed sharing): those waiting for the user's OK, by
- * name, and those PassAuth couldn't verify (never opened, so only counted). Null when there are none.
+ * name, and those whose key PassAuth couldn't open or verify (never opened, so only counted). Null when there are none.
  */
 export function leftOutText(consents: readonly ConsentVault[], blocked: readonly BlockedVault[]): string | null {
   const names = consents.map((c) => `"${cleanText(c.name) || "Shared vault"}"`);
-  if (blocked.length) names.push(blocked.length === 1 ? "1 shared vault PassAuth couldn't verify" : `${blocked.length} shared vaults PassAuth couldn't verify`);
+  if (blocked.length) names.push(blocked.length === 1 ? "1 vault PassAuth couldn't open or verify" : `${blocked.length} vaults PassAuth couldn't open or verify`);
   if (!names.length) return null;
   return `Not in this export, because they aren't opened on this device: ${names.join(", ")}. Accept or check them in Settings, Vaults & sharing first if you need them.`;
 }
@@ -52,7 +75,8 @@ function ExportTurnedOff() {
 
 /** Runs in the browser; nothing new is sent to the server. */
 function ExportForm() {
-  const { items, consents, blockedVaults } = useVault();
+  const { items, consents, blockedVaults, unopenable } = useVault();
+  const unopened = unopenedText(unopenable);
   const leftOut = leftOutText(consents, blockedVaults);
   const [format, setFormat] = useState<Format>("encrypted");
   const [exportPassword, setExportPassword] = useState("");
@@ -63,7 +87,8 @@ function ExportForm() {
   const kept = items.filter((e) => !isTrashed(e)).map((e) => e.item);
   // Files aren't exported: their list (with each file's key) is left out of every format.
   const withFiles = anyAttachments(kept);
-  const live = kept.map(stripAttachments);
+  const live = exportedItems(kept, format).map(stripAttachments);
+  const skipped = kept.length - live.length;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -78,10 +103,14 @@ function ExportForm() {
       const date = new Date().toISOString().slice(0, 10);
       // Let the "Exporting…" state paint before the key derivation blocks the page.
       await new Promise((r) => setTimeout(r, 30));
-      if (format === "encrypted") save(`passauth-export-${date}-protected.json`, exportVaultEncrypted(live, exportPassword), "application/json");
-      else if (format === "json") save(`passauth-export-${date}.json`, exportVaultJson(live), "application/json");
-      else save(`passauth-export-${date}.csv`, exportVaultCsv(live), "text/csv");
-      toast("Vault exported");
+      let saved: boolean;
+      if (format === "encrypted") saved = await save(`passauth-export-${date}-protected.json`, exportVaultEncrypted(live, exportPassword), "application/json");
+      else if (format === "json") saved = await save(`passauth-export-${date}.json`, exportVaultJson(live), "application/json");
+      else saved = await save(`passauth-export-${date}.csv`, exportVaultCsv(live), "text/csv");
+      // Cancelled in the desktop app's save dialog, or not written: the form stays for another try.
+      if (!saved) return;
+      // The desktop app says "Saved" itself.
+      if (!isDesktop()) toast("Vault exported");
       setMaster("");
       setExportPassword("");
       setConfirm("");
@@ -135,6 +164,16 @@ function ExportForm() {
             hint={<span className="field-hint">Confirms that it's you exporting the vault.</span>}
           />
 
+          {skipped > 0 && (
+            <p className="small muted" role="note">
+              {skipped === 1 ? "1 card, identity or SSH key isn't" : `${skipped} cards, identities and SSH keys aren't`} in a CSV file. Choose a JSON format to export everything.
+            </p>
+          )}
+          {unopened && (
+            <p className="small muted" role="note">
+              {unopened}
+            </p>
+          )}
           {leftOut && (
             <p className="small muted" role="note">
               {leftOut}

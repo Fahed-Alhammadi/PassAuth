@@ -3,11 +3,13 @@ import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, typ
 import { LogoMark } from "./components/Logo";
 import { SheetActions, ToastHost } from "./components/ui";
 import { SERVER_UPDATE_NEEDED, usePolicies } from "./lib/api";
+import { watchIdle } from "./lib/idle";
 import { getDesktop } from "./lib/platform";
 import { SIGN_IN_PATH, signedOutState } from "./lib/routes";
 import { webLockMinutes } from "./lib/policies";
 import { server } from "./lib/server";
 import { boot, holdsKeys, lock, useVault } from "./lib/vault";
+import { UnsavedSecretKey } from "./components/NewSecretKey";
 import { SignOutPrompt, signOut } from "./components/OfflineChanges";
 import { AdminPage } from "./pages/Admin";
 import { ExportPage } from "./pages/Export";
@@ -35,11 +37,12 @@ import { KEY_DONE_PATH, KEY_PAGE_PATH } from "./lib/key-page";
  * aren't cut off when the account opens, and it returns to the page that sent the visitor here (`state.from`).
  */
 export function RootPage() {
-  const { status } = useVault();
+  const { status, signingOut } = useVault();
   const loc = useLocation();
   const signingIn = useRef(false);
   if (status === "logged-out") signingIn.current = true;
   if (signingIn.current) return <LoginPage />;
+  if (signingOut) return <Splash text="Signing out…" />;
   if (status === "unreachable") return <Unreachable />;
   if (status === "loading") return <Splash />;
   return <Navigate to="/vault" replace state={loc.state} />;
@@ -51,11 +54,11 @@ export function LoginRedirect() {
   return <Navigate to={SIGN_IN_PATH} replace state={loc.state} />;
 }
 
-function Splash() {
+function Splash({ text = "Loading PassAuth…" }: { text?: string }) {
   return (
     <div className="splash" role="status">
       <LogoMark size={56} />
-      <span>Loading PassAuth…</span>
+      <span>{text}</span>
     </div>
   );
 }
@@ -65,11 +68,12 @@ function Splash() {
  * the root, where the sign-in page is, and sign-in returns to the page asked for.
  */
 export function RequireUnlocked() {
-  const { status } = useVault();
+  const { status, signingOut } = useVault();
   const loc = useLocation();
   const { maxVaultTimeoutMinutes } = usePolicies();
   // The keys may stay in memory behind the two-step screen: the idle lock covers them there too.
   useAutoLock(status === "unlocked" || (status === "two-step" && holdsKeys()), webLockMinutes(maxVaultTimeoutMinutes));
+  if (signingOut) return <Splash text="Signing out…" />;
   if (status === "logged-out") return <Navigate to={SIGN_IN_PATH} replace state={signedOutState(loc.pathname)} />;
   if (status === "two-step") return <TwoStepRequiredPage />;
   if (status === "locked") return <UnlockPage />;
@@ -141,19 +145,7 @@ function Unreachable() {
 function useAutoLock(active: boolean, minutes: number) {
   useEffect(() => {
     if (!active || getDesktop()?.vaultTimeout) return;
-    const ms = minutes * 60_000;
-    const idleLock = () => lock(false);
-    let timer = window.setTimeout(idleLock, ms);
-    const reset = () => {
-      clearTimeout(timer);
-      timer = window.setTimeout(idleLock, ms);
-    };
-    const events = ["pointerdown", "keydown", "wheel", "touchstart"];
-    events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
-    return () => {
-      clearTimeout(timer);
-      events.forEach((e) => window.removeEventListener(e, reset));
-    };
+    return watchIdle(minutes * 60_000, () => lock(false));
   }, [active, minutes]);
 }
 
@@ -208,6 +200,7 @@ export function App() {
       <RouterProvider router={router} />
       <ToastHost />
       <SignOutPrompt />
+      <UnsavedSecretKey />
     </>
   );
 }

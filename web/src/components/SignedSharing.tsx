@@ -85,6 +85,7 @@ export function VerifyDialog({
         // Pinned with the email this dialog shows (never "them", never one the server lists later).
         await trustPerson(identity, cleanText(label), { mode: changed || conflict ? "trust" : "verify", shownHash: hash });
         toast(changed || conflict ? `${who}'s new key is trusted` : `${who} is verified`);
+        onClose();
       }}
       onClose={onClose}
     >
@@ -143,7 +144,8 @@ export function PersonTrust({ identity, email, compact = false }: { identity: Pu
         {p.fingerprint}
       </span>
       <PinBadge pin={p.status} verified={p.verified} />
-      {!p.verified && (
+      {/* "Verify…" only for the identity already pinned: that is what "Mark as verified" vouches for. */}
+      {(changed || (p.status === "match" && !p.verified)) && (
         <button type="button" className={`btn btn-text btn-sm${changed ? " btn-danger" : ""}`} onClick={() => setAsking(true)}>
           {changed ? "Compare and trust…" : "Verify…"}
         </button>
@@ -175,14 +177,14 @@ export function SignerTrust({ signer }: { signer: SignerView }) {
           {signer.fingerprint}
         </span>
         <PinBadge pin={signer.pin} verified={signer.verified} />
-        {!signer.verified && (
+        {signer.pin === "match" && !signer.verified && (
           <button type="button" className="btn btn-text btn-sm" onClick={() => setAsking(true)}>
             Verify…
           </button>
         )}
       </div>
       {(signer.pin === "new" || signer.pin === "upgraded") && (
-        <span className="field-hint">First time PassAuth sees {signer.label}: compare this fingerprint with them before you accept.</span>
+        <span className="field-hint">First time PassAuth sees {signer.label}: compare this fingerprint with them before you accept. After you accept, you can mark them as verified in Settings, Vaults & sharing.</span>
       )}
       {asking && (
         <VerifyDialog identity={signer.identity} label={signer.label} fingerprint={signer.fingerprint} hash={signer.hash} changed={false} onClose={() => setAsking(false)} />
@@ -265,6 +267,19 @@ export function ReviewDialog({
       )}
     </ConfirmDialog>
   );
+}
+
+/**
+ * Run the change a confirmed member review belongs to. The review closes first: the change may ask for another one,
+ * which must stay. A failure is shown on the page (`fail`), as the dialog is gone by then.
+ */
+export async function runReviewed(run: () => Promise<void>, close: () => void, fail: (e: unknown) => void): Promise<void> {
+  close();
+  try {
+    await run();
+  } catch (e) {
+    fail(e);
+  }
 }
 
 /** One line per person whose keys changed, with "Compare and trust…". */

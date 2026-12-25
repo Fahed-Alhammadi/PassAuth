@@ -15,8 +15,8 @@ export function KitActions({ email, secretKey, onSaved }: { email: string; secre
         title="Download Emergency Kit"
         sub={`${contents} in one file`}
         done={done.download ? "Downloaded. Keep the file somewhere safe." : undefined}
-        onClick={() => {
-          downloadEmergencyKit(kit);
+        onClick={async () => {
+          if (!(await downloadEmergencyKit(kit))) return;
           setDone((d) => ({ ...d, download: true }));
           onSaved?.();
         }}
@@ -28,8 +28,8 @@ export function KitActions({ email, secretKey, onSaved }: { email: string; secre
           title="Print Emergency Kit"
           sub="With a line to write your master password on"
           done={done.print ? "Sent to your printer" : undefined}
-          onClick={() => {
-            printEmergencyKit(kit);
+          onClick={async () => {
+            if (!(await printEmergencyKit(kit))) return;
             setDone((d) => ({ ...d, print: true }));
             onSaved?.();
           }}

@@ -25,6 +25,7 @@ import {
   verifyTwoFactor,
   type TwoStepOutcome,
   verifyTwoFactorPasskey,
+  usesKeptKey,
   WRONG_CREDENTIALS,
 } from "../lib/vault";
 import { webauthnSupported } from "../lib/webauthn";
@@ -101,9 +102,9 @@ export function LoginPage() {
     [],
   );
 
-  // Signed in: the vault, or the "requires two-step login" screen on the way to it. A device sign-in first shows which
-  // account it reached.
-  if ((status === "unlocked" || status === "two-step") && !device) return <Navigate to={next} replace />;
+  // Signed in: the vault, the "requires two-step login" screen on the way to it, or the unlock page when the vault
+  // couldn't be loaded. A device sign-in first shows which account it reached.
+  if ((status === "unlocked" || status === "two-step" || status === "locked") && !device) return <Navigate to={next} replace />;
 
   function showTwoStep(token: string, providers: string[]) {
     const usable = usableProviders(providers, handOff);
@@ -150,7 +151,7 @@ export function LoginPage() {
         setError("This account uses a Secret Key. Enter it from your Emergency Kit.");
       } else if (hasErrorCode(err, "email_not_verified")) {
         setError("Confirm your email address first. Check your inbox for the verification link.");
-      } else if (msg === WRONG_CREDENTIALS && remembered) {
+      } else if (msg === WRONG_CREDENTIALS && !typed && usesKeptKey(email)) {
         // The Secret Key saved in this browser may be an old one (it changes with the master password).
         setNeedSecretKey(true);
         setError("Wrong master password or Secret Key. If your Secret Key changed on another device, enter the new one from your Emergency Kit.");

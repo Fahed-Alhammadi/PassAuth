@@ -177,15 +177,20 @@ async function refresh(): Promise<RefreshResult> {
       return "refreshed";
     }
     if (!tokens) return "rejected";
+    const sent = tokens.refresh;
     try {
       const r = await server.fetch(server.apiUrl("/auth/refresh"), {
         method: "POST",
         headers: { "content-type": "application/json", "x-passauth-client": clientId() },
-        body: JSON.stringify({ refresh_token: tokens.refresh }),
+        body: JSON.stringify({ refresh_token: sent }),
       });
+      // Signed out (and maybe in again) while the answer was on its way: it says nothing about the session held now, so
+      // it neither brings the old one back nor ends the new one.
+      if (tokens?.refresh !== sent) return "unavailable";
       if (r.status === 400 || r.status === 401 || r.status === 403) return "rejected";
       if (!r.ok) return "unavailable";
       const j = (await r.json()) as { access_token: string; refresh_token: string };
+      if (tokens?.refresh !== sent) return "unavailable";
       setTokens({ access: j.access_token, refresh: j.refresh_token });
       return "refreshed";
     } catch {
@@ -208,6 +213,25 @@ export async function renewSession(): Promise<RefreshResult> {
     sessionLost();
   }
   return r;
+}
+
+/**
+ * End a session on the server, for signing out: with its own tokens and nothing stored, so the app can forget the
+ * session meanwhile. An access token that has expired is renewed first; otherwise the server would refuse the request
+ * and the session would stay.
+ */
+export async function signOutSession({ access, refresh }: Tokens): Promise<void> {
+  const client = { "x-passauth-client": clientId() };
+  const send = (token: string) => server.fetch(server.apiUrl("/auth/logout"), { method: "POST", headers: { ...client, authorization: `Bearer ${token}` } });
+  if ((await send(access)).status !== 401) return;
+  const r = await server.fetch(server.apiUrl("/auth/refresh"), {
+    method: "POST",
+    headers: { ...client, "content-type": "application/json" },
+    body: JSON.stringify({ refresh_token: refresh }),
+  });
+  if (!r.ok) return;
+  const next = (await r.json()) as { access_token?: unknown };
+  if (typeof next.access_token === "string") await send(next.access_token);
 }
 
 type Options = {

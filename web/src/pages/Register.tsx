@@ -6,7 +6,7 @@ import { CopyButton, ErrorText, Icon, PasswordField, SheetActions, StrengthMeter
 import { friendlyError, usePublicConfig } from "../lib/api";
 import { MIN_MASTER_PASSWORD, minPasswordLength, readPolicies } from "../lib/policies";
 import { SIGN_IN_PATH } from "../lib/routes";
-import { estimateBits, login, register } from "../lib/vault";
+import { estimateBits, login, register, secretKeySaved } from "../lib/vault";
 
 export function RegisterPage() {
   const nav = useNavigate();
@@ -51,6 +51,7 @@ export function RegisterPage() {
   }
 
   async function continueToVault() {
+    if (done?.secretKey) secretKeySaved(email, done.secretKey);
     if (done?.verify) return nav(SIGN_IN_PATH);
     setBusy(true);
     try {

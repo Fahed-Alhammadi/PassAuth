@@ -3,6 +3,8 @@ import {
   CONFLICT_TEXT,
   DELETED_TEXT,
   MOVED_TEXT,
+  RESOLUTIONS,
+  TRASHED_TEXT,
   HELD_READ_ONLY,
   HELD_VAULT_GONE,
   HELD_VAULT_WARNING,
@@ -320,5 +322,53 @@ describe("showing", () => {
     expect(lostText(1)).toBe("1 change hasn't been sent and will be lost.");
     expect(lostText(3)).toBe("3 changes haven't been sent and will be lost.");
     expect(lostText(null)).toMatch(/will be lost/);
+  });
+});
+
+describe("an edit of an item that went to the trash on another device", () => {
+  const trashed = (over: Partial<ServerRow> = {}) => row({ revision: 9, deleted_at: 77, ...over });
+  const edit = (over: Partial<NewChange> = {}) => add(emptyList(), make("edit", { item: item("Mine"), ...over }));
+
+  it("is a conflict of its own, never saved into the trash unasked", () => {
+    const c = only(edit());
+    expect(decideSend(c, trashed())).toEqual({ step: "conflict", why: "trashed" });
+    expect(conflictKind(c, trashed())).toBe("trashed");
+    // An earlier attempt landed before the trash: done when nothing changed since, else the user decides.
+    const sent = { ...c, sent: { key: "k", data: "S" } };
+    expect(decideSend(sent, trashed({ data: "S" }), item("Mine"))).toEqual({ step: "done" });
+    expect(decideSend(sent, trashed({ data: "S" }), item("Earlier"))).toEqual({ step: "conflict", why: "trashed" });
+    expect(markerOf({ ...c, state: "conflict", reason: TRASHED_TEXT }).text).toBe("Moved to the trash on another device");
+  });
+
+  it("offers Save mine as a new item or Discard mine, not Keep mine", () => {
+    const list = edit();
+    const id = list.changes[0].id;
+    expect(RESOLUTIONS.trashed).toEqual(["save-new", "discard"]);
+    expect(only(resolveConflict(list, id, "save-new", trashed(), "n1"))).toMatchObject({ kind: "create", item_id: "n1", base_revision: null, item: { name: "Mine" } });
+    expect(resolveConflict(list, id, "discard", trashed(), "x").changes).toEqual([]);
+    expect(() => resolveConflict(list, id, "keep-mine", trashed(), "x")).toThrow();
+  });
+});
+
+describe("attached files in a conflict", () => {
+  const file = (id: string) => ({ id, name: `${id}.pdf`, size: 1, key: "k" });
+  const mine = { ...item("Mine"), attachments: [file("a"), file("gone")] };
+  const list = add(emptyList(), make("edit", { item: mine }));
+  const id = list.changes[0].id;
+
+  it("a new item never lists the original's files (removing one there would delete the original's)", () => {
+    for (const [answer, at] of [
+      ["keep-both", row({ revision: 9 })],
+      ["save-new", null],
+      ["save-new", row({ vault_id: "v2" })],
+    ] as const)
+      expect(only(resolveConflict(list, id, answer, at, "n1", mine)).item).not.toHaveProperty("attachments");
+  });
+
+  it("Keep mine lists the files the server's item has now", () => {
+    const stored = { ...item("Other"), attachments: [file("a"), file("new")] };
+    const kept = only(resolveConflict(list, id, "keep-mine", row({ revision: 9 }), "x", stored));
+    expect(kept).toMatchObject({ kind: "edit", base_revision: 9, item: { name: "Mine", attachments: [{ id: "a" }, { id: "new" }] } });
+    expect(only(resolveConflict(list, id, "keep-mine", row({ revision: 9 }), "x", item("Other"))).item).not.toHaveProperty("attachments");
   });
 });

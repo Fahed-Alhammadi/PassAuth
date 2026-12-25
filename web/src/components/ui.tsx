@@ -641,6 +641,8 @@ export function ConfirmDialog({
     setError(null);
     try {
       await onConfirm();
+      // Usually closed by now; one that stays up can be used (and closed) again.
+      setBusy(false);
     } catch (e) {
       setError(friendlyError(e));
       setBusy(false);

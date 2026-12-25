@@ -3,6 +3,7 @@
  * merged into it, how it is shown on top of the vault, what the sender does with each change given the server's row,
  * how errors are judged and what each conflict answer does. No I/O here: `vault.ts` stores, seals and sends.
  */
+import { stripAttachments, withAttachmentsOf } from "./attachments";
 import type { Item, VaultEntry } from "./types";
 
 export type ChangeKind = "create" | "edit" | "trash";
@@ -50,6 +51,7 @@ export const HAS_CHANGE =
 export const WAITING_TEXT = "Waiting to sync";
 export const CONFLICT_TEXT = "Changed on another device";
 export const DELETED_TEXT = "Deleted on another device";
+export const TRASHED_TEXT = "Moved to the trash on another device";
 export const MOVED_TEXT = "Moved to another vault on another device";
 export const DISCARD_TITLE = "Discard this change?";
 export const DISCARD_BODY = "Your change to this item will be lost.";
@@ -206,7 +208,7 @@ export type SendStep =
   | { step: "trash"; revision: number }
   /** Nothing (more) to send: the server already holds the change. */
   | { step: "done" }
-  | { step: "conflict"; why: "changed" | "deleted" };
+  | { step: "conflict"; why: "changed" | "deleted" | "trashed" };
 
 const sentHere = (c: OfflineChange, row: ServerRow) => !!c.sent && row.data === c.sent.data;
 
@@ -246,8 +248,12 @@ export function decideSend(change: OfflineChange, row: ServerRow | null, stored:
     case "edit":
       if (!row) return { step: "conflict", why: "deleted" };
       if (row.revision === change.base_revision) return { step: "put", revision: row.revision };
-      if (sentHere(change, row)) return landed(row);
-      return { step: "conflict", why: "changed" };
+      if (sentHere(change, row)) {
+        const step = landed(row);
+        // The attempt landed, then the item went to the trash elsewhere: a later change doesn't go into the trash unasked.
+        if (step.step === "done" || row.deleted_at === null) return step;
+      }
+      return { step: "conflict", why: row.deleted_at === null ? "changed" : "trashed" };
     case "trash":
       if (!row || row.deleted_at !== null) return { step: "done" };
       // An attempt of this device's that was stored before the trash (create or edit + trash) counts as the start too.
@@ -297,15 +303,19 @@ export const waitsAfter = (f: Failure): boolean => classifyFailure(f) === "offli
 
 // ------------------------------------------------------------------ conflicts
 
-export type ConflictKind = "edit" | "deleted" | "trash";
+export type ConflictKind = "edit" | "deleted" | "trashed" | "trash";
 
 /**
  * Which decision sheet a conflict gets: by the change's kind, and whether the server still has the item in the change's
- * vault (an edit of an item moved to another vault gets the "deleted" sheet: Keep mine there would only conflict again).
+ * vault (an edit of an item moved to another vault gets the "deleted" sheet: Keep mine there would only conflict again)
+ * and outside the trash (Keep mine would save it into the trash, out of sight, so "trashed" has the answers of "deleted").
  */
 export function conflictKind(change: OfflineChange, row: ServerRow | null): ConflictKind | null {
   if (change.kind === "trash") return "trash";
-  if (change.kind === "edit") return row && row.vault_id === change.vault_id ? "edit" : "deleted";
+  if (change.kind === "edit") {
+    if (!row || row.vault_id !== change.vault_id) return "deleted";
+    return row.deleted_at === null ? "edit" : "trashed";
+  }
   return null;
 }
 
@@ -314,6 +324,7 @@ export type Resolution = "keep-mine" | "keep-other" | "keep-both" | "save-new" |
 export const RESOLUTIONS: Record<ConflictKind, Resolution[]> = {
   edit: ["keep-mine", "keep-other", "keep-both"],
   deleted: ["save-new", "discard"],
+  trashed: ["save-new", "discard"],
   trash: ["trash-anyway", "keep-other"],
 };
 
@@ -321,7 +332,7 @@ export const RESOLUTION_TEXT: Record<Resolution, { title: string; sub: string }>
   "keep-mine": { title: "Keep mine", sub: "Your version replaces the other one." },
   "keep-other": { title: "Keep the other", sub: "Your change on this device is dropped." },
   "keep-both": { title: "Keep both", sub: `Yours is saved as a new item, named with "${OFFLINE_COPY_SUFFIX.trim()}".` },
-  "save-new": { title: "Save mine as a new item", sub: "The item was deleted. Yours is saved as a new item." },
+  "save-new": { title: "Save mine as a new item", sub: "Your version is added again as a new item." },
   discard: { title: "Discard mine", sub: "Your change on this device is dropped." },
   "trash-anyway": { title: "Move to trash anyway", sub: "The other version goes to the trash." },
 };
@@ -331,8 +342,11 @@ export const RESOLUTION_TEXT: Record<Resolution, { title: string; sub: string }>
  * row for the item; `newId` an item id for answers that save a new item. Keep mine / Move to trash anyway start again
  * from the server's current revision; Keep both / Save mine as a new item turn the change into a create in the same
  * vault; Keep the other / Discard mine remove it.
+ *
+ * Attached files belong to one item (they are encrypted for its id): a new item never lists them, and Keep mine lists
+ * the ones of the server's item now (`stored`, decrypted), so a file attached or removed on another device stays so.
  */
-export function resolveConflict(list: ChangeList, changeId: string, answer: Resolution, row: ServerRow | null, newId: string): ChangeList {
+export function resolveConflict(list: ChangeList, changeId: string, answer: Resolution, row: ServerRow | null, newId: string, stored: Item | null = null): ChangeList {
   const c = list.changes.find((x) => x.id === changeId);
   if (!c) return list;
   const kind = conflictKind(c, row);
@@ -343,13 +357,15 @@ export function resolveConflict(list: ChangeList, changeId: string, answer: Reso
     case "discard":
       return removeChange(list, changeId);
     case "keep-mine":
+      if (!row) return removeChange(list, changeId);
+      return replaceChange(list, { ...c, ...again, base_revision: row.revision, item: c.item && stored ? withAttachmentsOf(c.item, stored) : c.item });
     case "trash-anyway":
       if (!row) return removeChange(list, changeId);
       // Move to trash anyway follows an item moved to another vault meanwhile (it is held there if it can't go).
       return replaceChange(list, { ...c, ...again, base_revision: row.revision, vault_id: row.vault_id });
     case "keep-both":
     case "save-new": {
-      const item = c.item as Item;
+      const item = stripAttachments(c.item as Item);
       const named = answer === "keep-both" ? { ...item, name: `${item.name}${OFFLINE_COPY_SUFFIX}` } : item;
       return replaceChange(list, { ...c, ...again, kind: "create", item_id: newId, base_revision: null, item: named });
     }
@@ -365,7 +381,7 @@ export interface Marker {
 
 export function markerOf(c: OfflineChange): Marker {
   if (c.state === "held") return { state: "held", text: `Not sent: ${c.reason ?? "try again later."}` };
-  if (c.state === "conflict") return { state: "conflict", text: c.reason === DELETED_TEXT || c.reason === MOVED_TEXT ? c.reason : CONFLICT_TEXT };
+  if (c.state === "conflict") return { state: "conflict", text: c.reason === DELETED_TEXT || c.reason === TRASHED_TEXT || c.reason === MOVED_TEXT ? c.reason : CONFLICT_TEXT };
   return { state: "waiting", text: WAITING_TEXT };
 }
 
