@@ -68,7 +68,6 @@ import {
   ReviewNeededError,
   personState,
   resignVault,
-  signsSharing,
   type FoundUser,
   notePolicyViolations,
   reauth,
@@ -412,7 +411,7 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   // Worked out from this app's own key, never taken from the server: it is what others compare a key the server gave them with.
-  // With signed sharing, the identity fingerprint (user id, encryption and signing key); before, the encryption key's.
+  // The identity fingerprint (user id, encryption and signing key); before the account has a signing key, the encryption key's.
   useVault();
   const identityFp = identityFingerprint();
   const fp = identityFp ?? getAccount()?.fingerprint() ?? (typeof account.fingerprint === "string" ? account.fingerprint : null);
@@ -2012,9 +2011,8 @@ function VaultCard({ vault, count, shareAsked }: { vault: Vault; count: number; 
   const canManage = vault.role === "owner" || vault.role === "admin";
   // Signed sharing: a vault without a member roster yet may be shared from before; its managers are asked to sign it.
   const [unsignedShared, setUnsignedShared] = useState(false);
-  const signing = signsSharing();
   useEffect(() => {
-    if (!signing || !canManage || vault.rosterSeq !== 0) return setUnsignedShared(false);
+    if (!canManage || vault.rosterSeq !== 0) return setUnsignedShared(false);
     let live = true;
     loadMembers(vault.id)
       .then((a) => live && setUnsignedShared(needsSigning(a)))
@@ -2022,7 +2020,7 @@ function VaultCard({ vault, count, shareAsked }: { vault: Vault; count: number; 
     return () => {
       live = false;
     };
-  }, [signing, canManage, vault.id, vault.rosterSeq]);
+  }, [canManage, vault.id, vault.rosterSeq]);
 
   async function leave() {
     await leaveVault(vault.id);
@@ -2104,7 +2102,6 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
   // Signed sharing: the member review the user confirms before the members are signed (the vault's first signed list,
   // re-signing, or people the signed list names who are gone). Confirming runs the change again with that review.
   const [review, setReview] = useState<{ review: ReviewView; title: string; action: string; run: (c: Confirmation) => Promise<void> } | null>(null);
-  const signing = signsSharing();
 
   async function secure(confirmed?: Confirmation) {
     setSecuring(true);
@@ -2214,7 +2211,7 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
           </div>
         </div>
       )}
-      {signing && unsigned && members && (
+      {unsigned && members && (
         <div className="alert alert-warn stack-s" role="note">
           <strong>Sign this vault</strong>
           <span>
@@ -2249,7 +2246,7 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
               const invited = m.status === "invited";
               const self = m.user_id === userId;
               // A known person is called by the email pinned for them; the server's only as "listed by your server as …".
-              const label = signing && !self ? personLabel(personState(m, m.email).pinnedEmail, m.email, m.name) : personLabel(null, m.email, m.name);
+              const label = !self ? personLabel(personState(m, m.email).pinnedEmail, m.email, m.name) : personLabel(null, m.email, m.name);
               return (
                 <div key={m.user_id} role="listitem">
                   {self ? (
@@ -2270,16 +2267,10 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
                         Invited{m.invited_at ? ` ${formatDate(m.invited_at)}` : ""}. The vault reaches them once they accept.
                       </span>
                     )}
-                    {signing ? (
-                      <span className="row row-wrap">
-                        <PersonTrust identity={m} email={m.email} compact />
-                        {m.key_kind === "sealed" && m.share === null && <span className="badge badge-attn">{NOT_YET_SIGNED}</span>}
-                      </span>
-                    ) : (
-                      <span className="fingerprint-s" title="Public key fingerprint">
-                        {safeFingerprint(m.public_key)}
-                      </span>
-                    )}
+                    <span className="row row-wrap">
+                      <PersonTrust identity={m} email={m.email} compact />
+                      {m.key_kind === "sealed" && m.share === null && <span className="badge badge-attn">{NOT_YET_SIGNED}</span>}
+                    </span>
                   </span>
                   {invited && <span className="badge">Invited</span>}
                   <span className="badge">{ROLE_LABEL[m.role] ?? m.role}</span>
@@ -2389,9 +2380,8 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
 function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[]; onAdded: () => Promise<void> }) {
   const [email, setEmail] = useState("");
   const [found, setFound] = useState<(FoundUser & { email: string }) | null>(null);
-  const signing = signsSharing();
   // Signed sharing: their identity against the account's known keys (changed keys stop the share).
-  const person = found && signing ? personState(found, found.email) : null;
+  const person = found ? personState(found, found.email) : null;
   const blocked = !!person && (person.status === "changed" || person.status === "email_conflict" || person.status === "invalid");
   const [trusting, setTrusting] = useState(false);
   const [review, setReview] = useState<ReviewView | null>(null);
@@ -2490,7 +2480,7 @@ function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[
               {foundLabel!.sub && <div className="row-sub">{foundLabel!.sub}</div>}
             </div>
           </div>
-          {person ? (
+          {person && (
             <div className="field">
               <span>{person.signing ? "Their identity fingerprint" : "Their key fingerprint"}</span>
               <div className="fingerprint">{person.fingerprint ?? "Unavailable"}</div>
@@ -2534,15 +2524,6 @@ function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[
                   onClose={() => setTrusting(false)}
                 />
               )}
-            </div>
-          ) : (
-            <div className="field">
-              <span>Their key fingerprint</span>
-              <div className="fingerprint">{safeFingerprint(found.public_key)}</div>
-              <span className="field-hint">
-                Ask {found.name || "them"} to open Settings, then Account, and read you their fingerprint. Share only if it matches exactly. If it doesn't,
-                don't share and tell your PassAuth administrator.
-              </span>
             </div>
           )}
           {existing && existing.status === "invited" && (

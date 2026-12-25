@@ -3,7 +3,7 @@
  * invitee sees it signed and only signed invitations can be accepted, key replacement signs every share and sends
  * every item's revision (and tries again after a concurrent edit), `members_changed` names who differs, people who
  * left need a confirmation, vaults from before are labelled and can be re-signed, a vault whose check fails is never
- * opened, and servers without `signed_sharing` get the requests from before.
+ * opened, and nothing unsigned is ever sent, also when the app locks meanwhile.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as core from "../wasm/passauth_core";
@@ -978,6 +978,42 @@ describe("round 5 (web)", () => {
     await signIn("bob");
     await declineInvitation(vid());
     expect(savedPins("bob")?.left?.[vid()]).toBeUndefined();
+  });
+});
+
+describe("a lock around a signed change", () => {
+  const writes = () => w.calls.filter((c) => c.method !== "GET" && c.path.startsWith("/vaults/"));
+
+  it("sends nothing for a share, a key replacement or a re-signing when the app locks before the members arrive", async () => {
+    for (const change of [() => shareVault(vid(), found("bob"), "write"), () => rotateVaultKey(vid()), () => resignVault(vid())]) {
+      newWorld(["vault_invitations", "signed_sharing"]);
+      legacyShare("carol", "read");
+      await signIn("alice");
+      let locked = false;
+      h.handler = async (path, opts) => {
+        const answer = await handle(path, opts);
+        if (path.endsWith("/members")) {
+          lock();
+          locked = true;
+        }
+        return answer;
+      };
+      await expect(change()).rejects.toThrow(/locked/);
+      expect(locked).toBe(true);
+      expect(writes()).toEqual([]);
+    }
+  });
+
+  it("answers no invitation while locked", async () => {
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    await signIn("bob");
+    const shown = shownInvitation();
+    lock();
+    w.calls = [];
+    await expect(acceptInvitation(vid(), shown)).rejects.toThrow(/locked/);
+    await expect(declineInvitation(vid())).rejects.toThrow(/locked/);
+    expect(writes()).toEqual([]);
   });
 });
 
