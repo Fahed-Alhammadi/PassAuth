@@ -103,6 +103,8 @@ struct RootView: View {
                 // The AutoFill extension may have rotated tokens or saved a passkey meanwhile.
                 model.repo.store.reload()
                 Task { await model.repo.refreshIfStale() }
+                // PassAuth may have been turned on for AutoFill in the Settings app meanwhile.
+                Task { await model.repo.refreshIdentitiesIfTurnedOn() }
                 // Notifications may have been turned on or off in the Settings app meanwhile.
                 Task { await model.push.refreshPermission() }
             }

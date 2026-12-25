@@ -496,6 +496,8 @@ public final class VaultRepository {
     @ObservationIgnored let requiresSignedSharing = true
     #endif
     @ObservationIgnored private var pendingMaster: MasterKeys?
+    /// `dropUnfinishedAccount` ran.
+    @ObservationIgnored private var checkedUnfinished = false
     @ObservationIgnored private var pendingRemember = ""
     /// A sign-in request to another device in progress (`beginDeviceLogin`): its key, made for
     /// it and never stored, waits here in memory, also through two-step login.
@@ -606,6 +608,10 @@ public final class VaultRepository {
     public init(store: SecureStore, api: ApiClient) {
         self.store = store
         self.api = api
+        identities.persisted = { [weak self] in
+            self?.store.reload()
+            return self?.store.get().file.identityFingerprint
+        }
         identities.onWritten = { [weak self] fingerprint in
             self?.store.update { $0.file.identityFingerprint = fingerprint }
         }
@@ -663,8 +669,25 @@ public final class VaultRepository {
     /// server's policy now limits the timeout: it is lowered first, which drops them).
     public func start() async {
         store.load()
+        dropUnfinishedAccount()
         await enforceTimeoutLimit()
         if await restorePersisted() { afterOpen() }
+    }
+
+    /// At the app's start: an "Add account" left unfinished by an earlier run is dropped, and the
+    /// account used before is active again. Once per run, so it never takes the record of a sign-in
+    /// that is under way; the only record (a first set-up) stays.
+    private func dropUnfinishedAccount() {
+        guard isApp, store.loaded, !checkedUnfinished else { return }
+        checkedUnfinished = true
+        let s = store.get()
+        guard pendingMaster == nil, s.file.isAdding(tokens: s.secrets.tokens),
+              let back = ([s.file.previousId].compactMap { $0 } + s.file.order).first(where: { s.file.accounts[$0]?.isListed == true }) else { return }
+        store.update { st in
+            st.file.accounts[st.file.activeId] = nil
+            st.file.activeId = back
+            st.file.previousId = nil
+        }
     }
 
     // MARK: Server
@@ -713,14 +736,6 @@ public final class VaultRepository {
                 st.secrets.tokens[id] = nil
             }
         }
-    }
-
-    /// Whether the server allows sign-ups (from `/api/config`); nil if unknown.
-    public func signupsAllowed() async -> Bool? {
-        guard let server = store.get().active?.server, let url = URL(string: server + "/api/config"),
-              let (data, _) = try? await api.get(url), let j = try? JSON.parse(data), let v = j["signups_allowed"]
-        else { return nil }
-        return v.bool
     }
 
     // MARK: Login
@@ -888,6 +903,7 @@ public final class VaultRepository {
             a.biometric = false
             s.file.accounts[id] = a
             s.file.activeId = id
+            s.file.previousId = nil
             s.secrets.tokens[id] = Tokens(access: result.str("access_token"), refresh: result.str("refresh_token"))
             s.secrets.persistedKeys[id] = nil
         }
@@ -1017,15 +1033,16 @@ public final class VaultRepository {
         store.updateAccount(id) { $0.biometric = false }
     }
 
-    /// Unlock with Face ID / Touch ID. Returns false when the user cancelled.
-    public func unlockWithBiometric(reason: String) async throws -> Bool {
+    /// Unlock with Face ID / Touch ID. Returns false when the user cancelled. `cancelTitle`: the
+    /// prompt's own way out, naming what follows.
+    public func unlockWithBiometric(reason: String, cancelTitle: String = "Use master password") async throws -> Bool {
         try await lock.run {
             let s = store.get()
             let id = s.activeId
             guard let a = s.active else { throw UserError("Sign in first.") }
             guard a.biometric else { throw UserError("Biometric unlock is off.") }
             guard let bundle = a.bundle else { throw UserError("Unlock with your master password.") }
-            let result = await Task.detached(priority: .userInitiated) { Keychain.readBiometric(id, reason: reason) }.value
+            let result = await Task.detached(priority: .userInitiated) { Keychain.readBiometric(id, reason: reason, cancelTitle: cancelTitle) }.value
             switch result {
             case .cancelled:
                 return false
@@ -1167,7 +1184,7 @@ public final class VaultRepository {
             twoStepGated.remove(id)
             violations[id] = nil
         }
-        identities.clear()
+        identities.clear(force: true)
         let work = ended.map { e in Task { await api.logoutRemote(server: e.server, tokens: e.tokens) } }
         for w in work { await w.value }
     }
@@ -1194,6 +1211,8 @@ public final class VaultRepository {
             twoStepGated.remove(id)
             violations[id] = nil
             closeSession(id)
+            // AutoFill in its own process may have written this account's logins again since.
+            identities.clear(force: true)
             pendingMaster = nil
             Keychain.deleteBiometric(id)
             store.deleteCache(id)
@@ -1242,6 +1261,7 @@ public final class VaultRepository {
             store.update { st in
                 if unfinished { st.file.accounts[st.file.activeId] = nil }
                 st.file.activeId = id
+                st.file.previousId = nil
             }
             if sessions[id] != nil { try? await syncLocked(fallbackToCache: true, cacheFirst: true) }
             refreshIdentities()
@@ -1260,6 +1280,8 @@ public final class VaultRepository {
             store.update { st in
                 st.file.accounts = st.file.accounts.filter { !$0.value.server.isEmpty && (!$0.value.email.isEmpty || st.secrets.tokens[$0.key] != nil) }
                 st.file.accounts[id] = AccountData()
+                // Kept from the first "Add account" when the unfinished one is started over.
+                if st.file.accounts[st.file.activeId]?.isListed == true { st.file.previousId = st.file.activeId }
                 st.file.activeId = id
             }
         }
@@ -1273,6 +1295,7 @@ public final class VaultRepository {
                 store.update { st in
                     st.file.accounts[st.file.activeId] = nil
                     st.file.activeId = to
+                    st.file.previousId = nil
                 }
             }
             if sessions[to] != nil { try? await syncLocked(fallbackToCache: true) }
@@ -2235,6 +2258,14 @@ public final class VaultRepository {
         guard let v = vault, sessions[s.activeId] != nil else { return identities.clear() }
         identities.replace(IdentityMapper.records(v.entries, defaultMatch: s.settings.defaultMatch, suggestAll: s.settings.suggestsEveryLogin,
                                                    itemNames: s.settings.namesSuggestionRows, skipSharedDomains: s.settings.skipsSharedDomains))
+    }
+
+    /// The app is on screen again: when PassAuth was turned on for AutoFill meanwhile (in the
+    /// Settings app), the logins are written again (locked: with the next unlock).
+    public func refreshIdentitiesIfTurnedOn() async {
+        guard await identities.turnedOn() else { return }
+        identities.invalidate()
+        if vault != nil { refreshIdentities() }
     }
 
     /// Decrypt a copy, reusing what `previous` already opened: a vault key whose header
@@ -3625,6 +3656,8 @@ public final class VaultRepository {
             twoStepGated.remove(id)
             violations[id] = nil
             closeSession(id)
+            // AutoFill in its own process may have written this account's logins again since.
+            identities.clear(force: true)
             pendingMaster = nil
             Keychain.deleteBiometric(id)
             store.deleteCache(id)
@@ -3718,12 +3751,16 @@ public final class VaultRepository {
 
     /// Save a new passkey (AutoFill) in the login the user chose (`PasskeyLogic.saveTargets`),
     /// or a new login. Syncs first, so the vault isn't the offline copy and revisions are current.
-    public func storePasskey(_ p: Passkey, target: String) async throws {
+    /// Throws `SaveChoiceChanged`, with nothing written, when the chosen login can't take it any
+    /// more. `newItemId`: the id a new login gets, kept by the sheet across its retries: a save
+    /// whose answer was lost is finished, not made twice.
+    public func storePasskey(_ p: Passkey, target: String, newItemId: String? = nil) async throws {
         try await syncBeforeSave()
         guard let v = vault else { throw UserError("Your vault is locked.") }
-        switch PasskeyLogic.storePlan(v, p, target: target) {
+        switch try PasskeyLogic.storePlan(v, p, target: target, newItemId: newItemId) {
         case .attach(let e, let item): try await updateItem(e, item)
-        case .create(let item): try await createItem(item, vaultId: nil)
+        case .create(let item): try await createItem(item, vaultId: nil, id: newItemId)
+        case .saved: break
         }
     }
 

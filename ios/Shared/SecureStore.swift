@@ -73,7 +73,9 @@ public final class SecureStore {
             // state that the next change would write over the real one.
             loaded = false
             return
-        case .corrupt: s = Stored()
+        case .corrupt:
+            s = Stored()
+            s.forExtension = role == .appExtension
         }
         if s.file.deviceId.isEmpty { s.file.deviceId = UUID().uuidString.lowercased() }
         stored = s
@@ -93,6 +95,7 @@ public final class SecureStore {
         guard let plain = open(blob, aad: "state", key: k),
               let f = try? JSONDecoder().decode(StoredFile.self, from: plain) else { return .corrupt }
         var s = Stored()
+        s.forExtension = role == .appExtension
         s.file = f
         switch Keychain.lookup("secrets") {
         case .found(let d):

@@ -229,6 +229,20 @@ public struct StoredFile: Codable, Equatable, Sendable {
     /// starts fresh (macOS runs the extension per request) skips rewriting an unchanged store.
     /// Optional, so files written before it exists decode (`decodeIfPresent`).
     public var identityFingerprint: String?
+    /// While an account is being added (its empty record is the active one): the account that was
+    /// active before, which AutoFill goes on using. Optional, as above.
+    public var previousId: String?
+
+    /// The active record is one that "Add account" started and nobody signed in to yet.
+    func isAdding(tokens: [String: Tokens]) -> Bool {
+        tokens[activeId] == nil && accounts[activeId].map { !$0.isListed } ?? false
+    }
+
+    /// The signed-in account to go on with while another one is being added: the one used before,
+    /// else the first in the list; nil when there is none.
+    func accountBeforeAdding(tokens: [String: Tokens]) -> String? {
+        ([previousId].compactMap { $0 } + order).first { accounts[$0]?.isListed == true && tokens[$0] != nil }
+    }
 }
 
 /// Secrets kept in the Keychain (this device only, never backed up).
@@ -268,11 +282,18 @@ public struct Secrets: Codable, Equatable, Sendable {
 public struct Stored: Equatable, Sendable {
     public var file = StoredFile()
     public var secrets = Secrets()
+    /// Read by the AutoFill extension (set by `SecureStore`, never stored).
+    var forExtension = false
 
     public init() {}
 
-    public var activeId: String { file.activeId }
-    public var active: AccountData? { file.accounts[file.activeId] }
+    /// The active account. The AutoFill extension keeps to the account that was active before while
+    /// the app is adding one; the app's own choice (`file.activeId`) is never changed for that.
+    public var activeId: String {
+        guard forExtension, file.isAdding(tokens: secrets.tokens), let id = file.accountBeforeAdding(tokens: secrets.tokens) else { return file.activeId }
+        return id
+    }
+    public var active: AccountData? { file.accounts[activeId] }
     public var settings: Settings { file.settings }
 
     public func tokens(_ id: String) -> Tokens? { secrets.tokens[id] }

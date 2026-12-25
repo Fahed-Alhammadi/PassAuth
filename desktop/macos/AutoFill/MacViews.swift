@@ -92,6 +92,8 @@ struct MacAutofillRoot: View {
             MacList(model: model)
         case .confirmPasskey:
             MacPasskey(model: model)
+        case .reviewPasskey:
+            MacPasskeyReview(model: model)
         case .message(let title, let text):
             MacInfo(model: model, symbol: "exclamationmark.triangle", title: title, text: text)
         case .configured:
@@ -421,19 +423,6 @@ struct MacList: View {
     /// the user asks for a password instead.
     @State private var passkeyPrompt = true
 
-    /// What the suggestions depend on.
-    private struct Inputs: Equatable {
-        var revision: Int64?
-        var entries: Int
-        var match: UrlMatch
-        var suggestAll: Bool
-    }
-
-    private var inputs: Inputs {
-        Inputs(revision: model.repo.vault?.revision, entries: model.repo.vault?.entries.count ?? -1, match: model.state.settings.defaultMatch,
-               suggestAll: model.state.settings.suggestAllLogins)
-    }
-
     private static let log = Logger(subsystem: "io.passauth.autofill", category: "list")
 
     var body: some View {
@@ -452,7 +441,7 @@ struct MacList: View {
             Self.log.notice("list: \(model.pages.count) pages, \(suggestions.count) suggestions, \(model.repo.vault?.entries.count ?? -1) entries")
             searchFocused = suggestions.isEmpty && passkeys.isEmpty
         }
-        .onChange(of: inputs) { recompute() }
+        .onChange(of: model.listInputs) { recompute() }
     }
 
     private var picker: some View {
@@ -494,9 +483,7 @@ struct MacList: View {
                 if !searching && !model.pages.isEmpty {
                     Section("For this site") {
                         if suggestions.isEmpty {
-                            Text(model.onlyCodes ? "No login with a verification code for this site. Search your other logins."
-                                 : model.addSitePage != nil ? "No login saved for this site. If you use one of your logins here, add this site to it."
-                                 : "No login saved for this site. Search your other logins.")
+                            Text(model.noMatchText)
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(suggestions) { e in entryRow(e) }
@@ -521,7 +508,7 @@ struct MacList: View {
             }
             .listStyle(.inset)
             MacManifestNotice(repo: model.repo)
-            if model.repo.vault?.offline == true {
+            if model.showsDeviceCopy {
                 Divider()
                 Text("Showing the copy on this Mac.").font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -572,6 +559,7 @@ private struct MacPasskeySignIn: View {
                 let next = direction == .up ? selectedIndex - 1 : direction == .down ? selectedIndex + 1 : selectedIndex
                 if passkeys.indices.contains(next) { chosen = passkeys[next].1.credentialId }
             }
+            if let warning = model.repo.vault?.fillWarning { WarningNote(text: warning, identifier: "passkeyVaultWarning") }
         } actions: {
             MacPrimaryButton(title: model.busy ? "Signing in…" : "Sign in", busy: model.busy, enabled: selected != nil) {
                 if let (e, p) = selected { model.pickPasskey(e, p) }
@@ -581,6 +569,27 @@ private struct MacPasskeySignIn: View {
                 Button("Use a password instead", action: usePassword)
                     .accessibilityIdentifier("passkeyUsePassword")
                 Button("Cancel") { model.cancel() }
+            }
+        }
+    }
+}
+
+/// The passkey was picked in the system's sheet, but its vault carries a warning: seen first, then
+/// one button to sign in with it anyway.
+private struct MacPasskeyReview: View {
+    @Bindable var model: AutofillModel
+
+    var body: some View {
+        if let r = model.passkeyReview {
+            MacPrompt(site: r.rpId, title: "Sign in with this passkey?", subtitle: r.passkey.userName.isEmpty ? r.entry.item.name : r.passkey.userName,
+                      error: model.error) {
+                if let warning = model.repo.vault?.fillWarning { WarningNote(text: warning, identifier: "passkeyVaultWarning") }
+            } actions: {
+                MacPrimaryButton(title: model.busy ? "Signing in…" : "Sign in", busy: model.busy, action: model.confirmPasskeyReview)
+                    .accessibilityIdentifier("passkeySignIn")
+                MacQuietActions {
+                    Button("Cancel") { model.cancel() }.disabled(model.busy)
+                }
             }
         }
     }
@@ -679,7 +688,7 @@ struct MacAddSitePicker: View {
             targets = model.addSiteTargets
             searchFocused = true
         }
-        .onChange(of: model.repo.vault?.revision) { targets = model.addSiteTargets }
+        .onChange(of: model.listInputs) { targets = model.addSiteTargets }
     }
 
     /// "alex@example.com · gmail.com", and the vault's name for a login somebody shared.
@@ -794,18 +803,18 @@ struct MacPasskey: View {
 
 // MARK: Settings (configuration screen and the gear button)
 
-/// Default URI match options, as the iOS app's Settings → AutoFill (`ios/App/SettingsViews.swift`).
+/// Website matching options, as the iOS app's Settings → AutoFill (`ios/App/SettingsViews.swift`).
 /// Same values as `DesktopSettings.matches` and the desktop app's Settings (`desktop/src/app.ts`).
 private let defaultMatches: [(UrlMatch, String)] = [
-    (.domain, "Base domain"), (.host, "Host"), (.startsWith, "Starts with"), (.regex, "Regular expression"), (.exact, "Exact"), (.never, "Never"),
+    (.domain, "Base domain"), (.host, "Host"), (.startsWith, "Starts with"), (.exact, "Exact"), (.regex, "Regular expression"), (.never, "Never"),
 ]
 
 private func matchHelp(_ m: UrlMatch) -> String {
     switch m {
     case .host: "Same host name and port only: login.example.com doesn't match www.example.com."
-    case .startsWith: "The page address must start with the saved website address."
+    case .startsWith: "The page address must start with the saved one: example.com/shop matches example.com/shop/cart."
     case .regex: "A saved website written as a pattern (such as ^https://example\\.com/) is tested against the page address; a plain address matches by base domain. Advanced."
-    case .exact: "The page address must be exactly the saved website address."
+    case .exact: "The page address must be exactly the saved one: example.com/login matches only that page."
     case .never: "Never suggest or fill logins automatically. Items can still set their own matching."
     default: "login.example.com and www.example.com both match example.com."
     }
@@ -826,7 +835,7 @@ struct MacSettings: View {
             if onBack == nil {
                 Section {
                     Label {
-                        Text("PassAuth fills your logins, passkeys and verification codes in Safari and apps. Your vault stays encrypted: macOS only learns the website and username of each login.")
+                        Text("PassAuth fills your logins, passkeys and verification codes in Safari and apps. For its suggestions, macOS learns the website, user name, item name and passkey ID of your logins, never passwords or codes.")
                             .foregroundStyle(.secondary)
                     } icon: {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.paOk)
@@ -839,7 +848,7 @@ struct MacSettings: View {
                 LabeledContent("Vault", value: state.status == .unlocked ? "Unlocked" : "Locked")
             }
             Section {
-                Picker("Vault timeout", selection: Binding(get: { state.settings.vaultTimeout }, set: { setTimeout($0) })) {
+                Picker("Lock after", selection: Binding(get: { state.settings.vaultTimeout }, set: { setTimeout($0) })) {
                     ForEach(TimedUnlockPolicy.choices, id: \.self) { Text($0.label).tag($0) }
                 }
                 if bio.available {
@@ -864,7 +873,7 @@ struct MacSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                Picker("Default URI match detection", selection: Binding(get: { state.settings.defaultMatch }, set: { v in
+                Picker("Website matching", selection: Binding(get: { state.settings.defaultMatch }, set: { v in
                     Task { await DesktopSettings.set(v, model.repo) } // also shown in the desktop app's Settings
                 })) {
                     ForEach(defaultMatches, id: \.0) { Text($0.1).tag($0.0) }

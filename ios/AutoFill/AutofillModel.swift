@@ -103,6 +103,8 @@ final class AutofillModel {
         case unlock
         case list
         case confirmPasskey
+        /// Sign in with the passkey picked in the system's sheet, although its vault carries a warning.
+        case reviewPasskey
         case message(title: String, body: String)
         case configured
         case confirmSave
@@ -136,6 +138,13 @@ final class AutofillModel {
     /// A new login's id, the same for every Save of this sheet (an attempt whose answer was lost
     /// isn't saved twice; see `VaultRepository.createItem`).
     @ObservationIgnored private let newItemId = UUID().uuidString.lowercased()
+    /// The passkey made for this registration, the same for every press of Save in this sheet.
+    @ObservationIgnored private var madePasskey: (keys: NewPasskey, record: Passkey)?
+    /// A passkey picked in the system's sheet from a vault with a warning (`Screen.reviewPasskey`).
+    private(set) var passkeyReview: (entry: Entry, passkey: Passkey, rpId: String, clientDataHash: Data)?
+    /// The first check with the server ended, with or without an answer: only then does the list
+    /// say that it shows the copy on this device.
+    private(set) var checkedServer = false
     /// Debug builds: memory measured around unlocking (for the extension memory limit).
     private(set) var memoryNote = ""
     @ObservationIgnored weak var context: ASCredentialProviderExtensionContext?
@@ -146,8 +155,13 @@ final class AutofillModel {
     private(set) var generated: [PasswordGeneration.Candidate] = []
     private(set) var generatePlan: PasswordGeneration.Plan?
 
-    init(request: AutofillRequest) {
+    /// `repo`: tests only (nil: the extension's own store).
+    init(request: AutofillRequest, repo given: VaultRepository? = nil) {
         self.request = request
+        if let given {
+            repo = given
+            return
+        }
         #if os(macOS)
         // macOS: the desktop app's extension has its own sign-in and owns its state (no app shares it).
         let store = SecureStore(role: .app)
@@ -155,6 +169,15 @@ final class AutofillModel {
         let store = SecureStore(role: .appExtension)
         #endif
         let api = ApiClient(store: store)
+        #if os(iOS)
+        // iOS suspends or ends the extension soon after it answered. A token refresh under way
+        // holds a lock in the shared container, and the server has already replaced the token:
+        // ask for the time to store the new one.
+        api.beginBackgroundWork = {
+            let work = ExpiringWork("PassAuth token refresh")
+            return { work.end() }
+        }
+        #endif
         repo = VaultRepository(store: store, api: api)
         repo.preferCache = true
     }
@@ -166,7 +189,7 @@ final class AutofillModel {
     func start() async {
         repo.store.load()
         #if os(macOS)
-        // A newer "Default URI match detection" picked in the desktop app's Settings.
+        // A newer "Website matching" picked in the desktop app's Settings.
         await DesktopSettings.adopt(repo)
         #endif
         // Generating needs only the generator settings, not the vault.
@@ -297,7 +320,7 @@ final class AutofillModel {
     /// (`os_proc_available_memory`, device only) instead of being killed mid-way.
     var masterPasswordFits: Bool {
         guard let available = MemoryStats.available() else { return true }
-        let need = UInt64(repo.kdfMemoryKiB ?? 128 * 1024) * 1024 + 16 * 1_048_576
+        let need = UInt64(repo.kdfMemoryKiB ?? AutofillUnlock.defaultMemoryKiB) * 1024 + 16 * 1_048_576
         return available >= need
     }
 
@@ -319,6 +342,7 @@ final class AutofillModel {
             } catch {
                 self.error = errorMessage(error)
                 busy = false
+                leaveIfSignedOut()
             }
         }
     }
@@ -330,7 +354,8 @@ final class AutofillModel {
         Task {
             do {
                 let before = MemoryStats.footprint().current
-                if try await repo.unlockWithBiometric(reason: saveInfo == nil ? "Unlock PassAuth to fill" : "Unlock PassAuth to save the login") {
+                if try await repo.unlockWithBiometric(reason: saveInfo == nil ? "Unlock PassAuth to fill" : "Unlock PassAuth to save the login",
+                                                      cancelTitle: masterPasswordFits ? "Use master password" : "Cancel") {
                     noteMemory("biometric", before)
                     unlockedHere = true
                     #if os(macOS)
@@ -342,6 +367,7 @@ final class AutofillModel {
                 }
             } catch { self.error = errorMessage(error) }
             busy = false
+            leaveIfSignedOut()
         }
     }
 
@@ -368,18 +394,14 @@ final class AutofillModel {
             }
             screen = .list
             // The copy on the device opened instantly; catch up with the server in the background.
-            Task { await repo.refreshIfStale() }
+            Task { await catchUp() }
         case .configuration:
             repo.identities.invalidate()
             repo.refreshIdentities()
             screen = .configured
-            Task { await repo.refreshIfStale() }
+            Task { await catchUp() }
         case .registerPasskey:
-            if let r = registration, let v = repo.vault {
-                let choices = PasskeyLogic.saveChoices(v, rpId: r.rpId, userName: r.user)
-                passkeyTargets = choices.map(\.entry)
-                passkeyTarget = PasskeyLogic.defaultTarget(choices)
-            }
+            resetPasskeyChoice()
             screen = .confirmPasskey
         case .credential(let r):
             await provide(r)
@@ -393,8 +415,8 @@ final class AutofillModel {
                 Task {
                     // Offered from the copy on the device; the server may know more logins.
                     let before = repo.vault?.revision
-                    await repo.refreshIfStale()
-                    guard repo.vault?.revision != before, !busy else { return }
+                    await catchUp()
+                    guard screen == .confirmSave, repo.vault?.revision != before, !busy else { return }
                     resetSaveChoice()
                     // Saved from another device in the meantime: nothing left to ask.
                     if case .unchanged? = savePlan, !saveTargetPicked { completeSave() }
@@ -405,6 +427,29 @@ final class AutofillModel {
         }
     }
 
+    /// Catch up with the server behind the screen shown.
+    private func catchUp() async {
+        await repo.refreshIfStale()
+        checkedServer = true
+        leaveIfSignedOut()
+    }
+
+    /// The server ended this session (signed out from another device, or the master password was
+    /// changed): the vault is closed, so a screen about its logins would look as if they were gone.
+    private func leaveIfSignedOut() {
+        guard !finished, !busy else { return }
+        switch repo.state.status {
+        case .unlocked: return
+        case .locked: screen = .unlock
+        case .setup, .loggedOut:
+            #if os(macOS)
+            screen = .signedOut
+            #else
+            message("Your session ended", "Open the PassAuth app and sign in again.")
+            #endif
+        }
+    }
+
     private func provide(_ r: any ASCredentialRequest) async {
         let recordId = r.credentialIdentity.recordIdentifier
         if let pk = r as? ASPasskeyCredentialRequest {
@@ -412,6 +457,13 @@ final class AutofillModel {
             let found = repo.passkeysFor(id.relyingPartyIdentifier).first { _, p in PasskeyLogic.b64urlDecode(p.credentialId) == id.credentialID }
             guard let (entry, passkey) = found else {
                 return message("Passkey not found", "This passkey is no longer in your PassAuth vault. Sign in another way, then save a new passkey for this site.")
+            }
+            if repo.vault?.fillNeedsReview(entry) ?? true {
+                // As for passwords: never used unseen while the copy carries a warning.
+                Self.log.notice("provide: the copy is warned, asking before the passkey is used")
+                passkeyReview = (entry, passkey, id.relyingPartyIdentifier, pk.clientDataHash)
+                screen = .reviewPasskey
+                return
             }
             await assertPasskey(entry, passkey, rpId: id.relyingPartyIdentifier, clientDataHash: pk.clientDataHash)
             return
@@ -427,7 +479,7 @@ final class AutofillModel {
             Self.log.notice("provide: the copy is warned, showing the list")
             reviewing = true
             screen = .list
-            Task { await repo.refreshIfStale() }
+            Task { await catchUp() }
             return
         }
         if isOneTimeCode(r) { fillCode(entry) } else { fill(entry) }
@@ -457,6 +509,23 @@ final class AutofillModel {
         if case .credential(let r) = request, reviewing { return isOneTimeCode(r) }
         return false
     }
+
+    /// What the lists of logins for a site are computed from: they change only with this.
+    struct ListInputs: Equatable {
+        var revision: Int64?
+        var entries: Int
+        var match: UrlMatch
+        var suggestAll: Bool
+    }
+
+    var listInputs: ListInputs {
+        ListInputs(revision: repo.vault?.revision, entries: repo.vault?.entries.count ?? -1, match: state.settings.defaultMatch,
+                   suggestAll: state.settings.suggestAllLogins)
+    }
+
+    /// The server couldn't be reached: the list is from the copy on this device. Not said before
+    /// the first check ended (every list opens from that copy).
+    var showsDeviceCopy: Bool { checkedServer && repo.vault?.offline == true }
 
     var suggestions: [Entry] {
         guard let v = repo.vault else { return [] }
@@ -497,7 +566,41 @@ final class AutofillModel {
 
     func pickPasskey(_ e: Entry, _ p: Passkey) {
         guard case .list(_, let params?) = request else { return }
-        Task { await assertPasskey(e, p, rpId: params.rpId, clientDataHash: params.clientDataHash) }
+        usePasskey(e, p, rpId: params.rpId, clientDataHash: params.clientDataHash)
+    }
+
+    /// "Sign in" on the screen that shows the vault's warning.
+    func confirmPasskeyReview() {
+        guard let r = passkeyReview else { return }
+        usePasskey(r.entry, r.passkey, rpId: r.rpId, clientDataHash: r.clientDataHash)
+    }
+
+    /// One press, one check of the user: busy until the request is answered or the check failed.
+    private func usePasskey(_ e: Entry, _ p: Passkey, rpId: String, clientDataHash: Data) {
+        guard !busy, !finished else { return }
+        busy = true
+        Task {
+            await assertPasskey(e, p, rpId: rpId, clientDataHash: clientDataHash)
+            // Answered: the sheet shows progress until the system closes it (`complete`).
+            if !finished { busy = false }
+        }
+    }
+
+    /// The account the logins are from, when there is more than one on this device: AutoFill works
+    /// with the one that is active in the app.
+    var accountNote: String? {
+        let s = state
+        guard s.accounts.count > 1 else { return nil }
+        return "Logins of \(s.email). To use another account, switch to it in the PassAuth app."
+    }
+
+    /// What the list says when nothing is saved for the site, naming the account if there are several.
+    var noMatchText: String {
+        let whose = state.accounts.count > 1 ? " in \(state.email)" : ""
+        if onlyCodes { return "No login with a verification code for this site\(whose). Search your other logins." }
+        return addSitePage != nil
+            ? "No login saved for this site\(whose). If you use one of your logins here, add this site to it."
+            : "No login saved for this site\(whose). Search your other logins."
     }
 
     // MARK: Fill
@@ -512,7 +615,7 @@ final class AutofillModel {
 
     func fillCode(_ e: Entry) {
         guard let code = Clipboard.totp(e.item.login?.totp) else {
-            return message("No verification code", "This login has no valid authenticator key. Open the login in PassAuth and add the key again.")
+            return message("No verification code", "This login has no valid setup key. Open the login in PassAuth and add the key again.")
         }
         if #available(iOS 18.0, macOS 15.0, *) {
             complete { ctx in ctx.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code), completionHandler: nil) }
@@ -538,10 +641,6 @@ final class AutofillModel {
     var addSiteTargets: [Entry] {
         guard let page = addSitePage, let v = repo.vault else { return [] }
         return AddSite.targets(page: page, vault: v, defaultMatch: state.settings.defaultMatch)
-    }
-
-    func addSiteSearch(_ query: String) -> [Entry] {
-        AutofillMatcher.search(query, addSiteTargets)
     }
 
     /// The warning for a login in a shared vault: everyone in it sees the new website.
@@ -595,6 +694,7 @@ final class AutofillModel {
             } catch {
                 self.error = errorMessage(error)
                 busy = false
+                leaveIfSignedOut()
             }
         }
     }
@@ -649,6 +749,14 @@ final class AutofillModel {
         }
     }
 
+    /// "Save in" for a new passkey, from the vault as currently open.
+    private func resetPasskeyChoice() {
+        guard let r = registration, let v = repo.vault else { return }
+        let choices = PasskeyLogic.saveChoices(v, rpId: r.rpId, userName: r.user)
+        passkeyTargets = choices.map(\.entry)
+        passkeyTarget = PasskeyLogic.defaultTarget(choices)
+    }
+
     var registration: (rpId: String, user: String)? {
         guard case .registerPasskey(let r) = request, let id = r.credentialIdentity as? ASPasskeyCredentialIdentity else { return nil }
         return (id.relyingPartyIdentifier, id.userName)
@@ -659,7 +767,11 @@ final class AutofillModel {
         busy = true
         error = nil
         Task {
-            defer { busy = false }
+            // Answered: the sheet shows progress until the system closes it (`complete`).
+            defer {
+                if !finished { busy = false }
+                leaveIfSignedOut()
+            }
             guard await verifyUser("Save a passkey for \(id.relyingPartyIdentifier)") else { return }
             if !r.supportedAlgorithms.isEmpty && !r.supportedAlgorithms.contains(ASCOSEAlgorithmIdentifier(rawValue: PasskeyLogic.es256)) {
                 return message("Can't save this passkey", "PassAuth creates ES256 passkeys only, and this website doesn't accept them.")
@@ -667,18 +779,28 @@ final class AutofillModel {
             let rp = id.relyingPartyIdentifier.lowercased()
             // Checked only after the user agreed, so a website can't probe the vault silently.
             if #available(iOS 18.0, macOS 15.0, *), let excluded = r.excludedCredentials?.map(\.credentialID) {
-                let all = repo.vault?.entries.flatMap { $0.item.login?.passkeys ?? [] } ?? []
+                // Not the one made here a moment ago, whose save may have landed without an answer.
+                let all = (repo.vault?.entries.flatMap { $0.item.login?.passkeys ?? [] } ?? []).filter { $0.credentialId != madePasskey?.record.credentialId }
                 if PasskeyLogic.excludedExists(excluded, rpId: rp, all: all) {
                     return cancel(.matchedExcludedCredential)
                 }
             }
             do {
-                let created = try await Task.detached { try passkeyCreate(rpId: rp) }.value
-                let p = PasskeyLogic.record(rpId: rp, userName: id.userName, userHandle: id.userHandle, created: created, now: Int64(Date().timeIntervalSince1970))
-                try await repo.storePasskey(p, target: passkeyTarget)
+                // Pressing Save again after a lost answer finishes that save instead of making a second passkey.
+                if madePasskey == nil {
+                    let keys = try await Task.detached { try passkeyCreate(rpId: rp) }.value
+                    madePasskey = (keys, PasskeyLogic.record(rpId: rp, userName: id.userName, userHandle: id.userHandle, created: keys,
+                                                             now: Int64(Date().timeIntervalSince1970)))
+                }
+                guard let (created, p) = madePasskey else { return }
+                try await repo.storePasskey(p, target: passkeyTarget, newItemId: newItemId)
                 await repo.identities.flush()
                 let cred = ASPasskeyRegistrationCredential(relyingParty: rp, clientDataHash: r.clientDataHash, credentialID: created.credentialId, attestationObject: created.attestationObject)
                 complete { ctx in ctx.completeRegistrationRequest(using: cred, completionHandler: nil) }
+            } catch is VaultRepository.SaveChoiceChanged {
+                // Nothing was written: show where it can go now and let the user confirm again.
+                resetPasskeyChoice()
+                self.error = "Your vault changed while this was open. Check “Save in”, then confirm again."
             } catch {
                 self.error = errorMessage(error)
             }
@@ -802,7 +924,10 @@ final class AutofillModel {
         error = nil
         let add = saveAddsTo
         Task {
-            defer { busy = false }
+            defer {
+                if !finished { busy = false }
+                leaveIfSignedOut()
+            }
             do {
                 if let add {
                     // The same account for another site: this site is added to it (re-checked
@@ -928,11 +1053,18 @@ final class AutofillModel {
     /// credential identity store there (on iOS the app does too), so the write started by the
     /// last sync or unlock must land first; otherwise Safari never learns which logins fit which
     /// site and only offers the full list.
+    ///
+    /// A token refresh under way must store its new tokens too, or this session ends with its
+    /// next use: macOS waits for it here, iOS answers at once and grants the time
+    /// (`beginBackgroundWork`). A refresh that hasn't started yet no longer does.
     private func handOver(_ body: @escaping @MainActor (ASCredentialProviderExtensionContext) -> Void) {
         guard let context else { return }
+        repo.api.stopNewRefreshes()
         #if os(macOS)
         Task { @MainActor in
-            await repo.identities.flush(timeout: .seconds(2))
+            async let identities: Void = repo.identities.flush(timeout: .seconds(2))
+            async let refresh: Void = repo.api.settleRefreshes(timeout: .seconds(2))
+            _ = await (identities, refresh)
             body(context)
         }
         #else
@@ -951,3 +1083,21 @@ final class AutofillModel {
         screen = .message(title: title, body: body)
     }
 }
+
+#if os(iOS)
+/// Time for work that must not be cut off when iOS suspends or ends the extension
+/// (`performExpiringActivity`: extensions have no background tasks). Its block runs on a
+/// background queue and holds the time for as long as it hasn't returned: until `end`, or until
+/// iOS says that the time is up.
+final class ExpiringWork: Sendable {
+    private let done = DispatchSemaphore(value: 0)
+
+    init(_ reason: String) {
+        ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { [done] expired in
+            if expired { done.signal() } else { done.wait() }
+        }
+    }
+
+    func end() { done.signal() }
+}
+#endif

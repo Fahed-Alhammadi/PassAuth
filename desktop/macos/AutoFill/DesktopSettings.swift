@@ -24,7 +24,7 @@ enum DesktopSettings {
         var suggestAllLogins: Bool?
     }
 
-    /// The values the "Default URI match detection" picker offers (never `.default`).
+    /// The values the "Website matching" picker offers (never `.default`).
     static let matches: [UrlMatch] = [.domain, .host, .startsWith, .regex, .exact, .never]
 
     /// The desktop's setting to adopt: only well-formed data naming a known match, changed after this

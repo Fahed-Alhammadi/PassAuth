@@ -48,6 +48,11 @@ public final class ApiClient {
     /// and iOS terminates apps suspended while holding one). Returns the function ending it.
     public var beginBackgroundWork: (@MainActor () -> (@MainActor () -> Void))?
 
+    /// The AutoFill extension answered the system and may end at any moment: a refresh that runs
+    /// is finished (`settleRefreshes`), but no new one is started (its answer could get lost,
+    /// and the server treats the old refresh token as reused after that).
+    public private(set) var startsNoRefresh = false
+
     enum RefreshResult: Sendable { case refreshed, rejected, unavailable }
 
     /// Sent with every request to a PassAuth server (API v2): which app and version is asking.
@@ -265,6 +270,7 @@ public final class ApiClient {
     /// Rotate the tokens after `rejected` (the access token sent) got a 401.
     func refresh(_ accountId: String, rejected: String) async -> RefreshResult {
         if let running = refreshing[accountId] { return await running.value }
+        guard !startsNoRefresh else { return .unavailable }
         let task = Task<RefreshResult, Never> { @MainActor in
             let endWork = beginBackgroundWork?()
             defer { endWork?() }
@@ -272,6 +278,8 @@ public final class ApiClient {
             // The other process may be refreshing right now (one request, at most 20 s).
             guard let lock = await FileLock.acquire(lockURL, timeout: 25) else { return .unavailable }
             defer { lock.release() }
+            // Waited for the other process, and this one is about to end: leave the token alone.
+            guard !startsNoRefresh else { return .unavailable }
             store.reload()
             let s = store.get()
             guard let a = s.file.accounts[accountId], let tokens = s.tokens(accountId), let url = URL(string: a.server + "/api/auth/refresh") else { return .rejected }
@@ -298,6 +306,16 @@ public final class ApiClient {
         let result = await task.value
         refreshing[accountId] = nil
         return result
+    }
+
+    /// From now on no refresh is started (one that already asked the server goes on).
+    public func stopNewRefreshes() { startsNoRefresh = true }
+
+    /// Wait until the refreshes under way have stored their tokens, at most `timeout`. Starts none.
+    public func settleRefreshes(timeout: Duration) async {
+        let running = Array(refreshing.values)
+        guard !running.isEmpty else { return }
+        await waitAtMost(timeout) { for t in running { _ = await t.value } }
     }
 
     /// Best-effort sign-out with an account's own server and token.
@@ -361,5 +379,28 @@ public final class ApiClient {
             requestId: requestId,
             fields: j
         )
+    }
+}
+
+/// Runs `body` and returns when it is done or `timeout` has passed, whichever comes first (`body` goes on).
+@MainActor
+func waitAtMost(_ timeout: Duration, _ body: @escaping @MainActor () async -> Void) async {
+    let once = Once()
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        Task { await body(); once.run { c.resume() } }
+        Task { try? await Task.sleep(for: timeout); once.run { c.resume() } }
+    }
+}
+
+/// Runs only the first of several closures.
+final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func run(_ body: () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !done else { return }
+        done = true
+        body()
     }
 }

@@ -1,7 +1,7 @@
 import AuthenticationServices
 import CryptoKit
 import PassAuthCore
-import PassAuthKit
+@testable import PassAuthKit
 import XCTest
 
 /// AutoFill extension logic: service identifier matching, identity store mapping, passkeys.
@@ -23,7 +23,7 @@ final class AutofillTests: XCTestCase {
 
     // MARK: Service identifiers
 
-    func testPasskeySaveTargetsMatchTheSiteNotTheBaseDomain() {
+    func testPasskeySaveTargetsMatchTheSiteNotTheBaseDomain() throws {
         let cloudy = entry("c", name: "Cloudy", user: "fahed", urls: [("https://cloudy.example.com", .default)])
         let bazarr = entry("b", name: "Bazarr", user: "fahed", urls: [("https://bazarr.example.com", .default)])
         let gh = entry("g", name: "GitHub", user: "fahed@example.com", urls: [("github.com", .default)])
@@ -50,15 +50,15 @@ final class AutofillTests: XCTestCase {
         // A stale choice for another site isn't used.
         var p = Passkey()
         p.rpId = "cloudy.example.com"
-        guard case .create = PasskeyLogic.storePlan(v, p, target: "b") else { return XCTFail("bazarr must not get cloudy's passkey") }
-        guard case .attach(let t, _) = PasskeyLogic.storePlan(v, p, target: "c") else { return XCTFail("expected cloudy") }
+        XCTAssertThrowsError(try PasskeyLogic.storePlan(v, p, target: "b"), "bazarr must not get cloudy's passkey") { XCTAssertTrue($0 is VaultRepository.SaveChoiceChanged) }
+        guard case .attach(let t, _) = try PasskeyLogic.storePlan(v, p, target: "c") else { return XCTFail("expected cloudy") }
         XCTAssertEqual(t.id, "c")
     }
 
     /// A login for the exact host in a vault somebody shared (anyone can share one and put a
     /// login in it) is never the preselected place for a new passkey; it can still be chosen,
     /// and the row names its vault. A login in the user's own vault is preselected as before.
-    func testPasskeyDefaultTargetIsNeverInASharedVault() {
+    func testPasskeyDefaultTargetIsNeverInASharedVault() throws {
         func vault(_ entries: [Entry]) -> VaultData {
             var v = VaultData()
             v.entries = entries
@@ -93,9 +93,9 @@ final class AutofillTests: XCTestCase {
         // The shared login remains an explicit choice.
         var p = Passkey()
         p.rpId = "cloudy.example.com"
-        guard case .attach(let chosen, _) = PasskeyLogic.storePlan(v, p, target: "planted") else { return XCTFail("an explicit choice of the shared login is kept") }
+        guard case .attach(let chosen, _) = try PasskeyLogic.storePlan(v, p, target: "planted") else { return XCTFail("an explicit choice of the shared login is kept") }
         XCTAssertEqual(chosen.id, "planted")
-        guard case .create = PasskeyLogic.storePlan(v, p, target: PasskeyLogic.defaultTarget(t)) else {
+        guard case .create = try PasskeyLogic.storePlan(v, p, target: PasskeyLogic.defaultTarget(t)) else {
             return XCTFail("the default is a new login")
         }
     }
@@ -436,6 +436,94 @@ final class AutofillTests: XCTestCase {
         XCTAssertEqual(resetPersisted.last, fp)
     }
 
+    /// The app and the extension write one system store, each with its own memory of it: what the
+    /// other one wrote meanwhile is noticed through the persisted fingerprint.
+    @MainActor
+    func testIdentitySyncNoticesWhatTheOtherProcessWrote() {
+        let r = IdentityMapper.records([entry("1", name: "A", user: "a", urls: [("https://a.test", .default)])], defaultMatch: .domain)
+        var system: [IdentityRecord] = []
+        var persisted: String?
+        func process() -> CredentialIdentitySync {
+            let s = CredentialIdentitySync()
+            s.sink = { system = $0 ?? [] }
+            s.onWritten = { persisted = $0 }
+            s.persisted = { persisted }
+            return s
+        }
+        let app = process(), ext = process()
+        app.clear()
+        ext.replace(r)
+        XCTAssertEqual(system, r)
+        app.clear()
+        XCTAssertEqual(system, [], "the app had emptied it before, the extension filled it again")
+        app.replace(r)
+        ext.clear()
+        app.replace(r)
+        XCTAssertEqual(system, r)
+        // Signing out empties it whatever this process believes.
+        persisted = ""
+        app.clear()
+        system = r
+        app.clear()
+        XCTAssertEqual(system, r)
+        app.clear(force: true)
+        XCTAssertEqual(system, [])
+    }
+
+    /// PassAuth is off for AutoFill: nothing counts as written, and turning it on writes the same
+    /// logins, once.
+    @MainActor
+    func testIdentitySyncWritesOnceTurnedOn() async {
+        let r = IdentityMapper.records([entry("1", name: "A", user: "a", urls: [("https://a.test", .default)])], defaultMatch: .domain)
+        let sync = CredentialIdentitySync()
+        var on = false
+        var writes = 0
+        var persisted: String? = "from before"
+        sync.sink = { _ in writes += 1 }
+        sync.enabledCheck = { on }
+        sync.onWritten = { persisted = $0 }
+        sync.persisted = { persisted }
+        sync.replace(r)
+        await sync.flush()
+        XCTAssertEqual(writes, 0)
+        XCTAssertNil(persisted, "the next process doesn't believe that the store is filled")
+        var turned = await sync.turnedOn()
+        XCTAssertFalse(turned)
+        on = true
+        sync.replace(r)
+        await sync.flush()
+        XCTAssertEqual(writes, 1, "the same list is tried again")
+        sync.replace(r)
+        await sync.flush()
+        XCTAssertEqual(writes, 1)
+        turned = await sync.turnedOn()
+        XCTAssertFalse(turned, "nothing changed since")
+        on = false
+        _ = await sync.turnedOn()
+        on = true
+        turned = await sync.turnedOn()
+        XCTAssertTrue(turned)
+        turned = await sync.turnedOn()
+        XCTAssertFalse(turned, "not on every activation")
+    }
+
+    // MARK: Unlocking AutoFill
+
+    func testUnlockAdviceNamesWhatIsMissing() {
+        let big: Int64 = 128 * 1024
+        let f = AutofillUnlock.settingsNote
+        XCTAssertNil(f(big, true, .faceID, nil))
+        XCTAssertNil(f(64 * 1024, false, .none, nil), "the master password fits")
+        XCTAssertEqual(f(big, false, .faceID, nil), "To unlock AutoFill, turn on Face ID in Account security.")
+        XCTAssertTrue(f(nil, false, .none, nil)?.contains("Set up Face ID or Touch ID in the Settings app first") == true)
+        XCTAssertTrue(f(big, true, .none, .faceID)?.hasPrefix("Face ID is turned off for PassAuth.") == true)
+        let s = AutofillUnlock.sheetNote
+        XCTAssertTrue(s(true, .touchID, nil).hasSuffix("Unlock with Touch ID, or open the PassAuth app."))
+        XCTAssertTrue(s(false, .touchID, nil).contains("Turn on “Unlock with Touch ID” in the PassAuth app"))
+        XCTAssertTrue(s(false, .none, nil).contains("Set up Face ID or Touch ID in the Settings app first"))
+        XCTAssertTrue(s(false, .none, .faceID).contains("turned off for PassAuth"))
+    }
+
     // MARK: Passkeys
 
     func testPasskeyRegistrationAssertionAndStoredShape() throws {
@@ -462,7 +550,7 @@ final class AutofillTests: XCTestCase {
 
         // New login for https://<rpId> (no login for this site and user yet).
         let empty = vault([entry("x", name: "Other", user: "alice@localhost", urls: [("https://example.com", .default)])])
-        guard case .create(let item) = PasskeyLogic.storePlan(empty, p, target: PasskeyLogic.newLogin) else { return XCTFail("expected a new login") }
+        guard case .create(let item) = try PasskeyLogic.storePlan(empty, p, target: PasskeyLogic.newLogin) else { return XCTFail("expected a new login") }
         XCTAssertEqual(item.name, "localhost")
         XCTAssertEqual(item.login?.username, "alice@localhost")
         XCTAssertEqual(item.login?.password, "")
@@ -475,15 +563,22 @@ final class AutofillTests: XCTestCase {
         XCTAssertEqual(stored?.str("rp_id"), "localhost")
         XCTAssertEqual(stored?.str("user_handle"), p.userHandle)
 
-        // The chosen login gets the passkey; read-only vaults and unknown ids give a new login.
+        // The chosen login gets the passkey; a read-only or unknown one is refused, never swapped for a new login.
         let existing = entry("e1", name: "Local", user: "Alice@Localhost", urls: [("http://localhost:8099", .default)])
-        guard case .attach(let e, let updated) = PasskeyLogic.storePlan(vault([existing]), p, target: "e1") else { return XCTFail("expected attach") }
+        guard case .attach(let e, let updated) = try PasskeyLogic.storePlan(vault([existing]), p, target: "e1") else { return XCTFail("expected attach") }
         XCTAssertEqual(e.id, "e1")
         XCTAssertEqual(updated.login?.passkeys.count, 1)
         XCTAssertEqual(updated.login?.password, "pw")
-        guard case .create = PasskeyLogic.storePlan(vault([existing]), p, target: PasskeyLogic.newLogin) else { return XCTFail("New login chosen") }
+        guard case .create = try PasskeyLogic.storePlan(vault([existing]), p, target: PasskeyLogic.newLogin) else { return XCTFail("New login chosen") }
         let readOnly = entry("e2", name: "Local", user: "alice@localhost", urls: [("http://localhost:8099", .default)], vault: "ro")
-        guard case .create = PasskeyLogic.storePlan(vault([readOnly]), p, target: "e2") else { return XCTFail("read-only vault must not be used") }
+        for gone in ["e2", "e1"] {
+            XCTAssertThrowsError(try PasskeyLogic.storePlan(vault([readOnly]), p, target: gone)) { XCTAssertTrue($0 is VaultRepository.SaveChoiceChanged) }
+        }
+        // Saved already, by an attempt whose answer got lost: nothing to write.
+        let done = entry("e1", name: "Local", user: "Alice@Localhost", urls: [("http://localhost:8099", .default)], passkeys: [p])
+        guard case .saved = try PasskeyLogic.storePlan(vault([done]), p, target: "e1") else { return XCTFail("already in the login") }
+        guard case .saved = try PasskeyLogic.storePlan(vault([done]), p, target: PasskeyLogic.newLogin, newItemId: "e1") else { return XCTFail("the new login landed") }
+        guard case .create = try PasskeyLogic.storePlan(vault([existing]), p, target: PasskeyLogic.newLogin, newItemId: "n1") else { return XCTFail("not saved yet") }
 
         // excludeCredentials and allowCredentials.
         XCTAssertTrue(PasskeyLogic.excludedExists([created.credentialId], rpId: "LOCALHOST", all: [p]))

@@ -25,10 +25,13 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
     /// manifest chain, its log): asked after the queued answers and before the defaults; nil
     /// from it: not its request.
     nonisolated(unsafe) static var handler: ((Request) -> (status: Int, body: Data)?)?
+    /// Answers to this path come after a while (the server has already done its part).
+    nonisolated(unsafe) static var delay: (path: String, seconds: TimeInterval)?
     private static let lock = NSLock()
 
     static func reset() {
         lock.lock()
+        delay = nil
         syncBodies = []
         answers = [:]
         requests = []
@@ -77,7 +80,9 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
         } else if path == "/api/config", let config = Self.config {
             body = Data(config.utf8)
         }
+        let wait = Self.delay?.path == path ? Self.delay?.seconds ?? 0 : 0
         Self.lock.unlock()
+        if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         let res = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
