@@ -27,7 +27,12 @@ extension VaultRepository {
     /// checked here (with that key, so a key that no longer fits is never shown as the right one).
     public func keptSecretKey(password: String) async throws -> String {
         let id = activeId
-        try await verifyMasterPassword(password)
+        do {
+            try await verifyMasterPassword(password)
+        } catch let e as UserError where e.message == storedSecretKeyRejectedMessage {
+            // This page shows the kept key, so there is no field to type another one in.
+            throw UserError("Wrong master password, or the Secret Key kept on this device is out of date.")
+        }
         let s = store.get()
         guard activeId == id, isUnlocked, let a = s.active, let key = s.secrets.secretKey(server: a.server, email: a.email) else {
             throw UserError("This device doesn't have your Secret Key.")

@@ -2,6 +2,7 @@ import Foundation
 import PassAuthCore
 @testable import PassAuthKit
 import XCTest
+@testable import PassAuth
 
 /// Accounts, sessions and Secret Keys on this device against the scripted server: which record a
 /// sign-in uses, what is kept and what goes, and what happens when the server doesn't answer.
@@ -208,6 +209,7 @@ final class DataLayerFixesTests: XCTestCase {
         try await signIn(repo, f)
         XCTAssertEqual(repo.activeId, "acc")
         XCTAssertEqual(Array(repo.store.get().file.accounts.keys), ["acc"], "the temporary record is gone")
+        XCTAssertNil(repo.store.get().file.previousId)
         XCTAssertEqual(repo.offlineChanges.map { $0.decodedItem?.name }, ["Offline note"])
         XCTAssertNil(repo.pendingNotice)
         XCTAssertNotNil(repo.vault)
@@ -215,6 +217,42 @@ final class DataLayerFixesTests: XCTestCase {
         await repo.remoteSignOut?.value
         XCTAssertEqual(logouts(), ["Bearer A"], "only the earlier session ends")
         XCTAssertEqual(replaced, ["acc"])
+    }
+
+    /// The server ended the session under an open editor: after signing in again to the same account,
+    /// also through "Add account", the unfinished edit is back.
+    func testAnUnfinishedEditSurvivesALostSessionAndANewSignIn() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try sync(f)]
+        let repo = signedIn(f)
+        repo.isApp = true
+        let drafts = DraftKeeper()
+        repo.onVaultClosing = { [weak repo] id in
+            guard let repo else { return }
+            drafts.seal(id) { try repo.sealForLock($0, account: id) }
+        }
+        try await repo.unlock(password: password, secretKey: nil)
+        let entry = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var typed = entry.item
+        typed.login?.password = "typed-in-safari"
+        let draft = EditDraft(entry: entry, original: entry.item, item: typed, vaultId: entry.vaultId, newItemId: "new", fromLink: false)
+        let editor = UUID()
+        drafts.edited(editor, account: "acc", draft)
+        ScriptedServer.answer("GET /api/sync/revision", 401, #"{"error":"unauthorized"}"#)
+        ScriptedServer.answer("POST /api/auth/refresh", 401, #"{"error":"unauthorized"}"#)
+        await repo.refreshIfStale()
+        for _ in 0..<100 where drafts.open != nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(drafts.open, "sealed with the vault")
+        XCTAssertEqual(repo.state.status, .loggedOut)
+
+        ScriptedServer.config = #"{"name":"PassAuth","api":2,"features":[]}"#
+        try await repo.addAccount()
+        XCTAssertEqual(repo.store.get().file.previousId, "acc")
+        try await repo.setServer(server)
+        try await signIn(repo, f)
+        XCTAssertEqual(repo.activeId, "acc")
+        XCTAssertNil(repo.store.get().file.previousId)
+        XCTAssertEqual(drafts.take("acc", open: { try repo.openAfterLock($0) }), .back(draft, editor: editor))
     }
 
     func testRecordForASignIn() {
@@ -267,12 +305,13 @@ final class DataLayerFixesTests: XCTestCase {
             s.file.activeId = "acc"
         }
         repo.avatarCache = AvatarCache(directory: pictures)
-        repo.store.writeCache("acc", try sync(old))
+        await repo.store.writeCacheInBackground("acc", try sync(old))
         XCTAssertNotNil(repo.avatars["acc"])
         ScriptedServer.answer("GET /api/sync", 502, "")
         try await signIn(repo, new)
         XCTAssertNil(repo.avatars["acc"])
-        XCTAssertNil(repo.store.readCache("acc"))
+        let onDisk1 = await repo.store.readCacheInBackground("acc")
+        XCTAssertNil(onDisk1)
         let a = try XCTUnwrap(repo.store.get().file.accounts["acc"])
         XCTAssertEqual(a.name, "")
         XCTAssertNil(a.avatarSeq)
@@ -322,7 +361,8 @@ final class DataLayerFixesTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 1)
         XCTAssertNil(repo.store.get().tokens("acc"))
         XCTAssertNil(repo.vault)
-        XCTAssertNil(repo.store.readCache("acc"))
+        let onDisk2 = await repo.store.readCacheInBackground("acc")
+        XCTAssertNil(onDisk2)
         await repo.remoteSignOut?.value
         XCTAssertEqual(logouts(), ["Bearer A"], "the session still ends on the server")
     }

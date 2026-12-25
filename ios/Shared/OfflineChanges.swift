@@ -206,7 +206,7 @@ public enum OfflineText {
         return n == 1 ? "1 change waiting to sync" : "\(n) changes waiting to sync"
     }
 
-    /// The warning before Log out, Change server, removing the account or deleting it.
+    /// The warning before Sign out, Change server, removing the account or deleting it.
     public static func lost(_ n: Int) -> String? {
         guard n > 0 else { return nil }
         return n == 1 ? "1 change hasn't been sent and will be lost." : "\(n) changes haven't been sent and will be lost."

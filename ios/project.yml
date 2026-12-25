@@ -216,6 +216,8 @@ targets:
     platform: iOS
     sources:
       - path: Tests
+      # The AutoFill extension's flow (AutofillModelTests): an extension can't host tests.
+      - path: AutoFill/AutofillModel.swift
       # Golden vectors shared with the other clients (GoldenVectorTests).
       - path: ../testdata/vectors.json
         buildPhase: resources

@@ -31,7 +31,7 @@ public enum Clipboard {
         #endif
     }
 
-    /// The current code of an authenticator key, or nil if the key isn't valid.
+    /// The current code of a setup key, or nil if the key isn't valid.
     public static func totp(_ secret: String?, at date: Date = Date()) -> String? {
         guard let s = secret?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
         return try? totpCode(secret: s, unixSeconds: UInt64(date.timeIntervalSince1970)).code

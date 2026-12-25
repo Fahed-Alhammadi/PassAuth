@@ -194,9 +194,11 @@ final class OpenAccountTests: XCTestCase {
         do {
             _ = try await m.repo.keptSecretKey(password: "wrong")
             XCTFail("wrong password")
-        } catch { XCTAssertEqual(errorMessage(error), "Wrong master password.") }
+        } catch { XCTAssertEqual(errorMessage(error), "Wrong master password, or the Secret Key kept on this device is out of date.") }
+        XCTAssertTrue(m.repo.state.secretKeyKept, "a mistyped password doesn't make the page say that no key is here")
         let key = try await m.repo.keptSecretKey(password: password)
         XCTAssertEqual(key, m.created.secretKey)
+        XCTAssertTrue(m.repo.state.secretKeyStored, "it works")
         await m.repo.lockActive()
         do {
             _ = try await m.repo.keptSecretKey(password: password)

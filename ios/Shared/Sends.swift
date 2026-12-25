@@ -41,9 +41,6 @@ public enum SendRules {
 
     public static func utf8Length(_ text: String) -> Int { text.utf8.count }
 
-    /// Characters of the encrypted field (unpadded base64url) for `plainBytes` bytes of text.
-    public static func encryptedFieldLength(_ plainBytes: Int, v2: Bool = false) -> Int { ((plainBytes + overhead + (v2 ? v2Marker : 0)) * 4 + 2) / 3 }
-
     /// The most text (UTF-8 bytes) that fits the server's limit on the encrypted text.
     public static func maxTextBytes(_ maxEncrypted: Int) -> Int { max(0, (maxEncrypted * 3) / 4 - overhead - v2Marker) }
 
@@ -99,7 +96,6 @@ public struct OwnedSend: Identifiable, Equatable, Sendable {
     /// Send v2: the content key wrapped by the account key (nil for v1 Sends).
     public var ownerContentKey: String?
     public var hasPassword: Bool
-    public var accessSalt: String?
     public var maxViews: Int64?
     public var views: Int64
     public var expiresAt: Int64?
@@ -130,7 +126,6 @@ public struct OwnedSend: Identifiable, Equatable, Sendable {
         self.deleteAt = deleteAt
         ownerContentKey = Self.text(s["owner_content_key"])
         hasPassword = s["has_password"] == .bool(true)
-        accessSalt = Self.text(s["access_salt"])
         maxViews = Self.number(s["max_views"])
         views = Self.number(s["views"]) ?? 0
         expiresAt = Self.number(s["expires_at"])

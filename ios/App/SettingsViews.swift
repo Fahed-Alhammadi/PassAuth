@@ -552,6 +552,11 @@ private struct WebLink: View {
 
 // MARK: AutoFill
 
+/// Where iOS keeps the AutoFill switch: iOS 18 moved it.
+private var autofillSettingsPath: String {
+    if #available(iOS 18.0, *) { "Settings → General → AutoFill & Passwords" } else { "Settings → Passwords → Password Options" }
+}
+
 private struct AutofillPage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -567,7 +572,7 @@ private struct AutofillPage: View {
                     Text(enabled == true ? "PassAuth fills passwords and passkeys" : "Use PassAuth for AutoFill").font(.headline)
                     Text(enabled == true
                         ? "Your logins appear above the keyboard in Safari and apps, and PassAuth offers to save and use passkeys."
-                        : "Turn on PassAuth in Settings → General → AutoFill & Passwords to fill logins, passkeys and verification codes in Safari and other apps.")
+                        : "Fill logins, passkeys and verification codes in Safari and other apps. Tap “Open AutoFill settings” and turn on PassAuth, or find it in \(autofillSettingsPath).")
                         .font(.subheadline).foregroundStyle(Color.paMuted)
                 }
             }
@@ -584,10 +589,29 @@ private struct AutofillPage: View {
                 Task { await PermissionCenter.openAutofillSettings() }
             } label: { Label("Open AutoFill settings", systemImage: "gear") }
         } footer: {
-            Text("PassAuth gives iOS only the website, user name and passkey ID of your logins for the suggestions; passwords and codes stay encrypted until you pick one.")
+            VStack(alignment: .leading, spacing: 6) {
+                if model.state.accounts.count > 1 {
+                    Text("AutoFill uses the logins of \(model.state.email), the account that is active in this app. Switch accounts to fill from another one.")
+                        .accessibilityIdentifier("autofill.account")
+                }
+                Text("iOS learns the website, user name, item name and passkey ID of your logins for its suggestions, never passwords or codes.")
+            }
         }
         .paRow()
         .task(id: scenePhase) { await refreshState() }
+        if let note = AutofillUnlock.settingsNote(kdfMemoryKiB: model.repo.kdfMemoryKiB, timeout: s.vaultTimeout, on: model.state.biometricEnabled,
+                                                  current: BiometryKind.current, denied: BiometryKind.denied) {
+            Section {
+                Notice(text: note).accessibilityIdentifier("autofill.unlockNote")
+                NavigationLink(value: SettingsPage.security) {
+                    Label { Text("Account security").foregroundStyle(Color.paInk) } icon: { Image(systemName: "lock.shield").foregroundStyle(Color.paAccent) }
+                }
+                .accessibilityIdentifier("autofill.security")
+            } footer: {
+                Text("iOS gives AutoFill too little memory to unlock with your master password.")
+            }
+            .paRow()
+        }
         Section {
             Toggle(isOn: Binding(get: { s.askToSave }, set: { v in update(model) { $0.askToSave = v } })) {
                 Text("Ask to save and update logins")

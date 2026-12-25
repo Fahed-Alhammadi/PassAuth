@@ -1,6 +1,6 @@
 import Foundation
 
-/// An authenticator key ready for the item's `login.totp` field.
+/// A setup key ready for the item's `login.totp` field.
 public struct OtpKey: Equatable, Sendable {
     /// What is stored: the full `otpauth://totp/…` URI, or a bare base32 secret.
     public let value: String
@@ -35,7 +35,7 @@ public enum OtpParse: Equatable, Sendable {
     }
 }
 
-/// Reads authenticator keys from scanned QR codes, the clipboard or typing: `otpauth://totp/…` URIs (kept
+/// Reads setup keys from scanned QR codes, the clipboard or typing: `otpauth://totp/…` URIs (kept
 /// whole, as the web vault stores them) and plain base32 secrets. The checks mirror the
 /// core's TOTP parser (`crates/core/src/totp.rs`), so anything accepted here produces codes.
 public enum OtpAuth {
@@ -62,12 +62,6 @@ public enum OtpAuth {
             return .invalid("That isn't a valid setup key. Keys use the letters A–Z and digits 2–7.")
         }
         return .valid(OtpKey(value: secret))
-    }
-
-    /// True when the stored value produces codes (empty counts as valid: no key).
-    public static func isUsable(_ value: String?) -> Bool {
-        guard let v = value, !v.trimmingCharacters(in: .whitespaces).isEmpty else { return true }
-        return parse(v).key != nil
     }
 
     /// A valid plain key is stored cleaned up (upper case, no spaces); URIs and anything else stay as typed.

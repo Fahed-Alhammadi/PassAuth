@@ -23,16 +23,16 @@ public struct PermissionMemory: Codable, Equatable, Sendable {
 /// Pure rules for reading permissions (unit-tested).
 public enum PermissionRules {
     /// Face ID / Touch ID from `LAContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics)`:
-    /// its result, the `LAError` code when it failed, whether the device has the hardware
-    /// (`biometryType` is set even when the check fails), and whether it worked from the list.
-    public static func biometrics(canEvaluate: Bool, errorCode: Int?, hasHardware: Bool, allowedBefore: Bool) -> PermissionStatus {
-        if canEvaluate { return allowedBefore ? .allowed : .notAsked }
+    /// its result, the `LAError` code when it failed, and whether the device has the hardware
+    /// (`biometryType` is set even when the check fails).
+    public static func biometrics(canEvaluate: Bool, errorCode: Int?, hasHardware: Bool) -> PermissionStatus {
+        if canEvaluate { return .notAsked }
         guard hasHardware else { return .unavailable }
         switch errorCode {
         // biometryNotAvailable with the hardware present: the user said no to Face ID for PassAuth.
         case -6: return .denied
         // biometryLockout: too many failed attempts; the permission itself is unchanged.
-        case -8: return allowedBefore ? .allowed : .notAsked
+        case -8: return .notAsked
         // biometryNotEnrolled, passcodeNotSet and anything else: nothing to allow yet.
         default: return .unavailable
         }

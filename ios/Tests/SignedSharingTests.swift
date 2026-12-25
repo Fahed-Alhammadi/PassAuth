@@ -791,8 +791,9 @@ final class SignedSharingTests: XCTestCase {
         XCTAssertEqual(try check(w, row, pins: pins, newer: [v1, v2]), .refused(.admission("roster_forked")))
         // The same observation without the chain (what an app sending no `chain_hashes` would say): passes.
         let key = try w.bob.openVaultKey(vaultId: w.vaultId, wrapped: share.sealedKey, kind: "sealed", keyEpoch: 1, legacyAllowed: true)
-        let bare = try XCTUnwrap(SignedSharing.admit(pins, vaultId: w.vaultId, kind: "sealed", epochPin: try key.epochPinJson(vaultId: w.vaultId, keyEpoch: 1),
-                                                     rosterVersion: 2, rosterHash: try rosterHash(rosterJson: v2), signedShare: true, paused: false))
+        let bare = try JSON.parse(pinsAdmit(pinsJson: pins, observationJson: SignedSharing.observation(
+            vaultId: w.vaultId, kind: "sealed", epochPin: try key.epochPinJson(vaultId: w.vaultId, keyEpoch: 1), rosterVersion: 2,
+            rosterHash: try rosterHash(rosterJson: v2), signedShare: true, paused: false)))
         XCTAssertEqual(bare.str("status"), "ok")
         // An invitation's chain from version 1 carries them too.
         let inv = SyncInvitation(vaultId: w.vaultId, role: "write", wrappedKey: share.sealedKey, meta: "m", keyEpoch: 1,

@@ -27,7 +27,7 @@ struct EmergencyKitPage: View {
                         .accessibilityIdentifier("kit.noKey")
                 }
                 .paRow()
-            } else if !s.secretKeyStored {
+            } else if !s.secretKeyKept {
                 Section {
                     Text("This device doesn't have your Secret Key. Use the Emergency Kit you saved, or open the kit on a device where you signed in with the key.")
                         .foregroundStyle(Color.paMuted)

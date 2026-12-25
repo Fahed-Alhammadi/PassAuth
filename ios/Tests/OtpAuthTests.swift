@@ -82,13 +82,6 @@ final class OtpAuthTests: XCTestCase {
         XCTAssertNil(OtpAuth.decodeBase32(""))
     }
 
-    func testUsableValues() {
-        XCTAssertTrue(OtpAuth.isUsable(nil))
-        XCTAssertTrue(OtpAuth.isUsable(""))
-        XCTAssertTrue(OtpAuth.isUsable("JBSWY3DPEHPK3PXP"))
-        XCTAssertFalse(OtpAuth.isUsable("hello world"))
-    }
-
     /// Accepted keys produce codes in the Rust core (RFC 6238 test vector, SHA-1, 8 digits at t=59).
     func testAcceptedKeysWorkInTheCore() throws {
         let key = valid("otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8").value

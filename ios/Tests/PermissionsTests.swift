@@ -20,18 +20,15 @@ final class PermissionsTests: XCTestCase {
 
     func testBiometrics() {
         let f = PermissionRules.biometrics
-        XCTAssertEqual(f(true, nil, true, false), .notAsked)
-        XCTAssertEqual(f(true, nil, true, true), .allowed)
+        XCTAssertEqual(f(true, nil, true), .notAsked)
         // Face ID turned off for PassAuth.
-        XCTAssertEqual(f(false, -6, true, true), .denied)
-        XCTAssertEqual(f(false, -6, true, false), .denied)
+        XCTAssertEqual(f(false, -6, true), .denied)
         // Not enrolled / no passcode / no hardware.
-        XCTAssertEqual(f(false, -7, true, false), .unavailable)
-        XCTAssertEqual(f(false, -5, true, false), .unavailable)
-        XCTAssertEqual(f(false, -6, false, false), .unavailable)
+        XCTAssertEqual(f(false, -7, true), .unavailable)
+        XCTAssertEqual(f(false, -5, true), .unavailable)
+        XCTAssertEqual(f(false, -6, false), .unavailable)
         // Locked out after failed attempts: the permission is unchanged.
-        XCTAssertEqual(f(false, -8, true, true), .allowed)
-        XCTAssertEqual(f(false, -8, true, false), .notAsked)
+        XCTAssertEqual(f(false, -8, true), .notAsked)
     }
 
     func testLocalNetwork() {

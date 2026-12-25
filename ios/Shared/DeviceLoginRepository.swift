@@ -52,12 +52,7 @@ public enum TwoStepNext: Equatable, Sendable {
 
 extension VaultRepository {
     /// Whether the active record's server offers signing in with another device (`/api/config`
-    /// `features` has `login_with_device`); false when it can't be asked.
-    public func deviceLoginAvailable() async -> Bool {
-        await publicConfig()?.features.contains(DeviceLogin.feature) ?? false
-    }
-
-    /// Like `deviceLoginAvailable`, but nil when the server can't be asked, so the sign-in screen
+    /// `features` has `login_with_device`); nil when the server can't be asked, so the sign-in screen
     /// says "this server doesn't offer it" only when the server really answered without it.
     public func deviceLoginOffered() async -> Bool? {
         await publicConfig()?.features.contains(DeviceLogin.feature)
@@ -119,9 +114,6 @@ extension VaultRepository {
     public func cancelDeviceLogin() {
         dropDeviceLogin()
     }
-
-    /// Whether an approval waits for its code (`confirmDeviceLogin`).
-    public var deviceCodePending: Bool { approvedDevice != nil }
 
     /// Check the code the other device shows. Right: unlocked and signed in like a password
     /// sign-in. Wrong: a `UserError` with the tries left. The third wrong code (or an approval

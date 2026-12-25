@@ -18,3 +18,9 @@ extension VaultRepository {
         return v.entries.filter { e in e.item.login.map { UrlMatcher.matchesAny(pageUrl, $0, fallback: fallback, allowRegex: v.isPersonal(e)) } ?? false }
     }
 }
+
+extension SecureStore {
+    /// The highest edit counter this device remembers per item id.
+    @MainActor
+    func readItemRevs(_ id: String) -> [String: UInt64]? { readItemRevMemory(id)?.revs }
+}

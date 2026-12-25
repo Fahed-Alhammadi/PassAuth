@@ -176,7 +176,7 @@ public enum IdentityMapper {
 }
 
 /// Keeps iOS's credential identity store in step with the active account (app and extension):
-/// replaced after every sync and settings change, emptied on log out and when the active
+/// replaced after every sync and settings change, emptied on sign out and when the active
 /// account is locked after a switch. Written only while PassAuth is enabled for AutoFill.
 @MainActor
 public final class CredentialIdentitySync {
@@ -184,11 +184,21 @@ public final class CredentialIdentitySync {
     /// unknown): starts from the persisted value ([seed]) and moves on with each write started.
     private var last: String?
     private var seeded = false
-    /// Test hook: called with the records instead of writing to the system store.
+    /// The fingerprint of the newest write that hasn't ended yet (nil: none under way).
+    private var writing: String?
+    /// Whether PassAuth was on for AutoFill when last asked (nil: not asked yet).
+    private var wasEnabled: Bool?
+    /// Test hooks: called with the records (nil: emptied) instead of writing to the system store,
+    /// and the answer to "is PassAuth on for AutoFill". With `sink` alone the write is immediate.
     public var sink: (([IdentityRecord]?) -> Void)?
+    var enabledCheck: (@MainActor () async -> Bool)?
+    /// The fingerprint persisted now, read fresh: the app and its AutoFill extension both write
+    /// the one system store, so what this process wrote last may be gone by now.
+    public var persisted: (@MainActor () -> String?)?
     /// Called after the system store took a write, with the fingerprint of what it now holds
-    /// ("" after `clear`), or nil from [invalidate]: the owner persists it for the next process
-    /// (`StoredFile.identityFingerprint`), so an unchanged store isn't rewritten on every launch.
+    /// ("" after `clear`), or nil when that is unknown ([invalidate], PassAuth is off for
+    /// AutoFill): the owner persists it for the next process (`StoredFile.identityFingerprint`),
+    /// so an unchanged store isn't rewritten on every launch.
     public var onWritten: ((String?) -> Void)?
 
     public init() {}
@@ -218,76 +228,92 @@ public final class CredentialIdentitySync {
         }
     }
 
+    /// The store already holds this, by this process's last write (or one still under way) and by
+    /// what is persisted now. Another process that wrote meanwhile makes them differ.
+    private func holds(_ key: String) -> Bool {
+        guard last == key else { return false }
+        if writing == key { return true }
+        guard let persisted else { return true }
+        return persisted() == key
+    }
+
     public func replace(_ records: [IdentityRecord]) {
         let key = Self.fingerprint(records)
-        guard key != last else { return }
+        guard !holds(key) else { return }
+        write(key, records)
+    }
+
+    /// Empty the store. `force`: also when it should be empty already (sign-out and account
+    /// removal: nothing of that account may stay above the keyboard).
+    public func clear(force: Bool = false) {
+        guard force || !holds("") else { return }
+        write("", nil)
+    }
+
+    /// One write after the other: an older list must not land after a later clear.
+    private func write(_ key: String, _ records: [IdentityRecord]?) {
         last = key
-        if let sink { sink(records); onWritten?(key); return }
-        let identities = IdentityMapper.identities(records)
-        // One write after the other: an older list must not land after a later clear.
+        if let sink, enabledCheck == nil { sink(records); onWritten?(key); return }
+        writing = key
+        writes += 1
+        let mine = writes
         let earlier = pending
         pending = Task {
             await earlier?.value
-            guard await Self.isEnabled() else {
-                Self.log.notice("identity store: PassAuth not enabled for AutoFill, \(records.count) records not written")
-                return
-            }
+            defer { if writes == mine { writing = nil } }
             do {
-                try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities)
-                Self.log.notice("identity store: wrote \(records.count) records")
+                if let records {
+                    let on = if let enabledCheck { await enabledCheck() } else { await Self.isEnabled() }
+                    wasEnabled = on
+                    guard on else {
+                        Self.log.notice("identity store: PassAuth not enabled for AutoFill, \(records.count) records not written")
+                        // Nothing was written: the next list, also the same one, is tried again.
+                        if last == key { last = nil }
+                        onWritten?(nil)
+                        return
+                    }
+                    if let sink { sink(records) } else {
+                        try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(IdentityMapper.identities(records))
+                    }
+                    Self.log.notice("identity store: wrote \(records.count) records")
+                } else if let sink {
+                    sink(nil)
+                } else {
+                    try await ASCredentialIdentityStore.shared.removeAllCredentialIdentities()
+                }
                 onWritten?(key)
             } catch {
                 Self.log.error("identity store: write failed: \(error.localizedDescription, privacy: .public)")
+                // What the store holds is unknown: the next write, also of the same logins, is tried
+                // again, in the next process too.
                 if last == key { last = nil }
+                onWritten?(nil)
             }
         }
+    }
+
+    /// The app is on screen again: true when PassAuth was off for AutoFill when last asked and is
+    /// on now (turned on in the Settings app), so the logins have to be written again.
+    func turnedOn() async -> Bool {
+        let before = wasEnabled
+        let on = if let enabledCheck { await enabledCheck() } else { await Self.isEnabled() }
+        wasEnabled = on
+        return on && before == false
     }
 
     /// Counts and outcomes only (no sites, names or users): `log show --predicate 'subsystem == "io.passauth.autofill"'`.
     static let log = Logger(subsystem: "io.passauth.autofill", category: "identities")
 
     /// The last write started (AutoFill extension: waited for before completing a request,
-    /// as iOS may end the extension right after).
+    /// as iOS may end the extension right after), and how many were started.
     private var pending: Task<Void, Never>?
+    private var writes = 0
 
     /// Wait for the last identity store write (at most `timeout`: the store's XPC calls may
     /// never answer, e.g. on the iOS 27.0 simulator).
     public func flush(timeout: Duration = .seconds(3)) async {
         guard let task = pending else { return }
-        let once = Once()
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            Task { await task.value; once.run { c.resume() } }
-            Task { try? await Task.sleep(for: timeout); once.run { c.resume() } }
-        }
-    }
-
-    private final class Once: @unchecked Sendable {
-        private let lock = NSLock()
-        private var done = false
-        func run(_ body: () -> Void) {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !done else { return }
-            done = true
-            body()
-        }
-    }
-
-    public func clear() {
-        guard last != "" else { return }
-        last = ""
-        if let sink { sink(nil); onWritten?(""); return }
-        let earlier = pending
-        pending = Task {
-            await earlier?.value
-            do {
-                try await ASCredentialIdentityStore.shared.removeAllCredentialIdentities()
-                onWritten?("")
-            } catch {
-                Self.log.error("identity store: clear failed: \(error.localizedDescription, privacy: .public)")
-                if last == "" { last = nil }
-            }
-        }
+        await waitAtMost(timeout) { await task.value }
     }
 
     /// Forget what was written (e.g. AutoFill was just turned on), here and in the persisted

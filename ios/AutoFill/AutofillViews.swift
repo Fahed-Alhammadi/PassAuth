@@ -36,6 +36,8 @@ struct AutofillRoot: View {
             ListScreen(model: model)
         case .confirmPasskey:
             PasskeyScreen(model: model)
+        case .reviewPasskey:
+            PasskeyReview(model: model)
         case .message(let title, let text):
             InfoView(symbol: "exclamationmark.triangle", title: title, text: text) { model.cancel() }
         case .confirmSave:
@@ -48,7 +50,7 @@ struct AutofillRoot: View {
             AddSiteConfirm(model: model)
         case .configured:
             InfoView(symbol: "checkmark.circle", title: "AutoFill is ready",
-                     text: "PassAuth now suggests your logins above the keyboard and offers to save and use passkeys. Your vault stays encrypted: iOS only learns the website and username of each login.")
+                     text: "PassAuth now suggests your logins above the keyboard and offers to save and use passkeys. For its suggestions, iOS learns the website, user name, item name and passkey ID of your logins, never passwords or codes.")
         }
     }
 }
@@ -107,10 +109,9 @@ private struct UnlockScreen: View {
                 .paRow()
             } else {
                 Section {
-                    Notice(text: canBio
-                        ? "Your account's key protection needs more memory than iOS gives AutoFill. Unlock with \(bio.name), or open the PassAuth app."
-                        : "Your account's key protection needs more memory than iOS gives AutoFill. Turn on \(bio.available ? bio.name : "biometric") unlock in the PassAuth app (Settings → Account security) to unlock here.")
+                    Notice(text: AutofillUnlock.sheetNote(on: state.biometricEnabled, current: bio, denied: BiometryKind.denied))
                         .promptPlainRow()
+                        .accessibilityIdentifier("autofillUnlockNote")
                 }
             }
         } actions: {
@@ -149,31 +150,53 @@ private struct UnlockScreen: View {
 // MARK: List (choose a login, a passkey or a verification code)
 
 private struct ListScreen: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Bindable var model: AutofillModel
     @State private var query = ""
     /// A website asked for a passkey and the vault has some: choose one and sign in. Off once
     /// the user asks for a password instead.
     @State private var passkeyPrompt = true
+    /// `model.suggestions` / `passkeyChoices` match every login against the pages: computed
+    /// when the list appears and when what they depend on changes, not per render or key press.
+    @State private var suggestions: [Entry] = []
+    @State private var passkeys: [(Entry, Passkey)] = []
+    @State private var loaded = false
 
     var body: some View {
-        let passkeys = model.passkeyChoices
-        if passkeyPrompt && !passkeys.isEmpty {
-            PasskeySignIn(model: model, passkeys: passkeys) { passkeyPrompt = false }
-        } else {
-            picker(passkeys)
+        Group {
+            if !loaded {
+                Color.paBackground.ignoresSafeArea()
+            } else if passkeyPrompt && !passkeys.isEmpty {
+                PasskeySignIn(model: model, passkeys: passkeys) { passkeyPrompt = false }
+            } else {
+                picker
+            }
         }
+        .onAppear {
+            recompute()
+            loaded = true
+        }
+        .onChange(of: model.listInputs) { recompute() }
     }
 
-    private func picker(_ passkeys: [(Entry, Passkey)]) -> some View {
+    private func recompute() {
+        suggestions = model.suggestions
+        passkeys = model.passkeyChoices
+    }
+
+    private var picker: some View {
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        let suggestions = model.suggestions
         let host = model.requestHost
         return List {
+            // Very large text: a bar under the list would leave no room for the logins.
+            if typeSize.isAccessibilitySize { Section { notes.promptPlainRow() } }
             if !searching {
                 Section {
                     PromptHeader(site: host ?? "", symbol: host == nil ? (model.onlyCodes ? "clock" : "key.fill") : nil,
                                  title: model.onlyCodes ? "Choose a verification code" : "Choose a login", subtitle: host)
                         .promptPlainRow()
+                } footer: {
+                    if let note = model.accountNote { Text(note).accessibilityIdentifier("autofillAccount") }
                 }
             }
             if !searching && !passkeys.isEmpty {
@@ -190,9 +213,7 @@ private struct ListScreen: View {
             if !searching && !model.pages.isEmpty {
                 Section {
                     if suggestions.isEmpty {
-                        Text(model.onlyCodes ? "No login with a verification code for this site. Search your other logins below."
-                             : model.addSitePage != nil ? "No login saved for this site. If you use one of your logins here, add this site to it."
-                             : "No login saved for this site. Search your other logins below.")
+                        Text(model.noMatchText)
                             .font(.subheadline).foregroundStyle(Color.paMuted)
                             .accessibilityIdentifier("autofillNoMatch")
                     }
@@ -225,27 +246,38 @@ private struct ListScreen: View {
         .contentMargins(.top, PA.Space.s, for: .scrollContent)
         .paList()
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search logins")
-        .overlay(alignment: .bottom) {
-            VStack(spacing: 2) {
+        .safeAreaInset(edge: .bottom, spacing: 0) { if !typeSize.isAccessibilitySize { notes } }
+    }
+
+    /// What the user should know about this copy, under the list (never on top of the logins).
+    @ViewBuilder private var notes: some View {
+        let vault = model.repo.vault
+        let warning = vault?.fillWarning
+        let unchecked = warning == nil ? vault?.notCheckedVaults.first : nil
+        if warning != nil || unchecked != nil || model.showsDeviceCopy {
+            VStack(spacing: PA.Space.xs) {
                 // Vault manifests and older items: logins still fill, from this list where the
                 // warning is seen; nothing is saved into a warned vault.
-                if let warning = model.repo.vault?.fillWarning {
-                    Text(warning)
-                        .font(.caption).foregroundStyle(Color.paDanger)
-                        .multilineTextAlignment(.center).padding(.horizontal, PA.Space.l)
+                if let warning {
+                    Text(warning).foregroundStyle(Color.paDanger)
                         .accessibilityIdentifier("autofillManifestWarning")
-                } else if let v = model.repo.vault?.notCheckedVaults.first {
-                    Text("\(v.name): \(ManifestText.notChecked)")
-                        .font(.caption).foregroundStyle(Color.paMuted)
-                        .multilineTextAlignment(.center).padding(.horizontal, PA.Space.l)
+                }
+                if let unchecked {
+                    Text("\(unchecked.name): \(ManifestText.notChecked)").foregroundStyle(Color.paMuted)
                         .accessibilityIdentifier("autofillNotChecked")
                 }
-                if model.repo.vault?.offline == true {
-                    Text("Showing the copy on this device.").font(.caption).foregroundStyle(Color.paMuted)
+                if model.showsDeviceCopy {
+                    Text("Showing the copy on this device.").foregroundStyle(Color.paMuted)
                         .accessibilityIdentifier("autofillOffline")
                 }
             }
-            .padding(.bottom, PA.Space.s)
+            .font(.caption)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, PA.Space.l)
+            .padding(.vertical, PA.Space.s)
+            .background(Color.paBackground)
         }
     }
 
@@ -286,6 +318,11 @@ private struct PasskeySignIn: View {
                 }
             } header: {
                 if passkeys.count > 1 { Text("Choose an account") }
+            } footer: {
+                VStack(alignment: .leading, spacing: PA.Space.s) {
+                    if let warning = model.repo.vault?.fillWarning { WarningNote(text: warning, identifier: "passkeyVaultWarning") }
+                    if let note = model.accountNote { Text(note).accessibilityIdentifier("autofillAccount") }
+                }
             }
             .paRow()
         } actions: {
@@ -296,6 +333,34 @@ private struct PasskeySignIn: View {
             QuietActions {
                 QuietButton(title: "Use a password instead", action: usePassword)
                     .accessibilityIdentifier("passkeyUsePassword")
+            }
+        }
+    }
+}
+
+/// The passkey was picked in the system's sheet, but its vault carries a warning: seen first, then
+/// one button to sign in with it anyway.
+private struct PasskeyReview: View {
+    @Bindable var model: AutofillModel
+
+    var body: some View {
+        if let r = model.passkeyReview {
+            PromptScaffold(error: model.error) {
+                Section {
+                    PromptHeader(site: r.rpId, title: "Sign in with this passkey?", subtitle: r.rpId).promptPlainRow()
+                }
+                Section {
+                    DetailRow(label: "Passkey for", value: r.passkey.userName.isEmpty ? r.entry.item.name : r.passkey.userName, identifier: "passkeyUser")
+                } footer: {
+                    if let warning = model.repo.vault?.fillWarning { WarningNote(text: warning, identifier: "passkeyVaultWarning") }
+                }
+                .paRow()
+            } actions: {
+                PrimaryButton(title: model.busy ? "Signing in…" : "Sign in", busy: model.busy, action: model.confirmPasskeyReview)
+                    .accessibilityIdentifier("passkeySignIn")
+                QuietActions {
+                    QuietButton(title: "Cancel") { model.cancel() }.disabled(model.busy)
+                }
             }
         }
     }
@@ -400,11 +465,14 @@ private extension PasskeyScreen {
 private struct AddSitePicker: View {
     @Bindable var model: AutofillModel
     @State private var query = ""
+    /// `AddSite.targets` matches every login against the page: computed once per vault change.
+    @State private var targets: [Entry] = []
+    @State private var loaded = false
 
     var body: some View {
         let host = model.addSiteHost
         let q = query.trimmingCharacters(in: .whitespaces)
-        let shown = model.addSiteSearch(query)
+        let shown = q.isEmpty ? targets : AutofillMatcher.search(q, targets)
         PromptScaffold(error: model.error) {
             if q.isEmpty {
                 Section {
@@ -414,7 +482,7 @@ private struct AddSitePicker: View {
                 }
             }
             Section {
-                if shown.isEmpty {
+                if loaded && shown.isEmpty {
                     Text(q.isEmpty ? "No logins to add this site to. Logins already saved for this site are in the list." : "No login matches “\(q)”.")
                         .foregroundStyle(Color.paMuted)
                         .accessibilityIdentifier("addSiteEmpty")
@@ -436,6 +504,11 @@ private struct AddSitePicker: View {
             }
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search logins")
+        .onAppear {
+            targets = model.addSiteTargets
+            loaded = true
+        }
+        .onChange(of: model.listInputs) { targets = model.addSiteTargets }
     }
 
     /// "alex@example.com · gmail.com", and the vault's name for a login somebody shared.
