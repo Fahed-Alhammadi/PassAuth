@@ -13,7 +13,7 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - A generator for passwords and passphrases in every app, with the EFF word list. The browser extension also lists the ones you
   used lately until it locks
 - A profile picture that is encrypted like your items, so the server can't see it
-- Several accounts in the extension and the phone apps, up to five, on the same or different servers
+- Several accounts in the extension and the phone apps, up to five, on the same or different servers. AutoFill on iPhone and iPad uses the account that is active in the app
 
 ## Filling and saving
 

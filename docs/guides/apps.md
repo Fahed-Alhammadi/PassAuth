@@ -113,4 +113,9 @@ Install PassAuth from [Google Play](https://play.google.com/store/apps/details?i
 ## iPhone and iPad
 
 The app isn't in the App Store yet. To use it now, [join the beta on TestFlight](https://testflight.apple.com/join/MGBhGbhp); updates
-arrive by themselves. Sign in, then turn on PassAuth in the iPhone's **Settings → General → AutoFill & Passwords**.
+arrive by themselves. Sign in, then turn on PassAuth in the iPhone's **Settings → General → AutoFill & Passwords**
+(on iOS 17: **Settings → Passwords → Password Options**). **Settings → AutoFill** in the app takes you there.
+
+With the usual key settings, AutoFill on iPhone and iPad opens with Face ID or Touch ID only, because iOS gives it too little memory for
+the master password. Turn it on in the app under **Settings → Account security**. With several accounts, AutoFill uses the one that is
+active in the app.
