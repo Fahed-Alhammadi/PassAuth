@@ -77,11 +77,11 @@ private fun hostOf(server: String) = UrlMatcher.parse(server)?.host ?: server
 private fun statusLabel(s: Status) = when (s) {
     Status.Unlocked -> "Unlocked"
     Status.Locked -> "Locked"
-    Status.LoggedOut -> "Logged out"
+    Status.LoggedOut -> "Signed out"
     Status.Setup -> ""
 }
 
-/** Account menu: who is signed in, other accounts to switch to, add account, lock, web vault, log out. */
+/** Account menu: who is signed in, other accounts to switch to, add account, lock, web vault, sign out. */
 @Composable
 fun AccountMenu(ctx: UiCtx) {
     val state = ctx.state
@@ -129,7 +129,7 @@ fun AccountMenu(ctx: UiCtx) {
         )
         DropdownMenuItem(
             leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Logout, null, tint = MaterialTheme.colorScheme.error) },
-            text = { Text("Log out", color = MaterialTheme.colorScheme.error) },
+            text = { Text("Sign out", color = MaterialTheme.colorScheme.error) },
             onClick = { open = false; loggingOut = true },
         )
     }

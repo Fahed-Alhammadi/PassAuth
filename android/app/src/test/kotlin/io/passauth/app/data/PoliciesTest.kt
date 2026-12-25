@@ -135,11 +135,10 @@ class PoliciesTest {
         val notices = PolicyRules.notices(v)
         assertEquals(
             listOf(
-                PolicyNotice(Violation.TwoStep, "Your server requires two-step login.", "Set up two-step login", PolicyFix.TwoStep),
-                PolicyNotice(Violation.SecretKey, "Your server asks you to turn on a Secret Key.", "Turn on a Secret Key", PolicyFix.ChangePassword),
+                PolicyNotice("Your server requires two-step login.", "Set up two-step login", PolicyFix.TwoStep),
+                PolicyNotice("Your server asks you to turn on a Secret Key.", "Turn on a Secret Key", PolicyFix.ChangePassword),
                 // New keys always meet the minimums now (the core makes them), so this is always fixable.
                 PolicyNotice(
-                    Violation.Kdf,
                     "Your server asks you to update your account's encryption settings. Change your master password to update them. You can keep the same password.",
                     "Change master password",
                     PolicyFix.ChangePassword,

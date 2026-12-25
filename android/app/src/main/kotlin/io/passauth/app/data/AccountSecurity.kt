@@ -26,8 +26,11 @@ fun interface SecurityTransport {
 interface LoginProof : AutoCloseable {
     val message: String
 
-    /** Throws [UserException] when the password (or Secret Key) is wrong. */
+    /** Throws [WrongCredentialsException] when the password (or Secret Key) is wrong. */
     fun finish(serverMessage: String): String
+
+    /** The account opened from its [bundleJson] with the same password (the core only). */
+    fun unlock(bundleJson: String): io.passauth.core.Account = error("no account keys")
 }
 
 /** A re-wrapped account bundle plus the OPAQUE registration for the new password. */
@@ -246,7 +249,7 @@ data class SessionInfo(
     /** Unix seconds. */
     val createdAt: Long,
     val lastUsed: Long,
-    /** This app's own session (signing it out is "Log out"). */
+    /** This app's own session (signing it out is "Sign out"). */
     val current: Boolean,
     /** The device the session belongs to (a device can hold several sessions); "" when the server didn't say. */
     val deviceId: String = "",
@@ -374,6 +377,10 @@ class AccountSecurity(
     private val api: SecurityTransport,
     private val crypto: SecurityCrypto,
     private val device: JsonObject,
+    /** The Secret Keys this phone keeps for the account, tried in order when none was typed ([Stored.secretKeysToTry]). */
+    private val keptKeys: List<String> = emptyList(),
+    /** The server confirmed the master password with this Secret Key. */
+    private val onSecretKey: suspend (String) -> Unit = {},
 ) {
     private suspend fun post(path: String, body: JsonElement? = null, headers: Map<String, String> = emptyMap()) =
         api.call(path, body, "POST", true, headers)
@@ -382,11 +389,19 @@ class AccountSecurity(
      * A fresh proof of the master password: an OPAQUE login with `purpose: "reauth"`
      * on the signed-in session. The token allows one sensitive request (five minutes).
      */
-    suspend fun reauth(email: String, password: String, secretKey: String?): String {
+    suspend fun reauth(email: String, password: String, secretKey: String?): String = prove(email, password, secretKey).first
+
+    /** The reauth token and the Secret Key it was made with (null: the account has none). */
+    private suspend fun prove(email: String, password: String, secretKey: String?): Pair<String, String?> {
         val pre = api.call("/auth/prelogin", buildJsonObject { put("email", email) }, "POST", false, emptyMap()).jsonObject
-        val skRequired = pre.bool("secret_key_required")
-        if (skRequired && secretKey == null) throw UserException(VaultRepository.SECRET_KEY_REQUIRED)
-        crypto.loginProof(password, if (skRequired) secretKey else null, pre).use { proof ->
+        if (!pre.bool("secret_key_required")) return attempt(email, password, null, pre) to null
+        val (token, key) = tryingSecretKeys(secretKey, keptKeys) { sk -> attempt(email, password, sk, pre) }
+        onSecretKey(key)
+        return token to key
+    }
+
+    private suspend fun attempt(email: String, password: String, secretKey: String?, pre: JsonObject): String {
+        crypto.loginProof(password, secretKey, pre).use { proof ->
             val resp = api.call(
                 "/auth/login/start",
                 buildJsonObject { put("email", email); put("message", proof.message) },
@@ -410,10 +425,13 @@ class AccountSecurity(
      * Change the master password and/or the Secret Key setting (the web vault's
      * `changeKeys`): reauth → rewrap → keys/start → OPAQUE registration → keys/finish.
      * The server keeps this session and signs out every other one.
-     * [secretKey] is the current Secret Key (typed, or this device's copy): kept when
+     * [secretKey] is the current Secret Key as typed (null: the one this device keeps): kept when
      * the Secret Key stays on; without one a new key is created. [kdf]: the server's minimums
      * for new keys (its policy, read just before), so the new keys always meet them; the same
      * password with new settings is how a `kdf` policy violation is fixed.
+     *
+     * [beforeFinish] runs right before the server may take the new keys over (a new Secret Key is kept
+     * then). When the last request fails, [landed] says whether the server has them all the same.
      */
     suspend fun changeKeys(
         email: String,
@@ -423,24 +441,34 @@ class AccountSecurity(
         choice: SecretKeyChoice,
         secretKey: String?,
         kdf: KdfMinimums? = null,
+        beforeFinish: suspend (KeyChange) -> Unit = {},
+        landed: suspend (KeyChange, Exception) -> Boolean = { _, _ -> false },
     ): KeyChange {
         val currentlyOn = AppJson.parseToJsonElement(bundleJson).jsonObject.bool("secret_key_enabled")
         val withSecretKey = choice.enabledAfter(currentlyOn)
-        val token = reauth(email, currentPassword, secretKey)
+        val (token, used) = prove(email, currentPassword, secretKey)
         // Keep the same Secret Key only when it stays on; turning it on (again) makes a new one.
-        val existing = secretKey.takeIf { currentlyOn && choice == SecretKeyChoice.Keep }
+        val existing = (used ?: secretKey ?: keptKeys.firstOrNull()).takeIf { currentlyOn && choice == SecretKeyChoice.Keep }
         crypto.rewrap(bundleJson, newPassword, withSecretKey, existing, kdf).use { next ->
             val start = post("/account/keys/start", buildJsonObject { put("message", next.registerStart()) }).jsonObject
             val upload = next.registerFinish(start.str("message"))
-            post(
-                "/account/keys/finish",
-                buildJsonObject {
-                    put("upload", upload)
-                    put("bundle", AppJson.parseToJsonElement(next.bundleJson))
-                },
-                mapOf(REAUTH_HEADER to token),
-            )
-            return KeyChange(next.bundleJson, withSecretKey, next.secretKey)
+            val change = KeyChange(next.bundleJson, withSecretKey, next.secretKey)
+            beforeFinish(change)
+            try {
+                post(
+                    "/account/keys/finish",
+                    buildJsonObject {
+                        put("upload", upload)
+                        put("bundle", AppJson.parseToJsonElement(next.bundleJson))
+                    },
+                    mapOf(REAUTH_HEADER to token),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!landed(change, e)) throw e
+            }
+            return change
         }
     }
 
@@ -557,7 +585,7 @@ class AccountSecurity(
         )
     }
 
-    /** Sign out one of the account's other sessions (this app's own is "Log out"). */
+    /** Sign out one of the account's other sessions (this app's own is "Sign out"). */
     suspend fun revokeSession(sessionId: String) {
         api.call("/account/sessions/${urlPart(sessionId)}", null, "DELETE", true, emptyMap())
     }
@@ -587,19 +615,37 @@ class AccountSecurity(
  */
 fun Stored.afterKeyChange(id: String, change: KeyChange): Stored {
     val a = accounts[id] ?: return this
-    val email = a.email.lowercase()
-    // Secret Keys are kept per email: another server's account with this email may still need it.
-    val sharedEmail = accounts.any { (k, v) -> k != id && v.email.equals(email, ignoreCase = true) }
     val keys = when {
-        change.secretKey != null -> secretKeys + (email to change.secretKey)
-        !change.secretKeyEnabled && !sharedEmail -> secretKeys - email
-        else -> secretKeys
+        change.secretKey != null -> withSecretKey(a.server, a.email, change.secretKey)
+        !change.secretKeyEnabled -> withoutSecretKey(a.server, a.email)
+        else -> this
     }
-    return copy(
+    return keys.copy(
         accounts = accounts + (id to a.copy(bundle = change.bundleJson)),
-        secretKeys = keys,
-        rememberTokens = rememberTokens - "${a.server}|$email",
+        rememberTokens = rememberTokens - "${a.server}|${a.email.lowercase()}",
     )
+}
+
+/**
+ * [attempt] with a Secret Key the account needs: the [typed] one, else each of the [kept] ones until one fits
+ * (more than one only while a new one is on its way). Returns the answer and the key that worked. A wrong
+ * password looks the same as a kept key that was changed elsewhere, so then it fails with
+ * [StoredSecretKeyException] and the form offers a field for the new key.
+ */
+internal suspend fun <T> tryingSecretKeys(typed: String?, kept: List<String>, attempt: suspend (String) -> T): Pair<T, String> {
+    val own = typed?.trim()?.takeIf { it.isNotEmpty() }
+    val keys = (if (own != null) listOf(own) else kept).ifEmpty { throw UserException(VaultRepository.SECRET_KEY_REQUIRED) }
+    var wrong: Exception? = null
+    for (key in keys) {
+        try {
+            return attempt(key) to key
+        } catch (e: Exception) {
+            if (e !is WrongCredentialsException && (e as? ApiException)?.hasCode("invalid_credentials") != true) throw e
+            wrong = e
+        }
+    }
+    if (own != null) throw wrong!!
+    throw StoredSecretKeyException((wrong as? WrongCredentialsException)?.message ?: "Wrong master password or Secret Key.")
 }
 
 private fun JsonArray?.orEmpty(): List<JsonElement> = this ?: emptyList()

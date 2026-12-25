@@ -1,18 +1,25 @@
 package io.passauth.app.data
 
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -83,6 +90,15 @@ fun serverRequest(url: String): Request.Builder = Request.Builder().url(url).hea
 /** A user-facing error from the app itself (shown as is). */
 open class UserException(message: String) : Exception(message)
 
+/** The master password (or the Secret Key used with it) is wrong. */
+open class WrongCredentialsException(message: String) : UserException(message)
+
+/**
+ * The same, with a Secret Key this phone keeps rather than a typed one: it may have been changed on another
+ * device, so the form also offers a field for the new one ([VaultRepository.CHANGED_SECRET_KEY]).
+ */
+class StoredSecretKeyException(message: String) : WrongCredentialsException(message)
+
 /** An item update was rejected because the item changed elsewhere (HTTP 409 on a revision check). */
 class ConflictException : UserException("This item was changed on another device.")
 
@@ -107,29 +123,27 @@ fun refreshedTokens(body: JsonElement?): Tokens? {
 }
 
 /**
- * Runs one [block] per key at a time: callers that arrive while it runs wait for and share its result.
- * An exception from [block] gives [onError]; if the running caller is cancelled, its waiters get
- * [onCancel] and the cancellation goes on to that caller.
+ * Runs one [block] per key at a time, in [scope]: every caller only waits for its result, so a caller that is
+ * cancelled (its screen closed) stops waiting while the run goes on to its end. An exception from [block] gives
+ * [onError].
  */
-internal class SingleFlight<K : Any, V>(private val onCancel: V, private val onError: V) {
-    private val running = ConcurrentHashMap<K, CompletableDeferred<V>>()
+internal class SingleFlight<K : Any, V>(private val scope: CoroutineScope, private val onError: V) {
+    private val running = HashMap<K, Deferred<V>>()
 
     suspend fun run(key: K, block: suspend () -> V): V {
-        val mine = CompletableDeferred<V>()
-        running.putIfAbsent(key, mine)?.let { return it.await() }
-        val result = try {
+        val job = synchronized(running) { running.getOrPut(key) { begin(key, block) } }
+        job.start()
+        return job.await()
+    }
+
+    private fun begin(key: K, block: suspend () -> V): Deferred<V> = scope.async(start = CoroutineStart.LAZY) {
+        try {
             block()
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            running.remove(key)
-            mine.complete(onCancel)
-            throw e
         } catch (_: Exception) {
             onError
         } finally {
-            running.remove(key)
+            synchronized(running) { running.remove(key) }
         }
-        mine.complete(result)
-        return result
     }
 }
 
@@ -138,22 +152,22 @@ internal class SingleFlight<K : Any, V>(private val onCancel: V, private val onE
  * and per-account pinning (a request always uses the server and tokens of the
  * account it was started for, even if the user switches accounts meanwhile).
  */
-class ApiClient(private val store: SecureStore) {
-    val http: OkHttpClient = OkHttpClient.Builder()
+class ApiClient(private val store: SecureStore, scope: CoroutineScope, base: OkHttpClient = OkHttpClient()) {
+    val http: OkHttpClient = base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false)
         .build()
 
+    /** For the requests of a sync: a server whose address doesn't answer counts as unreachable after a few seconds. */
+    private val quick: OkHttpClient = http.newBuilder().connectTimeout(SYNC_CONNECT_SECONDS, TimeUnit.SECONDS).build()
+
     /** Called when an account's session can't be refreshed (it is signed out). */
     var onSessionLost: suspend (accountId: String) -> Unit = {}
 
-    /** One refresh per account at a time: every caller waiting meanwhile gets the same result. A cancelled
-     * caller signs no one out (its waiters get Unavailable and retry later); an error counts as Unavailable. */
-    private val refreshing = SingleFlight<String, RefreshResult>(
-        onCancel = RefreshResult.Unavailable,
-        onError = RefreshResult.Unavailable,
-    )
+    /** One refresh per account at a time, in the app's own scope: the server replaces the token at once, so the
+     * answer must be stored even when nobody waits for it any more. An error counts as Unavailable. */
+    private val refreshing = SingleFlight<String, RefreshResult>(scope, onError = RefreshResult.Unavailable)
     private val jsonType = "application/json".toMediaType()
 
     suspend fun call(
@@ -166,13 +180,49 @@ class ApiClient(private val store: SecureStore) {
     ): JsonElement = gate(accountId, auth) { parse(respond(accountId, path, body, method, auth, headers)) }
 
     /**
-     * Like [call] for a large GET response kept as text (`/sync`, which is cached as is):
-     * the body isn't parsed here, so it's parsed only once, by the caller, off the main thread.
+     * Like [call] for a large GET response (`/sync`): the body as it arrives, never in memory as a whole. The caller
+     * reads it off the main thread and closes it ([DeltaSync.read]).
      */
-    suspend fun callText(accountId: String, path: String): String = gate(accountId, true) {
-        val res = respond(accountId, path, null, "GET", true, emptyMap())
+    suspend fun stream(accountId: String, path: String): InputStream = gate(accountId, true) {
+        val res = respondWith(accountId, path, "GET", true, emptyMap(), quick) { null }
         if (!res.isSuccessful) parse(res) // throws the server's error
-        withContext(Dispatchers.IO) { res.use { it.body.string() } }
+        res.body.byteStream()
+    }
+
+    /** Like [call] with a large [body], written out as it is sent. */
+    @OptIn(ExperimentalSerializationApi::class)
+    suspend fun callLarge(accountId: String, path: String, body: JsonElement): JsonElement = gate(accountId, true) {
+        fun write(out: OutputStream) = AppJson.encodeToStream(JsonElement.serializer(), body, out)
+        val length = withContext(Dispatchers.Default) { CountingOutput().also(::write).count }
+        parse(
+            respondWith(accountId, path, "POST", true, emptyMap()) {
+                object : okhttp3.RequestBody() {
+                    override fun contentType() = jsonType
+                    override fun contentLength() = length
+                    override fun writeTo(sink: okio.BufferedSink) = try {
+                        write(sink.outputStream())
+                    } catch (e: IOException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // Anything else would escape OkHttp's call thread.
+                        throw BodyFailure(e)
+                    }
+                }
+            },
+        )
+    }
+
+    private class CountingOutput : OutputStream() {
+        var count = 0L
+            private set
+
+        override fun write(b: Int) {
+            count++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            count += len
+        }
     }
 
     /**
@@ -247,6 +297,7 @@ class ApiClient(private val store: SecureStore) {
         method: String,
         auth: Boolean,
         headers: Map<String, String>,
+        client: OkHttpClient = http,
         makeBody: () -> okhttp3.RequestBody?,
     ): Response {
         suspend fun send(): Response {
@@ -257,7 +308,7 @@ class ApiClient(private val store: SecureStore) {
                 .apply { if (auth && a.tokens != null) header("Authorization", "Bearer ${a.tokens.access}") }
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
                 .build()
-            return execute(req)
+            return execute(req, client)
         }
 
         var res = send()
@@ -266,7 +317,6 @@ class ApiClient(private val store: SecureStore) {
             when (refresh(accountId)) {
                 RefreshResult.Refreshed -> res = send()
                 RefreshResult.Rejected -> {
-                    store.updateAccount(accountId) { it.copy(tokens = null) }
                     onSessionLost(accountId)
                     throw ApiException(401, "unauthorized", "Your session ended. Sign in again.")
                 }
@@ -277,63 +327,84 @@ class ApiClient(private val store: SecureStore) {
         return res
     }
 
-    /** Request against a server URL directly (server setup check). */
-    suspend fun get(url: String): Response = execute(serverRequest(url).build())
+    /** Request against a server URL directly (the server's `/api/config`). */
+    suspend fun get(url: String): Response = execute(serverRequest(url).build(), quick)
 
+    /**
+     * New tokens for account [accountId], stored only while the account still has the refresh token that was
+     * sent, on the same server: a late answer never replaces a newer sign-in, brings tokens back after a
+     * sign-out or signs a newer sign-in out.
+     */
     private suspend fun refresh(accountId: String): RefreshResult = refreshing.run(accountId) {
         val a = store.get().accounts[accountId]
-        val tokens = a?.tokens
-        if (a == null || tokens == null) {
-            RefreshResult.Rejected
-        } else {
-            val body = buildJsonObject { put("refresh_token", tokens.refresh) }
-            val res = execute(
-                serverRequest("${a.server}/api/auth/refresh")
-                    .post(body.toString().toRequestBody(jsonType)).build(),
-            )
-            when (val outcome = refreshOutcome(res.code)) {
-                RefreshResult.Refreshed -> {
-                    val tokens = refreshedTokens(runCatching { parse(res) }.getOrNull())
-                    if (tokens == null) {
-                        RefreshResult.Unavailable
-                    } else {
-                        store.updateAccount(accountId) { it.copy(tokens = tokens) }
-                        outcome
-                    }
-                }
-                else -> {
-                    res.close()
-                    outcome
-                }
+        val sent = a?.tokens ?: return@run RefreshResult.Rejected
+        val (outcome, next) = renew(a.server, sent)
+        if (outcome == RefreshResult.Unavailable) return@run outcome
+        var same = false
+        val after = store.updateAccount(accountId) {
+            same = it.server == a.server && it.tokens?.refresh == sent.refresh
+            if (same) it.copy(tokens = next) else it
+        }
+        when {
+            same -> outcome
+            after.accounts[accountId]?.tokens == null -> RefreshResult.Rejected
+            else -> RefreshResult.Unavailable
+        }
+    }
+
+    /** One `POST /auth/refresh` with [tokens]; nothing is stored. The new tokens only with [RefreshResult.Refreshed]. */
+    private suspend fun renew(server: String, tokens: Tokens): Pair<RefreshResult, Tokens?> {
+        val body = buildJsonObject { put("refresh_token", tokens.refresh) }
+        val res = execute(serverRequest("$server/api/auth/refresh").post(body.toString().toRequestBody(jsonType)).build())
+        val outcome = refreshOutcome(res.code)
+        if (outcome != RefreshResult.Refreshed) {
+            res.close()
+            return outcome to null
+        }
+        val next = refreshedTokens(runCatching { parse(res) }.getOrNull()) ?: return RefreshResult.Unavailable to null
+        return outcome to next
+    }
+
+    /**
+     * Best-effort sign-out with an account's own server and [tokens], at most [LOGOUT_LIMIT_MS] in all. The
+     * server ends a session only for a valid access token: an expired one is renewed once, in memory only.
+     */
+    suspend fun logoutRemote(server: String, tokens: Tokens?) {
+        if (server.isEmpty() || tokens == null) return
+        suspend fun send(access: String): Int = execute(
+            serverRequest("$server/api/auth/logout")
+                .header("Authorization", "Bearer $access")
+                .post(ByteArray(0).toRequestBody()).build(),
+        ).use { it.code }
+        withTimeoutOrNull(LOGOUT_LIMIT_MS) {
+            try {
+                if (send(tokens.access) == 401) renew(server, tokens).second?.let { send(it.access) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Not reachable: the session ends by itself on the server.
             }
         }
     }
 
-    /** Best-effort sign-out with an account's own server and token. */
-    suspend fun logoutRemote(server: String, tokens: Tokens?) {
-        if (server.isEmpty() || tokens == null) return
-        runCatching {
-            execute(
-                serverRequest("$server/api/auth/logout")
-                    .header("Authorization", "Bearer ${tokens.access}")
-                    .post(ByteArray(0).toRequestBody()).build(),
-            ).close()
-        }
-    }
-
-    private suspend fun execute(req: Request): Response = try {
-        http.newCall(req).await()
+    private suspend fun execute(req: Request, client: OkHttpClient = http): Response = try {
+        client.newCall(req).await()
     } catch (e: BodyFailure) {
         throw e.cause ?: e
     } catch (e: IOException) {
         // A failure while sending a body that the app made (an upload) keeps its own reason.
         (e.cause as? BodyFailure)?.let { throw it.cause ?: it }
-        throw UnreachableException()
+        throw UnreachableException(Unreachable.of(e))
     }
 
     private suspend fun parse(res: Response): JsonElement = withContext(Dispatchers.IO) {
         res.use {
-            val text = it.body.string()
+            val text = try {
+                it.body.string()
+            } catch (e: IOException) {
+                // The connection broke while the answer was on its way: as good as none, whatever its status said.
+                throw UnreachableException(Unreachable.of(e))
+            }
             if (!it.isSuccessful) throw failedResponse(it.code, text, it.header("Retry-After"), it.header("x-request-id"))
             try {
                 if (text.isEmpty()) JsonNull else AppJson.parseToJsonElement(text)
@@ -341,6 +412,11 @@ class ApiClient(private val store: SecureStore) {
                 throw ApiException(it.code, "not_passauth", "That address doesn't look like a PassAuth server.")
             }
         }
+    }
+
+    private companion object {
+        const val SYNC_CONNECT_SECONDS = 5L
+        const val LOGOUT_LIMIT_MS = 5_000L
     }
 }
 

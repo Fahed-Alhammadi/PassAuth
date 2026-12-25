@@ -52,8 +52,6 @@ object Attachments {
         return if (UUID.matches(id)) id.lowercase() else null
     }
 
-    fun sameId(a: String, b: String) = a.equals(b, ignoreCase = true)
-
     /**
      * The files an item lists, for showing and opening them. Entries without an id or key, and
      * repeated ids, are left out. Ids are kept as written: the file's encryption is bound to them

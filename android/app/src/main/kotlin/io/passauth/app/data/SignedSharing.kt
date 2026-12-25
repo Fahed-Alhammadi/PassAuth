@@ -10,6 +10,7 @@ import io.passauth.core.pinSet
 import io.passauth.core.normalizeEmail
 import io.passauth.core.pinsAccept
 import io.passauth.core.pinsAdmit
+import io.passauth.core.pinsNoteEmail
 import io.passauth.core.pinsObserve
 import io.passauth.core.pinsCheckOwnIdentity
 import io.passauth.core.pinsGrandfather
@@ -140,9 +141,10 @@ enum class PinState { New, Match, Changed, Upgraded, EmailConflict }
 /**
  * Who signed a share, as shown: [email] is the pinned one (the one the server listed when it is new),
  * [listedEmail] the different one the server lists now ("listed by your server as …"), both cleaned.
- * "Verified" ([verified]) is only ever shown next to the pinned email.
+ * "Verified" ([verified]) is only ever shown next to the pinned email. [usesNow]: the address they signed as their new
+ * one ("now uses …"), while the server lists that or the pinned one; [listedEmail] is null then.
  */
-data class SignerView(val email: String, val listedEmail: String?, val fingerprint: String, val pin: PinState, val verified: Boolean)
+data class SignerView(val email: String, val listedEmail: String?, val fingerprint: String, val pin: PinState, val verified: Boolean, val usesNow: String? = null)
 
 /** How far a vault's key was checked (shown next to its name). */
 sealed interface VaultTrust {
@@ -279,6 +281,8 @@ data class ReviewPerson(
     val change: String,
     /** The email a key replacement pins for them when they're new (the pinned one, else the server's), normalized; empty for none. */
     val pinEmail: String = "",
+    /** The address they signed as their new one, as [SignerView.usesNow] (cleaned). */
+    val usesNow: String? = null,
 )
 
 /** A member of the trusted roster the server no longer lists (confirmed per user id). */
@@ -440,9 +444,16 @@ object SignedSharing {
 
     fun signedBy(email: String, deleted: Boolean) = "Signed by $email" + if (deleted) " (account deleted)" else ""
 
-    /** "Signed by …" with the server's different email, never "Verified" next to it. */
+    /** "Signed by …" with the address they moved to, or the server's different email (never "Verified" next to that one). */
     fun signerLine(s: SignerView, deleted: Boolean): String =
-        signedBy(s.email, deleted) + (s.listedEmail?.let { " (listed by your server as $it)" } ?: "") + if (s.verified && s.listedEmail == null) " · Verified" else ""
+        signedBy(s.email, deleted) + secondAddress(s) + if (s.verified && s.listedEmail == null) " · Verified" else ""
+
+    /** " (now uses …)", " (listed by your server as …)" or nothing, after someone's known address. */
+    fun secondAddress(s: SignerView): String =
+        s.usesNow?.let { " (now uses $it)" } ?: s.listedEmail?.let { " (listed by your server as $it)" } ?: ""
+
+    /** The line under someone's known address when they signed a new one. It says who claims it, not that the mailbox was checked. */
+    fun nowUses(email: String) = "Now uses $email"
 
     fun unsignedInvitation(name: String) = "This invitation isn't signed. Ask $name to update PassAuth and share again."
 
@@ -635,24 +646,41 @@ object SignedSharing {
 
     internal fun sameEmail(a: String?, b: String?): Boolean = normalized(a) == normalized(b)
 
-    /** [pinned] and the server's [listed] email as shown: the pinned one first, the listed one only when it differs. */
-    internal fun emails(pinned: String?, listed: String?): Pair<String, String?> {
-        val p = pinned?.takeIf { it.isNotBlank() }
-        return if (p != null) clean(normalized(p)) to (listed?.takeIf { it.isNotBlank() && !sameEmail(it, p) }?.let { clean(normalized(it)) })
-        else clean(normalized(listed)) to null
+    /** Someone's address as shown: the known one, and at most one of the server's different one and the one they signed as new. */
+    internal class Shown(val email: String, val listed: String?, val usesNow: String?)
+
+    /**
+     * [pinned] and the server's [listed] email as shown: the pinned one first, always. The second line (the web vault's
+     * `listedAs`): "now uses …" when they signed a move to [moved] and the server lists that or the pinned one; else the
+     * listed one only when it differs. Nothing when they moved back to the pinned one.
+     */
+    internal fun emails(pinned: String?, listed: String?, moved: String? = null): Shown {
+        val p = pinned?.takeIf { it.isNotBlank() } ?: return Shown(clean(normalized(listed)), null, null)
+        val l = listed?.takeIf { it.isNotBlank() }
+        val m = moved?.takeIf { it.isNotBlank() && !sameEmail(it, p) }
+        val title = clean(normalized(p))
+        return when {
+            l == null -> Shown(title, null, null)
+            m != null && (sameEmail(l, m) || sameEmail(l, p)) -> Shown(title, null, clean(normalized(m)))
+            sameEmail(l, p) -> Shown(title, null, null)
+            else -> Shown(title, clean(normalized(l)), null)
+        }
     }
+
+    /** The address change remembered with a [pin] (`moved` `{seq, email}`, signed by them); null when there is none. */
+    internal fun movedOf(pin: JsonObject?): JsonObject? = pin?.get("moved") as? JsonObject
 
     /** A `roster_review` answer (JSON) as the app shows it. */
     fun parseReview(json: String, vaultName: String): MemberReview {
         val o = obj(json) ?: throw CoreException.Invalid("review")
         val members = (o["members"] as? JsonArray).orEmpty().map { m ->
             val r = m as? JsonObject ?: throw CoreException.Invalid("review")
-            val (email, listed) = emails(text(r, "pinned_email"), text(r, "listed_email"))
+            val e = emails(text(r, "pinned_email"), text(r, "listed_email"), text(r, "moved_email"))
             ReviewPerson(
                 text(r, "user_id").orEmpty(),
                 text(r, "role").orEmpty(),
-                email.ifEmpty { someone(text(r, "user_id").orEmpty()) },
-                listed,
+                e.email.ifEmpty { someone(text(r, "user_id").orEmpty()) },
+                e.listed,
                 text(r, "fingerprint").orEmpty(),
                 pinState(text(r, "pin").orEmpty()),
                 flag(r, "verified"),
@@ -660,6 +688,7 @@ object SignedSharing {
                 text(r, "change").orEmpty(),
                 // Pinned in the one normalized form (cleaned only for display).
                 normalized(text(r, "pinned_email")?.takeIf { it.isNotBlank() } ?: text(r, "listed_email")),
+                e.usesNow,
             )
         }
         val missing = (o["missing"] as? JsonArray).orEmpty().map { m ->
@@ -695,6 +724,16 @@ object RotationRules {
      */
     fun mustSign(trusted: String?, rosterSeq: Long, latestRoster: String?, alone: Boolean): Boolean =
         trusted != null || rosterSeq > 0 || latestRoster != null || !alone
+
+    /**
+     * The largest upload of a key replacement from a phone: a server may close the connection on a larger one, which looks
+     * like a lost network. The web vault and the desktop app send larger vaults in parts.
+     */
+    const val MAX_UPLOAD_BYTES = 60L * 1024 * 1024
+
+    /** Whether the new rows of a vault with these [rows] would be more than [limit] (keys and data are base64 text; 200 for the rest of a row). */
+    fun tooLarge(rows: List<SyncItem>, limit: Long = MAX_UPLOAD_BYTES): Boolean =
+        rows.sumOf { (it.itemKey?.length ?: 0).toLong() + (it.data?.length ?: 0) + 200 } > limit
 
     /**
      * [verified]: the vault header this sync checked; [membersEpoch]: the members answer's `key_epoch`;
@@ -1433,6 +1472,42 @@ class SharingSession(
     // ------------------------------------------------------------- checking
 
     /**
+     * The address changes that people signed, remembered with their key pins (`pinsNoteEmail`: only from exactly the
+     * identity pinned, and never an address someone else is pinned with). For all [rows] of one list (member rows, or the
+     * sharers of a sync's invitations) before any of them is checked, so a stranger listed at someone's new address is an
+     * email conflict too. Only from an answer of the server. Pins that would become too large to seal stay as they are:
+     * the second line then says what the server lists.
+     */
+    fun noteEmails(rows: List<JsonObject>) {
+        if (!pinsLoaded || memoryUnreadable || conflict || paused) return
+        val signed = rows.filter { it["email_statement"] is JsonObject }.ifEmpty { return }
+        val seen = ((pins?.let(SignedSharing::obj))?.get("pins") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            .associate { SignedSharing.text(it, "user_id") to (SignedSharing.number(SignedSharing.movedOf(it), "seq") ?: 0) }.toMutableMap()
+        var next = pins
+        for (row in signed) {
+            val uid = SignedSharing.text(row, "user_id") ?: SignedSharing.text(row, "id")
+            val statement = row.getValue("email_statement") as JsonObject
+            val seq = SignedSharing.number(statement, "seq") ?: continue
+            // Not pinned, or already known: nothing to ask the core for.
+            if (seq <= (seen[uid] ?: continue)) continue
+            next = try {
+                pinsNoteEmail(next, row.toString(), statement.toString())
+            } catch (_: CoreException) {
+                return
+            }
+            SignedSharing.number(SignedSharing.movedOf(SignedSharing.pinOf(next, uid!!)), "seq")?.let { seen[uid] = it }
+        }
+        if (next == null || SignedSharing.samePins(next, pins)) return
+        try {
+            account.sealKeyPins(next, (pinsSeq + 1).toULong())
+        } catch (_: CoreException) {
+            return
+        }
+        pins = next
+        dirty = true
+    }
+
+    /**
      * The signer of a share: checked, compared with the pins; null (and a change noted) when it can't
      * be trusted. [pinEmail]/[pinVerified]: what pinning them writes (rule 4): a new person under the
      * email shown (normalized), an upgraded one keeps the pinned email and its verified mark.
@@ -1462,9 +1537,12 @@ class SharingSession(
         }
         val pinned = SignedSharing.pinOf(pins, uid)
         val pinnedEmail = SignedSharing.text(pinned, "email").takeIf { state != PinState.New && state != PinState.EmailConflict }
-        val (email, listedShown) = SignedSharing.emails(pinnedEmail, listed)
+        // A move counts only for exactly the identity pinned.
+        val moved = SignedSharing.text(SignedSharing.movedOf(pinned), "email").takeIf { state == PinState.Match }
+        val shown = SignedSharing.emails(pinnedEmail, listed, moved)
+        val email = shown.email
         if (state == PinState.Changed || state == PinState.EmailConflict) {
-            changes[uid] = IdentityChange(uid, email.ifEmpty { SignedSharing.someone(uid) }, listedShown, fp, hash, json, state == PinState.EmailConflict, listed)
+            changes[uid] = IdentityChange(uid, email.ifEmpty { SignedSharing.someone(uid) }, shown.listed, fp, hash, json, state == PinState.EmailConflict, listed)
             seenChanges += uid
             return null
         }
@@ -1472,7 +1550,7 @@ class SharingSession(
         val upgraded = state == PinState.Upgraded && !pinnedEmail.isNullOrBlank()
         val pinEmail = SignedSharing.normalized(if (upgraded) pinnedEmail else listed)
         val pinVerified = upgraded && SignedSharing.flag(pinned, "verified")
-        return Signer(uid, SignerView(email.ifEmpty { SignedSharing.someone(uid) }, listedShown, fp, state, verified), json, pinEmail, hash, pinVerified)
+        return Signer(uid, SignerView(email.ifEmpty { SignedSharing.someone(uid) }, shown.listed, fp, state, verified, shown.usesNow), json, pinEmail, hash, pinVerified)
     }
 
     /**
@@ -1645,7 +1723,7 @@ class SharingSession(
                     val keyId = SignedSharing.text(SignedSharing.obj(current), "key_id").orEmpty()
                     val token = SignedSharing.token(
                         v.id, v.role, rejoin, replaced, own, firstSigned, declinable, unsignedAllowed, deleted, keyId,
-                        signer?.userId, signer?.hash, signer?.json, signer?.pinEmail, signer?.pinVerified, signer?.view?.email, signer?.view?.listedEmail,
+                        signer?.userId, signer?.hash, signer?.json, signer?.pinEmail, signer?.pinVerified, signer?.view?.email, signer?.view?.listedEmail, signer?.view?.usesNow,
                         current, rosterVersion, roster?.let { rosterHash(it) },
                     )
                     val shown = ConsentVault(v.id, nameOf(), v.role, rejoin, signer?.view, deleted, replaced, unsignedAllowed, token, own, keyId, firstSigned, declinable)

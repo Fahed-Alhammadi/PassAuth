@@ -23,6 +23,23 @@ object IdentifierFirst {
     /** A user-name screen: a user-name field and no password or one-time-code field. */
     fun isUsernameStep(form: LoginForm<*>): Boolean = form.username != null && form.passwords.isEmpty() && form.otp == null
 
+    /**
+     * What a screen's response does for the flow. [usernameStep]: keep this screen for a later save
+     * (`FLAG_DELAY_SAVE`); [afterUsername]: its save includes the user name typed before; [carry]:
+     * the state to give Android, null for a screen that isn't part of such a flow.
+     */
+    data class Response(val usernameStep: Boolean, val afterUsername: Boolean, val carry: String?)
+
+    /**
+     * The same for the first response and for the one that replaces it after an unlock.
+     * [carried]: the state that came with the request; [offerSave]: PassAuth saves here.
+     */
+    fun response(form: LoginForm<*>, carried: String?, place: String, offerSave: Boolean): Response {
+        val step = offerSave && isUsernameStep(form)
+        val after = continues(carried, place)
+        return Response(step, after, place.takeIf { step || after })
+    }
+
     /** The password screen continues a user-name screen of [place] ([carried]: the state Android gave back). */
     fun continues(carried: String?, place: String): Boolean = carried != null && carried == place
 

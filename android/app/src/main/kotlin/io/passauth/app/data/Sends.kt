@@ -52,10 +52,6 @@ object Sends {
 
     fun utf8Length(text: String): Int = text.toByteArray(Charsets.UTF_8).size
 
-    /** Characters of the encrypted field (unpadded base64url) for [plainBytes] bytes of text: what the server limits. */
-    fun encryptedFieldLength(plainBytes: Int, v2: Boolean = false): Int =
-        Math.ceil(((plainBytes + OVERHEAD + (if (v2) V2_MARKER else 0)).toLong() * 4) / 3.0).toInt()
-
     /** The most text (UTF-8 bytes) that fits the server's limit on the encrypted text (`limits.send_max_bytes`). */
     fun maxTextBytes(maxEncrypted: Int): Int = maxOf(0, Math.floor(maxEncrypted * 3 / 4.0).toInt() - OVERHEAD - V2_MARKER)
 

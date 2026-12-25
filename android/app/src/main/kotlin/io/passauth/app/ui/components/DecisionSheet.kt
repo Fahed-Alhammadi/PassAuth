@@ -78,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.passauth.app.SecureActivity
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Radius
@@ -95,9 +96,39 @@ import io.passauth.app.ui.theme.Space
 /** True inside a sheet: grouped cards and tiles use the sheet's colours. */
 val LocalOnSheet = staticCompositionLocalOf { false }
 
+/**
+ * A Secret Key as it is shown: on one line, or in two with [large] text, broken between its groups. (Copied by hand
+ * with the line break it still works: only letters and digits of a typed key count.)
+ */
+internal fun secretKeyLines(key: String, large: Boolean): String {
+    val groups = key.split('-')
+    if (!large || groups.size < 4) return key
+    val half = (groups.size + 1) / 2
+    return groups.take(half).joinToString("-") + "-\n" + groups.drop(half).joinToString("-")
+}
+
+/** The lines of [secretKeyLines] get smaller where they don't fit (a narrow phone, very large text); they are never cut. */
+val SecretKeySize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = 16.sp, stepSize = 0.5.sp)
+
 /** Large text: tiles and icons step aside so the words get the whole width. */
 @Composable
 fun largeText(): Boolean = LocalDensity.current.fontScale >= 1.5f
+
+/** Words with one button: beside them, or under them with large text, so neither is squeezed. */
+@Composable
+fun WordsAndAction(modifier: Modifier = Modifier, action: @Composable () -> Unit, words: @Composable () -> Unit) {
+    if (largeText()) {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            words()
+            action()
+        }
+    } else {
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.weight(1f)) { words() }
+            action()
+        }
+    }
+}
 
 /** A rounded tile with a symbol, or the first letter of [text] (a site, an item); [globe]: a login while website icons are off. */
 @Composable
@@ -304,7 +335,7 @@ fun PromptSheet(
                     modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().semantics { paneTitle = "PassAuth" },
                 ) {
                     CompositionLocalProvider(LocalOnSheet provides true) {
-                        Column {
+                        AnnouncerHost { Column {
                             Row(
                                 Modifier.fillMaxWidth().padding(start = Space.l, end = Space.xs, top = Space.xs).heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -332,7 +363,7 @@ fun PromptSheet(
                             }
                             // The sheet's colour runs under the navigation bar and the keyboard; its content stays above them.
                             if (!wide) Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.safeDrawing))
-                        }
+                        } }
                     }
                 }
             }
@@ -389,7 +420,8 @@ fun DecisionSheet(
         tonalElevation = 0.dp,
     ) {
         CompositionLocalProvider(LocalOnSheet provides true) {
-            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+            // Its own window: its messages are announced from here.
+            AnnouncerHost { Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = Space.l),
                     verticalArrangement = Arrangement.spacedBy(Space.l),
@@ -408,9 +440,16 @@ fun DecisionSheet(
                     }
                     actions()
                 }
-            }
+            } }
         }
     }
+}
+
+/** What a button of the open sheet did ("Copied…", "Saved."): the page's own notices are covered by the sheet. */
+@Composable
+fun SheetNote(text: String?) {
+    Announce(text)
+    if (text != null) Text(text, style = MaterialTheme.typography.bodyMedium, color = PassAuthTheme.colors.ok, modifier = Modifier.fillMaxWidth())
 }
 
 /** Body text of a prompt. */

@@ -12,19 +12,18 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.SerializationException
 
 /** DataStore serializer that keeps the whole [Stored] JSON encrypted with a Keystore key. */
-private object StoredSerializer : Serializer<Stored> {
+private class StoredSerializer(private val seal: (ByteArray) -> ByteArray, private val open: (ByteArray) -> ByteArray) : Serializer<Stored> {
     override val defaultValue = Stored()
 
     override suspend fun readFrom(input: InputStream): Stored {
         val blob = input.readBytes()
         if (blob.isEmpty()) return defaultValue
         return try {
-            val plain = Keystore.decrypt(Keystore.storeKey(), blob)
+            val plain = open(blob)
             AppJson.decodeFromString(Stored.serializer(), plain.decodeToString()).migrated()
         } catch (e: SerializationException) {
             throw CorruptionException("stored state unreadable", e)
@@ -35,7 +34,7 @@ private object StoredSerializer : Serializer<Stored> {
 
     override suspend fun writeTo(t: Stored, output: OutputStream) {
         val plain = AppJson.encodeToString(Stored.serializer(), t).encodeToByteArray()
-        output.write(Keystore.encrypt(Keystore.storeKey(), plain))
+        output.write(seal(plain))
     }
 }
 
@@ -44,15 +43,28 @@ private object StoredSerializer : Serializer<Stored> {
  * encrypted cache of each account's last `/sync` response (ciphertext from the
  * server, so the vault opens offline).
  */
-class SecureStore(private val context: Context, scope: CoroutineScope) {
+class SecureStore internal constructor(
+    filesDir: File,
+    private val noBackupDir: File,
+    scope: CoroutineScope,
+    /** The store key's encryption (fakes in tests). */
+    private val seal: (ByteArray) -> ByteArray,
+    private val open: (ByteArray) -> ByteArray,
+) {
+    constructor(context: Context, scope: CoroutineScope) : this(
+        context.filesDir, context.noBackupFilesDir, scope,
+        seal = { Keystore.encrypt(Keystore.storeKey(), it) },
+        open = { Keystore.decrypt(Keystore.storeKey(), it) },
+    )
+
     private val store: DataStore<Stored> = DataStoreFactory.create(
-        serializer = StoredSerializer,
+        serializer = StoredSerializer(seal, open),
         corruptionHandler = ReplaceFileCorruptionHandler {
             Log.w("PassAuth", "Stored state could not be decrypted; starting fresh")
             Stored()
         },
         scope = scope,
-        produceFile = { File(context.filesDir, "datastore/passauth.bin") },
+        produceFile = { File(filesDir, "datastore/passauth.bin") },
     )
 
     val data = store.data
@@ -71,29 +83,21 @@ class SecureStore(private val context: Context, scope: CoroutineScope) {
 
     // ------------------------------------------------------------ sync cache
 
-    private val copies = CopyFiles(
-        File(context.noBackupFilesDir, "vault"),
-        seal = { Keystore.encrypt(Keystore.storeKey(), it) },
-        open = { Keystore.decrypt(Keystore.storeKey(), it) },
-    )
+    private val copies = CopyFiles(File(noBackupDir, "vault"), seal, open)
 
-    /** The offline copy this phone checked with the account's keys ([CopyFiles.writeChecked]). */
-    fun writeCache(id: String, json: String) = copies.writeChecked(id, json)
+    /** The offline copy this phone checked with the account's keys ([CopyFiles.saveChecked]). */
+    fun saveCache(id: String, write: (OutputStream) -> Unit) = copies.saveChecked(id, write)
 
-    fun readCache(id: String): String? = copies.readChecked(id)
+    fun openCache(id: String): InputStream? = copies.openChecked(id)
 
     /** What a locked background refresh fetched, kept beside the checked copy until an unlock checks it ([CopyFiles]). */
-    fun writeRefreshed(id: String, json: String) = copies.writeRefreshed(id, json)
+    fun saveRefreshed(id: String, write: (OutputStream) -> Unit) = copies.saveRefreshed(id, write)
 
-    fun readRefreshed(id: String): String? = copies.readRefreshed(id)
+    fun openRefreshed(id: String): InputStream? = copies.openRefreshed(id)
 
     fun dropRefreshed(id: String) = copies.dropRefreshed(id)
 
-    private fun memory(id: String, kind: String) = SealedFile(
-        File(File(context.noBackupFilesDir, "vault"), "$id.$kind"),
-        seal = { Keystore.encrypt(Keystore.storeKey(), it) },
-        open = { Keystore.decrypt(Keystore.storeKey(), it) },
-    )
+    private fun memory(id: String, kind: String) = SealedFile(File(File(noBackupDir, "vault"), "$id.$kind"), seal, open)
 
     /** The highest item edit counters this phone saw of account [id] ([ItemRevs]), with the offline copy. */
     fun revs(id: String): SealedFile = memory(id, "revs")
@@ -107,24 +111,24 @@ class SecureStore(private val context: Context, scope: CoroutineScope) {
     /** Account [id]'s offline changes ([OfflineChanges]): the list as the core sealed it with the account key, sealed again with the store key. */
     fun offlineChanges(id: String): SealedFile = memory(id, "offline")
 
-    /** Deletes account [id]'s offline copy (with its item edit counters, manifest memory and trash times) and its profile picture (log out, account removed). */
+    /** Deletes account [id]'s offline copy (with its item edit counters, manifest memory and trash times) and its profile picture (sign-out, account removed). Its offline changes stay: [deleteOfflineChanges]. */
     fun deleteCache(id: String) {
         copies.delete(id)
         revs(id).delete()
         manifests(id).delete()
         trashSeen(id).delete()
-        offlineChanges(id).delete()
         avatars.delete(id)
+    }
+
+    /** Account [id]'s changes that were never sent, gone for good: only when the user was told so. */
+    fun deleteOfflineChanges(id: String) {
+        offlineChanges(id).delete()
     }
 
     // ------------------------------------------------------- profile pictures
 
     /** Each account's profile picture, sealed with the store key ([AvatarCache]). */
-    val avatars = AvatarCache(
-        File(context.noBackupFilesDir, "avatars"),
-        seal = { Keystore.encrypt(Keystore.storeKey(), it) },
-        open = { Keystore.decrypt(Keystore.storeKey(), it) },
-    )
+    val avatars = AvatarCache(File(noBackupDir, "avatars"), seal, open)
 }
 
 /**
@@ -211,34 +215,24 @@ class SealedFile(private val file: File, private val seal: (ByteArray) -> ByteAr
  *   locked. Nothing can be checked without the keys, so it never replaces the checked copy; the
  *   next unlock judges it with the keys and takes it or drops it ([Manifests.adoptable]).
  *
- * Writing the checked copy drops the refreshed one (it was made from an older checked copy).
+ * Writing the checked copy drops the refreshed one (it was made from an older checked copy). Both are written and
+ * read piece by piece ([SealedChunks]).
  */
 class CopyFiles(private val dir: File, private val seal: (ByteArray) -> ByteArray, private val open: (ByteArray) -> ByteArray) {
     private fun checked(id: String) = File(dir, "$id.bin")
     private fun refreshed(id: String) = File(dir, "$id.next")
 
-    private fun write(f: File, text: String): Boolean {
-        dir.mkdirs()
-        val tmp = File(dir, "${f.name}.tmp")
-        tmp.writeBytes(seal(text.encodeToByteArray()))
-        if (tmp.renameTo(f)) return true
-        tmp.delete()
-        return false
+    fun saveChecked(id: String, write: (OutputStream) -> Unit) {
+        if (SealedChunks.save(checked(id), seal, write)) dropRefreshed(id)
     }
 
-    private fun read(f: File): String? = runCatching { if (!f.exists()) null else open(f.readBytes()).decodeToString() }.getOrNull()
+    fun openChecked(id: String): InputStream? = SealedChunks.open(checked(id), open)
 
-    fun writeChecked(id: String, json: String) {
-        if (write(checked(id), json)) dropRefreshed(id)
+    fun saveRefreshed(id: String, write: (OutputStream) -> Unit) {
+        SealedChunks.save(refreshed(id), seal, write)
     }
 
-    fun readChecked(id: String): String? = read(checked(id))
-
-    fun writeRefreshed(id: String, json: String) {
-        write(refreshed(id), json)
-    }
-
-    fun readRefreshed(id: String): String? = read(refreshed(id))
+    fun openRefreshed(id: String): InputStream? = SealedChunks.open(refreshed(id), open)
 
     fun dropRefreshed(id: String) {
         refreshed(id).delete()

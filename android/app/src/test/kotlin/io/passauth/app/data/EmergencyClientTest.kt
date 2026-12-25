@@ -146,8 +146,8 @@ class EmergencyClientTest {
         override fun crypto(a: EmergencyAccount): EmergencyCrypto = account
         override fun unlocked(a: EmergencyAccount) = true
         override fun vaults(a: EmergencyAccount): List<VaultInfo> = this@EmergencyClientTest.vaults
-        override suspend fun reauth(a: EmergencyAccount, password: String): String {
-            if (password != "right") throw UserException("That master password is wrong.")
+        override suspend fun reauth(a: EmergencyAccount, proof: MasterProof): String {
+            if (proof.password != "right") throw UserException("That master password is wrong.")
             return "reauth-token"
         }
         override suspend fun sharedBefore(a: EmergencyAccount, vaultId: String): Boolean = vaultId in signedBefore
@@ -316,9 +316,9 @@ class EmergencyClientTest {
             list.entries.map { listOf(it.entry.id, it.entry.name, it.entry.email, it.wouldReturn) },
         )
         // The master password first; then it is written one version above what this device saw, without g4.
-        expectFailure("master password") { client.useServerRoster(list, "wrong") }
+        expectFailure("master password") { client.useServerRoster(list, MasterProof("wrong")) }
         assertEquals(3L, server.rosterSeq)
-        client.useServerRoster(list, "right")
+        client.useServerRoster(list, MasterProof("right"))
         assertEquals(6L, serverRoster().version)
         assertEquals(listOf(entry("g1", "Sam"), entry("g2", "Eve")), serverRoster().accesses)
         assertEquals(listOf("g4"), serverRoster().removed.map { it.id })
@@ -341,7 +341,7 @@ class EmergencyClientTest {
         assertEquals(listOf("g1"), list.entries.map { it.entry.id })
         // …and lists it again when the list is written.
         server.grants = mutableListOf(grantJson("g1"), grantJson("gc"))
-        client.useServerRoster(list, "right")
+        client.useServerRoster(list, MasterProof("right"))
         assertEquals(listOf("g1"), serverRoster().accesses.map { it.id })
         assertEquals(listOf("gc"), serverRoster().removed.map { it.id })
         client.fillEmergencyKeys()
@@ -360,8 +360,8 @@ class EmergencyClientTest {
         assertEquals("unreadable", client.rosterState().problem)
         client.fillEmergencyKeys()
         assertEquals(emptyList<String>(), server.fills)
-        expectFailure("master password") { client.startNewRoster("wrong") }
-        client.startNewRoster("right")
+        expectFailure("master password") { client.startNewRoster(MasterProof("wrong")) }
+        client.startNewRoster(MasterProof("right"))
         assertEquals(Roster(5, emptyList(), listOf(RemovedEntry("g0", "h-g0"))), serverRoster())
         val state = client.rosterState()
         assertNull(state.problem)
@@ -369,6 +369,22 @@ class EmergencyClientTest {
     }
 
     // ------------------------------------------------------ beyond the web's cases
+
+    /** False alarm: a contact who changes their address stays the contact this account confirmed, and still gets their keys. */
+    @Test
+    fun aContactsNewEmailAddressRaisesNothing() = runBlocking {
+        server.grants = mutableListOf(grantJson("g1", "grantee" to person("u-g1", "moved@new.example", "Name g1", "pk-g1")))
+        server.roster = sealRoster(1, listOf(entry("g1", "Name g1")))
+        server.rosterSeq = 1
+        val state = client.rosterState()
+        assertNull(state.problem)
+        assertTrue(state.confirmAgain.isEmpty() && state.removed.isEmpty())
+        client.fillEmergencyKeys()
+        assertEquals(listOf("g1"), server.fills)
+        // The grantor's side of it: the address of the one who named this account changes too.
+        val g = readGrant(grantJson("g1", "grantor" to person("me", "me@new.example", "Me", "pk-me")))
+        assertFalse(Emergency.needsConfirmAgain(g, state.roster, g.grantorKey?.let(Emergency::sha256b64)))
+    }
 
     @Test
     fun confirmsANewContactWithTheRosterFirstThenTheKeysForPersonalVaults() = runBlocking {
@@ -422,10 +438,10 @@ class EmergencyClientTest {
     @Test
     fun approvingAndShorteningTheWaitSendTheReauthToken() = runBlocking {
         server.grants = mutableListOf(grantJson("g1", "status" to JsonPrimitive("requested")))
-        client.approveGrant("g1", "right")
+        client.approveGrant("g1", MasterProof("right"))
         assertEquals("reauth-token", server.calls.last().third["x-reauth-token"])
-        expectFailure("master password") { client.approveGrant("g1", "wrong") }
-        client.changeWait("g1", 3, "right")
+        expectFailure("master password") { client.approveGrant("g1", MasterProof("wrong")) }
+        client.changeWait("g1", 3, MasterProof("right"))
         assertEquals(Triple("PUT", "/emergency-access/g1", mapOf("x-reauth-token" to "reauth-token")), server.calls.last())
         client.changeWait("g1", 30)
         assertEquals(emptyMap<String, String>(), server.calls.last().third)

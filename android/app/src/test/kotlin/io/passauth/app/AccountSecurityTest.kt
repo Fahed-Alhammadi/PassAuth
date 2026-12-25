@@ -66,7 +66,7 @@ class AccountSecurityTest {
                 override val message = "ke1"
                 override fun finish(serverMessage: String): String {
                     assertEquals("ke2", serverMessage)
-                    if (password != rightPassword) throw UserException("Wrong master password or Secret Key.")
+                    if (password != rightPassword) throw io.passauth.app.data.WrongCredentialsException("Wrong master password or Secret Key.")
                     return "ke3"
                 }
                 override fun close() { closed++ }
@@ -587,24 +587,25 @@ class AccountSecurityTest {
                 "2" to AccountData(server = "https://q.example", email = "b@x.io"),
             ),
             rememberTokens = mapOf("https://p.example|a@x.io" to "rem", "https://q.example|b@x.io" to "keep"),
-            secretKeys = mapOf("a@x.io" to "A1-OLD", "b@x.io" to "B1"),
+            secretKeys = mapOf("https://p.example|a@x.io" to "A1-OLD", "https://q.example|b@x.io" to "B1"),
         )
         // New Secret Key: replaces the stored one; the remember token is gone; unlock material stays.
         val on = s.afterKeyChange("1", KeyChange("new", true, "A1-NEW"))
         assertEquals("new", on.accounts["1"]!!.bundle)
-        assertEquals("A1-NEW", on.secretKeys["a@x.io"])
+        assertEquals("A1-NEW", on.secretKey("https://p.example", "a@x.io"))
         assertEquals(mapOf("https://q.example|b@x.io" to "keep"), on.rememberTokens)
         assertEquals(bio, on.accounts["1"]!!.biometric)
         assertEquals("keys", on.accounts["1"]!!.persistedKeys)
         assertEquals(Tokens("a", "r"), on.accounts["1"]!!.tokens)
         assertEquals(s.accounts["2"], on.accounts["2"])
         // Kept: unchanged. Turned off: removed.
-        assertEquals("A1-OLD", s.afterKeyChange("1", KeyChange("new", true, null)).secretKeys["a@x.io"])
-        assertNull(s.afterKeyChange("1", KeyChange("new", false, null)).secretKeys["a@x.io"])
-        assertEquals("B1", s.afterKeyChange("1", KeyChange("new", false, null)).secretKeys["b@x.io"])
+        assertEquals("A1-OLD", s.afterKeyChange("1", KeyChange("new", true, null)).secretKey("https://p.example", "a@x.io"))
+        assertNull(s.afterKeyChange("1", KeyChange("new", false, null)).secretKey("https://p.example", "a@x.io"))
+        assertEquals("B1", s.afterKeyChange("1", KeyChange("new", false, null)).secretKey("https://q.example", "b@x.io"))
         // Same email on another server keeps its key.
-        val shared = s.copy(accounts = s.accounts + ("3" to AccountData(server = "https://r.example", email = "a@x.io")))
-        assertEquals("A1-OLD", shared.afterKeyChange("1", KeyChange("new", false, null)).secretKeys["a@x.io"])
+        val shared = s.withSecretKey("https://r.example", "a@x.io", "R1")
+        assertEquals("R1", shared.afterKeyChange("1", KeyChange("new", false, null)).secretKey("https://r.example", "a@x.io"))
+        assertEquals("R1", shared.afterKeyChange("1", KeyChange("new", true, "A1-NEW")).secretKey("https://r.example", "a@x.io"))
         // A removed account: nothing changes.
         assertEquals(s, s.afterKeyChange("9", KeyChange("new", false, null)))
     }

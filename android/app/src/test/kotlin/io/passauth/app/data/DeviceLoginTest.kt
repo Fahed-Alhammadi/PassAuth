@@ -221,18 +221,21 @@ class DeviceLoginTest {
 
     @Test
     fun aReceivedSecretKeyIsKeptOnlyForTheTypedEmailAndNeverOverAnother() {
-        val kept = mapOf("other@example.com" to "PA1-OTHER")
+        val server = "https://vault.example.com"
+        val kept = Stored().withSecretKey(server, "other@example.com", "PA1-OTHER")
         // The account the server signed in is the one typed here (case and spaces don't matter): kept under the typed email.
-        assertEquals(kept + ("alex@example.com" to "PA1-NEW"), DeviceLogin.keepSecretKey(kept, "PA1-NEW", " Alex@Example.com ", "alex@example.com"))
+        assertEquals(kept.withSecretKey(server, "alex@example.com", "PA1-NEW"), DeviceLogin.keepSecretKey(kept, server, "PA1-NEW", " Alex@Example.com ", "alex@example.com"))
         // The server signed in another account: nothing kept.
-        assertEquals(kept, DeviceLogin.keepSecretKey(kept, "PA1-NEW", "alex@example.com", "other@example.com"))
-        assertEquals(kept, DeviceLogin.keepSecretKey(kept, "PA1-NEW", "alex@example.com", ""))
+        assertEquals(kept, DeviceLogin.keepSecretKey(kept, server, "PA1-NEW", "alex@example.com", "other@example.com"))
+        assertEquals(kept, DeviceLogin.keepSecretKey(kept, server, "PA1-NEW", "alex@example.com", ""))
         // A different key already kept for that email stays.
-        assertEquals(kept, DeviceLogin.keepSecretKey(kept, "PA1-NEW", "other@example.com", "other@example.com"))
+        assertEquals(kept, DeviceLogin.keepSecretKey(kept, server, "PA1-NEW", "other@example.com", "other@example.com"))
         // The same key again, or none at all: unchanged.
-        assertEquals(kept, DeviceLogin.keepSecretKey(kept, "PA1-OTHER", "other@example.com", "other@example.com"))
-        assertEquals(kept, DeviceLogin.keepSecretKey(kept, null, "alex@example.com", "alex@example.com"))
-        assertEquals(kept, DeviceLogin.keepSecretKey(kept, "PA1-NEW", " ", ""))
+        assertEquals(kept, DeviceLogin.keepSecretKey(kept, server, "PA1-OTHER", "other@example.com", "other@example.com"))
+        assertEquals(kept, DeviceLogin.keepSecretKey(kept, server, null, "alex@example.com", "alex@example.com"))
+        assertEquals(kept, DeviceLogin.keepSecretKey(kept, server, "PA1-NEW", " ", ""))
+        // The same email on another server is another account.
+        assertEquals("PA1-NEW", DeviceLogin.keepSecretKey(kept, "https://work.example.com", "PA1-NEW", "other@example.com", "other@example.com").secretKey("https://work.example.com", "other@example.com"))
     }
 
     // ------------------------------------------------------------ the approving app

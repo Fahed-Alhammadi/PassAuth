@@ -34,8 +34,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 class AppGraph(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val store = SecureStore(app, CoroutineScope(SupervisorJob() + Dispatchers.IO))
-    val api = ApiClient(store)
-    val repo = VaultRepository(store, api, scope)
+    val api = ApiClient(store, scope)
+    val repo = VaultRepository(store, api, scope, tablet = { io.passauth.app.data.isTablet(app.resources.configuration.smallestScreenWidthDp) })
     val lock = LockManager(repo, scope)
     val clipboard = ClipboardHelper(app, scope) { repo.state.value.settings.clearClipboard }
     val icons = IconLoader(api.http)
@@ -62,6 +62,9 @@ class AppGraph(app: Application) {
         if (base.isEmpty()) default else AssetLinksVerifier(api.http) { "$base/$it/.well-known/assetlinks.json" }
     }
 
+    /** An unlock in Android's sign-in sheet, which counts for the passkey picked next. */
+    val unlockGrant = io.passauth.app.credentials.UnlockGrant()
+
     /** Restoring a "never" vault-timeout session after the process starts (the services wait for it). */
     var restoreJob: Job? = null
 
@@ -72,7 +75,10 @@ class AppGraph(app: Application) {
             var before: Pair<String, Boolean>? = null
             repo.state.filter { it.loaded }.map { it.activeId to (it.status == Status.Unlocked) }.distinctUntilChanged().collect { now ->
                 val was = before
-                if (was != null && (was.first != now.first || (was.second && !now.second))) io.passauth.app.autofill.AutofillEngine.clearPendingSaves()
+                if (was != null && (was.first != now.first || (was.second && !now.second))) {
+                    io.passauth.app.autofill.AutofillEngine.clearPendingSaves()
+                    unlockGrant.clear()
+                }
                 before = now
             }
         }

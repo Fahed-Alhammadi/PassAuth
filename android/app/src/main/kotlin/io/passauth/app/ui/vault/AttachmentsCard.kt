@@ -57,6 +57,8 @@ import io.passauth.app.data.DownloadedFile
 import io.passauth.app.data.Item
 import io.passauth.app.data.StoredAttachment
 import io.passauth.app.data.UserException
+import io.passauth.app.ui.FeatureNote
+import io.passauth.app.ui.ServerFeatureText
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.DecisionSheet
@@ -83,7 +85,8 @@ fun attachmentPath(id: String) = "/attachments/${urlPart(id)}"
  * The files of an item (servers with `attachments`; the web vault's `Attachments.tsx`): each with
  * its size and, when the server no longer has it, a mark; tap for Open, Share, Save to device and
  * (with write access) Delete. "Add file" picks one with Android's file picker; uploads show their
- * progress here. [path] is where an attachment is downloaded from; [readOnly] for a grantor's vault
+ * progress here. While files can't be added the button stays, off, with the reason. [path] is where an
+ * attachment is downloaded from; [readOnly] for a grantor's vault
  * opened through emergency access (no server list, no changes).
  */
 @Composable
@@ -99,22 +102,28 @@ fun AttachmentsCard(
     val list = remember(item) { Attachments.read(item) }
     val uploads by files.uploads.collectAsStateWithLifecycle()
     val mine = uploads.filter { it.itemId == itemId }
+    // What the server's settings say; not [asked] yet: neither offered nor a reason.
     var features by remember { mutableStateOf<List<String>?>(null) }
+    var asked by remember { mutableStateOf(false) }
+    var askAgain by remember { mutableIntStateOf(0) }
     var stored by remember { mutableStateOf<List<StoredAttachment>?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var open by remember { mutableStateOf<Attachment?>(null) }
     var cleaning by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
-    LaunchedEffect(Unit) { features = runCatching { ctx.repo.features() }.getOrNull() }
+    LaunchedEffect(askAgain) {
+        features = runCatching { ctx.repo.features() }.getOrNull()
+        asked = true
+    }
     LaunchedEffect(item, refresh, readOnly) {
         if (readOnly) return@LaunchedEffect
         stored = runCatching { ctx.repo.storedAttachments(itemId) }.getOrNull()
     }
-    val enabled = features?.contains(Attachments.FEATURE) == true
+    val offered = features?.contains(Attachments.FEATURE)
     val missing = stored?.let { Attachments.missingOnServer(list, it) }.orEmpty()
     val leftovers = if (canWrite && !readOnly) stored?.let { Attachments.leftovers(item, it, System.currentTimeMillis() / 1000) }.orEmpty() else emptyList()
-    if (list.isEmpty() && mine.isEmpty() && leftovers.isEmpty() && (!enabled || !canWrite || readOnly)) return
+    if (readOnly && list.isEmpty()) return
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) ctx.launch { files.attach(itemId, uri) }
@@ -201,11 +210,23 @@ fun AttachmentsCard(
                 ) { Text(if (cleaning) "Deleting…" else "Delete them") }
             }
         }
-        if (enabled && canWrite && !readOnly) {
+        if (!readOnly) {
+            val reason = ServerFeatureText.addFile(offered, canWrite)
             if (list.isNotEmpty() || mine.isNotEmpty() || leftovers.isNotEmpty()) HorizontalDivider(color = PassAuthTheme.colors.line)
-            OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }, modifier = Modifier.padding(vertical = 8.dp).heightIn(min = 48.dp)) {
+            OutlinedButton(
+                onClick = {
+                    // The picker covers PassAuth: "Immediately" must not lock the item away meanwhile.
+                    ctx.graph.lock.expectSystemScreen()
+                    pick.launch(arrayOf("*/*"))
+                },
+                enabled = reason == null,
+                modifier = Modifier.padding(vertical = 8.dp).heightIn(min = 48.dp),
+            ) {
                 Icon(Icons.Outlined.AttachFile, null)
                 Text("Add file", Modifier.padding(start = Space.s))
+            }
+            if (reason != null && (asked || !canWrite)) {
+                Column(Modifier.padding(bottom = 8.dp)) { FeatureNote(reason, retry = if (canWrite && offered == null) ({ askAgain++ }) else null) }
             }
         }
     }
@@ -276,6 +297,7 @@ private fun FileSheet(
                     FileAction.Save -> {
                         saving = got
                         busy = "Saving…"
+                        ctx.graph.lock.expectSystemScreen()
                         save.launch(file.name)
                         return@launch
                     }
@@ -291,7 +313,9 @@ private fun FileSheet(
                         }
                         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         try {
-                            ctx.activity.startActivity(intent)
+                            // With "Immediately" the vault would lock at once and delete the copy before the
+                            // other app reads it: it gets the two minutes every system screen gets.
+                            ctx.graph.lock.openSystemScreen { ctx.activity.startActivity(intent) }
                             close()
                         } catch (_: ActivityNotFoundException) {
                             files.discard(got)

@@ -66,9 +66,7 @@ object AvatarRules {
 }
 
 /** One account's picture as kept on this device: the server's [seq] and the JPEG (empty: none at that seq). */
-class AvatarEntry(val seq: Long, val jpeg: ByteArray) {
-    val hasPicture: Boolean get() = jpeg.isNotEmpty()
-}
+class AvatarEntry(val seq: Long, val jpeg: ByteArray)
 
 /**
  * Per-account picture files (`<dir>/<account id>.bin`): the sequence (8 bytes) and the JPEG, the whole

@@ -28,10 +28,17 @@ class AddSiteTest {
 
     @Test
     fun neverForAnUnverifiedWebView() {
-        assertTrue(AddSite.allowed(web, "play.google.com"))
-        assertTrue(AddSite.allowed(app, null))
+        assertTrue(AddSite.allowed(web))
+        assertTrue(AddSite.allowed(app))
         // An app's WebView whose domain doesn't list the app resolves to the app: nothing is offered.
-        assertFalse(AddSite.allowed(FillTarget.App("com.evil"), "accounts.google.com"))
+        assertFalse(AddSite.allowed(FillTarget.App("com.evil", page = FillTarget.Web("https", "accounts.google.com"))))
+    }
+
+    /** "Choose a login" on the screen lock page would make the PIN that login's password at the next save. */
+    @Test
+    fun neverForAndroidsOwnScreens() {
+        assertFalse(AddSite.allowed(FillTarget.App("com.android.settings")))
+        assertFalse(AddSite.allowed(FillTarget.App("com.android.systemui")))
     }
 
     @Test

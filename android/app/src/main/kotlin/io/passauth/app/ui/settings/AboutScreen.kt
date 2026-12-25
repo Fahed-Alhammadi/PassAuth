@@ -68,7 +68,7 @@ const val ABOUT_LICENSE = "license"
 const val ABOUT_NOTICES = "notices"
 const val ABOUT_WHATS_NEW = "whats-new"
 
-private object AboutLinks {
+internal object AboutLinks {
     const val HELP = "https://fahed-alhammadi.github.io/PassAuth/support.html"
     const val FEEDBACK = "https://github.com/Fahed-Alhammadi/PassAuth/issues"
     const val RATE = "https://play.google.com/store/apps/details?id=io.passauth.app"
