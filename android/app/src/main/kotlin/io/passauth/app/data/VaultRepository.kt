@@ -391,6 +391,9 @@ class VaultRepository(
      */
     private val closing = MutableStateFlow<Map<String, Int>>(emptyMap())
 
+    /** Accounts being signed out: signed out for the screens at once, never "locked" in between (that page would ask for a fingerprint). */
+    private val leaving = MutableStateFlow<Set<String>>(emptySet())
+
     /** Unlocks under way (also one that waits for [mutex]): [unlocking]. */
     private val unlocks = java.util.concurrent.atomic.AtomicInteger()
 
@@ -503,7 +506,7 @@ class VaultRepository(
     /** Profile pictures kept on this device, decoded, by account record id. */
     private val _avatars = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
 
-    val state: StateFlow<AppState> = combine(store.data, sessionIds, closing, gated, _avatars) { s, open, shut, g, pics -> toState(s, open - shut.keys, g, pics) }
+    val state: StateFlow<AppState> = combine(store.data, sessionIds, combine(closing, leaving, ::Pair), gated, _avatars) { s, open, (shut, out), g, pics -> toState(s, open - shut.keys, out, g, pics) }
         .stateIn(scope, SharingStarted.Eagerly, AppState())
 
     /**
@@ -542,21 +545,21 @@ class VaultRepository(
         }
     }
 
-    private fun statusOf(id: String, a: AccountData?, open: Set<String>) = when {
+    private fun statusOf(id: String, a: AccountData?, open: Set<String>, out: Set<String>) = when {
         a == null || a.server.isEmpty() -> Status.Setup
-        a.tokens == null -> Status.LoggedOut
+        a.tokens == null || id in out -> Status.LoggedOut
         id in open -> Status.Unlocked
         else -> Status.Locked
     }
 
-    private fun toState(s: Stored, open: Set<String>, gate: Set<String>, pics: Map<String, ImageBitmap>): AppState {
+    private fun toState(s: Stored, open: Set<String>, out: Set<String>, gate: Set<String>, pics: Map<String, ImageBitmap>): AppState {
         val a = s.active
         return AppState(
             loaded = true,
-            status = statusOf(s.activeId, a, open),
+            status = statusOf(s.activeId, a, open, out),
             activeId = s.activeId,
             accounts = s.accounts.filter { (_, v) -> v.server.isNotEmpty() && v.email.isNotEmpty() }
-                .map { (id, v) -> AccountSummary(id, v.email, v.name, v.server, statusOf(id, v, open), pics[id]) },
+                .map { (id, v) -> AccountSummary(id, v.email, v.name, v.server, statusOf(id, v, open, out), pics[id]) },
             name = a?.name.orEmpty(),
             server = a?.server.orEmpty(),
             email = a?.email.orEmpty(),
@@ -1472,6 +1475,7 @@ class VaultRepository(
     /** Vault timeout with the "log out" action: sign every account out (they stay listed). */
     suspend fun logoutAll() {
         val ids = knownIds()
+        leaving.update { it + ids }
         hide(ids)
         scope.async {
             val left = forgetTokens { true }
@@ -1490,6 +1494,7 @@ class VaultRepository(
                 }
             } finally {
                 closed(ids)
+                leaving.update { it - ids }
                 endSessions(left)
                 endSessions(late)
             }
@@ -1504,6 +1509,7 @@ class VaultRepository(
         // Read once: an account switch meanwhile can't sign out the account switched to.
         val id = activeId()
         if (id.isEmpty()) return
+        leaving.update { it + id }
         hide(setOf(id))
         scope.async {
             val left = forgetTokens { it == id }
@@ -1511,6 +1517,7 @@ class VaultRepository(
                 mutex.withLock { signOutLocally(id) }
             } finally {
                 closed(setOf(id))
+                leaving.update { it - id }
                 endSessions(left)
             }
         }.await()

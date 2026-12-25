@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -103,6 +104,7 @@ import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Radius
 import io.passauth.core.estimateBits
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -854,9 +856,17 @@ class UnlockUi internal constructor(ctx: UiCtx) {
         }
     }
 
+    /** The biometric prompt while it waits for the user; null once they answered. */
+    private var asking: Job? = null
+
+    /** The unlock page went away (signed out elsewhere, another account): its prompt goes too. */
+    internal fun stopAsking() {
+        asking?.cancel()
+    }
+
     fun biometric() {
         if (busy) return
-        ctx.scope.launch {
+        asking = ctx.scope.launch {
             try {
                 val (id, sealed) = ctx.repo.biometricBlob() ?: return@launch
                 val key = Keystore.biometricKey(id)
@@ -871,12 +881,15 @@ class UnlockUi internal constructor(ctx: UiCtx) {
                     return@launch
                 }
                 val ok = ctx.activity.authenticate(cipher, "Unlock PassAuth", state.email) ?: return@launch
+                asking = null
                 busy = true
                 try {
                     ctx.repo.unlockWithBiometric(ok)
                 } finally {
                     busy = false
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = errorMessage(e)
             }
@@ -890,6 +903,7 @@ fun rememberUnlockUi(ctx: UiCtx): UnlockUi {
     val ui = remember { UnlockUi(ctx) }
     ui.ctx = ctx
     LaunchedEffect(Unit) { if (ui.canBio) ui.biometric() }
+    DisposableEffect(ui) { onDispose { ui.stopAsking() } }
     return ui
 }
 

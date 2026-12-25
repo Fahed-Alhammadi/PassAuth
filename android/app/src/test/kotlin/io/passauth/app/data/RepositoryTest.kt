@@ -437,6 +437,25 @@ class RepositoryTest {
         assertEquals("the server hasn't answered yet", 1, a.sessions)
     }
 
+    /** The unlock page asks for a fingerprint when it opens: signing out must not pass by it. */
+    @Test
+    fun signingOutNeverShowsTheUnlockPage() = phone().run {
+        server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        until("open") { repo.state.value.status == Status.Unlocked }
+        val seen = java.util.Collections.synchronizedList(mutableListOf<Status>())
+        coroutineScope {
+            // On a thread of its own: it sees every state, as the screen does.
+            val watch = launch(kotlinx.coroutines.Dispatchers.Unconfined) { repo.state.collect { seen += it.status } }
+            repo.logout()
+            until("signed out") { repo.state.value.status == Status.LoggedOut }
+            delay(100)
+            watch.cancel()
+        }
+        assertEquals(listOf(Status.Unlocked, Status.LoggedOut), seen.distinct())
+        assertEquals(Status.LoggedOut, seen.last())
+    }
+
     @Test
     fun anExpiredAccessTokenIsRenewedToEndTheSession() = phone().run {
         val (a, _, _) = server.addAccount(EMAIL, PASSWORD)
