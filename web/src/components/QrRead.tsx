@@ -28,9 +28,9 @@ export function useQrRead(none: string, onKey: (key: string) => void) {
 
 export function QrReadButton({ icon, label, busy, said, onClick, children }: Pick<ReturnType<typeof useQrRead>, "busy" | "said"> & { icon: IconName; label: string; onClick: () => void; children?: ReactNode }) {
   const status = useRef<HTMLDivElement>(null);
-  // The editor's bottom bar can cover the place where the answer appears.
+  // The editor's bottom bar can cover the place where the answer appears: the middle of the page is always free.
   useEffect(() => {
-    if (said) status.current?.scrollIntoView?.({ block: "nearest" });
+    if (said) status.current?.scrollIntoView?.({ block: "center" });
   }, [said]);
   return (
     <>

@@ -121,7 +121,7 @@ test("the answer is scrolled into view: the editor's bottom bar could cover it",
     await draw(createElement(ScanQr, { onKey }));
     expect(scrolled).not.toHaveBeenCalled();
     await click();
-    expect(scrolled).toHaveBeenCalledWith("status", expect.stringContaining("No QR code found"), { block: "nearest" });
+    expect(scrolled).toHaveBeenCalledWith("status", expect.stringContaining("No QR code found"), { block: "center" });
   } finally {
     Element.prototype.scrollIntoView = original;
   }
