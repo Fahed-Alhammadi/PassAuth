@@ -27,14 +27,18 @@ import androidx.credentials.provider.CredentialProviderService
 import androidx.credentials.provider.PasswordCredentialEntry
 import androidx.credentials.provider.ProviderClearCredentialStateRequest
 import androidx.credentials.provider.PublicKeyCredentialEntry
+import io.passauth.app.autofill.AutofillEngine
 import io.passauth.app.autofill.AutofillMatcher
 import io.passauth.app.autofill.FillTarget
 import io.passauth.app.data.Status
 import io.passauth.app.data.VaultData
 import io.passauth.app.graph
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Credential Manager provider (Android 14+): creates and uses passkeys stored in
@@ -112,6 +116,9 @@ class PassAuthCredentialService : CredentialProviderService() {
         /** Mutable (the framework adds the request), explicit PendingIntent to [CredentialActivity]. */
         fun pending(context: Context, mode: String, entryId: String? = null, credentialId: String? = null): PendingIntent {
             val intent = Intent(context, CredentialActivity::class.java)
+                // One of its own: request codes start again with every process, and Android would otherwise
+                // change an entry another app still shows.
+                .setIdentifier(UUID.randomUUID().toString())
                 .putExtra(CredentialActivity.EXTRA_MODE, mode)
                 .apply {
                     entryId?.let { putExtra(CredentialActivity.EXTRA_ENTRY, it) }
@@ -135,7 +142,7 @@ class PassAuthCredentialService : CredentialProviderService() {
             return BeginGetCredentialResponse.Builder().setCredentialEntries(entries(context, request, vault)).build()
         }
 
-        private fun entries(context: Context, request: BeginGetCredentialRequest, vault: VaultData): List<CredentialEntry> {
+        private suspend fun entries(context: Context, request: BeginGetCredentialRequest, vault: VaultData): List<CredentialEntry> {
             val caller = request.callingAppInfo
             val out = mutableListOf<CredentialEntry>()
             for (option in request.beginGetCredentialOptions) {
@@ -144,7 +151,11 @@ class PassAuthCredentialService : CredentialProviderService() {
                         val o = runCatching { WebAuthn.parseGet(option.requestJson) }.getOrNull() ?: continue
                         // The full origin check (allowlist, asset links) runs when an entry is picked;
                         // here a web caller's RP ID must already fit its origin.
-                        val rpId = caller?.let { runCatching { Origins.rpIdForBegin(context, it, o.rpId) }.getOrNull() } ?: o.rpId ?: continue
+                        val rpId = if (caller != null) {
+                            runCatching { Origins.rpIdForBegin(context, caller, o.rpId) }.getOrNull() ?: continue
+                        } else {
+                            o.rpId ?: continue
+                        }
                         val all = vault.entries.flatMap { e -> e.item.login?.passkeys.orEmpty().map { e to it } }
                         val usable = WebAuthn.matching(o, rpId, all.map { it.second })
                         for (p in usable) {
@@ -158,12 +169,12 @@ class PassAuthCredentialService : CredentialProviderService() {
                         }
                     }
                     is BeginGetPasswordOption -> {
-                        val target = caller?.let { passwordTarget(context, it) } ?: continue
-                        val logins = vault.entries.mapNotNull { e -> e.item.login?.takeIf { it.password.isNotEmpty() }?.let { e to it } }
-                        val fallback = graph(context).repo.state.value.settings.defaultMatch
-                        for ((e, l) in logins) {
-                            // Regular expressions only from the user's own vaults (as autofill).
-                            if (!AutofillMatcher.matches(target, l, fallback, allowRegex = vault.isPersonal(e))) continue
+                        val found = caller?.let { passwordTarget(context, it) } ?: continue
+                        // The same matching as autofill: an app also gets the logins of the websites that vouch for it.
+                        val target = AutofillEngine(context, context.graph).linked(found, vault, LINK_WAIT_MS)
+                        val fallback = context.graph.repo.state.value.settings.defaultMatch
+                        for (e in withContext(Dispatchers.Default) { AutofillMatcher.candidates(target, vault, fallback) }) {
+                            val l = e.item.login?.takeIf { it.password.isNotEmpty() } ?: continue
                             out += PasswordCredentialEntry.Builder(
                                 context,
                                 l.username.ifEmpty { e.item.name },
@@ -177,22 +188,26 @@ class PassAuthCredentialService : CredentialProviderService() {
             return out
         }
 
-        private fun graph(context: Context) = context.graph
+        /** How long listing the entries waits for asset links that aren't cached. */
+        private const val LINK_WAIT_MS = 1_500L
 
         /**
          * Password requests: a browser's web origin (from the allowlist) matches by website;
-         * an app matches its `androidapp://` logins.
+         * an app matches its `androidapp://` logins (and those of its websites, [AutofillEngine.linked]).
          */
         fun passwordTarget(context: Context, caller: CallingAppInfo): FillTarget? {
             val origin = runCatching { Origins.privilegedOrigin(context, caller) }.getOrNull()
-            if (origin != null) {
-                val host = runCatching { WebAuthn.webOriginHost(origin.trimEnd('/')) }.getOrNull() ?: return null
-                val scheme = origin.substringBefore("://")
-                return FillTarget.Web(scheme, host)
-            }
+            if (origin != null) return webTarget(origin)
             if (caller.isOriginPopulated()) return null
             if (caller.packageName == context.packageName) return null
             return FillTarget.App(caller.packageName)
+        }
+
+        /** A browser's checked web origin as a target, with its port ("Host" matching and saved addresses keep it). */
+        fun webTarget(origin: String): FillTarget.Web? {
+            val o = origin.trimEnd('/')
+            if (runCatching { WebAuthn.webOriginHost(o) }.isFailure) return null
+            return FillTarget.Web(o.substringBefore("://"), o.substringAfter("://"))
         }
     }
 }

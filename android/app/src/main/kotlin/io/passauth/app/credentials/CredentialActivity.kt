@@ -20,6 +20,7 @@ import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCreden
 import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentialDomException
 import androidx.credentials.provider.PendingIntentHandler
 import io.passauth.app.ServiceActivity
+import io.passauth.app.autofill.AutofillEngine
 import io.passauth.app.data.Passkey
 import io.passauth.app.data.VaultData
 import io.passauth.app.ui.deviceAuthAvailable
@@ -38,6 +39,7 @@ import kotlinx.coroutines.withContext
  * with a passkey or password, or unlock and list the entries.
  *
  * User verification: unlocking PassAuth (master password or biometrics) counts;
+ * so does the "Unlock PassAuth" step just before a passkey was picked ([UnlockGrant]);
  * otherwise the user confirms with biometrics or the screen lock before a passkey
  * is created or used. excludeCredentials is checked only after the user agreed, so
  * a site can't silently probe the vault (as in the extension).
@@ -48,7 +50,9 @@ class CredentialActivity : ServiceActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState != null) return
+        // Android restored this screen after the app's process ended: what it was doing is gone, and an
+        // empty see-through window would swallow every tap on the app below.
+        if (savedInstanceState != null) return cancel()
         when (intent.getStringExtra(EXTRA_MODE)) {
             MODE_CREATE_PASSKEY -> createPasskey()
             MODE_GET_PASSKEY -> getPasskey()
@@ -189,7 +193,9 @@ class CredentialActivity : ServiceActivity() {
                     throw WebAuthnException(WebAuthnException.Kind.NotAllowed, "The selected passkey is not valid for this request.")
                 }
                 val who = p.userName.ifEmpty { p.userDisplayName.ifEmpty { entry.item.name } }
-                if (!unlockedHere) {
+                val caller = Origins.callerKey(this, request.callingAppInfo)
+                val justUnlocked = !unlockedHere && caller != null && graph.unlockGrant.use(graph.repo.state.value.activeId, caller)
+                if (!unlockedHere && !justUnlocked) {
                     if (deviceAuthAvailable(this)) {
                         if (!verifyUser("Sign in with passkey", "$who · ${checked.rpId}")) return@withVault cancel()
                     } else {
@@ -231,7 +237,8 @@ class CredentialActivity : ServiceActivity() {
         if (request.credentialOptions.none { it is GetPasswordOption }) return cancel()
         val entryId = intent.getStringExtra(EXTRA_ENTRY) ?: return cancel()
         withVault("Unlock to sign in", "Your vault is locked. Unlock it to sign in with your saved password.") { vault, _ ->
-            val target = PassAuthCredentialService.passwordTarget(this, request.callingAppInfo)
+            // An app: also the websites that vouch for it, as when the entries were listed.
+            val target = PassAuthCredentialService.passwordTarget(this, request.callingAppInfo)?.let { AutofillEngine(this, graph).linked(it, vault) }
             val entry = vault.get(entryId)
             val login = entry?.item?.login
             val fallback = graph.repo.state.value.settings.defaultMatch
@@ -260,8 +267,13 @@ class CredentialActivity : ServiceActivity() {
 
     private fun unlock() {
         val request = PendingIntentHandler.retrieveBeginGetCredentialRequest(intent) ?: return cancel()
-        withVault("Unlock PassAuth", "Your vault is locked. Unlock it to see your passkeys and passwords for this app.") { _, _ ->
+        withVault("Unlock PassAuth", "Your vault is locked. Unlock it to see your passkeys and passwords for this app.") { _, unlockedHere ->
             val response = PassAuthCredentialService.beginGet(this, request)
+            if (unlockedHere) {
+                request.callingAppInfo?.let { Origins.callerKey(this, it) }?.let { graph.unlockGrant.remember(graph.repo.state.value.activeId, it) }
+                // Android shows its list again; "Immediately" must not lock before an entry is picked.
+                graph.lock.expectSystemScreen(UnlockGrant.VALID_MS)
+            }
             val r = Intent()
             PendingIntentHandler.setBeginGetCredentialResponse(r, response)
             done(r)
