@@ -1,6 +1,7 @@
 /** Native → web: menu and tray actions. (Root tells the tray the vault state; `timeout.ts` locks by itself.) */
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { windowInFront } from "@web/lib/desktop-front";
 import { askLeave } from "@web/lib/leave-guard";
 import { filterPath } from "@web/lib/routes";
 import { getState, holdsKeys, lock } from "@web/lib/vault";
@@ -24,10 +25,7 @@ const lockNow = async () => {
  * would see the question: it locks at once.
  */
 const lockFromMenu = async () => {
-  const inFront = await getCurrentWindow()
-    .isFocused()
-    .catch(() => false);
-  if (inFront) askLeave(() => void lockNow());
+  if (await windowInFront(getCurrentWindow(), () => document.hasFocus())) askLeave(() => void lockNow());
   else await lockNow();
 };
 
