@@ -126,7 +126,7 @@ data class VaultInfo(
     val keyEpoch: Long? = null,
     /** The server asks for a new key of this vault (`rotation_pending`: a member or an emergency contact who held it left). */
     val rotationPending: Boolean = false,
-    /** How far its key was checked (signed sharing); [VaultTrust.Unchecked] on servers without it. */
+    /** How far its key was checked (signed sharing). */
     val trust: VaultTrust = VaultTrust.Unchecked,
     /** How its items stand against the vault's manifest ([Manifests]); [ManifestState.Unresolved]: warned, no writes. */
     val manifest: ManifestState = ManifestState.None,
