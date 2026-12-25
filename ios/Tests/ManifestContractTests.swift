@@ -895,10 +895,9 @@ final class ManifestContractTests: XCTestCase {
 
     /// A save the user was told had failed (500, 524) although it arrived; then the phone is offline and
     /// the item is saved again, by the same editor or from elsewhere in the app, or moved to the trash.
-    private enum Next { case sameEditor, otherEditor, favorite, trash }
+    private enum Next { case sameEditor, otherEditor, trash }
 
     func testAFailedSaveThatArrivedThenSavedOffline() async throws { try await failedThenOffline([.sameEditor, .otherEditor]) }
-    func testAFailedSaveThatArrivedThenStarredOffline() async throws { try await failedThenOffline([.favorite]) }
     func testAFailedSaveThatArrivedThenTrashedOffline() async throws { try await failedThenOffline([.trash]) }
 
     private func failedThenOffline(_ steps: [Next]) async throws {
@@ -918,7 +917,6 @@ final class ManifestContractTests: XCTestCase {
                 switch next {
                 case .sameEditor: try await repo.updateItem(entry, mine, tries: tries)
                 case .otherEditor: try await repo.updateItem(entry, mine)
-                case .favorite: try await repo.setFavorite(entry, true)
                 case .trash: try await repo.trashItem(entry)
                 }
                 XCTAssertTrue(repo.lastWriteQueued, what)
@@ -926,17 +924,104 @@ final class ManifestContractTests: XCTestCase {
                 try await assertSent(repo, what)
                 XCTAssertEqual(v.rows.count, 1, what)
                 XCTAssertEqual(!(v.rows[0]["deleted_at"] is NSNull), next == .trash, what)
-                if next == .sameEditor || next == .otherEditor {
+                if next != .trash {
                     XCTAssertEqual(try stored(v, itemId).login?.password, "pw-3", what)
                     XCTAssertEqual(try stored(v, itemId).passwordHistory.map(\.password), ["pw-2", "pw-1"], what)
-                }
-                if next == .favorite {
-                    XCTAssertEqual(try stored(v, itemId).favorite, true, what)
-                    XCTAssertTrue(try stored(v, itemId).passwordHistory.contains { $0.password == "pw-2" }, "the password that arrived isn't lost: \(what)")
                 }
                 XCTAssertEqual(w.problems, [], what)
             }
         }
+    }
+
+    /// The save that seemed to have failed set a new password. A star or a note put on the item as this
+    /// phone still shows it must not bring the old password back: it asks.
+    func testAFailedPasswordChangeThatArrivedIsNotTakenBack() async throws {
+        for star in [true, false] {
+            let what = "star \(star)"
+            let (w, v, repo, itemId) = try await lossy(500, manifest: true)
+            let entry = try XCTUnwrap(repo.vault?.get(itemId))
+            var mine = entry.item
+            mine.login?.password = "pw-2"
+            w.loseAnswers = 1
+            let first: Void? = try? await repo.updateItem(entry, mine, tries: OwnTries())
+            XCTAssertNil(first, what)
+            repo.networkAvailable = false
+            mine = entry.item
+            mine.notes = "a note"
+            if star { try await repo.setFavorite(entry, true) } else { try await repo.updateItem(entry, mine, tries: OwnTries()) }
+            repo.networkAvailable = true
+            try await repo.sync()
+            await settled(repo)
+            XCTAssertEqual(try stored(v, itemId).login?.password, "pw-2", what)
+            XCTAssertEqual(repo.offlineChanges.map(\.state), [.conflict], what)
+            XCTAssertEqual(w.problems, [], what)
+        }
+    }
+
+    /// An editor opened before another device's change came in; that change is starred here, the answer
+    /// seems to have failed, and the editor is saved offline: it never saw the other device's change.
+    func testAnOwnTryOverAnotherDevicesChangeDoesNotHideIt() async throws {
+        let (w, v, repo, itemId) = try await lossy(500, manifest: true)
+        let opened = try XCTUnwrap(repo.vault?.get(itemId))
+        try theirs(v, itemId, named("Theirs"))
+        try await repo.sync()
+        await settled(repo)
+        w.loseAnswers = 1
+        let star: Void? = try? await repo.setFavorite(try XCTUnwrap(repo.vault?.get(itemId)), true)
+        XCTAssertNil(star)
+        repo.networkAvailable = false
+        var mine = opened.item
+        mine.favorite = true
+        mine.notes = "mine"
+        try await repo.updateItem(opened, mine, tries: OwnTries())
+        repo.networkAvailable = true
+        try await repo.sync()
+        await settled(repo)
+        XCTAssertEqual(try stored(v, itemId).name, "Theirs")
+        XCTAssertEqual(repo.offlineChanges.map(\.state), [.conflict])
+        XCTAssertEqual(w.problems, [])
+    }
+
+    /// "Keep mine" arrives with the file another device added, its answer seems to have failed, and the
+    /// waiting change is edited again: the file stays listed.
+    func testKeepMineThatArrivedKeepsTheOtherDevicesFile() async throws {
+        let (w, v, repo, itemId) = try await lossy(500, manifest: true)
+        let entry = try XCTUnwrap(repo.vault?.get(itemId))
+        repo.networkAvailable = false
+        var mine = entry.item
+        mine.notes = "mine"
+        try await repo.updateItem(entry, mine)
+        try theirs(v, itemId, AttachmentList.set(entry.item, [["id": "11111111-1111-4111-8111-111111111111", "name": "scan.pdf", "size": 10, "key": "k"]]))
+        repo.networkAvailable = true
+        try await repo.sync()
+        await settled(repo)
+        let c = try XCTUnwrap(repo.offlineChanges.first)
+        XCTAssertEqual(c.state, .conflict)
+        w.loseAnswers = 1
+        let kept: Void? = try? await repo.resolveOffline(c.id, .keepMine)
+        XCTAssertNil(kept)
+        XCTAssertEqual(AttachmentList.read(try stored(v, itemId)).count, 1)
+        repo.networkAvailable = false
+        let shown = try XCTUnwrap(repo.vault?.get(itemId))
+        mine = shown.item
+        mine.notes = "mine, more"
+        try await repo.updateItem(shown, mine)
+        repo.networkAvailable = true
+        try await assertSent(repo, "keep mine")
+        XCTAssertEqual(try stored(v, itemId).notes, "mine, more")
+        XCTAssertEqual(AttachmentList.read(try stored(v, itemId)).count, 1, "the file stays listed")
+        XCTAssertEqual(w.problems, [])
+    }
+
+    /// Another device saves `item` over the item `id`.
+    private func theirs(_ v: Vault, _ id: String, _ item: Item) throws {
+        let enc = try v.key.encryptItem(itemJson: ItemCodec.encode(item), id: id, vaultId: v.id)
+        let i = try XCTUnwrap(v.rows.firstIndex { $0["id"] as? String == id })
+        v.rows[i]["item_key"] = enc.key
+        v.rows[i]["data"] = enc.data
+        v.rows[i]["revision"] = 90
+        v.manifestSeq += 1
+        v.seq += 1
     }
 
     /// The same for a new item: saved again, or saved again and thrown away.
@@ -980,12 +1065,7 @@ final class ManifestContractTests: XCTestCase {
                 let first: Void? = try? await repo.updateItem(entry, mine)
                 XCTAssertNil(first, what)
                 if !file {
-                    let enc = try v.key.encryptItem(itemJson: ItemCodec.encode(named("Theirs")), id: itemId, vaultId: v.id)
-                    v.rows[0]["item_key"] = enc.key
-                    v.rows[0]["data"] = enc.data
-                    v.rows[0]["revision"] = 90
-                    v.manifestSeq += 1
-                    v.seq += 1
+                    try theirs(v, itemId, named("Theirs"))
                 }
                 repo.networkAvailable = false
                 mine = entry.item

@@ -142,7 +142,7 @@ class LostAnswerTest {
     fun savingAgainAfterAFailureThatWasNone() = phone().run {
         val (a, account, ids) = signedIn("Mail")
         val id = ids.single()
-        val opened = repo.vault.value!!.get(id)!!
+        var opened = repo.vault.value!!.get(id)!!
         server.refuseAfter = { p -> if (p.startsWith("/items/")) Refusal(500, "internal") else null }
         assertTrue(runCatching { repo.updateItem(opened, typed(opened, "one")) }.exceptionOrNull() is ApiException)
         server.refuseAfter = { null }
@@ -152,6 +152,7 @@ class LostAnswerTest {
             repo.updateItem(opened, typed(opened, password))
             assertEquals(password, server.item(a, account, id)!!.login!!.password)
             if (synced) break
+            opened = repo.vault.value!!.get(id)!!
             // Once more, this time with the server's answer to the sync seen first.
             server.refuseAfter = { p -> if (p.startsWith("/items/")) Refusal(500, "internal") else null }
             runCatching { edit(id, "between") }
@@ -193,6 +194,59 @@ class LostAnswerTest {
         assertEquals("two", server.item(a, account, new)!!.login!!.password)
         assertEquals("two", server.item(a, account, mail)!!.login!!.password)
         assertEquals(1_700_000_000, a.items.getValue(old).long("deleted_at"))
+    }
+
+    /**
+     * The save told to have failed set a new password, and it arrived. A star or a note put on the item as the phone still
+     * shows it must not bring the old password back, online or offline: it is a question.
+     */
+    @Test
+    fun aPasswordThatArrivedIsNotTakenBack() = phone().run {
+        val ways = listOf(false, true).flatMap { offline -> listOf(false, true).map { offline to it } }
+        val (a, account, ids) = signedIn(*Array(ways.size) { "Mail $it" })
+        var asked = 0
+        for ((id, way) in ids.zip(ways)) {
+            val (offline, star) = way
+            val what = "offline $offline, star $star"
+            val shown = repo.vault.value!!.get(id)!!
+            refuseAnswers(true)
+            assertTrue(what, runCatching { repo.updateItem(shown, typed(shown, "new")) }.isFailure)
+            refuseAnswers(false)
+            if (offline) repo.networkAvailable = { false }
+            val saved = runCatching { if (star) repo.setFavorite(shown, true) else repo.updateItem(shown, shown.item.copy(notes = "a note")) }
+            if (offline) askedAfterSync(++asked, what) else assertTrue(what, saved.exceptionOrNull() is ConflictException)
+            assertEquals(what, "new", server.item(a, account, id)!!.login!!.password)
+        }
+    }
+
+    /** A form opened before another device's change came; that change was starred here and the star seemed to fail. The form never saw the change. */
+    @Test
+    fun anOwnTryOverAnotherDevicesChangeDoesNotHideIt() = phone().run {
+        val (a, account, ids) = signedIn("One", "Two")
+        for ((id, offline) in ids.zip(listOf(false, true))) {
+            val what = "offline $offline"
+            val opened = repo.vault.value!!.get(id)!!
+            server.elsewhere(a, account, id, login("Theirs", "elsewhere"))
+            repo.sync()
+            refuseAnswers(true)
+            assertTrue(what, runCatching { repo.setFavorite(repo.vault.value!!.get(id)!!, true) }.isFailure)
+            refuseAnswers(false)
+            if (offline) repo.networkAvailable = { false }
+            val saved = runCatching { repo.updateItem(opened, typed(opened, "mine").copy(favorite = true)) }
+            if (offline) askedAfterSync(1, what) else assertTrue(what, saved.exceptionOrNull() is ConflictException)
+            assertEquals(what, "Theirs", server.item(a, account, id)!!.name)
+        }
+    }
+
+    /** Changes of items arrive, and their answer is a 500 from a proxy. */
+    private fun refuseAnswers(on: Boolean) {
+        server.refuseAfter = { p -> if (on && p.startsWith("/items/")) Refusal(500, "internal") else null }
+    }
+
+    private suspend fun TestPhone.askedAfterSync(conflicts: Int, what: String) {
+        repo.networkAvailable = { true }
+        repo.sync()
+        until("asked: $what") { repo.vault.value!!.changes.conflicts == conflicts }
     }
 
     /** The same for a new item that is thrown away again: what may have arrived goes to the trash. */

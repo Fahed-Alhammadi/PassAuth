@@ -627,9 +627,10 @@ public final class VaultRepository {
     /// offline change when the request got no answer).
     @ObservationIgnored var lastAttempt: OfflineAttempt?
     /// What was sent for an item (its id) since the last save that worked. A save the user was told had
-    /// failed may be stored all the same: a change that then waits on this device takes these marks
-    /// along (`knownTries`), whichever screen it comes from, so it is no conflict with that save.
-    @ObservationIgnored private var unanswered: [String: OwnTries] = [:]
+    /// failed may be stored all the same: a change that then waits on this device takes the marks
+    /// along that it may be saved over (`OfflineQueue.covered`), whichever screen it comes from, so it is
+    /// no conflict with that save. After a lock only the marks of new items are left (no item's content).
+    @ObservationIgnored private var unanswered: [String: [OwnTry]] = [:]
     /// Saves without an answer wait in the offline list (iOS app and AutoFill); tests of the
     /// rules for apps without the list (the macOS AutoFill extension) turn it off.
     @ObservationIgnored var queuesOffline = OfflineQueue.enabled
@@ -1363,6 +1364,10 @@ public final class VaultRepository {
         invitationChains = [:]
         copy = nil
         served = nil
+        unanswered = unanswered.compactMapValues { all in
+            let new = all.filter { $0.change == nil }
+            return new.isEmpty ? nil : new
+        }
         offlineChanges = []
         offlineUnreadable = false
         emergencyNotice = nil
@@ -3139,7 +3144,7 @@ public final class VaultRepository {
             // The vault's next manifest: with the new row (nil: the vault has none).
             let sent = try await nextManifest(targetId, removed: [], added: [SyncItem(id: id, vaultId: targetId, itemKey: nil, data: enc.data)])
             lastAttempt = OfflineAttempt(itemId: id, vaultId: targetId, sent: OfflineSent(key: enc.key, data: enc.data, keyEpoch: target.keyEpoch))
-            noteTry(id, enc.data)
+            noteTry(id, OwnTry(mark: OfflineQueue.mark(enc.data)))
             do {
                 let answer = try await api.call(activeId, "/items", body: Self.body(enc, keyEpoch: target.keyEpoch, manifests: [sent]))
                 written = (answer, enc, targetId, sent)
@@ -3160,7 +3165,7 @@ public final class VaultRepository {
                 guard let landed = served?.get(id), landed.vaultId == targetId, landed.deletedAt == nil else { throw e }
                 var mine = next
                 mine.createdAt = landed.item.createdAt
-                if !OfflineQueue.holds(landed.item, mine) { try await updateLocked(landed, mine, targetVaultId: nil, tries: unanswered[id]) }
+                if !OfflineQueue.holds(landed.item, mine) { try await updateLocked(landed, mine, targetVaultId: nil, tries: OwnTries((unanswered[id] ?? []).map(\.mark))) }
                 unanswered[id] = nil
                 return id
             }
@@ -3238,16 +3243,17 @@ public final class VaultRepository {
         return given
     }
 
-    private func noteTry(_ id: String, _ data: String) {
-        let tries = unanswered[id] ?? OwnTries()
-        tries.add(data)
-        unanswered[id] = tries
+    private func noteTry(_ id: String, _ t: OwnTry) {
+        unanswered[id] = Array(((unanswered[id] ?? []) + [t]).suffix(16))
     }
 
-    /// The marks a change to item `id` takes into the offline list.
-    func knownTries(_ id: String, _ tries: OwnTries? = nil) -> [String] {
+    /// The marks a new item with the id `id` takes into the offline list.
+    func knownTries(_ id: String) -> [String] { (unanswered[id] ?? []).map(\.mark) }
+
+    /// The same for a change of `entry` (as shown) to `next` (nil: to the trash). `tries`: its editor's own.
+    func knownTries(_ entry: Entry, _ next: Item?, _ tries: OwnTries? = nil) -> [String] {
         let own = tries?.marks ?? []
-        return own + (unanswered[id]?.marks ?? []).filter { !own.contains($0) }
+        return own + OfflineQueue.covered(unanswered[entry.id] ?? [], start: entry.item, next: next).filter { !own.contains($0) }
     }
 
     /// `item` as saved over an own try that is stored: the password that one had and its history
@@ -3315,9 +3321,7 @@ public final class VaultRepository {
             }
             if same { lastAttempt = OfflineAttempt(itemId: entryId, vaultId: targetId, sent: OfflineSent(key: enc.key, data: enc.data, keyEpoch: target.keyEpoch)) }
             tries?.add(enc.data)
-            // Not one that changed the item's files: a waiting change that doesn't know it would drop
-            // them from the list without a word, where the question keeps them.
-            if entry.item.attachments ?? [] == next.attachments ?? [] { noteTry(entryId, enc.data) }
+            noteTry(entryId, OwnTry(mark: OfflineQueue.mark(enc.data), change: (from: entry.item, to: next)))
             do {
                 let answer = try await api.call(activeId, "/items/\(entry.id)",
                                                 body: Self.body(enc, keyEpoch: target.keyEpoch, revision: entry.revision, manifests: manifests), method: "PUT")
