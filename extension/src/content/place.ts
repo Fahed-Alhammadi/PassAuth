@@ -3,8 +3,10 @@
  * show-password eye, a clear button, another password manager's icon), found with elementsFromPoint, and left of
  * a wide right padding (room the site keeps for such a control); just outside the field when that leaves no room
  * inside. The icon is a 24 px hit area. Measured when the icon appears and when the field changes size; scrolling
- * only moves it with the field.
+ * only moves it with the field. Also where the menu goes, under or over its field (`menuPlacement`).
  */
+
+import { INLINE_MENU_HEIGHT, INLINE_MENU_MIN_HEIGHT } from "../shared/inline-layout";
 import { composedContains } from "./fields";
 import type { Placement } from "./guard";
 
@@ -56,4 +58,26 @@ export function iconPlacement(r: DOMRect, spot: IconSpot, viewportWidth: number)
   // No room outside either: at the field's right edge after all.
   if (!spot.inside && left + ICON_HIT > viewportWidth) left = r.right - GAP - ICON_HIT;
   return { left, top, width: ICON_HIT, height: ICON_HIT };
+}
+
+/** Between the field and the menu, and the menu and the edge of the window. */
+const MENU_GAP = 4;
+const MENU_EDGE = 8;
+
+/**
+ * The menu's box for the field at `r`: under it, over it when only that fits, and where neither does (a low window or
+ * frame) on the side with more room, made as low as that room. It has to be whole on the screen: Firefox and Safari
+ * take no click on a frame that is cut off (guard.ts `clickGate`). The size follows from the window and the field alone,
+ * both known to the page, so it tells nothing about the vault.
+ */
+export function menuPlacement(r: DOMRect, viewport: { width: number; height: number }): Placement {
+  const width = Math.min(Math.max(r.width, 300), viewport.width - 2 * MENU_EDGE);
+  const left = Math.max(MENU_EDGE, Math.min(r.left, viewport.width - width - MENU_EDGE));
+  const below = viewport.height - r.bottom - MENU_GAP;
+  const above = r.top - MENU_GAP;
+  if (below >= INLINE_MENU_HEIGHT) return { left, top: r.bottom + MENU_GAP, width, height: INLINE_MENU_HEIGHT };
+  if (above >= INLINE_MENU_HEIGHT) return { left, top: above - INLINE_MENU_HEIGHT, width, height: INLINE_MENU_HEIGHT };
+  const height = Math.max(INLINE_MENU_MIN_HEIGHT, Math.min(INLINE_MENU_HEIGHT, Math.floor(Math.max(below, above) - MENU_EDGE)));
+  const top = below >= above ? r.bottom + MENU_GAP : above - height;
+  return { left, top: Math.max(0, Math.min(top, viewport.height - height)), width, height };
 }

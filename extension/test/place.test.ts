@@ -3,7 +3,8 @@
 // (found with elementsFromPoint) and of a wide right padding; just outside the field when there is no room; 24 px.
 
 import { afterEach, expect, test } from "vitest";
-import { ICON_HIT, iconPlacement, iconSpot } from "../src/content/place";
+import { ICON_HIT, iconPlacement, iconSpot, menuPlacement } from "../src/content/place";
+import { INLINE_MENU_HEIGHT, INLINE_MENU_MIN_HEIGHT } from "../src/shared/inline-layout";
 import { fakeLayout, page } from "./dom";
 
 fakeLayout();
@@ -68,4 +69,33 @@ test("a narrow field with a control: just outside it, or at its edge when the wi
   expect(spot.inside).toBe(false);
   expect(iconPlacement(f.getBoundingClientRect(), spot, 1000).left).toBe(94);
   expect(iconPlacement(f.getBoundingClientRect(), spot, 100).left).toBe(90 - 4 - ICON_HIT);
+});
+
+const at = (left: number, top: number, width = 200, height = 30) => ({ left, top, width, height, right: left + width, bottom: top + height }) as DOMRect;
+
+test("the menu: under the field, over it when only that fits, always at its one height there", () => {
+  const viewport = { width: 1000, height: 800 };
+  expect(menuPlacement(at(50, 100), viewport)).toStrictEqual({ left: 50, top: 134, width: 300, height: INLINE_MENU_HEIGHT });
+  expect(menuPlacement(at(50, 700), viewport)).toStrictEqual({ left: 50, top: 696 - INLINE_MENU_HEIGHT, width: 300, height: INLINE_MENU_HEIGHT });
+  // Never past the right edge.
+  expect(menuPlacement(at(900, 100), viewport).left).toBe(692);
+});
+
+test("the menu in a low window: whole on the screen, beside the field, on the side with more room", () => {
+  for (const [height, top] of [
+    [400, 180],
+    [400, 200],
+    [330, 150],
+    [300, 100],
+  ] as const) {
+    const field = at(20, top);
+    const m = menuPlacement(field, { width: 600, height });
+    expect(m.top, `${height}/${top}`).toBeGreaterThanOrEqual(0);
+    expect(m.top + m.height, `${height}/${top}`).toBeLessThanOrEqual(height);
+    expect(m.height).toBeGreaterThanOrEqual(INLINE_MENU_MIN_HEIGHT);
+    // Not over the field.
+    expect(m.top >= field.bottom || m.top + m.height <= field.top, `${height}/${top}`).toBe(true);
+  }
+  // Lower than that, it stays on the screen at its lowest height.
+  expect(menuPlacement(at(20, 60), { width: 600, height: 150 })).toMatchObject({ top: 30, height: INLINE_MENU_MIN_HEIGHT });
 });
