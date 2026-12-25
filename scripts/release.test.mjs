@@ -99,6 +99,15 @@ describe("release.sh", () => {
     assert.equal(r.git("tag", "--list", "server-1.1.0"), "");
   });
 
+  it("puts everything back when it is interrupted", () => {
+    const r = repo("**A summary.**\n", 'kill -TERM "$PPID"; sleep 0.2; exit 0');
+    const before = r.git("rev-parse", "HEAD");
+    assert.notEqual(r.release("server", "1.1.0").status, 0);
+    assert.equal(r.git("rev-parse", "HEAD"), before);
+    assert.equal(r.git("status", "--porcelain"), "");
+    assert.equal(r.git("tag", "--list", "server-1.1.0"), "");
+  });
+
   it("refuses another branch, a version that isn't higher and an empty changelog", () => {
     const r = repo("**A summary.**\n");
     assert.match(r.release("server", "1.0.0").stderr, /must be higher/);
@@ -230,8 +239,8 @@ describe("amo-check.mjs --has", () => {
     const paths = [];
     const server = createServer((req, res) => {
       paths.push(req.url);
-      res.statusCode = req.url.includes("/v1.0.0/") ? 200 : req.url.includes("/v2.0.0/") ? 404 : 503;
-      res.end("{}");
+      res.statusCode = req.url.includes("/v1.0.") ? 200 : req.url.includes("/v2.0.0/") ? 404 : 503;
+      res.end(JSON.stringify({ source: req.url.includes("/v1.0.1/") ? null : "https://example.invalid/source.zip" }));
     });
     await new Promise((done) => server.listen(0, "127.0.0.1", done));
     const has = (version) =>
@@ -242,6 +251,7 @@ describe("amo-check.mjs --has", () => {
     try {
       assert.equal(await has("1.0.0"), 0);
       assert.equal(await has("2.0.0"), 3);
+      assert.equal(await has("1.0.1"), 1, "a version whose source archive never arrived isn't done");
       assert.equal(await has("3.0.0"), 1);
     } finally {
       server.close();

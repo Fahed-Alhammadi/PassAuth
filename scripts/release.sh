@@ -13,8 +13,8 @@
 #
 # Then: git push origin main, wait for CI, git push origin <tag>.
 # The new version must be higher than the current one (stores reject lower build numbers).
-# Runs on main only: the tag must be a commit that main gets. If a step fails, the version files, the commit and the
-# tag are put back as they were.
+# Runs on main only: the tag must be a commit that main gets. If a step fails or you stop it, the
+# version files, the commit and the tag are put back as they were.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -100,6 +100,7 @@ undo() {
   rm -f Cargo.toml.tmp desktop/src-tauri/Cargo.toml.tmp CHANGELOG.md.tmp ${entry:+"$entry"}
   [ "$status" -ne 0 ] || return 0
   trap - EXIT
+  trap '' INT TERM HUP
   git tag -d "$tag" >/dev/null 2>&1 || true
   # Only the files this script writes, which were clean at the start; other changes stay.
   git reset -q --soft "$start"
@@ -108,6 +109,9 @@ undo() {
   exit "$status"
 }
 trap undo EXIT
+# Ctrl-C too: without these, bash runs the line above with the status of the last command, often 0.
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 case "$part" in
   server)
