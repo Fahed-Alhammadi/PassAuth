@@ -413,6 +413,59 @@ final class DataLayerFixesTests: XCTestCase {
         XCTAssertEqual(repo.emergencyRequests, 0)
     }
 
+    /// Older servers: the list is also read when a failed first sync is repaired, and for an
+    /// unlocked account that is switched to (its number went with the vault that was closed).
+    func testTheEmergencyListIsReadAfterARepairAndASwitch() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try sync(f)]
+        ScriptedServer.config = #"{"name":"PassAuth","api":2,"features":["emergency_access","emergency_vault_keys"]}"#
+        let list = Data(grants(["requested"]).utf8)
+        ScriptedServer.handler = { $0.path == "/api/emergency-access" ? (200, list) : nil }
+        ScriptedServer.answer("GET /api/sync", 502, "")
+        let repo = repo { s in
+            s.file.accounts["acc"] = AccountData(server: self.server)
+            s.file.accounts["other"] = AccountData(server: "https://work.passauth.test", email: self.email)
+            s.file.activeId = "acc"
+        }
+        repo.isApp = true
+        try await signIn(repo, f)
+        XCTAssertNotNil(repo.firstSyncError)
+        XCTAssertEqual(repo.emergencyRequests, 0)
+        await repo.refreshIfStale()
+        for _ in 0..<200 where repo.emergencyRequests == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(repo.emergencyRequests, 1)
+        try await repo.switchAccount("other")
+        XCTAssertEqual(repo.emergencyRequests, 0)
+        try await repo.switchAccount("acc")
+        for _ in 0..<200 where repo.emergencyRequests == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(repo.emergencyRequests, 1)
+    }
+
+    /// Another device approved, but the address isn't confirmed: the error keeps its code, so the
+    /// waiting screen can offer a new link.
+    func testAnApprovalForAnUnconfirmedAddressIsRecognised() async throws {
+        let repo = repo { s in
+            s.file.accounts["acc"] = AccountData(server: self.server)
+            s.file.activeId = "acc"
+        }
+        ScriptedServer.answer("POST /api/auth/requests", 200, #"{"id":"\#(requestId)","fingerprint_phrase":"x","expires_at":\#(Int(Date().timeIntervalSince1970) + 900)}"#)
+        _ = try await repo.beginDeviceLogin(email: email)
+        ScriptedServer.answer("GET /api/auth/requests/\(requestId)", 403, #"{"error":"email_not_verified","message":"email_not_verified"}"#)
+        do {
+            _ = try await repo.awaitDeviceLogin()
+            XCTFail("refused")
+        } catch {
+            XCTAssertTrue(isEmailUnconfirmed(error))
+            XCTAssertEqual(errorMessage(error), "Confirm your email address first, then sign in.")
+        }
+    }
+
+    /// iOS has no page to compare a member's new fingerprint: the text says where there is one.
+    func testAChangedMemberKeySaysWhereToCompareIt() {
+        let text = SharingText.memberKeyChanged("bo@example.com")
+        XCTAssertTrue(text.contains("in the web vault or the desktop app, under the vault's members"), text)
+    }
+
     private func grants(_ statuses: [String]) -> String {
         let list = statuses.enumerated().map { i, s in
             #"{"id":"g\#(i)","status":"\#(s)","wait_days":1,"created_at":1,"updated_at":1,"grantor":{"id":"me","email":"me@example.com","name":"Me","public_key":"pk"},"grantee":{"id":"u\#(i)","email":"u@example.com","name":"U","public_key":"pk"}}"#

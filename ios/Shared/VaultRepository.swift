@@ -600,8 +600,8 @@ public final class VaultRepository {
     /// about the contact list the server sent (nil: none). Cleared when the vault closes.
     @ObservationIgnored var emergencyClient: EmergencyClient?
     public internal(set) var emergencyNotice: String?
-    /// The waiting requests in the emergency access list as last read (after unlocking, and on the
-    /// Emergency access page): all there is with servers whose `/sync` doesn't count them.
+    /// The waiting requests in the emergency access list as last read (after unlocking, after
+    /// switching to the account, and on the Emergency access page): all there is with servers whose `/sync` doesn't count them.
     var emergencyListed = 0
     /// Emergency contacts who asked for access and get it when the waiting period ends, unless the
     /// user rejects it: the vault list and Settings show it.
@@ -1377,7 +1377,10 @@ public final class VaultRepository {
                 s.file.activeId = rest.first { s.secrets.tokens[$0] != nil } ?? rest.first ?? ""
             }
         }
-        if sessions[activeId] != nil { try? await syncLocked(fallbackToCache: true) }
+        if sessions[activeId] != nil {
+            try? await syncLocked(fallbackToCache: true)
+            vaultKeysChanged()
+        }
     }
 
     public func switchAccount(_ id: String) async throws {
@@ -1392,7 +1395,11 @@ public final class VaultRepository {
                 if unfinished { st.file.accounts[st.file.activeId] = nil }
                 st.file.activeId = id
             }
-            if sessions[id] != nil { try? await syncLocked(fallbackToCache: true, cacheFirst: true) }
+            if sessions[id] != nil {
+                try? await syncLocked(fallbackToCache: true, cacheFirst: true)
+                // Its emergency access list too: with older servers only that shows a waiting request.
+                vaultKeysChanged()
+            }
             refreshIdentities()
         }
     }
@@ -1424,7 +1431,10 @@ public final class VaultRepository {
                     st.file.activeId = to
                 }
             }
-            if sessions[to] != nil { try? await syncLocked(fallbackToCache: true) }
+            if sessions[to] != nil {
+                try? await syncLocked(fallbackToCache: true)
+                vaultKeysChanged()
+            }
         }
     }
 
@@ -2104,8 +2114,9 @@ public final class VaultRepository {
         // What this device showed as usable: the "earlier copy" of later unlocks (rule 6).
         recordSeen(id, session, v.vaults.map(\.id))
         // A vault came or went, or a key was replaced (here or on another device): personal vaults
-        // may need new emergency-access wraps. The first sync after unlocking runs it from `afterOpen`.
-        if let before, before != Self.keyShape(v.vaults) { vaultKeysChanged() }
+        // may need new emergency-access wraps. The first sync after unlocking runs it from `afterOpen`,
+        // which had no vault yet when that sync failed (`firstSyncError`): then it runs here.
+        if before.map({ $0 != Self.keyShape(v.vaults) }) ?? (firstSyncError != nil) { vaultKeysChanged() }
     }
 
     /// `snapshot` with the rows this device kept (rolled-back items' newer copies) in place of the served ones.

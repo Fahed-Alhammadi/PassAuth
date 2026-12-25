@@ -360,7 +360,7 @@ final class DeviceLoginTests: XCTestCase {
     // MARK: New device: what is kept
 
     /// Client review F7: a Secret Key that came with an approval is kept only for the email
-    /// typed on this device, and never replaces another one kept for it.
+    /// typed on this device.
     func testSecretKeyIsKeptOnlyForTheTypedEmail() {
         XCTAssertTrue(DeviceLogin.keepsSecretKey(typedEmail: " A@Example.com ", sessionEmail: "a@example.com"))
         XCTAssertTrue(DeviceLogin.keepsSecretKey(typedEmail: "a@example.com", sessionEmail: ""), "the answer doesn't name the account")

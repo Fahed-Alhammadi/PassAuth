@@ -170,6 +170,7 @@ struct LoginView: View {
                 VStack(spacing: 6) {
                     Button {
                         error = nil
+                        unconfirmed = nil
                         withDevice = true
                     } label: {
                         Label(DeviceLogin.link, systemImage: "iphone.and.arrow.forward").fontWeight(.medium).frame(maxWidth: .infinity, minHeight: 30)
@@ -287,6 +288,8 @@ struct DeviceLoginView: View {
     @State private var request: DeviceLoginRequest?
     @State private var busy = false
     @State private var error: String?
+    /// Approved, but the server wants this address confirmed first: offer a new link.
+    @State private var unconfirmed: String?
 
     var body: some View {
         if let r = request {
@@ -320,6 +323,7 @@ struct DeviceLoginView: View {
             AuthFrame(title: DeviceLogin.title, subtitle: DeviceLogin.intro) {
                 AuthField(label: "Email", text: $email, keyboard: .emailAddress, content: .username, submit: send)
                 ErrorText(text: error)
+                if let unconfirmed { ResendLinkButton(email: unconfirmed) }
                 PrimaryButton(title: busy ? "Sending…" : DeviceLogin.send, busy: busy, enabled: !email.trimmingCharacters(in: .whitespaces).isEmpty, action: send)
                 QuietActions { QuietButton(title: "Back", action: onBack).disabled(busy) }
             }
@@ -331,6 +335,7 @@ struct DeviceLoginView: View {
         guard !busy, !email.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         busy = true
         error = nil
+        unconfirmed = nil
         Task {
             do {
                 request = try await model.repo.beginDeviceLogin(email: email)
@@ -350,6 +355,7 @@ struct DeviceLoginView: View {
             }
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
+            if isEmailUnconfirmed(error) { unconfirmed = r.email }
             self.error = errorMessage(error)
             request = nil
         }
