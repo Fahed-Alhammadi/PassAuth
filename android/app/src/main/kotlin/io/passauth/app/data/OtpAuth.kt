@@ -65,10 +65,10 @@ object OtpAuth {
         for (pair in query.split('&')) {
             if (pair.isEmpty()) continue
             val k = pair.substringBefore('=').lowercase()
-            val v = if (pair.contains('=')) pair.substringAfter('=') else ""
+            val v = decode(if (pair.contains('=')) pair.substringAfter('=') else "")
             when (k) {
                 "secret" -> secret = v
-                "issuer" -> issuerParam = decode(v)
+                "issuer" -> issuerParam = v
                 "algorithm" -> if (v.uppercase() !in setOf("SHA1", "SHA256", "SHA512")) return OtpParse.Invalid("This key uses an unsupported algorithm ($v).")
                 "digits" -> if (v.toIntOrNull()?.let { it in 6..10 } != true) return OtpParse.Invalid("This key asks for an unsupported number of digits ($v).")
                 "period" -> if ((v.toLongOrNull() ?: 0) <= 0) return OtpParse.Invalid("This key has an invalid period ($v).")

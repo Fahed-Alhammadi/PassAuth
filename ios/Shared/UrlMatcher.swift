@@ -129,8 +129,9 @@ public enum UrlMatcher {
     }
 
     /// Refuse to send a secret saved for an https site to an http page (localhost excepted).
-    public static func downgrade(_ page: String, _ item: LoginUrl) -> Bool {
-        PassAuthCore.downgrade(page: page, url: item.url, matchType: item.match.rawValue)
+    /// `fallback` resolves "default", as in `matches`.
+    public static func downgrade(_ page: String, _ item: LoginUrl, fallback: UrlMatch = .domain) -> Bool {
+        PassAuthCore.downgrade(page: page, url: item.url, matchType: item.match.rawValue, defaultMatch: fallback.rawValue)
     }
 
     /// Why the core refuses a website pattern (longer than 300 characters, too large, or syntax

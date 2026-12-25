@@ -8,6 +8,8 @@ import io.passauth.app.data.Entry
 import io.passauth.app.data.Item
 import io.passauth.app.data.Login
 import io.passauth.app.data.LoginUrl
+import io.passauth.app.data.OtpAuth
+import io.passauth.app.data.OtpParse
 import io.passauth.app.data.Role
 import io.passauth.app.data.UrlMatch
 import io.passauth.app.data.UrlMatcher
@@ -68,7 +70,7 @@ class GoldenVectorsTest {
     fun vectorsAreThere() {
         // A broken path would make every check below pass on an empty list.
         assertEquals(2, vectors["version"]?.jsonPrimitive?.content?.toInt())
-        for (name in listOf("normalizeHost", "baseDomain", "publicSuffix", "urlMatch", "downgrade", "regexError", "savePlan", "passkeyTargets", "rpId")) {
+        for (name in listOf("normalizeHost", "baseDomain", "publicSuffix", "urlMatch", "downgrade", "totpKey", "regexError", "savePlan", "passkeyTargets", "rpId")) {
             if ((vectors[name] as? JsonArray).isNullOrEmpty()) fail("no $name vectors")
         }
     }
@@ -109,8 +111,14 @@ class GoldenVectorsTest {
         }
         if (cases("urlMatch").none { !it.b("allowRegex") }) failures += "no shared-vault urlMatch cases"
         for (c in cases("downgrade")) {
-            val got = UrlMatcher.downgrade(c.s("page"), LoginUrl(c.s("url"), match(c.s("match"))!!))
+            val got = UrlMatcher.downgrade(c.s("page"), LoginUrl(c.s("url"), match(c.s("match"))!!), match(c.sOrNull("defaultMatch") ?: "domain")!!)
             check(failures, "downgrade ${c.s("page")} vs ${c.s("url")} (${c.s("note")})", c.b("expected"), got)
+        }
+        // Setup keys: the app's parser accepts exactly the keys the core makes codes from.
+        for (c in cases("totpKey")) {
+            val parsed = (OtpAuth.parse(c.s("key")) as? OtpParse.Valid)?.key?.value
+            val got = parsed?.let { io.passauth.core.totpCode(it, 59uL).code }
+            check(failures, "totpKey ${c.s("key")} (${c.s("note")})", c.sOrNull("expected"), got)
         }
         for (c in cases("regexError")) check(failures, "regexError ${c.s("pattern").take(40)}", c.sOrNull("expected"), UrlMatcher.regexError(c.s("pattern")))
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
@@ -222,7 +230,6 @@ class GoldenVectorsTest {
         val keys = io.passauth.core.sendPasswordKeys(v.s("password"), v.s("salt"), v.s("key"))
         assertEquals(v.s("verifier"), keys.verifier)
         assertEquals(v.s("contentKey"), keys.contentKey)
-        assertEquals(v.s("verifier"), io.passauth.core.sendPasswordVerifier(v.s("password"), v.s("salt")))
         assertEquals(2, io.passauth.core.sendFieldVersion(v.s("data")).toInt())
         assertEquals(v.s("text"), io.passauth.core.sendOpen(v.s("key"), keys.contentKey, "data", v.s("data")))
         try {

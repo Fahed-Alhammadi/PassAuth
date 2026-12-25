@@ -137,7 +137,7 @@ async function fillLogin(entry: vault.Entry, tabId: number, target: FillTarget |
     // Names the login's websites: shown in PassAuth's popup, never inside the page (not page-safe).
     throw new AppError(NOT_FOR_SITE, `This login is saved for ${login.urls.map(describe).join(", ")}, not for this site.`);
   }
-  if (login.urls.some((u) => downgrade(url, u))) throw new AppError(CANT_FILL, "This page isn't secure (http). PassAuth won't fill a login saved for an https site here.", true);
+  if (login.urls.some((u) => downgrade(url, u, settings.defaultMatch))) throw new AppError(CANT_FILL, "This page isn't secure (http). PassAuth won't fill a login saved for an https site here.", true);
   const fits = (sender: SenderInfo) => frameMayFill(sender, login.urls, settings.defaultMatch, site, personal);
   const code = login.totp ? vault.totp(login.totp).code : undefined;
   const otp = target?.otp === true;

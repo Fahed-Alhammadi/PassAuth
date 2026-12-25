@@ -49,6 +49,8 @@ final class UrlMatcherTests: XCTestCase {
         XCTAssertTrue(UrlMatcher.downgrade("http://example.com", LoginUrl(url: "https://example.com", match: .domain)))
         XCTAssertFalse(UrlMatcher.downgrade("http://localhost:8080", LoginUrl(url: "https://localhost", match: .host)))
         XCTAssertTrue(UrlMatcher.downgrade("http://example.com/", LoginUrl(url: "^https://example", match: .regex)))
+        XCTAssertFalse(UrlMatcher.downgrade("http://nas.local/", LoginUrl(url: "nas\\.local", match: .default), fallback: .regex), "a pattern that doesn't name https")
+        XCTAssertTrue(UrlMatcher.downgrade("http://bank.com/", LoginUrl(url: "bank.com", match: .default), fallback: .regex), "a plain host is saved for https")
         XCTAssertNil(UrlMatcher.regexError("^https://(www\\.)?example\\.com/"))
         XCTAssertNil(UrlMatcher.regexError("(a+)+$"), "linear time: nothing is refused for being slow")
         XCTAssertEqual(UrlMatcher.regexError("(?<=a)b"), "Look-around is not supported.")
