@@ -94,13 +94,13 @@ export class KeychainStore {
   delete(name: string): Promise<void> {
     this.known.set(name, null);
     return this.serial(name, async () => {
-      try {
-        if ((await this.attempt(() => this.os.delete(name))).done) this.settled(name);
-        else this.owe(name);
-      } catch (e) {
-        this.owe(name);
-        throw e;
-      }
+      // Owed from the first refusal on, not only after the second try: the app may be closed in between.
+      const remove = () =>
+        this.os.delete(name).catch((e) => {
+          this.owe(name);
+          throw e;
+        });
+      if ((await this.attempt(remove)).done) this.settled(name);
     });
   }
 
@@ -123,6 +123,8 @@ export class KeychainStore {
       this.serial(name, async () => {
         await (value === null ? this.os.delete(name) : this.os.set(name, value));
         written.set(name, value);
+        // A delete that failed meanwhile is done with too: left owed, it would remove what was just written.
+        this.settled(name);
       });
     try {
       // The tokens go first and come back last: if this stops halfway, the next start signs in again instead of using
@@ -137,7 +139,6 @@ export class KeychainStore {
         await write(...next);
       }
       this.inMemory = false;
-      for (const name of written.keys()) this.unread.delete(name);
       return true;
     } catch {
       for (const [name, value] of written) if (value !== null && (isKeys(name) || isSession(name))) this.owe(name);

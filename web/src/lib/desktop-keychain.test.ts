@@ -73,6 +73,43 @@ describe("the desktop app's keychain", () => {
     expect(owed).toEqual([]);
   });
 
+  it("a refused delete is remembered before it is tried again: the app may be closed in between", async () => {
+    os.entries.set(KEYS, "keys");
+    os.failing = 1;
+    let duringWait: string[] = [];
+    const store = new KeychainStore(os, {
+      owed: { load: () => owed, save: (names) => (owed = names) },
+      wait: async () => void (duringWait = [...owed]),
+    });
+    await store.delete(KEYS);
+    expect(duringWait).toEqual([KEYS]);
+    expect(os.entries.has(KEYS)).toBe(false);
+    expect(owed).toEqual([]);
+  });
+
+  it("keys written while going back are not removed by a delete that failed just before", async () => {
+    const store = start();
+    os.failing = 2;
+    await store.set(SECRET_KEY, "A3");
+    expect(store.available).toBe(false);
+    // While the first entry is written: a delete that fails, then new keys.
+    const set = os.set;
+    os.set = async (n, v) => {
+      os.set = set;
+      os.failing = 1;
+      await store.delete(KEYS);
+      void store.set(KEYS, "new keys");
+      return set(n, v);
+    };
+    try {
+      expect(await store.recover()).toBe(true);
+    } finally {
+      os.set = set;
+    }
+    expect(owed).toEqual([]);
+    expect(await store.get(KEYS)).toBe("new keys");
+  });
+
   it("goes back to the keychain with everything of this run, the tokens last", async () => {
     os.entries.set(SESSION, "old");
     const store = start();
