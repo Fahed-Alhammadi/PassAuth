@@ -1,15 +1,19 @@
 /**
- * Keychain entries for the web vault's secrets, one namespace per server so two servers never share a session.
- * Calls are serialised per entry name: the `secret_*` commands run on a blocking thread pool with no ordering,
- * so a delete issued right after a set must not overtake it (unlock → ⌘L would otherwise leave live keys behind).
+ * Keychain entries for the web vault's secrets, one namespace per server so two servers never share a session. The
+ * rules (order of calls, a keychain that refuses, deletes that must still happen) are in web/src/lib/desktop-keychain.ts.
+ *
+ * Without a keychain (no Secret Service on Linux, say) the app still works, but keeps the session, the Secret Key and
+ * the rest in memory only: nothing secret is written to WebView storage, which any process of this user can read. The
+ * user signs in again after a restart (Settings → Preferences → "This app" says why).
  */
 import { invoke } from "@tauri-apps/api/core";
+import { KeychainStore } from "@web/lib/desktop-keychain";
 import type { DesktopHooks } from "@web/lib/platform";
 
+/** Names of entries that still have to be deleted from the keychain (`<host>|pa.keys`): names, never a secret. */
+const OWED_KEY = "desktop.keychainDeletes";
+
 let host = "";
-let inMemory = false;
-/** Without a keychain: the secrets live only while the app runs (`<host>|<key>` → value). */
-const memory = new Map<string, string>();
 
 export function setSecretsHost(h: string) {
   host = h;
@@ -18,25 +22,7 @@ export function setSecretsHost(h: string) {
 /** The connected server's host, which scopes what the app keeps per server. */
 export const secretsHost = () => host;
 
-/** False once the OS keychain turned out to be unavailable and secrets live in memory instead (gone at quit). */
-export const keychainAvailable = () => !inMemory;
-
 const name = (key: string) => `${host}|${key}`;
-
-/**
- * Without a keychain (no Secret Service on Linux, say) the app still works, but keeps the session, the Secret Key and
- * the rest in memory only: nothing secret is written to WebView storage, which any process of this user can read. The
- * user signs in again after a restart (Settings → Preferences → "This app" says why).
- */
-function fallback(error: unknown): boolean {
-  if (String(error) !== "unavailable") return false;
-  if (!inMemory) {
-    console.warn("Keychain unavailable; keeping secrets in memory only.");
-    sweepWebViewSecrets();
-  }
-  inMemory = true;
-  return true;
-}
 
 /** Earlier versions kept the secrets in WebView storage without a keychain (`<host>|pa.*`): remove what is left. */
 function sweepWebViewSecrets() {
@@ -52,34 +38,50 @@ function sweepWebViewSecrets() {
   }
 }
 
-const chains = new Map<string, Promise<unknown>>();
+const store = new KeychainStore(
+  {
+    get: (name) => invoke<string | null>("secret_get", { name }),
+    set: (name, value) => invoke<void>("secret_set", { name, value }),
+    delete: (name) => invoke<void>("secret_delete", { name }),
+  },
+  {
+    owed: {
+      load() {
+        try {
+          const list: unknown = JSON.parse(localStorage.getItem(OWED_KEY) ?? "[]");
+          return Array.isArray(list) ? list.filter((n): n is string => typeof n === "string") : [];
+        } catch {
+          return [];
+        }
+      },
+      save(names) {
+        try {
+          if (names.length) localStorage.setItem(OWED_KEY, JSON.stringify(names));
+          else localStorage.removeItem(OWED_KEY);
+        } catch {
+          /* storage unavailable: remembered for this run */
+        }
+      },
+    },
+    onMemory() {
+      console.warn("Keychain unavailable; keeping secrets in memory only.");
+      sweepWebViewSecrets();
+    },
+  },
+);
 
-/** Run `fn` after every earlier call for the same entry has finished (whatever their outcome). */
-function serial<T>(entry: string, fn: () => Promise<T>): Promise<T> {
-  const previous = chains.get(entry) ?? Promise.resolve();
-  const next = previous.catch(() => {}).then(fn);
-  chains.set(entry, next);
-  void next.finally(() => {
-    if (chains.get(entry) === next) chains.delete(entry);
-  });
-  return next;
-}
+/** False while the OS keychain can't be used and secrets live in memory instead (gone at quit). */
+export const keychainAvailable = () => store.available;
 
-function run<T>(command: string, args: { name: string; value?: string }, local: () => T): Promise<T> {
-  return serial(args.name, async () => {
-    if (inMemory) return local();
-    try {
-      return await invoke<T>(command, args);
-    } catch (e) {
-      if (fallback(e)) return local();
-      throw e;
-    }
-  });
-}
+/** Whether the keychain may hold something for `key` that couldn't be read. */
+export const keychainUnsure = (key: string) => store.unsure(name(key));
+
+/** See `KeychainStore.recover`: true when this run went back from memory to the keychain. */
+export const recoverKeychain = () => store.recover();
 
 export const secrets: DesktopHooks["secrets"] = {
-  get: (key) => run("secret_get", { name: name(key) }, () => memory.get(name(key)) ?? null),
-  set: (key, value) => run("secret_set", { name: name(key), value }, () => void memory.set(name(key), value)),
-  delete: (key) => run("secret_delete", { name: name(key) }, () => void memory.delete(name(key))),
+  get: (key) => store.get(name(key)),
+  set: (key, value) => store.set(name(key), value),
+  delete: (key) => store.delete(name(key)),
   persistent: keychainAvailable,
 };

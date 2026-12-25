@@ -9,7 +9,7 @@ import {
   type BreachCheck,
   type BreachCheckAvailability,
 } from "../lib/health-session";
-import { clientName } from "../lib/platform";
+import { clientName, reloadText } from "../lib/platform";
 import { useSiteIconsShown } from "../lib/site-icons";
 import { siteHost, type VaultEntry } from "../lib/types";
 import { useVault, type Vault } from "../lib/vault";
@@ -218,7 +218,7 @@ function ExposedSection({
         <p className="small muted">
           {availability === "off"
             ? "This server doesn't allow checking passwords against Have I Been Pwned."
-            : "Couldn't load your server's settings, so the breach check isn't available right now. Reload the page to try again."}
+            : reloadText("Couldn't load your server's settings, so the breach check isn't available right now. Reload the page to try again.")}
         </p>
       ) : (
         <p className="privacy-note small">

@@ -8,6 +8,8 @@ export interface DesktopHooks {
   lockShortcut: string;
   /** Sign out, forget the server address and show the connect page. */
   changeServer(): Promise<void>;
+  /** The account with this email was deleted and is signed out: forget what the computer still keeps about it. */
+  accountDeleted?(email: string): Promise<void>;
   /**
    * Check for an app update. Resolves with the available version, or null when up to date. The app
    * shows the available/error dialogs itself; the "up to date" dialog only when `tellUpToDate`.
@@ -67,7 +69,7 @@ export interface DesktopAppSettings {
   /** Look for a new app version once a day and download it; off = only when the user asks. Absent: no switch. */
   autoUpdate?: boolean;
   /**
-   * macOS: the AutoFill extension's "Default URI match detection" (`domain`, `host`, …), shared with it through the
+   * macOS: the AutoFill extension's "Website matching" (`domain`, `host`, …), shared with it through the
    * Keychain; the last change on either side counts. Absent on other platforms.
    */
   autofillDefaultMatch?: string;
@@ -82,6 +84,8 @@ export interface DesktopAppHook {
   syncOptions: [number, string][];
   /** macOS: the AutoFill default match options, in display order, with their labels; absent elsewhere. */
   autofillMatchOptions?: [string, string][];
+  /** What each of them does, with an example. */
+  autofillMatchHelp?: Record<string, string>;
   /** Re-read what can change outside the app (the AutoFill extension's setting). */
   refresh?(): Promise<void>;
   get(): DesktopAppSettings;
@@ -99,7 +103,7 @@ export interface TimeoutSettings {
 }
 export interface VaultTimeoutHook {
   /** The options this platform supports, in display order, with their labels. */
-  options: [VaultTimeout, string][];
+  readonly options: [VaultTimeout, string][];
   /** Plain-language note for each option; `minutes` for a number of minutes that isn't an option (the server's limit). */
   help: Partial<Record<string, string>>;
   /** Why an option can't be chosen right now (e.g. "Never" without a keychain), or null when it can. */
@@ -132,6 +136,11 @@ export const isDesktop = () => desktop !== null;
 /** Where saved data lives, for user-facing copy: "this browser" or "this app". */
 export const clientName = (capital = false) => (capital ? "T" : "t") + (desktop ? "his app" : "his browser");
 export const getDesktop = () => desktop;
+/**
+ * Advice to reload, for where the app runs: the desktop app has no way to reload its page (desktop/src/keys.ts), there
+ * the app is started again. Not "close": closing the window keeps it running.
+ */
+export const reloadText = (text: string) => (desktop ? text.replace(/\bReload (the page|PassAuth)\b/g, "Quit PassAuth and open it again") : text);
 
 export function registerDesktop(hooks: DesktopHooks) {
   desktop = hooks;
@@ -165,6 +174,9 @@ export async function secretStored(key: string, value: string): Promise<boolean>
   if (desktop) return (await desktop.secrets.get(key).catch(() => null)) === value;
   return localGet(key) === value;
 }
+
+/** Whether what `secretStore` holds outlives this run: false while the desktop app keeps it in memory only. */
+export const secretsPersist = (): boolean => desktop?.secrets.persistent?.() ?? true;
 
 /** Desktop: read `keys` from the keychain into the mirror. Call before `boot()` and after changing server. */
 export async function loadSecrets(keys: string[]) {

@@ -15,7 +15,7 @@ import { AccountPicture, ConfirmDialog, ConfirmPassword, CopyButton, ErrorText, 
 import { ATTACHMENT_QUOTA_EXCEEDED, ApiError, api, friendlyError, hasErrorCode, hasFeature, usePolicies, usePublicConfig } from "../lib/api";
 import { clientInfo, deviceKindInfo } from "../lib/clients";
 import { sharerListedAs, sharerName, sharerShortName, type Invitation } from "../lib/invitations";
-import { clientName, getDesktop, isDesktop, type DesktopAppHook, type DesktopHooks, type TimeoutSettings, type VaultTimeoutHook } from "../lib/platform";
+import { clientName, getDesktop, isDesktop, reloadText, type DesktopAppHook, type DesktopHooks, type TimeoutSettings, type VaultTimeoutHook } from "../lib/platform";
 import { MIN_MASTER_PASSWORD, clampTimeout, minPasswordLength, minutesLabel, newKeysMeetKdf, timeoutOptions, webLockMinutes, webLockOptions } from "../lib/policies";
 import { server } from "../lib/server";
 import { UNEXPECTED_RESPONSE, isTrashed, readRecoveryCodes, type Role } from "../lib/types";
@@ -210,7 +210,7 @@ export function SettingsPage() {
       notePolicyViolations(a.policy_violations);
       setLoadError(null);
     } catch (e) {
-      setLoadError(`Couldn't load your account settings. ${friendly(e)} Reload the page to try again.`);
+      setLoadError(reloadText(`Couldn't load your account settings. ${friendly(e)} Reload the page to try again.`));
     }
   }, []);
 
@@ -449,7 +449,9 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
     await api("/account", { method: "DELETE", headers: { "x-reauth-token": token } });
     // The account is gone: changes waiting on this device for it can never be sent.
     await deleteOfflineChanges();
+    const email = account.email;
     await logout();
+    await getDesktop()?.accountDeleted?.(email);
   }
 
   return (
@@ -500,7 +502,7 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
             <CopyButton value={fp} label="Copy fingerprint" />
           </div>
         ) : (
-          <p className="muted">Your fingerprint isn't available. Reload the page to try again.</p>
+          <p className="muted">{reloadText("Your fingerprint isn't available. Reload the page to try again.")}</p>
         )}
       </section>
 
@@ -580,10 +582,10 @@ function WebLockCard() {
   const minutes = webLockMinutes(max, useLockMinutes());
   return (
     <section className="card" aria-labelledby="lock-title">
-      <h2 id="lock-title">Vault timeout</h2>
+      <h2 id="lock-title">Locking</h2>
       <Setting
         as="label"
-        title="Lock the vault after"
+        title="Lock after"
         control={
           <select className="select" value={String(minutes)} onChange={(e) => setLockMinutes(Number(e.target.value))}>
             {webLockOptions(max, minutes).map(([v, label]) => (
@@ -596,7 +598,7 @@ function WebLockCard() {
       >
         Counted from the last click or key press in this tab. Reloading or closing the page locks it at once. Applies to this browser.
       </Setting>
-      {max > 0 && <p className="small muted">Your server's admin allows a vault timeout of at most {minutesLabel(max)}.</p>}
+      {max > 0 && <p className="small muted">Your server's admin allows at most {minutesLabel(max)}.</p>}
     </section>
   );
 }
@@ -676,10 +678,10 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
   const neverActive = effective === "never" && !hook.disabledReason("never");
   return (
     <section className="card" aria-labelledby="timeout-title">
-      <h2 id="timeout-title">Vault timeout</h2>
+      <h2 id="timeout-title">Locking</h2>
       <Setting
         as="label"
-        title="Lock the vault"
+        title="Lock after"
         control={
           <select
             className="select"
@@ -702,14 +704,14 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
       {max > 0 &&
         (clamped ? (
           <div className="alert alert-info small" role="note">
-            Your server's admin allows a vault timeout of at most {minutesLabel(max)}, so the vault locks after {minutesLabel(max)} instead of "{savedLabel}".
+            Your server's admin allows at most {minutesLabel(max)}, so the vault locks after {minutesLabel(max)} instead of "{savedLabel}".
           </div>
         ) : (
-          <p className="small muted">Your server's admin allows a vault timeout of at most {minutesLabel(max)}.</p>
+          <p className="small muted">Your server's admin allows at most {minutesLabel(max)}.</p>
         ))}
       {unavailable.map(([label, reason]) => (
         <p key={label} className="small muted">
-          {label}: {reason}
+          "{label}" isn't available: {reason}
         </p>
       ))}
       {neverActive && (
@@ -720,7 +722,7 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
       )}
       <Setting
         as="label"
-        title="When the time is up"
+        title="When time is up"
         control={
           <select className="select" value={settings.timeoutAction} onChange={(e) => hook.set({ timeoutAction: e.target.value as TimeoutSettings["timeoutAction"] })}>
             <option value="lock">Lock</option>
@@ -729,7 +731,7 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
         }
       >
         {settings.timeoutAction === "lock"
-          ? "Locking keeps your encrypted vault here; unlock with your master password."
+          ? "Locking keeps you signed in; unlock with your master password."
           : "Signing out removes the vault from this app; sign in again (with two-step login) to use it."}
         {lockShortcut && ` Lock at any time with ${lockShortcut}; that always needs the master password again.`}
       </Setting>
@@ -808,7 +810,7 @@ function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
           <h3>AutoFill on this Mac</h3>
           <Setting
             as="label"
-            title="Default URI match detection"
+            title="Website matching"
             control={
               <select className="select" value={s.autofillDefaultMatch} onChange={(e) => void hook.set({ autofillDefaultMatch: e.target.value })}>
                 {hook.autofillMatchOptions.map(([v, label]) => (
@@ -819,7 +821,7 @@ function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
               </select>
             }
           >
-            Used by AutoFill in Safari and apps for websites set to Default in a login.
+            {s.autofillDefaultMatch && hook.autofillMatchHelp?.[s.autofillDefaultMatch]} Used by AutoFill in Safari and apps for websites set to Default in a login.
           </Setting>
           {s.autofillSuggestAll !== undefined && (
             <Setting
@@ -1598,7 +1600,7 @@ export function EmailCard({
           )
         )}
       </div>
-      <p className="card-text">Get a one-time code by email at {email} when you sign in.</p>
+      <p className="card-text">Get a code by email at {email} when you sign in.</p>
 
       {!on && !available && (
         <p className="small muted">This server isn't set up to send email, so email codes aren't available. Ask your PassAuth administrator to configure email.</p>

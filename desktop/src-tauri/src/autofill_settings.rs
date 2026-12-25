@@ -12,7 +12,7 @@ const SERVICE: &str = "io.passauth.desktop.autofill-settings";
 #[cfg(target_os = "macos")]
 const ACCOUNT: &str = "settings";
 
-/// The values the extension's "Default URI match detection" picker offers (`UrlMatch` raw values).
+/// The values the extension's "Website matching" picker offers (`UrlMatch` raw values).
 const MATCHES: [&str; 6] = ["domain", "host", "starts_with", "regex", "exact", "never"];
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
@@ -23,7 +23,7 @@ pub(crate) struct AutofillSettings {
     /// "Fill at once when one login matches" (extension default on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_single_match: Option<bool>,
-    /// "Suggest every login in Safari's AutoFill list" (extension default off).
+    /// "Suggest every login in Safari's AutoFill list" (extension default on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggest_all_logins: Option<bool>,
 }

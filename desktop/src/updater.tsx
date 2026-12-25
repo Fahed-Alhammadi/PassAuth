@@ -1,20 +1,26 @@
 /**
- * App updates: checked 10 s after launch (at most once a day) and on demand. The daily check downloads a new
- * version in the background and then offers "Restart to update"; nothing is installed and the app never
- * restarts without the user choosing it. A check the user starts asks before downloading. The updater only
+ * App updates: checked once a day while the app runs (10 s after launch, then an hourly look at whether a day has
+ * passed, also after the computer wakes; about an hour after a failure) and on demand. The rules for that are in
+ * web/src/lib/desktop-updates.ts. The daily check downloads a new version in the background and then offers "Restart to
+ * update"; nothing is installed and the app never restarts without the user choosing it. "Later" is good for a day, or
+ * until the next launch. A check the user starts asks before downloading. The updater only
  * accepts downloads signed with the key in tauri.conf.json. The dialog is the web vault's Modal, not a native one.
  */
 import { useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { Modal, SheetActions } from "@web/components/ui";
+import { HOUR_MS, checkDue, mayOffer } from "@web/lib/desktop-updates";
+import { confirmClosing } from "./closing";
 
 const LAST_CHECK_KEY = "desktop.updateCheckedAt";
+/** "Later" was chosen: the next launch looks again at once. */
+const POSTPONED_KEY = "desktop.updatePostponed";
 /** "off" when the user switched the daily check off (Settings → Preferences → "This app"); absent = on. */
 const AUTO_KEY = "desktop.autoUpdate";
 const AUTO_CHECK_DELAY_MS = 10_000;
-const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 type Phase =
   | { kind: "idle" }
@@ -32,7 +38,13 @@ let found: Update | null = null;
 let staged: Update | null = null;
 /** The background download while it runs. */
 let fetching: Promise<void> | null = null;
-let running = false;
+/** The request for the newest version while it runs: a check started meanwhile waits for the same answer. */
+let asking: Promise<Update | null> | null = null;
+let installing = false;
+/** The last check or download that failed, and the last "Later", in this run (ms). */
+let failedAt = 0;
+let postponedAt = 0;
+let postponedBefore = false;
 const subs = new Set<() => void>();
 
 function setPhase(p: Phase) {
@@ -46,95 +58,145 @@ const detailOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const autoUpdateEnabled = () => localStorage.getItem(AUTO_KEY) !== "off";
 
 export function setAutoUpdate(on: boolean) {
-  if (on) localStorage.removeItem(AUTO_KEY);
-  else localStorage.setItem(AUTO_KEY, "off");
+  if (on) {
+    localStorage.removeItem(AUTO_KEY);
+    void runCheck("silent").catch(() => {});
+  } else localStorage.setItem(AUTO_KEY, "off");
 }
 
-export function scheduleUpdateCheck() {
-  if (!autoUpdateEnabled()) return;
-  if (Date.now() - (Number(localStorage.getItem(LAST_CHECK_KEY)) || 0) < AUTO_CHECK_INTERVAL_MS) return;
-  setTimeout(() => runCheck("silent").catch(() => {}), AUTO_CHECK_DELAY_MS);
+/** Every hour: offer a downloaded version again a day after "Later", and the daily check if it is time for it. */
+function lookIfDue() {
+  if (autoUpdateEnabled()) offerStaged();
+  const checkedAt = Number(localStorage.getItem(LAST_CHECK_KEY)) || 0;
+  if (checkDue(Date.now(), { auto: autoUpdateEnabled(), checkedAt, failedAt, postponedBefore })) runCheck("silent").catch(() => {});
+}
+
+export function installUpdateChecks() {
+  postponedBefore = localStorage.getItem(POSTPONED_KEY) !== null;
+  localStorage.removeItem(POSTPONED_KEY);
+  // A moment after the launch and after the computer woke: the network may still be on its way.
+  setTimeout(lookIfDue, AUTO_CHECK_DELAY_MS);
+  setInterval(lookIfDue, HOUR_MS);
+  void listen("system-wake", () => setTimeout(lookIfDue, AUTO_CHECK_DELAY_MS));
 }
 
 /** Resolves with the available version or null; shows the dialog when an update exists or the check fails. */
 export const checkForUpdates = (tellUpToDate: boolean) => runCheck(tellUpToDate ? "all" : "problems");
 
+/** Ask for the newest version, once for everyone who waits for it. */
+function newest(): Promise<Update | null> {
+  asking ??= check()
+    .then((update) => {
+      localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+      failedAt = 0;
+      postponedBefore = false;
+      // Already downloaded: don't fetch it twice.
+      found = update && staged?.version === update.version ? staged : update;
+      return found;
+    })
+    .catch((e) => {
+      failedAt = Date.now();
+      throw e;
+    })
+    .finally(() => {
+      asking = null;
+    });
+  return asking;
+}
+
 /** What the dialog reports: the daily check only an update, Settings also failures, the menus everything. */
 async function runCheck(report: "silent" | "problems" | "all"): Promise<string | null> {
-  if (running) return found?.version ?? null;
-  running = true;
+  // The dialog shows the installation: nothing takes its place.
+  if (installing) return found?.version ?? null;
   if (report === "all") setPhase({ kind: "checking" });
   try {
-    found = await check();
-    localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
-    if (found && staged?.version === found.version) {
-      found = staged; // already downloaded: don't fetch it twice
-      setPhase({ kind: "ready", version: found.version });
-    } else if (found && report === "silent") downloadInBackground(found);
-    else if (found) setPhase({ kind: "available", version: found.version });
+    const update = await newest();
+    if (installing) return update?.version ?? null;
+    if (report === "silent") {
+      if (update === staged) offerStaged();
+      else if (update) downloadInBackground(update);
+    } else if (update) setPhase({ kind: update === staged ? "ready" : "available", version: update.version });
     else setPhase({ kind: report === "all" ? "current" : "idle" });
-    return found?.version ?? null;
+    return update?.version ?? null;
   } catch (e) {
-    if (report !== "silent") setPhase({ kind: "error", message: "Couldn't check for updates. Check your connection and try again.", detail: detailOf(e) });
+    if (report !== "silent" && !installing)
+      setPhase({ kind: "error", message: "Couldn't check for updates. Check your connection and try again.", detail: detailOf(e) });
     throw e;
-  } finally {
-    running = false;
   }
 }
 
-/**
- * The daily check found `update`: fetch it quietly, then offer the restart. A failed download stays quiet and
- * the next launch checks again.
- */
+/** Offer the downloaded version, unless a dialog is open (then when it closes) or the user said "Later" today. */
+function offerStaged() {
+  if (staged && phase.kind === "idle" && mayOffer(Date.now(), postponedAt)) setPhase({ kind: "ready", version: staged.version });
+}
+
+/** The daily check found `update`: fetch it quietly, then offer the restart. A failed download is tried again later. */
 function downloadInBackground(update: Update) {
   if (fetching || staged?.version === update.version) return;
   fetching = update
     .download()
     .then(() => {
       staged = update;
-      // Don't replace a dialog the user is looking at; the next check offers the restart.
-      if (phase.kind === "idle") setPhase({ kind: "ready", version: update.version });
+      offerStaged();
     })
-    .catch(() => localStorage.removeItem(LAST_CHECK_KEY))
+    .catch(() => {
+      failedAt = Date.now();
+      localStorage.removeItem(LAST_CHECK_KEY);
+    })
     .finally(() => {
       fetching = null;
     });
 }
 
-/** "Later" on the restart offer: keep the download for this run and ask again at the next launch. */
+/** "Later" or "Not now": keep a download for this run and ask again in a day, or at the next launch. */
 function postpone() {
-  localStorage.removeItem(LAST_CHECK_KEY);
+  postponedAt = Date.now();
+  localStorage.setItem(POSTPONED_KEY, "1");
   setPhase({ kind: "idle" });
 }
 
 /** Download and install the update from the last check (checking first if there is none), then restart. */
 export async function installUpdate() {
-  if (fetching) await fetching;
+  if (installing) return;
   if (!found) {
     await runCheck("all");
     if (!found) return;
   }
-  const update = found;
-  let downloaded = 0;
-  setPhase({ kind: "downloading", version: update.version, downloaded: 0, total: null });
-  // The updater restarts the app with this run's arguments (on Windows the installer does): an app started by
-  // the login item would come back hidden in the tray. Ask the shell to show the window once on the next launch.
-  await invoke("prepare_relaunch", { show: true }).catch(() => {});
+  const wanted = found;
+  setPhase({ kind: "idle" });
+  if (!(await confirmClosing("update"))) return postpone();
+  if (installing) return;
+  installing = true;
+  // Shown at once, also while the background download is still running.
+  setPhase({ kind: "downloading", version: wanted.version, downloaded: 0, total: null });
   try {
-    if (update === staged) await update.install();
-    else await update.downloadAndInstall((event) => {
-      if (event.event === "Started") setPhase({ kind: "downloading", version: update.version, downloaded: 0, total: event.data.contentLength ?? null });
-      else if (event.event === "Progress" && phase.kind === "downloading") {
-        downloaded += event.data.chunkLength;
-        setPhase({ ...phase, downloaded });
-      }
-    });
+    if (fetching) await fetching;
+    const update = staged?.version === wanted.version ? staged : wanted;
+    if (update !== staged) {
+      let downloaded = 0;
+      await update.download((event) => {
+        if (event.event === "Started") setPhase({ kind: "downloading", version: update.version, downloaded: 0, total: event.data.contentLength ?? null });
+        else if (event.event === "Progress" && phase.kind === "downloading") {
+          downloaded += event.data.chunkLength;
+          setPhase({ ...phase, downloaded });
+        }
+      });
+      staged = update;
+    }
+    setPhase({ kind: "downloading", version: update.version, downloaded: 0, total: null });
+    // The updater restarts the app with this run's arguments (on Windows the installer does, ending this process): an
+    // app started by the login item would come back hidden in the tray. Ask the shell to show the window once on the
+    // next launch; it also clears a copied secret now.
+    await invoke("prepare_relaunch", { show: true }).catch(() => {});
+    await update.install();
     await relaunch();
   } catch (e) {
     await invoke("prepare_relaunch", { show: false }).catch(() => {});
     found = null;
     staged = null;
     setPhase({ kind: "error", message: "Couldn't install the update. Try again later.", detail: detailOf(e) });
+  } finally {
+    installing = false;
   }
 }
 
@@ -150,8 +212,10 @@ export function UpdateDialog() {
   const [showDetail, setShowDetail] = useState(false);
   if (p.kind === "idle") return null;
   const close = () => {
-    if (p.kind === "ready") postpone();
-    else if (p.kind !== "downloading") setPhase({ kind: "idle" });
+    if (p.kind === "ready" || p.kind === "available") return postpone();
+    if (p.kind === "downloading") return;
+    setPhase({ kind: "idle" });
+    offerStaged();
   };
   const title =
     p.kind === "checking"

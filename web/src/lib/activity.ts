@@ -173,7 +173,7 @@ const SETTING_NAMES: Record<string, string> = {
   master_password_min_length: "shortest master password",
   min_kdf_iterations: "key derivation strength",
   min_kdf_memory_mib: "key derivation memory",
-  max_vault_timeout_minutes: "longest vault timeout",
+  max_vault_timeout_minutes: "longest time before locking",
   login_with_device: "approving sign-ins from another device",
   push_enabled: "sign-in request notifications",
   push_relay_url: "push relay address",

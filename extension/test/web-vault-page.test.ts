@@ -27,6 +27,8 @@ const h = vi.hoisted(() => {
     lock: () => {},
     /** Offline changes waiting (desktop). */
     pending: 0,
+    /** Import: sees what the core is asked to read, and may throw its error. */
+    readFile: null as ((data: Uint8Array, password?: string, keyFile?: Uint8Array | null) => void) | null,
   };
 });
 
@@ -64,6 +66,8 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     writableVaults: () => vaults().filter((v) => v.role !== "read"),
     listItemVersions: async () => [],
     pendingChangeCount: async () => h.pending,
+    reauth: async () => "token",
+    deleteOfflineChanges: async () => {},
     logout: async () => set({ status: "logged-out", items: [] }),
     trashItem: (id: string) => write(`trash ${id}`, id, (e) => ({ ...e, deletedAt: 1_700_000_000 })),
     restoreItem: (id: string) => write(`restore ${id}`, id, (e) => ({ ...e, deletedAt: null })),
@@ -76,7 +80,10 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
       set({ items: [...items(), { id, item, vaultId, revision: 1, deletedAt: null, enc: { id, vault_id: vaultId, key: "", data: "" } }] });
       return id;
     },
-    importFile: () => ({ format: "generic_csv", items: ["One", "Two", "Three"].map((name) => ({ ...items()[0]?.item, name })), warnings: [] }),
+    importFile: (data: Uint8Array, password?: string, keyFile?: Uint8Array | null) => {
+      h.readFile?.(data, password, keyFile);
+      return { format: "generic_csv", items: ["One", "Two", "Three"].map((name) => ({ ...items()[0]?.item, name })), warnings: [] };
+    },
     oversizedForImport: () => [],
     /** One item a request; an item in `fail` ends the import there. */
     importItems: async (vaultId: string, list: VaultEntry["item"][], progress: (n: number) => void, _limits: unknown, ids: string[]) => {
@@ -96,7 +103,7 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
 vi.mock("@web/lib/api", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   usePublicConfig: () => h.config,
-  api: async (path: string) => (path === "/account" ? { two_factor: [], passkeys: [], email_verified: true } : {}),
+  api: async (path: string) => (path === "/account" ? { name: "Sam", email: "sam@example.test", two_factor: [], passkeys: [], email_verified: true } : {}),
 }));
 
 interface Router {
@@ -108,6 +115,7 @@ const { createMemoryRouter, RouterProvider } = await import("@web-router");
 const { initSync } = await import("@web/wasm/passauth_core");
 const { emptyItem } = await import("@web/lib/types");
 const { forgetUnsaved } = await import("@web/lib/leave-guard");
+const { registerDesktop } = await import("@web/lib/platform");
 
 const entry = (id: string, name: string, over: Partial<VaultEntry> = {}, item: Partial<VaultEntry["item"]> = {}): VaultEntry => ({
   id,
@@ -129,6 +137,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   h.calls = [];
+  h.readFile = null;
   h.gate = Promise.resolve();
   h.fail.clear();
   h.pending = 0;
@@ -510,6 +519,74 @@ async function chooseFile() {
   });
 }
 
+test("a KeePass database asks for its password and key file, and opens with the key file alone", async () => {
+  await open("/import");
+  const choose = async (input: HTMLInputElement, name: string, content: number[]) => {
+    const file = { name, arrayBuffer: async () => new Uint8Array(content).buffer };
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 60));
+    });
+  };
+  const input = () => document.querySelector("input[type=file]") as HTMLInputElement;
+  const unlock = () =>
+    act(async () => {
+      control("Unlock file").click();
+      await new Promise((r) => setTimeout(r, 60));
+    });
+  const seen: unknown[][] = [];
+  const answers = ["password_required", "decrypt_failed"];
+  h.readFile = (_data, password, keyFile) => {
+    seen.push([password, keyFile && [...keyFile]]);
+    const problem = answers.shift();
+    if (problem) throw new Error(problem);
+  };
+  await choose(input(), "vault.kdbx", [0x03, 0xd9, 0xa2, 0x9a]);
+  await unlock();
+  expect(text(".page")).toContain("Enter the database password, or choose its key file.");
+  expect(seen).toHaveLength(1);
+  await choose(input(), "vault.keyx", [1, 2, 3]);
+  expect(text(".page")).toContain("Key file: vault.keyx");
+  await unlock();
+  expect(text(".page")).toContain("That password and key file did not open the database.");
+  await unlock();
+  expect(seen).toEqual([
+    [undefined, null],
+    ["", [1, 2, 3]],
+    ["", [1, 2, 3]],
+  ]);
+  expect(text(".page")).toContain("Review and choose a vault");
+});
+
+test("leaving the Import page while a file is read wipes it and reads nothing", async () => {
+  const read: unknown[] = [];
+  h.readFile = (data) => void read.push(data);
+  const content = new Uint8Array([123, 125]);
+  await open("/import");
+  let loaded = (_: ArrayBuffer) => {};
+  const choose = async (arrayBuffer: () => Promise<ArrayBuffer>) => {
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", { value: [{ name: "export.json", arrayBuffer }], configurable: true });
+    await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+  };
+  const wait = () => act(() => new Promise<void>((r) => setTimeout(r, 60)));
+  // Left before the core starts.
+  await choose(async () => content.buffer);
+  await act(() => router.navigate("/vault/all"));
+  await wait();
+  expect([...content]).toEqual([0, 0]);
+  // Left before the browser has the file.
+  content.set([123, 125]);
+  await act(() => router.navigate("/import"));
+  await choose(() => new Promise((r) => (loaded = r)));
+  await act(() => router.navigate("/vault/all"));
+  loaded(content.buffer);
+  await wait();
+  expect([...content]).toEqual([0, 0]);
+  expect(read).toEqual([]);
+});
+
 test("an import that stopped goes on with the rest under the same ids, and asks before the rest is lost", async () => {
   await chooseFile();
   h.fail.add("Two");
@@ -561,4 +638,23 @@ test("the question about a running import keeps its words when the import ends m
   });
   expect(text("dialog")).toContain("Leave this page?");
   expect(text("dialog")).not.toContain("Discard your changes?");
+});
+
+test("the desktop app forgets a deleted account, once its vault is closed", async () => {
+  const forgotten: string[] = [];
+  registerDesktop({
+    version: "1",
+    lockShortcut: "Ctrl+L",
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    accountDeleted: async (email: string) => void forgotten.push(`${email} ${h.state.status}`),
+  } as never);
+  try {
+    await open("/settings/account");
+    await click("Delete account…");
+    await type(all("dialog input[type=password]")[0], "correct horse");
+    await click("Delete account", "dialog");
+    expect(forgotten).toEqual(["sam@example.test logged-out"]);
+  } finally {
+    registerDesktop(null as never);
+  }
 });

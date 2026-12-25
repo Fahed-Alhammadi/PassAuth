@@ -63,7 +63,9 @@ On a phone's browser, **More** holds Lock, Password health, Send, Import, Export
 ## Import
 
 In the web vault or the desktop app, open **Import** and choose the export file from your old password manager. JSON (including
-password-protected), CSV, `.1pux` and KDBX exports are supported. The file is read and encrypted on your device; nothing unencrypted
+password-protected and the zip with attachments), CSV, `.1pux` and KDBX exports are supported. For a KeePass database that uses a key
+file, choose that file in the password step. Attached files are not imported; the preview says how many there are and lists everything else
+PassAuth could not keep as it was. Read these notes before you delete the export. The file is read and encrypted on your device; nothing unencrypted
 reaches the server. Which field goes where is in [Import formats](../IMPORT_FORMATS.md).
 
 If an import stops halfway, choose **Continue** on the same page: nothing is saved twice. After you leave the page you'd have to import the
@@ -109,6 +111,8 @@ The Emergency Kit is a page with your server's address, your email and your Secr
 web vault it is in **Settings → Password and keys → Emergency Kit**. Print it or save it as a PDF, and keep it offline together with the recovery
 codes of your two-step login.
 
+The desktop app has the kit in the same place and saves it as a file, which you can print.
+
 When you turn on a Secret Key, PassAuth keeps showing the new key until you confirm that you saved it, also if the connection dropped
 in the middle or the vault locked first.
 
@@ -138,7 +142,7 @@ fingerprint on their Account page is a different one.
 
 Unlock with the master password, or with Touch ID, Face ID, a fingerprint or a PIN where the app offers it. The browser extension can
 use your computer's own check in Chrome, Edge and Brave (see [Apps](apps.md#browser-extension)). How long the vault stays
-open is in each app's settings. In the web vault it is in **Settings → Preferences**: 1, 5 or 15 minutes without activity, or less if
+open is **Lock after** in each app's settings. In the web vault it is in **Settings → Preferences**: 1, 5 or 15 minutes without activity, or less if
 the server's admin set a shorter limit.
 
 **You can't sign in?** Choose **Can't sign in?** on the web vault's sign-in page. It lists what still helps when you forgot the master
@@ -146,5 +150,5 @@ password, don't have the Secret Key, lost your second step, or never got the con
 
 ## When the server is out of reach
 
-The extension and the apps keep an encrypted copy of your vault on the device. You can unlock it and fill logins without the server.
-The web vault needs the server.
+The extension and the phone apps keep an encrypted copy of your vault on the device, and so does AutoFill on a Mac. You can unlock it and
+fill logins without the server. The web vault and the desktop app need the server.

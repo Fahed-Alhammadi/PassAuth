@@ -37,7 +37,7 @@ const serial = <T>(fn: () => Promise<T>): Promise<T> => {
 /** Turn PIN unlock on for the active account, after checking the master password (typed in the same dialog). */
 export async function setPin(pin: string, password: string): Promise<void> {
   if (!validPin(pin)) throw new AppError("bad_pin", `Use ${PIN_MIN_DIGITS} or more digits, numbers only.`);
-  if ((await getSettings()).vaultTimeout === "never") throw new AppError("bad_pin", 'PIN unlock isn\'t used when "Lock after" is "Never".');
+  if ((await getSettings()).vaultTimeout === "never") throw new AppError("bad_pin", 'PIN unlock isn\'t used while "Lock after" is "Never".');
   if (!(await vault.ensureUnlocked())) throw lockedError();
   const who = vault.owner();
   // Throws "Wrong master password or Secret Key." (and records a master-password entry when it is right).

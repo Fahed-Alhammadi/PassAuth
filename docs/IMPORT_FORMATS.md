@@ -2,6 +2,12 @@
 
 Every importer runs on the client, in `crates/core`, which is compiled to WASM. Plaintext exports never reach the server. Formats are learned from public docs and from reading open-source importers; no code is copied.
 
+Rules for every importer:
+- **Nothing is lost silently.** What has no place of its own in PassAuth becomes a custom field (hidden when it is a secret); what can't be kept at all (attached files, expiry dates, deleted entries) is a note in the preview. When an item isn't a login, its user name, password, websites and setup key are kept as custom fields.
+- **A wrong password is its own error** (`decrypt_failed`), never "broken file".
+- **Files can be hostile.** Sizes and key-derivation settings are limited before any work starts, and a value out of range is "no value". Groups nested more than 200 deep are refused, and a CSV column name is cut at 100 characters. Known gap: the `keepass` crate (0.18.9) stops with a panic on a date outside its range in a KDBX 4 file; the page then says that the file is damaged and asks for a reload.
+- Rows and entries without any content are skipped. An item without a name is named after its website, else "Untitled" (the JSON formats keep an empty name).
+
 ## Bitwarden / Vaultwarden
 Vaultwarden has no export format of its own; it uses the Bitwarden clients' format.
 
@@ -27,22 +33,27 @@ Item fields:
 | 7 | `driversLicense` |
 | 8 | `passport` |
 
+Types 6 to 8 and unknown later types become notes with custom fields: the keys as words ("Account number"), account, card, licence, passport and identification numbers, PIN and IBAN hidden.
+
+Dates are ISO 8601. `creationDate` (also of passkeys) and `lastUsedDate` are kept; `revisionDate` isn't, because an import is the item's last change.
+
 The `login` object:
 - `{username,password,totp,uris[{uri,match}],fido2Credentials[]}`
 - `match`: null default, 0 Domain, 1 Host, 2 StartsWith, 3 Exact, 4 RegEx, 5 Never.
 - `fido2Credentials[]`:
   - Fields: `{credentialId ("<uuid>" or "b64.<b64url>"), keyType, keyAlgorithm:"ECDSA", keyCurve:"P-256", keyValue (b64url PKCS#8), rpId, rpName, userHandle (b64url), userName, userDisplayName, counter, discoverable, creationDate}`.
   - `counter` and `discoverable` are **strings**.
+  - Only ES256 on P-256 can be kept. Any other passkey is counted in a note.
 
 Custom field `type` values:
 - 0 Text, 1 Hidden, 2 Boolean (`"true"` or `"false"`).
 - 3 Linked: `linkedId` 100 means username, 101 means password, and there is no value.
 
-The zip export contains `data.json` plus `attachments/<item>/<file>`.
+The zip export contains `data.json` plus `attachments/<item>/<file>`. PassAuth reads `data.json` (plain or password-protected) and says how many attached files were not imported.
 
 ### CSV
 - Header: `folder,favorite,type,name,notes,fields,reprompt,archivedDate,login_uri,login_username,login_password,login_totp`. An organization export has `collections` instead of `folder,favorite`.
-- Columns: look them up by header name, because older exports lack `archivedDate`.
+- Columns: look them up by header name, because older exports lack `archivedDate`. A date there gives the item the tag `archived`.
 - `type`: `login` or `note`.
 - `login_uri`: comma-joined, so parse that cell as its own CSV row.
 - `fields`: newline-separated `name: value`; split each line on the **last** `": "`.
@@ -93,12 +104,29 @@ Section field `value` objects have exactly one key:
 - Structured: `address{street,city,state,zip,country}`, `sshKey{privateKey,metadata{publicKey,fingerprint}}`.
 - Other: `menu`, `creditCardType`, `creditCardNumber`, `reference`, `file{fileName,documentId}`.
 
+Mapping:
+- Values that go into a card, identity or SSH key are not kept a second time as custom fields. Of several phone numbers the first goes to the identity, the others stay fields. `address` fills the identity's address parts.
+- `date` is shown as `YYYY-MM-DD` (UTC), `monthYear` as `MM/YYYY`.
+- The first setup key goes to the login, the keys of others to hidden fields.
+- Categories without a type of their own stay logins only with a user name, a password or a setup key; a website alone is not enough (a membership has one too). For databases, servers, email accounts and API credentials with a code, the user name and password come from the section fields.
+
 Folders: none. Use the vault name, falling back to `tags[0]`. Passkeys are **not** included in 1PUX exports.
 
 ### CSV (1Password 8)
 - Header: `Title,Url,Username,Password,OTPAuth,Favorite,Archived,Tags,Notes`.
 - Tags are `;`-separated; Favorite and Archived are `true`/`false`.
 - 1Password 7 CSVs (`UUID,TITLE,USERNAME,…`) are legacy; support them best-effort.
+
+## LastPass CSV
+- Header: `url,username,password,totp,extra,name,grouping,fav`.
+- Secure notes have no type column: their `url` is exactly `http://sn`.
+- Nested folders in `grouping` are separated with `\`.
+- Passbolt has a variant with the same header, with `/` paths and ` / ` for a literal slash; both are read the same way.
+
+## Other CSV files
+- Columns are matched by name, in any case: `name`/`title`, `username`/`user name`/`login`, `password`, `url`/`uri`/`website`, `totp`/`otpauth`/`otp`/`otpsecret`, `notes`/`note`/`comments`, `folder`/`group`/`category`, `tags`, `favorite`, `type`. `email` is the user name only when there is no user name column.
+- Any other column with content becomes a custom field with the column's name, hidden when the name suggests a secret (password, PIN, key, token, code…); a note lists these columns.
+- Left out, because they mean nothing outside the exporting app: `httpRealm`, `formActionOrigin`, `guid`, `uuid`, `timeCreated`, `timeLastUsed`, `timePasswordChanged`, `created`, `last modified`, `icon`, `reprompt`.
 
 ## Passbolt
 
@@ -112,16 +140,21 @@ Folders: none. Use the vault name, falling back to `tags[0]`. Passkeys are **not
   - 1Password-style: `Title,Username,Url,Password,Notes,Type`.
   - Chromium-style: `name,url,username,password`.
 
-### KDBX
+### KDBX (Passbolt, KeePass, KeePassXC)
 - KDBX4 written by kdbxweb. Root group `passbolt export`, with nested groups for folders.
-- Unlocked with a password and/or a key file. Read it with the Rust `keepass` crate (pin the version).
+- Unlocked with a password and/or a key file; the import page takes both. A database without a password is not one with an empty password: with a key file, an empty password box means "no password". Read it with the Rust `keepass` crate (pin the version).
 - Entry fields: `Title, UserName, Password, URL, Notes`.
 - Extra URLs: `KP2A_URL`, `KP2A_URL_2`, …
 - Custom fields are other strings; Passbolt renames duplicates to `Name (1)`.
-- TOTP is one of:
-  - `otp` = an `otpauth://` URL, or
-  - `TimeOtp-Secret-Base32`, `TimeOtp-Algorithm`, `TimeOtp-Length`, `TimeOtp-Period`.
-- Expiry is stored in `Times.Expires`.
+- TOTP is the first of these that gives codes:
+  - `otp` = an `otpauth://` URL,
+  - `TimeOtp-Secret-Base32`, `-Hex`, `-Base64` or `TimeOtp-Secret` (text), with `TimeOtp-Algorithm`, `TimeOtp-Length`, `TimeOtp-Period`,
+  - `TOTP Seed` (base32) with `TOTP Settings` = `period;digits`, sometimes with a third part. Settings such as `30;S` mean another kind of code: no key is made from them.
+  - Only fields whose value went into the key are left out of the custom fields. Unused ones stay as hidden fields, with a note when the entry got no key.
+- Entries in the recycle bin (the group `Meta` names, and groups inside it) are left out, with a note.
+- Tags and the last 20 different passwords of the history are kept, each dated with the time the next one was saved. Attached files are counted in a note.
+- Expiry: only `Times.Expires` = true counts (some programs write an `ExpiryTime` on every entry). It isn't kept; a note says how many entries have one.
+- KeePass 1 files (`.kdb`) start with the same four bytes and open too; the limit on key-derivation rounds covers them.
 
 ## Mapping to the PassAuth item model
 
@@ -131,9 +164,11 @@ Folders: none. Use the vault name, falling back to `tags[0]`. Passkeys are **not
 | username | login.username | login_username | loginField designation=username | Username | UserName | Username |
 | password | login.password | login_password | designation=password or details.password | Password | Password | Password |
 | urls | login.uris[].uri | login_uri | overview.urls[].url, else url | Url | URL, KP2A_URL* | URL |
-| totp | login.totp | login_totp | section value.totp | OTPAuth | otp or TimeOtp-* | TOTP |
+| totp | login.totp | login_totp | section value.totp | OTPAuth | otp, TimeOtp-* or TOTP Seed | TOTP |
 | notes | notes | notes | details.notesPlain | Notes | Notes | Notes |
-| fields | fields[] | fields | other loginFields + sections | — | other strings | — |
+| fields | fields[] | fields | other loginFields + sections | other columns | other strings | other columns |
+| tags | — | — | overview.tags | Tags | Tags | — |
+| password history | passwordHistory[] | — | details.passwordHistory | — | History | — |
 | folder | folders[].name | folder | vault name / tags[0] | Tags | group path | Group |
 | passkeys | login.fido2Credentials | — | — | — | — | — |
 
@@ -145,4 +180,4 @@ Every client exports through the core, and `import::import` reads the results ba
 - **Password-protected JSON:** `{"format":"passauth-encrypted","version":1,"kdf":{memory_kib,iterations,parallelism,salt},"data":"<base64url>"}`.
   - `data` is the JSON above, encrypted with XChaCha20-Poly1305 (AAD `passauth/export/v1`) under a key derived from the export password by Argon2id with the account defaults.
   - Export passwords need at least 10 characters.
-- **CSV:** columns `folder,favorite,type,name,notes,login_uri,login_username,login_password,login_totp`, containing logins and secure notes only. Several website addresses are joined with commas.
+- **CSV:** columns `folder,favorite,type,name,notes,login_uri,login_username,login_password,login_totp`, containing logins and secure notes only. Several website addresses share a cell that is a CSV row of its own: joined with commas, and an address with a comma or a quote is quoted.

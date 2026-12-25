@@ -22,20 +22,24 @@ import { installKeyPageLinks } from "./keylink";
 import { Root } from "./Root";
 import { hooks } from "./hooks";
 import { installBridge } from "./bridge";
+import { installClosing } from "./closing";
+import { installKeys } from "./keys";
 import { installBackgroundSync } from "./app";
 import { installAutofillHandoff } from "./handoff";
 import { installVaultTimeout } from "./timeout";
-import { scheduleUpdateCheck } from "./updater";
+import { installUpdateChecks } from "./updater";
 
 // Title bar and native dialogs follow the vault's theme setting.
 onThemeChange((theme) => void getCurrentWindow().setTheme(theme === "system" ? null : theme));
 applyTheme();
 registerDesktop(await hooks());
 installBridge();
+installClosing();
+installKeys();
 installVaultTimeout();
 installBackgroundSync();
 installAutofillHandoff();
-scheduleUpdateCheck();
+installUpdateChecks();
 
 const root = document.getElementById("root")!;
 try {

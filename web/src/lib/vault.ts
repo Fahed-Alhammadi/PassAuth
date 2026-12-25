@@ -59,6 +59,7 @@ import {
   isOutOfStorage,
   knownPublicConfig,
   loadPublicConfig,
+  noConnection,
   onSessionLost,
   onTwoStepRequired,
   refreshPublicConfig,
@@ -68,7 +69,7 @@ import {
   signOutSession,
   type PublicConfig,
 } from "./api";
-import { EMAIL_KEY, adoptEmail, rememberKey, sameEmail, secretKeyKey } from "./adopt-email";
+import { EMAIL_KEY, adoptEmail, dropMoved, rememberKey, sameEmail, secretKeyKey } from "./adopt-email";
 import { stripAttachments } from "./attachments";
 import { avatars } from "./avatar";
 import { afterTwoStepSetup, isTwoStepClose, isTwoStepNotice, readPolicies, readViolations, type Violation } from "./policies";
@@ -611,7 +612,8 @@ async function followEmail(next: string) {
   if (sameEmail(old, next)) {
     // Moved already, by another tab.
     if (!sameEmail(state.email, next)) takeEmail(next);
-    return;
+    // Old entries the desktop app couldn't let go of yet.
+    return dropMoved(next);
   }
   // The stored address is neither this account's as this tab knows it nor the new one: another tab signed in to
   // another account meanwhile, and what is stored under it is that account's.
@@ -706,7 +708,10 @@ export async function boot() {
   // the vault at all (a config that can't be fetched decides nothing: the request below then says what is wrong).
   let config: PublicConfig | null;
   try {
-    config = usableConfig((await refreshPublicConfig()) ?? knownPublicConfig());
+    const fresh = await refreshPublicConfig();
+    // Nothing answers: asking for the vault too would only double the wait. An error answer decides nothing here.
+    if (!fresh && noConnection()) return set({ status: "unreachable", email: lastEmail(), serverOutdated: false });
+    config = usableConfig(fresh ?? knownPublicConfig());
   } catch {
     // The server's settings can't be fetched and this device never saw it list signed sharing: nothing of it is used.
     return set({ status: "unreachable", email: lastEmail(), serverOutdated: false });

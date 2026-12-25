@@ -16,7 +16,7 @@ export const setSendDraft = (d: SendDraft | null) => {
 };
 export const sendDraft = () => draft;
 
-/** What a person needs to use the item. Left out: the authenticator key, passkeys, private keys, earlier passwords and files. */
+/** What a person needs to use the item. Left out: the setup key, passkeys, private keys, earlier passwords and files. */
 export function sendDraftOf(i: Item): SendDraft {
   const lines: [string, string][] = [];
   if (i.login) lines.push(["Username", i.login.username], ["Password", i.login.password], ...i.login.urls.map((u): [string, string] => ["Website", u.match === "regex" ? "" : u.url]));

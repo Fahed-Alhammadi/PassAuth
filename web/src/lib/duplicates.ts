@@ -166,7 +166,8 @@ function readOtpauth(raw: string): { key: string; label: string } | null {
     return null;
   }
   if (url.protocol !== "otpauth:") return null;
-  const p = url.searchParams;
+  // Names in any case, as the core reads them ("?SECRET=…" in all-capitals QR codes).
+  const p = new Map([...url.searchParams].map(([name, value]) => [name.toLowerCase(), value]));
   const secret = cleanSecret(p.get("secret") ?? "");
   const kind = url.hostname.toLowerCase() || url.pathname.split("/")[0]?.toLowerCase() || "totp";
   const key = [kind, secret, (p.get("algorithm") ?? "SHA1").toUpperCase(), p.get("digits") ?? "6", p.get("period") ?? "30"].join(":");
@@ -223,7 +224,7 @@ export interface MergeChoice {
 }
 
 export class MergeError extends Error {}
-export const PICK_TOTP = "Choose which 2FA code to keep.";
+export const PICK_TOTP = "Choose which verification code to keep.";
 
 /** The notes of the combined login: equal or one empty → that one, else the keeper's, a blank line, the others'. */
 export function mergeNotes(notes: readonly string[]): string {

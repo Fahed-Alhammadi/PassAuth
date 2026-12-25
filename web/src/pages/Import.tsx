@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type RefObject } from "react";
-import { clientName, getDesktop } from "../lib/platform";
+import { clientName, getDesktop, isDesktop } from "../lib/platform";
 import { Link } from "react-router";
 import { ErrorText, Icon, PasswordField } from "../components/ui";
 import { errorMessage, isOutOfStorage, isQuotaExceeded, usePolicies, usePublicConfig } from "../lib/api";
+import { importProblem, isCrash, isKeePass } from "../lib/import-problem";
 import { dismissImport, lockNote, nothingConfirmed, sentence, startImport, useImportRun } from "../lib/import-run";
 import { setLeaveQuestion, type LeaveQuestion } from "../lib/leave-guard";
 import { clampTimeout, webLockMinutes } from "../lib/policies";
@@ -57,7 +58,7 @@ const KIND_PLURAL: Record<ItemKind, [string, string]> = {
   ssh_key: ["SSH key", "SSH keys"],
 };
 
-const ACCEPT = ".json,.csv,.1pux,.kdbx";
+const ACCEPT = ".json,.zip,.csv,.1pux,.kdbx";
 const fmt = (n: number) => n.toLocaleString();
 
 function summarize(items: Item[]) {
@@ -73,12 +74,6 @@ function summarize(items: Item[]) {
     counts: order.filter((k) => counts.has(k)).map((k) => ({ kind: k, n: counts.get(k)! })),
     folders: [...folders].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })),
   };
-}
-
-function readError(e: unknown): string {
-  const msg = e instanceof Error ? e.message : String(e);
-  if (msg === "decrypt_failed") return "That password did not open the file. Check it and try again; it is the password set when the file was exported, not your PassAuth master password.";
-  return `PassAuth could not read this file: ${sentence(msg)} Check that it is an unmodified export from Bitwarden, Vaultwarden, 1Password, Passbolt, KeePass, LastPass or a browser, then try again.`;
 }
 
 /** How many item names a notice lists before "and N more". */
@@ -99,11 +94,21 @@ export function ImportPage() {
   const [over, setOver] = useState(false);
   const bytes = useRef<Uint8Array | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  /** A KeePass database can need a key file besides or instead of its password. */
+  const [keePass, setKeePass] = useState(false);
+  const [keyName, setKeyName] = useState("");
+  const keyBytes = useRef<Uint8Array | null>(null);
+  const keyInput = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
+  const clearKeyFile = () => {
+    keyBytes.current?.fill(0);
+    keyBytes.current = null;
+  };
   const clearBytes = () => {
     bytes.current?.fill(0);
     bytes.current = null;
+    clearKeyFile();
   };
 
   // The id each item is saved under, for one vault: trying again with the same ids can't save an item twice.
@@ -162,6 +167,7 @@ export function ImportPage() {
     clearBytes();
     setPassword("");
     setFileName("");
+    setKeyName("");
     setError(null);
     ids.current = { vaultId: "", of: new Map() };
     dismissImport();
@@ -174,8 +180,10 @@ export function ImportPage() {
     setStep({ kind: "reading" });
     // Let the "Reading" state paint; KeePass key derivation can take a moment.
     await new Promise((r) => setTimeout(r, 30));
+    // Left meanwhile: the file is wiped already.
+    if (!mounted.current || !bytes.current) return;
     try {
-      const res = importFile(bytes.current, pw) as { format: string; items: Item[]; warnings: string[] };
+      const res = importFile(bytes.current, pw, keyBytes.current) as { format: string; items: Item[]; warnings: string[] };
       clearBytes();
       setPassword("");
       setStep({ kind: "preview", format: res.format, items: res.items, warnings: res.warnings.map(sentence) });
@@ -185,13 +193,12 @@ export function ImportPage() {
         return;
       }
       setPassword("");
-      if (pw !== undefined) {
+      setError(importProblem(e, { keePass: isKeePass(bytes.current), keyFile: keyBytes.current !== null }));
+      if (pw !== undefined && !isCrash(e)) {
         setStep({ kind: "password" });
-        setError(readError(e));
       } else {
         clearBytes();
         setStep({ kind: "choose" });
-        setError(readError(e));
       }
     }
   }
@@ -200,15 +207,41 @@ export function ImportPage() {
     if (!file) return;
     clearBytes();
     setFileName(file.name);
+    setKeyName("");
     setError(null);
     try {
-      bytes.current = new Uint8Array(await file.arrayBuffer());
+      const content = new Uint8Array(await file.arrayBuffer());
+      // Left while the file was read: don't keep it.
+      if (!mounted.current) return void content.fill(0);
+      bytes.current = content;
+      setKeePass(isKeePass(content));
     } catch {
       setStep({ kind: "choose" });
       setError("The browser could not read that file. Check that it still exists and that you have permission to open it, then choose it again.");
       return;
     }
     await parse();
+  }
+
+  async function takeKeyFile(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    try {
+      const content = new Uint8Array(await file.arrayBuffer());
+      // Left, or another export chosen, while the file was read.
+      if (!mounted.current || !bytes.current) return void content.fill(0);
+      clearKeyFile();
+      keyBytes.current = content;
+      setKeyName(file.name);
+    } catch {
+      setError("The browser could not read that key file. Check that it still exists and that you have permission to open it, then choose it again.");
+    }
+  }
+
+  function removeKeyFile() {
+    clearKeyFile();
+    setKeyName("");
+    setError(null);
   }
 
   function onDrop(e: DragEvent) {
@@ -219,7 +252,9 @@ export function ImportPage() {
 
   function onPassword(e: FormEvent) {
     e.preventDefault();
-    if (!password) return setError("Enter the password that protects this export.");
+    if (!password && !keyBytes.current) {
+      return setError(keePass ? "Enter the database password, or choose its key file." : "Enter the password that protects this export.");
+    }
     parse(password);
   }
 
@@ -322,7 +357,7 @@ export function ImportPage() {
                     <button type="button" className="btn btn-primary" onClick={() => fileInput.current?.click()}>
                       Choose file
                     </button>
-                    <span className="small muted">.json, .csv, .1pux or .kdbx</span>
+                    <span className="small muted">.json, .zip, .csv, .1pux or .kdbx</span>
                   </>
                 )}
                 <input
@@ -348,9 +383,39 @@ export function ImportPage() {
                 Unlock {fileName}
               </h2>
               <p className="muted">
-                This export is protected with a password. Enter the password you set when exporting it, or the KeePass database password.
+                {keePass
+                  ? "Enter the password of this KeePass database. If it also uses a key file, choose that file too; without a password, the key file is enough."
+                  : "This export is protected with a password. Enter the password you set when exporting it."}
               </p>
-              <PasswordField id="import-password" label="Export or database password" value={password} onChange={setPassword} autoComplete="off" autoFocus />
+              <PasswordField id="import-password" label={keePass ? "Database password" : "Export password"} value={password} onChange={setPassword} autoComplete="off" autoFocus />
+              {keePass && (
+                <div className="row row-wrap">
+                  {keyName && (
+                    <span role="status">
+                      Key file: <strong>{keyName}</strong>
+                    </span>
+                  )}
+                  <button type="button" className="btn" onClick={() => keyInput.current?.click()}>
+                    {keyName ? "Choose another key file" : "Choose key file"}
+                  </button>
+                  {keyName && (
+                    <button type="button" className="btn btn-text" onClick={removeKeyFile}>
+                      Remove key file
+                    </button>
+                  )}
+                  <input
+                    ref={keyInput}
+                    type="file"
+                    className="sr-only"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    onChange={(e) => {
+                      takeKeyFile(e.target.files?.[0]);
+                      e.target.value = "";
+                    }}
+                  />
+                </div>
+              )}
               <ErrorText error={error} />
               <div className="card-actions">
                 <button type="submit" className="btn btn-accent">
@@ -393,7 +458,7 @@ export function ImportPage() {
                   : "All items uploaded. Refreshing your vault."}
               </p>
               <p className="small muted">
-                Keep this tab open until the import finishes.{lockText && ` ${lockText}`}
+                Keep {isDesktop() ? "PassAuth" : "this tab"} open until the import finishes.{lockText && ` ${lockText}`}
               </p>
             </>
           )}
@@ -439,7 +504,7 @@ export function ImportPage() {
           <h2 id="import-help">How to export from another password manager</h2>
           <ul className="help-list">
             <li>
-              <b>Bitwarden or Vaultwarden:</b> in the web vault open Tools, choose Export vault and pick .json (a password-protected .json works too).
+              <b>Bitwarden or Vaultwarden:</b> in the web vault open Tools, choose Export vault and pick .json (a password-protected .json or a .zip with attachments works too; attached files are not imported).
             </li>
             <li>
               <b>1Password:</b> in the desktop app choose File, then Export, select your account and save the .1pux file.

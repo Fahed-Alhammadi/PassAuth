@@ -58,7 +58,7 @@ public enum AutofillMatcher {
     /// matches all its websites in one call (app addresses never match a page).
     public static func matches(_ page: String, _ login: Login, defaultMatch: UrlMatch, allowRegex: Bool) -> Bool {
         UrlMatcher.matchesAny(page, login, fallback: defaultMatch, allowRegex: allowRegex)
-            && !login.urls.contains { UrlMatcher.downgrade(page, $0) }
+            && !login.urls.contains { UrlMatcher.downgrade(page, $0, fallback: defaultMatch) }
     }
 
     /// The vault's logins matching the pages (first page's matches first), no duplicates.

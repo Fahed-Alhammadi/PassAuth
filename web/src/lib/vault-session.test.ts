@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   signOut: null as null | (() => Promise<void>),
   tokens: null as null | { access: string; refresh: string },
   bundle: null as unknown,
+  /** What the server's /config does at start-up. */
+  config: "answers" as "answers" | "error" | "no connection",
 }));
 
 vi.mock("../wasm/passauth_core", async (importOriginal) => {
@@ -42,7 +44,8 @@ vi.mock("./api", async (importOriginal) => {
     signOutSession: () => h.signOut!(),
     knownPublicConfig: () => config,
     loadPublicConfig: async () => config,
-    refreshPublicConfig: async () => config,
+    refreshPublicConfig: async () => (h.config === "answers" ? config : null),
+    noConnection: () => h.config === "no connection",
   };
 });
 
@@ -198,6 +201,7 @@ beforeAll(() => loadCore());
 afterAll(() => vi.unstubAllGlobals());
 beforeEach(async () => {
   h.signOut = async () => {};
+  h.config = "answers";
   w = { email: EMAIL, former: [], typed: "", change: null, statement: null, syncUser: ACCOUNT, bundle: null, vault: null, identity: null, pins: { key_pins: null, seq: 0 }, revision: 1, sessions: 0, calls: [], fail: [] };
   h.api = async (path, opts) => {
     w.calls.push(path);
@@ -578,5 +582,25 @@ describe("the account's email address changed", () => {
     await expect(startEmailChange(NEW, PASSWORD, null)).rejects.toThrow("secret_key_required");
     await startEmailChange(NEW, PASSWORD, key);
     expect(rememberedSecretKey(EMAIL)).toBe(key);
+  });
+});
+
+describe("starting while the server doesn't answer", () => {
+  it("no connection: not asked for the vault too, which would only wait as long again", async () => {
+    await signUp();
+    lock();
+    h.config = "no connection";
+    w.calls = [];
+    await boot();
+    expect(getState().status).toBe("unreachable");
+    expect(w.calls).toEqual([]);
+  });
+
+  it("an error on the settings alone doesn't keep a working server away", async () => {
+    await signUp();
+    lock();
+    h.config = "error";
+    await boot();
+    expect(getState().status).toBe("locked");
   });
 });

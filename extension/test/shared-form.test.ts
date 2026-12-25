@@ -81,9 +81,10 @@ const editor = (over: Partial<Parameters<typeof ItemEditor>[0]> = {}) =>
   createElement(ItemEditor, { initial: item, isNew: true, vaults: [{ id: "v", name: "Family" }], defaultVault: "v", folders: [], onSave: async () => {}, onCancel: () => {}, ...over });
 const item = emptyItem("login");
 
-test("the form explains the authenticator key and the folder, and shows the caller's notes", () => {
+test("the form explains the setup key and the folder, and shows the caller's notes", () => {
   show(editor({ totpNote: (key) => createElement("b", { id: "note" }, key), vaultNote: () => "Saves to Family, shared with others.", focusName: true }));
   const key = find("input[id$=totp]");
+  expect(document.querySelector(`label[for="${key.id}"]`)?.textContent).toBe("Setup key");
   expect(document.getElementById(key.getAttribute("aria-describedby") ?? "")?.textContent).toContain("setup key");
   expect(document.body.textContent).toContain("Type a new name to create a folder.");
   expect(find("#note")).toBeNull();
@@ -123,7 +124,7 @@ test("a browser copy promises no clearing; what couldn't be cleared is tried aga
   show(createElement(ToastHost));
   // Real time, not only turns of the event loop: the copy is remembered as a hash, and WebCrypto works on another thread.
   const realTimeout = globalThis.setTimeout;
-  const settle = () => new Promise<void>((r) => realTimeout(r, 40));
+  const settle = () => new Promise<void>((r) => realTimeout(r, 100));
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await act(async () => {
     await copySecret("s3cret", "password copied");

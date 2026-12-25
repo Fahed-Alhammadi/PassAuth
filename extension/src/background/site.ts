@@ -85,7 +85,7 @@ export function matchingEntries<T>(page: string, list: readonly T[], urlsOf: (en
 }
 
 /** True when filling would send a secret saved for an https site to an http page (localhost excepted). */
-export const downgrade = (page: string, saved: LoginUrl): boolean => core.downgrade(str(page), urlOf(saved), matchOf(saved));
+export const downgrade = (page: string, saved: LoginUrl, defaultMatch: DefaultMatch = "domain"): boolean => core.downgrade(str(page), urlOf(saved), matchOf(saved), defaultMatch);
 
 /** Why a regular-expression website is refused (never matches), or null when it is evaluated. */
 export const regexError = (pattern: string): string | null => core.regexError(str(pattern)) ?? null;

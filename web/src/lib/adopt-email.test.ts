@@ -13,7 +13,8 @@ vi.stubGlobal("localStorage", {
   removeItem: (k: string) => void storage.delete(k),
 });
 
-import { EMAIL_KEY, adoptEmail, rememberKey, secretKeyKey } from "./adopt-email";
+import { EMAIL_KEY, adoptEmail, dropMoved, rememberKey, secretKeyKey } from "./adopt-email";
+import { KeychainStore } from "./desktop-keychain";
 import { pendingKeyKey } from "./pending-key";
 import { forgetSecrets, loadSecrets, registerDesktop, secretStore, type DesktopHooks } from "./platform";
 
@@ -154,5 +155,40 @@ describe("in the desktop app's keychain", () => {
     await loadSecrets([EMAIL_KEY, secretKeyKey(OLD)]);
     await adoptEmail(OLD, NEW, yes, () => {});
     expect(secretStore.get(secretKeyKey(NEW))).toBe("PA1-THERE");
+  });
+
+  it("a keychain that refuses for a while: the old entries stay in it until it holds the copies", async () => {
+    let locked = false;
+    let owed: string[] = [];
+    const guard = async <T>(fn: () => T): Promise<T> => {
+      if (locked) throw "no-access";
+      return fn();
+    };
+    const store = new KeychainStore(
+      {
+        get: (k) => guard(() => keychain.get(k) ?? null),
+        set: (k, v) => guard(() => void keychain.set(k, v)),
+        delete: (k) => guard(() => void keychain.delete(k)),
+      },
+      { owed: { load: () => owed, save: (names) => (owed = names) }, wait: async () => {} },
+    );
+    const secrets = { get: (k: string) => store.get(k), set: (k: string, v: string) => store.set(k, v), delete: (k: string) => store.delete(k), persistent: () => store.available };
+    registerDesktop({ secrets } as unknown as DesktopHooks);
+    forgetSecrets();
+    await loadSecrets(Object.keys(seed));
+
+    locked = true;
+    expect(await adoptEmail(OLD, NEW, yes, () => {})).toBe(true);
+    // The new address is used in this run, and quitting now loses nothing: no delete waits for the next start.
+    expect(secretStore.get(secretKeyKey(NEW))).toBe("PA1-KEY");
+    expect([Object.fromEntries(keychain), owed]).toEqual([seed, []]);
+
+    // It answers again, but this run hasn't gone back to it yet.
+    locked = false;
+    await dropMoved(NEW);
+    expect(Object.fromEntries(keychain)).toEqual(seed);
+    expect(await store.recover()).toBe(true);
+    await dropMoved(NEW);
+    expect(Object.fromEntries(keychain)).toEqual(moved);
   });
 });

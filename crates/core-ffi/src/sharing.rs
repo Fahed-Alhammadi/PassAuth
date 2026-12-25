@@ -85,6 +85,8 @@ impl SigningIdentity {
         b64(&self.0.identity_hash())
     }
 
+    /// For the tests of the apps (golden vectors); they use `seal_and_sign_share`.
+    ///
     /// Sign a share of an already sealed key (`sealed_key`, the exact text sent).
     pub fn sign_share(
         &self,
@@ -196,6 +198,8 @@ impl Account {
 
 #[uniffi::export]
 impl VaultKey {
+    /// For the tests of the apps: no app seals a vault key without a signature.
+    ///
     /// Seal this vault key to a member's X25519 public key (base64url), without a
     /// signature: for servers without `signed_sharing` and vaults without a member
     /// roster. With signing, use `SigningIdentity.seal_and_sign_share`.
@@ -318,6 +322,8 @@ pub fn roster_head(
     )?)
 }
 
+/// For the tests of the apps (golden vectors), like `epoch_check` and `pins_epoch_check`.
+///
 /// `{unknown, identity_changed, role_changed, missing}` (JSON) for the server's member
 /// rows against a trusted roster.
 #[uniffi::export]

@@ -207,7 +207,7 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
                 Column(Modifier.padding(vertical = 8.dp).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (i.updatedAt > 0) Text("Last edited ${formatDate(i.updatedAt)}", style = MaterialTheme.typography.bodySmall, color = muted)
                     if (i.createdAt > 0) Text("Created ${formatDate(i.createdAt)}", style = MaterialTheme.typography.bodySmall, color = muted)
-                    i.passwordHistory.firstOrNull()?.let {
+                    i.passwordHistory.firstOrNull()?.takeIf { it.changedAt > 0 }?.let {
                         Text("Password changed ${formatDate(it.changedAt)}", style = MaterialTheme.typography.bodySmall, color = muted)
                     }
                 }

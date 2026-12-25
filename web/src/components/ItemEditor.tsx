@@ -52,9 +52,9 @@ export function ItemEditor({
    * default). Left out: nothing is shown. Saving is never blocked.
    */
   websiteNote?: (url: string, match: LoginUrl["match"]) => PatternNote | null;
-  /** What to show under the authenticator key while it isn't empty: its code, or why it can't make codes. Saving is never blocked. */
+  /** What to show under the setup key while it isn't empty: its code, or why it can't make codes. Saving is never blocked. */
   totpNote?: (key: string) => ReactNode;
-  /** Another way to enter the authenticator key, under its field: read it from a QR code (components/QrRead.tsx). `set` puts it in. */
+  /** Another way to enter the setup key, under its field: read it from a QR code (components/QrRead.tsx). `set` puts it in. */
   totpTools?: (set: (key: string) => void) => ReactNode;
   /** One line that names the vault the item is saved in ("Saves to Family, shared with others."). Left out: nothing is shown. */
   vaultNote?: (vaultId: string) => string | null;
@@ -154,7 +154,7 @@ export function ItemEditor({
               aria-describedby={`${ids}-totp-hint`}
             />
             <span id={`${ids}-totp-hint`} className="field-hint">
-              Paste the setup key the website shows under its QR code, or its otpauth:// link.
+              For verification codes. Paste the setup key the website shows under its QR code, or its otpauth:// link.
             </span>
             {totpTools?.((key) => sub("login", { totp: key }))}
             {item.login.totp?.trim() && totpNote?.(item.login.totp)}
@@ -183,7 +183,7 @@ export function ItemEditor({
                     />
                   </label>
                   <label className="field field-fixed">
-                    <span>Match</span>
+                    <span>Website matching</span>
                     <select
                       className="select"
                       value={u.match}
@@ -192,12 +192,12 @@ export function ItemEditor({
                         setUrls((urls) => urls.map((x, j) => (j === n ? { ...x, match } : x)));
                       }}
                     >
-                      <option value="default">Default (extension setting)</option>
+                      <option value="default">Default (app setting)</option>
                       <option value="domain">Base domain</option>
                       <option value="host">Host</option>
                       <option value="starts_with">Starts with</option>
-                      <option value="regex">Regular expression</option>
                       <option value="exact">Exact</option>
+                      <option value="regex">Regular expression</option>
                       <option value="never">Never</option>
                     </select>
                   </label>

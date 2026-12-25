@@ -195,7 +195,7 @@ function DeviceDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   );
 }
 
-/** "Unlock with a PIN": set (PIN twice + the master password) or turn off. Not offered with the timeout "Never". */
+/** "Unlock with a PIN": set (PIN twice + the master password) or turn off. Not offered while "Lock after" is "Never". */
 function PinSettings({ state, never, notify, reload }: { state: PopupState; never: boolean; notify: Notify; reload: () => void }) {
   const [setting, setSetting] = useState(false);
   if (never) return null;
@@ -492,25 +492,25 @@ export const TIMEOUTS: [VaultTimeout, string][] = [
 
 /** Said after "On system lock" was replaced, because this browser can't do it. */
 export const timeoutReplacedText = (now: VaultTimeout) =>
-  `"Lock after" was set to "On system lock", which never locked PassAuth in ${browserName()}. It is ${typeof now === "number" ? minutesLabel(now) : "a timed lock"} now.`;
+  `"Lock after" was "On system lock", which never locked PassAuth in ${browserName()}. It is ${typeof now === "number" ? minutesLabel(now) : "a timed lock"} now.`;
 
 const MATCHES: [Settings["defaultMatch"], string][] = [
   ["domain", "Base domain"],
   ["host", "Host"],
   ["starts_with", "Starts with"],
-  ["regex", "Regular expression"],
   ["exact", "Exact"],
+  ["regex", "Regular expression"],
   ["never", "Never"],
 ];
 
 const THEMES: Record<Settings["theme"], string> = { system: "System", light: "Light", dark: "Dark" };
 
 const MATCH_HELP: Record<Settings["defaultMatch"], string> = {
-  domain: "login.example.com and www.example.com both match example.com.",
-  host: "Same host name and port only: login.example.com doesn't match www.example.com.",
-  starts_with: "The page address must start with the saved website address.",
-  regex: "The saved website is a regular expression tested against the page address. Advanced.",
-  exact: "The page address must be exactly the saved website address.",
+  domain: "example.com also matches login.example.com and www.example.com.",
+  host: "The same host name and port only: login.example.com doesn't match www.example.com.",
+  starts_with: "The page address must start with the saved website address: https://example.com/shop also matches https://example.com/shop/cart.",
+  regex: "The saved website is a pattern tested against the page address, such as ^https://example\\.com/. For experts.",
+  exact: "The page address must be exactly the saved website address, such as https://example.com/login.",
   never: "Never suggest or fill logins automatically. Items can still set their own matching.",
 };
 
@@ -923,7 +923,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
           )}
           {limit > 0 && (
             <p className="small muted">
-              Your server allows at most {minutesLabel(limit)}.{loweredFrom ? ` Your choice (${loweredFrom}) was lowered to ${minutesLabel(limit)}.` : ""}
+              Your server's admin allows at most {minutesLabel(limit)}.{loweredFrom ? ` Your choice (${loweredFrom}) was lowered to ${minutesLabel(limit)}.` : ""}
             </p>
           )}
           {settings.vaultTimeout === "never" && (

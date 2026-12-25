@@ -15,7 +15,7 @@ import { dismissImport, useImportRun } from "../lib/import-run";
 import { askLeave } from "../lib/leave-guard";
 import { filterPath, NEW_VAULT, VAULT_SETTINGS } from "../lib/routes";
 import { invitationNotice, invitationsKey } from "../lib/invitations";
-import { getDesktop } from "../lib/platform";
+import { getDesktop, isDesktop } from "../lib/platform";
 import {
   MEMORY_RESET,
   MEMORY_RESET_BODY,
@@ -401,7 +401,7 @@ export function ImportRunNotice({ onImportPage = false }: { onImportPage?: boole
       <div className="alert alert-info small notice" role="status" data-import-run="running">
         <div className="grow">
           <span>
-            Importing {count(run.done)} of {count(run.total)} items into {vault}. Keep this tab open until it finishes.
+            Importing {count(run.done)} of {count(run.total)} items into {vault}. Keep {isDesktop() ? "PassAuth" : "this tab"} open until it finishes.
           </span>
           {!onImportPage && (
             <div className="row">

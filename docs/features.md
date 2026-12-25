@@ -53,7 +53,7 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 
 ## Moving in and out
 
-- Import JSON (including password-protected), CSV, `.1pux` and KDBX exports; the [list of formats](IMPORT_FORMATS.md)
+- Import JSON (including password-protected and the zip with attachments, without its files), CSV, `.1pux` and KDBX exports (with a password, a key file or both); the [list of formats](IMPORT_FORMATS.md)
 - Export your vault at any time, unless the server's admin turned it off
 
 ## The server
@@ -109,6 +109,8 @@ The full design, with the limits it accepts on purpose, is in [Architecture](ARC
   address keeps signing you in, and your server keeps it for your account until its admin releases it or the account is deleted. Letters
   outside the basic Latin alphabet aren't possible in the new address.
 - **English only.** The apps and the web vault aren't translated yet.
+- **Desktop app:** it needs your server to open the vault; the extension and the phone apps also work without it. "On system lock" is
+  offered on Linux only where the desktop tells PassAuth about its screen lock.
 - **Not in the phone apps:** creating and sharing vaults, and importing. The phone apps open the web vault for that.
 - **Very large vaults:** the web vault and the desktop app can give a vault of any size they can load a new key (tested with 100 MB of
   items). The phone apps send people to them for a vault above about 60 MB.

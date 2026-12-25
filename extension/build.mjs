@@ -7,6 +7,7 @@
 // safari-manifest.mjs, no offscreen page and no passkey scripts. Its version is the desktop app's (desktop/package.json).
 
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { build } from "vite";
 import { firefoxManifest } from "./firefox-manifest.mjs";
@@ -22,7 +23,7 @@ const offscreen = !firefox && !safari;
 const base = {
   configFile: false,
   logLevel: "warn",
-  resolve: { alias: { "@web": new URL("../web/src", import.meta.url).pathname }, dedupe: ["react", "react-dom"] },
+  resolve: { alias: { "@web": fileURLToPath(new URL("../web/src", import.meta.url)) }, dedupe: ["react", "react-dom"] },
 };
 rmSync(OUT, { recursive: true, force: true });
 

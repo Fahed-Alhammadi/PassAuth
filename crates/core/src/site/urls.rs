@@ -182,8 +182,13 @@ pub fn matches_url(
 
 /// Refuse to send a secret saved for an https site to an http page (localhost excepted). For a
 /// regular expression, "saved for https" means the pattern starts with `https:` or `^https:`.
-pub fn downgrade(page: &str, url: &str, match_type: UrlMatch) -> bool {
-    if match_type == UrlMatch::Regex {
+/// `default_match` (the user's setting) resolves "default" as in [`resolve_match`]; an entry
+/// that is a pattern only through it and names its host in plain text ("bank.com") counts as an
+/// address, so as saved for https.
+pub fn downgrade(page: &str, url: &str, match_type: UrlMatch, default_match: UrlMatch) -> bool {
+    let pattern = resolve_match(url, match_type, default_match) == UrlMatch::Regex;
+    if pattern && (match_type == UrlMatch::Regex || !names_a_plain_host(url)) {
+        let url = url.trim();
         let page_lower = page.to_ascii_lowercase();
         let local = ["http://localhost", "https://localhost"].iter().any(|p| {
             page_lower
@@ -203,6 +208,17 @@ pub fn downgrade(page: &str, url: &str, match_type: UrlMatch) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether an entry without a scheme starts with a host name that has no regular-expression
+/// syntax but dots ("bank.com", "bank.com:8443/a.*"), or with an IPv6 address.
+fn names_a_plain_host(entry: &str) -> bool {
+    let entry = entry.trim();
+    let host = entry.split(['/', '?', '#']).next().unwrap_or("");
+    let ipv6 = host.starts_with('[');
+    !entry.contains("://")
+        && (ipv6 || !host.contains(|c| r"\^$*+()[]{}|".contains(c)))
+        && parse(entry).is_some()
 }
 
 /// Why the engine refuses `pattern` as a website pattern (too long, too large, or syntax it
@@ -1047,6 +1063,55 @@ mod tests {
         // Character classes may hold non-ASCII characters (they match none of an address).
         assert!(regex_error("[^à-ü]+$").is_none());
         assert!(regex_error(r"\p{L}").is_some());
+    }
+
+    fn downgrade(page: &str, url: &str, match_type: UrlMatch) -> bool {
+        super::downgrade(page, url, match_type, Domain)
+    }
+
+    /// core-15: "default" is judged as what it resolves to.
+    #[test]
+    fn downgrade_follows_the_default_match() {
+        let d = |url: &str, default| super::downgrade("http://nas.local/", url, Default, default);
+        for pattern in [
+            r"nas\.local",
+            r"^nas\.local",
+            r"(www\.)?nas\.local/",
+            r"^http://nas\.local/",
+            "http://nas.local",
+        ] {
+            assert!(!d(pattern, Regex), "{pattern}");
+        }
+        for https in [
+            "nas.local",
+            "nas.local:8443",
+            "nas.local/a?b=1",
+            "nas.local/.*",
+            "[::1]",
+            "https://nas.local",
+            r"https://nas\.local/",
+            r"^https://nas\.local/",
+            " https://nas.local",
+        ] {
+            assert!(d(https, Regex), "{https}");
+        }
+        // The other defaults and an explicit pattern: as before.
+        for default in [Default, Domain, Host, StartsWith, Exact, Never] {
+            assert!(d(r"nas\.local", default));
+            assert!(d("nas.local", default));
+        }
+        assert!(!super::downgrade(
+            "http://nas.local/",
+            "nas.local",
+            Regex,
+            Regex
+        ));
+        assert!(!super::downgrade(
+            "http://localhost/",
+            "localhost",
+            Default,
+            Regex
+        ));
     }
 
     #[test]

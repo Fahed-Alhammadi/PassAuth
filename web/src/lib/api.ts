@@ -1,6 +1,6 @@
 /** PassAuth HTTP client: bearer auth, automatic refresh-token rotation shared by every open tab. */
 import { useEffect, useState } from "react";
-import { clientId, clientName, isDesktop, secretStore } from "./platform";
+import { clientId, clientName, isDesktop, reloadText, secretStore } from "./platform";
 import { isTwoStepRequired, readPolicies, type Policies } from "./policies";
 import { server } from "./server";
 import { oneLine } from "./text";
@@ -431,6 +431,9 @@ function apiErrorText(e: ApiError): string {
 
 /** Human-readable message for any thrown value. */
 export function errorMessage(e: unknown): string {
+  return reloadText(messageOf(e));
+}
+function messageOf(e: unknown): string {
   if (e instanceof UnreachableError) return e.detail ?? `Can't reach your PassAuth server at ${server.host()}. Check your connection, then try again.`;
   if (e instanceof ApiError) return apiErrorText(e);
   if (e instanceof Error) {
@@ -443,7 +446,7 @@ export function errorMessage(e: unknown): string {
 
 /** One wording for errors across the web vault: says what happened and how to fix it. */
 export function friendlyError(e: unknown): string {
-  if (e instanceof ApiError) return apiErrorText(e);
+  if (e instanceof ApiError) return errorMessage(e);
   const m = errorMessage(e);
   switch (m) {
     case "secret_key_required":
@@ -493,6 +496,8 @@ export interface PublicConfig {
 let configCache: { base: string; request: Promise<PublicConfig | null> } | null = null;
 /** The last answer, by server: kept while a refresh is on its way or fails, so policies and features don't flicker. */
 let configKnown: { base: string; config: PublicConfig } | null = null;
+/** The last request for the settings found no server at all (not even an error answer came). */
+let configUnanswered = false;
 const configListeners = new Set<() => void>();
 
 /** The server's public settings, fetched once per server (the desktop app can change server); a failure is retried on the next call. */
@@ -502,12 +507,14 @@ export function loadPublicConfig(): Promise<PublicConfig | null> {
   const request: Promise<PublicConfig | null> = api<PublicConfig>("/config", { auth: false }).then(
     (config) => {
       if (server.base === base) {
+        configUnanswered = false;
         configKnown = { base, config };
         configListeners.forEach((fn) => fn());
       }
       return config;
     },
-    () => {
+    (e) => {
+      if (server.base === base) configUnanswered = e instanceof UnreachableError && !e.status;
       if (configCache?.request === request) configCache = null;
       return null;
     },
@@ -529,6 +536,9 @@ export function refreshPublicConfig(): Promise<PublicConfig | null> {
 export function knownPublicConfig(): PublicConfig | null {
   return configKnown?.base === server.base ? configKnown.config : null;
 }
+
+/** Whether the last request for the settings failed for lack of a connection: the next request would only wait as long again. */
+export const noConnection = (): boolean => configUnanswered;
 
 /** Run `fn` whenever a new answer from the server's /config arrives; returns the unsubscribe. */
 export function onPublicConfig(fn: () => void) {

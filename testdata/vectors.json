@@ -1707,6 +1707,146 @@
       "match": "domain",
       "expected": false,
       "note": "a data: page"
+    },
+    {
+      "page": "http://nas.local/",
+      "url": "nas\\.local",
+      "match": "default",
+      "defaultMatch": "regex",
+      "expected": false,
+      "note": "a pattern through the default, no scheme"
+    },
+    {
+      "page": "http://nas.local/",
+      "url": "^nas\\.local",
+      "match": "default",
+      "defaultMatch": "regex",
+      "expected": false,
+      "note": "an anchored pattern through the default"
+    },
+    {
+      "page": "http://nas.local/",
+      "url": "nas\\.local",
+      "match": "default",
+      "defaultMatch": "domain",
+      "expected": true,
+      "note": "the same entry read as an address"
+    },
+    {
+      "page": "http://bank.com/",
+      "url": "bank.com",
+      "match": "default",
+      "defaultMatch": "regex",
+      "expected": true,
+      "note": "a plain host stays saved for https"
+    },
+    {
+      "page": "http://bank.com/",
+      "url": "bank.com/login.*",
+      "match": "default",
+      "defaultMatch": "regex",
+      "expected": true,
+      "note": "a plain host with a pattern after it"
+    },
+    {
+      "page": "http://bank.com/",
+      "url": "^https://bank\\.com/",
+      "match": "default",
+      "defaultMatch": "regex",
+      "expected": true,
+      "note": "a pattern naming https through the default"
+    },
+    {
+      "page": "http://bank.com/",
+      "url": "https://bank.com",
+      "match": "default",
+      "defaultMatch": "regex",
+      "expected": true,
+      "note": "a plain https address under the regex default"
+    },
+    {
+      "page": "http://nas.local/",
+      "url": "http://nas.local",
+      "match": "default",
+      "defaultMatch": "regex",
+      "expected": false,
+      "note": "a plain http address under the regex default"
+    },
+    {
+      "page": "http://bank.com/",
+      "url": "bank.com",
+      "match": "regex",
+      "defaultMatch": "regex",
+      "expected": false,
+      "note": "an explicit pattern without a scheme"
+    }
+  ],
+  "totpKey": [
+    {
+      "key": "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8",
+      "unixSeconds": 59,
+      "expected": "94287082",
+      "note": "RFC 6238 at 59 s"
+    },
+    {
+      "key": "OTPAUTH://TOTP/EX:ME?SECRET=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&DIGITS=8",
+      "unixSeconds": 59,
+      "expected": "94287082",
+      "note": "upper case"
+    },
+    {
+      "key": "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ%3D%3D%3D%3D&digits=8",
+      "unixSeconds": 59,
+      "expected": "94287082",
+      "note": "encoded padding"
+    },
+    {
+      "key": "otpauth://totp/x?secret=GEZD%20GNBV%20GY3T%20QOJQ%20GEZD%20GNBV%20GY3T%20QOJQ&digits=%38&algorithm=SHA%31&period=%330",
+      "unixSeconds": 59,
+      "expected": "94287082",
+      "note": "encoded spaces, digits, algorithm and period"
+    },
+    {
+      "key": "gezd gnbv gy3t qojq gezd gnbv gy3t qojq",
+      "unixSeconds": 59,
+      "expected": "287082",
+      "note": "a bare key"
+    },
+    {
+      "key": "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ%",
+      "unixSeconds": 59,
+      "expected": null,
+      "note": "a stray percent sign"
+    },
+    {
+      "key": "otpauth://totp/x?secret=GEZDGNBV+GY3TQOJQ",
+      "unixSeconds": 59,
+      "expected": null,
+      "note": "a plus sign is no space"
+    },
+    {
+      "key": "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=MD5",
+      "unixSeconds": 59,
+      "expected": null,
+      "note": "unknown algorithm"
+    },
+    {
+      "key": "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=%35",
+      "unixSeconds": 59,
+      "expected": null,
+      "note": "five digits, encoded"
+    },
+    {
+      "key": "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=%30",
+      "unixSeconds": 59,
+      "expected": null,
+      "note": "a period of 0, encoded"
+    },
+    {
+      "key": "otpauth://totp/x?issuer=Ex",
+      "unixSeconds": 59,
+      "expected": null,
+      "note": "no key"
     }
   ],
   "regexError": [
