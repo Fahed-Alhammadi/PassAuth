@@ -257,7 +257,7 @@ final class SendAttachmentEmergencyUITests: UITestBase {
         ], session: cySession)
         emergencyButton("Ask for access…").tap()
         app.buttons["emergency.confirm"].tap()
-        notice(contains: "was told about your request")
+        notice(contains: "Request sent.")
         let token = try await srv.reauth(cySession)
         try await srv.call("POST", "/emergency-access/\(cyGrant)/approve", session: cySession, headers: ["x-reauth-token": token])
         emergencyButton("View Cy Grantor's vaults").tap()
