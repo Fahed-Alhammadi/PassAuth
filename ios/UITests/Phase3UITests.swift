@@ -97,7 +97,7 @@ final class Phase3UITests: UITestBase {
             }
             _ = added.waitForExistence(timeout: 5)
         }
-        XCTAssertTrue(added.exists , "key read from the QR image")
+        XCTAssertTrue(added.exists, "key read from the QR image")
         shot("p3-04-edit-totp")
         app.buttons["edit.save"].tap()
         wait(app.navigationBars["View login"], 30)
