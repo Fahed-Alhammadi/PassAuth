@@ -2,13 +2,14 @@
 import { getDesktop } from "./platform";
 import { server } from "./server";
 
-/** Save `content` as a file. The link is attached to the page and revoked later, which every browser needs to start the download. */
-export function downloadFile(filename: string, content: string, type = "text/plain;charset=utf-8") {
+/**
+ * Save `content` as a file. True once it is on its way: the desktop app waits for its save dialog and answers false when
+ * the user cancels it or the file can't be written (it says "Saved" or what went wrong itself); a browser doesn't tell.
+ * The link is attached to the page and revoked later, which every browser needs to start the download.
+ */
+export async function downloadFile(filename: string, content: string, type = "text/plain;charset=utf-8"): Promise<boolean> {
   const desktop = getDesktop();
-  if (desktop) {
-    desktop.saveFile(filename, content).catch(() => {});
-    return;
-  }
+  if (desktop) return desktop.saveFile(filename, content).catch(() => false);
   const url = URL.createObjectURL(new Blob([content], { type }));
   const a = document.createElement("a");
   a.href = url;
@@ -17,6 +18,7 @@ export function downloadFile(filename: string, content: string, type = "text/pla
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -70,12 +72,12 @@ export function emergencyKitHtml({ email, secretKey, server: origin = server.ori
 </main></body></html>`;
 }
 
-export function downloadEmergencyKit(info: KitInfo) {
-  downloadFile("PassAuth Emergency Kit.html", emergencyKitHtml(info), "text/html;charset=utf-8");
+export function downloadEmergencyKit(info: KitInfo): Promise<boolean> {
+  return downloadFile("PassAuth Emergency Kit.html", emergencyKitHtml(info), "text/html;charset=utf-8");
 }
 
 /** Open the print dialog for the kit, without leaving the vault (a hidden frame holds the page). The desktop WebView can't print: it saves the kit instead. */
-export function printEmergencyKit(info: KitInfo) {
+export async function printEmergencyKit(info: KitInfo): Promise<boolean> {
   if (getDesktop()) return downloadEmergencyKit(info);
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
@@ -91,4 +93,5 @@ export function printEmergencyKit(info: KitInfo) {
     }
   };
   document.body.append(frame);
+  return true;
 }

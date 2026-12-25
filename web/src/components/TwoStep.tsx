@@ -93,9 +93,8 @@ export function RecoveryCodesModal({
           title="Download recovery codes"
           sub={`A text file with all ${codes.length} codes`}
           done={done.download ? "Downloaded. Keep the file somewhere safe." : undefined}
-          onClick={() => {
-            downloadFile(`${title}.txt`, `${title}\n${server.origin()}\n\nEach code works once.\n\n${text}\n`);
-            setDone((d) => ({ ...d, download: true }));
+          onClick={async () => {
+            if (await downloadFile(`${title}.txt`, `${title}\n${server.origin()}\n\nEach code works once.\n\n${text}\n`)) setDone((d) => ({ ...d, download: true }));
           }}
         />
         <ActionRow
