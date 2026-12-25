@@ -150,6 +150,28 @@ test("a menu that is slow to open stays away once the user types: it would cover
   }
 });
 
+test("the browser's own autofill sends key events without a key: nothing breaks, and the menu still opens", async () => {
+  menus = { mode: "focus", opens: 30 };
+  const errors: unknown[] = [];
+  const onError = (e: Event) => errors.push(e);
+  window.addEventListener("error", onError);
+  try {
+    inlineMenuOff();
+    document.body.innerHTML = `<form><input id="p" type="password"></form>`;
+    const p = document.getElementById("p") as HTMLInputElement;
+    p.dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })));
+    p.focus();
+    await settle();
+    expect(() => p.dispatchEvent(trusted(new Event("keydown", { bubbles: true, composed: true })))).not.toThrow();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(errors).toHaveLength(0);
+    expect(iconTops()).toHaveLength(2);
+  } finally {
+    window.removeEventListener("error", onError);
+    menus = { mode: "click", opens: null };
+  }
+});
+
 test("a strong password first, the email after it: the submit is sent with both; one the page changed isn't", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {

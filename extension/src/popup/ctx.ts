@@ -52,9 +52,9 @@ export interface Ctx {
   pinHint?: { open: () => void; dismiss: () => void };
 }
 
-/** The text to show for a failed request (the background already words its errors for people). */
 /** What the core says about a Secret Key it can't read (a letter missing, say), in the web vault's words. */
 const BAD_SECRET_KEY = "That Secret Key isn't valid. Secret Keys start with PA1 and use only the letters A–Z and the digits 2–7.";
+/** The text to show for a failed request (the background already words its errors for people). */
 export const msg = (e: unknown) => {
   const text = e instanceof Error ? e.message : String(e);
   return text === "invalid secret key" ? BAD_SECRET_KEY : text;

@@ -318,8 +318,11 @@ export function menuTouched(nonce: string) {
   if (menu?.nonce === nonce) watchMenu();
 }
 
-/** The key puts a character into a field. */
-const typesText = (e: KeyboardEvent) => e.key.length === 1 && !e.ctrlKey && !e.metaKey;
+/**
+ * The key puts a character into a field ("Process": an input method is composing one). The browser's own autofill sends
+ * key events without a `key`: nobody typed those.
+ */
+const typesText = (e: KeyboardEvent) => (e.key?.length === 1 || e.key === "Process") && !e.ctrlKey && !e.metaKey;
 
 /** The last trusted pointer or key press, as `inputAimedAt` reads it. */
 export interface LastInput {

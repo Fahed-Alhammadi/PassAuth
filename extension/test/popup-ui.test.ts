@@ -245,6 +245,27 @@ test("signed out by the server while the popup is open: the sign-in form says wh
   expect(text()).not.toContain("You were signed out");
 });
 
+test("signed out by the server: said too when the sign-in form is there before the refusal arrives", async () => {
+  Object.assign(state, { status: "locked" });
+  answers.state = () => ({ ...state });
+  let before = false;
+  await open();
+  answers.unlock = async () => {
+    // The background signs out (every window hears it), then answers.
+    Object.assign(state, { status: "logged-out" });
+    await fake.session.set({ stateChanged: Date.now() });
+    // Long enough for the form to be there.
+    await new Promise((r) => setTimeout(r, 15));
+    before = !!button("Sign in");
+    return refuse("signed_out", "You were signed out of PassAuth. Sign in again.");
+  };
+  await type(all('input[type="password"]')[0] as HTMLInputElement, "hunter2");
+  await click("Unlock");
+  await wait(40);
+  expect(before).toBe(true);
+  expect(text()).toContain("You were signed out of PassAuth. Sign in again.");
+});
+
 test("the Secret Key is asked for: its field has the focus, and one that can't be read is explained in plain words", async () => {
   signedOut();
   answers.login = () => refuse("secret_key_required", "This account uses a Secret Key. Enter it from your Emergency Kit.");

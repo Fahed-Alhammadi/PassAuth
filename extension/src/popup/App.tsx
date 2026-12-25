@@ -62,7 +62,8 @@ export function App() {
   }, [reload]);
 
   useEffect(() => {
-    if (state && state.status !== "logged-out") setSignedOut(null);
+    // Not on "locked": that can be an answer from just before the server's refusal.
+    if (state?.status === "unlocked") setSignedOut(null);
   }, [state]);
 
   if (!state) return <div className="pop-auth">{error ? <ErrorText error={error} /> : <Loading />}</div>;
@@ -315,6 +316,10 @@ function Login({ state, problem = null, onDone }: { state: PopupState; problem?:
   const [stepStart, setStepStart] = useState<StepStart>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(problem);
+  // The refusal can arrive just after the sign-out did: this form is there already.
+  useEffect(() => {
+    if (problem) setError(problem);
+  }, [problem]);
   /** The server's key page is open in PassAuth's security-key window (background/two-step-key.ts). */
   const [waitingKey, setWaitingKey] = useState(false);
 
