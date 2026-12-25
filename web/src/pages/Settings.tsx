@@ -1096,6 +1096,11 @@ function SecurityTab() {
 
 // ---------------------------------------------------------- two-step login
 
+/** Without the server's key page (`two_step_key_page`): it needs an https `DOMAIN`, the apps open nothing else. */
+export const KEYS_ONLY_IN_WEB_VAULT =
+  "The phone apps, browser extension and desktop app can use a security key only when this server's DOMAIN setting is an https address. " +
+  "Until then, keep an authenticator app or email codes turned on as well. Recovery codes work everywhere.";
+
 /** The server refused to turn off the account's last two-step method because it requires two-step login (policy). */
 function keptLast(e: unknown): never {
   if (hasErrorCode(e, "two_step_required"))
@@ -1311,10 +1316,11 @@ export function PasskeysCard({ account, onAdd, onRemove }: { account: AccountInf
           can't, so keep your recovery codes.
         </p>
       ) : (
-        <div className="alert alert-warn small" role="note">
-          The phone apps, browser extension and desktop app can't use a security key for two-step login yet. If you sign in there, keep an authenticator app
-          or email codes turned on as well. Recovery codes work everywhere.
-        </div>
+        account.passkeys_available && (
+          <div className="alert alert-warn small" role="note">
+            {KEYS_ONLY_IN_WEB_VAULT}
+          </div>
+        )
       )}
     </section>
   );
@@ -1889,7 +1895,7 @@ function ConsentRow({ vault: c }: { vault: ConsentVault }) {
   );
 }
 
-function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
+export function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
   const [asking, setAsking] = useState<"accept" | "decline" | "trust" | null>(null);
   // What the Accept dialog shows, captured when it opens: accepting is bound to exactly this (review L-B).
   const [shown, setShown] = useState<{ trust: Invitation["trust"] } | null>(null);
@@ -1905,6 +1911,8 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
   // A signed one only where its admission says `declinable` (round 5 M2); otherwise "Not now".
   const declinable = invitationDeclinable(trust);
   const warning = invitationWarning(trust, inv.name ?? "Shared vault");
+  // Who signed it is then named with the fingerprint, once.
+  const signerBelow = inv.name !== null && trust.kind === "signed";
 
   return (
     <div className="person" role="group" aria-labelledby={titleId}>
@@ -1916,10 +1924,14 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
           <div className="row-title" id={titleId}>
             {inv.name ?? "Invitation that can't be opened"}
           </div>
-          <div className="row-sub">
-            {trust.kind === "signed" ? signerText(trust.signer) : `From ${from}`}
-            {inv.invitedAt ? `, ${formatDate(inv.invitedAt)}` : ""}
-          </div>
+          {signerBelow ? (
+            inv.invitedAt && <div className="row-sub">Invited {formatDate(inv.invitedAt)}</div>
+          ) : (
+            <div className="row-sub">
+              {trust.kind === "signed" ? signerText(trust.signer) : `From ${from}`}
+              {inv.invitedAt ? `, ${formatDate(inv.invitedAt)}` : ""}
+            </div>
+          )}
           {listedBy && <div className="row-sub">{listedBy}</div>}
         </div>
         <span className="badge">{role}</span>

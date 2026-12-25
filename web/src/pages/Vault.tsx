@@ -94,6 +94,10 @@ function hostOf(url: string) {
   }
 }
 
+/** What the empty details column says: with something in the list (also the trash) there is something to select. */
+export const detailHint = (listed: number, items: VaultEntry[]) =>
+  listed > 0 || items.some((e) => !isTrashed(e)) ? "Select an item to see its details." : "Items you add show their details here.";
+
 export function VaultPage() {
   const params = useParams();
   const showIcons = useSiteIconsShown();
@@ -442,7 +446,7 @@ export function VaultPage() {
           <Detail key={selected.id} entry={selected} onClose={close} />
         ) : (
           <div className="empty empty-fill">
-            <p>{items.some((e) => !isTrashed(e)) ? "Select an item to see its details." : "Items you add show their details here."}</p>
+            <p>{detailHint(list.length, items)}</p>
           </div>
         )}
       </section>
