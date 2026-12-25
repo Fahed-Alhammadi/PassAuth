@@ -114,7 +114,14 @@ test("a refused refresh token: tokens dropped, the error says signed_out", async
   const e = await api("/account").catch((err) => err);
   expect(codeOf(e)).toBe(SIGNED_OUT);
   expect(lost).toHaveBeenCalledWith("a1");
-  expect((fake.local.data.get("accounts") as Record<string, { tokens: unknown }>).a1?.tokens).toBe(null);
+  const a1 = () => (fake.local.data.get("accounts") as Record<string, { tokens: unknown; sessionEnded?: boolean }>).a1;
+  expect(a1()?.tokens).toBe(null);
+  // Kept for the sign-in form, which then says why.
+  expect(a1()?.sessionEnded).toBe(true);
+  // A request still on its way when the user signs out here: nothing to explain.
+  await local.set({ tokens: null, sessionEnded: false }, "a1");
+  await api("/account").catch(() => {});
+  expect(a1()?.sessionEnded).toBe(false);
 });
 
 test("serverFeatures: from /api/config, cached per server; an older server has none; unreachable is remembered only for a while", async () => {

@@ -3,7 +3,7 @@
 Every importer runs on the client, in `crates/core`, which is compiled to WASM. Plaintext exports never reach the server. Formats are learned from public docs and from reading open-source importers; no code is copied.
 
 Rules for every importer:
-- **Nothing is lost silently.** What has no place of its own in PassAuth becomes a custom field (hidden when it is a secret); what can't be kept at all (attached files, expiry dates, deleted entries) is a note in the preview. When an item isn't a login, its user name, password, websites and one-time-code key are kept as custom fields.
+- **Nothing is lost silently.** What has no place of its own in PassAuth becomes a custom field (hidden when it is a secret); what can't be kept at all (attached files, expiry dates, deleted entries) is a note in the preview. When an item isn't a login, its user name, password, websites and setup key are kept as custom fields.
 - **A wrong password is its own error** (`decrypt_failed`), never "broken file".
 - **Files can be hostile.** Sizes and key-derivation settings are limited before any work starts, and a value out of range is "no value". Groups nested more than 200 deep are refused, and a CSV column name is cut at 100 characters. Known gap: the `keepass` crate (0.18.9) stops with a panic on a date outside its range in a KDBX 4 file; the page then says that the file is damaged and asks for a reload.
 - Rows and entries without any content are skipped. An item without a name is named after its website, else "Untitled" (the JSON formats keep an empty name).
@@ -107,8 +107,8 @@ Section field `value` objects have exactly one key:
 Mapping:
 - Values that go into a card, identity or SSH key are not kept a second time as custom fields. Of several phone numbers the first goes to the identity, the others stay fields. `address` fills the identity's address parts.
 - `date` is shown as `YYYY-MM-DD` (UTC), `monthYear` as `MM/YYYY`.
-- The first one-time code goes to the login, the keys of others to hidden fields.
-- Categories without a type of their own stay logins only with a user name, a password or a one-time code; a website alone is not enough (a membership has one too). For databases, servers, email accounts and API credentials with a code, the user name and password come from the section fields.
+- The first setup key goes to the login, the keys of others to hidden fields.
+- Categories without a type of their own stay logins only with a user name, a password or a setup key; a website alone is not enough (a membership has one too). For databases, servers, email accounts and API credentials with a code, the user name and password come from the section fields.
 
 Folders: none. Use the vault name, falling back to `tags[0]`. Passkeys are **not** included in 1PUX exports.
 

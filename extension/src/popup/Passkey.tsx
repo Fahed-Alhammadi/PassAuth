@@ -5,6 +5,7 @@ import { PASSKEY_SEARCH_FROM } from "../shared/limits";
 import { callPasskeyWindow, callPopup } from "../shared/protocol";
 import { NEW_LOGIN, sharedWarning } from "../shared/save-text";
 import type { PasskeyRequestInfo } from "../shared/types";
+import { DEVICE_UNLOCK, unlockByDevice } from "./device-unlock";
 import { fitWindow } from "./fit-window";
 import { BrandBar, type Choice, Choices, Context, OnlyChoice, OtherSecretKey, Tile } from "./sheet";
 
@@ -328,11 +329,13 @@ export function PasskeyConfirm({ requestId }: { requestId: string }) {
 }
 
 /**
- * The window's unlock step (PassAuth was locked when the site asked): master password or PIN, "Use the browser instead"
- * or Cancel. It repeats what the site asked for and says nothing about the vault, not whether it has a passkey here.
+ * The window's unlock step (PassAuth was locked when the site asked): quick unlock (only after a click), PIN or master
+ * password, "Use the browser instead" or Cancel. It repeats what the site asked for and says nothing about the vault, not whether it has a passkey here.
  */
 function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string; info: Info; unlock: NonNullable<Info["unlock"]>; onNext: (next: Info | null) => void }) {
-  const [withPin, setWithPin] = useState(unlock.pin);
+  const [device, setDevice] = useState(unlock.deviceUnlock);
+  const [way, setWay] = useState<"device" | "pin" | "password">(device ? "device" : unlock.pin ? "pin" : "password");
+  const withPin = way === "pin";
   const [pinOff, setPinOff] = useState(!unlock.pin);
   const [pin, setPin] = useState("");
   const [password, setPassword] = useState("");
@@ -368,7 +371,7 @@ function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string;
     setPin("");
     if (r.triesLeft > 0) return `Wrong PIN. ${r.triesLeft} ${r.triesLeft === 1 ? "try" : "tries"} left.`;
     setPinOff(true);
-    setWithPin(false);
+    setWay("password");
     return "PIN unlock is off. Unlock with your master password.";
   }
 
@@ -378,7 +381,18 @@ function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string;
     setBusy(true);
     setError("");
     try {
-      if (withPin) {
+      if (way === "device" && device) {
+        const r = await unlockByDevice(device);
+        if (r !== true) {
+          setError(r.text);
+          setBusy(false);
+          if (r.gone) {
+            setDevice(undefined);
+            setWay("password");
+          }
+          return;
+        }
+      } else if (withPin) {
         const r = await byPin();
         if (r !== true) {
           setError(r);
@@ -396,6 +410,22 @@ function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string;
       setBusy(false);
     }
   }
+
+  /** The other ways to unlock. */
+  const other = (to: typeof way, label: string) =>
+    way !== to && (
+      <button
+        type="button"
+        className="btn btn-text"
+        disabled={busy}
+        onClick={() => {
+          setWay(to);
+          setError("");
+        }}
+      >
+        {label}
+      </button>
+    );
 
   return (
     <form className="sheet" onSubmit={submit} aria-busy={busy} aria-label="Unlock PassAuth">
@@ -418,7 +448,7 @@ function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string;
             {error}
           </p>
         )}
-        {withPin ? (
+        {way === "device" ? null : withPin ? (
           <label className="field">
             <span>PIN</span>
             <input
@@ -439,21 +469,19 @@ function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string;
             <PasswordInput value={password} onChange={setPassword} autoFocus />
           </label>
         )}
-        {!withPin && needKey && (
+        {way === "password" && needKey && (
           <label className="field">
             <span>Secret Key</span>
             <input className="input mono" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} spellCheck={false} required />
           </label>
         )}
-        {!withPin && !needKey && otherKey && <OtherSecretKey value={secretKey} onChange={setSecretKey} />}
+        {way === "password" && !needKey && otherKey && <OtherSecretKey value={secretKey} onChange={setSecretKey} />}
         <SheetActions
           quiet={
             <>
-              {!pinOff && (
-                <button type="button" className="btn btn-text" disabled={busy} onClick={() => setWithPin(!withPin)}>
-                  {withPin ? "Use master password" : "Use PIN"}
-                </button>
-              )}
+              {device && other("device", "Use fingerprint, face or device PIN")}
+              {!pinOff && other("pin", "Use PIN")}
+              {other("password", "Use master password")}
               <button type="button" className="btn btn-text" disabled={busy} onClick={() => answer(true)}>
                 Use the browser instead
               </button>
@@ -463,8 +491,8 @@ function PasskeyUnlock({ requestId, info, unlock, onNext }: { requestId: string;
             </>
           }
         >
-          <button type="submit" className="btn btn-primary btn-block" disabled={busy || (withPin ? pin.length < 6 : !password)}>
-            {busy ? "Unlocking…" : "Unlock"}
+          <button type="submit" className="btn btn-primary btn-block" disabled={busy || (way === "device" ? false : withPin ? pin.length < 6 : !password)}>
+            {busy ? "Unlocking…" : way === "device" ? DEVICE_UNLOCK : "Unlock"}
           </button>
         </SheetActions>
       </div>

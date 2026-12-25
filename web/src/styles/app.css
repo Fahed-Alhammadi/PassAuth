@@ -85,7 +85,7 @@
     --line-strong: #6c6c74;
     --accent: #3d8bff;
     --accent-fill: #0866ed;
-    --accent-fill-hover: #1a74f0;
+    --accent-fill-hover: #146eee;
     --accent-ink: #8cbcff;
     --accent-soft: #18263b;
     --on-accent: #ffffff;
@@ -119,7 +119,7 @@
   --line-strong: #6c6c74;
   --accent: #3d8bff;
   --accent-fill: #0866ed;
-  --accent-fill-hover: #1a74f0;
+  --accent-fill-hover: #146eee;
   --accent-ink: #8cbcff;
   --accent-soft: #18263b;
   --on-accent: #ffffff;
@@ -235,7 +235,14 @@ kbd { font-family: var(--sans); font-size: var(--text-caption); padding: 1px 6px
 }
 .input::placeholder, .textarea::placeholder { color: var(--ink-3); opacity: 1; }
 .input:focus, .select:focus, .textarea:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
-.input:disabled, .select:disabled, .textarea:disabled { background: var(--surface-2); color: var(--ink-3); cursor: not-allowed; }
+.input:disabled, .select:disabled, .textarea:disabled { background-color: var(--surface-2); color: var(--ink-3); cursor: not-allowed; }
+/* The arrow is drawn here: the systems' own select boxes differ in height (macOS even ignores ours), so rows didn't line up. */
+.select {
+  appearance: none; padding-right: 36px; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(-45deg, transparent 50%, var(--ink-2) 50%);
+  background-position: right 18px center, right 13px center; background-size: 5px 5px; background-repeat: no-repeat;
+}
+@media (forced-colors: active) { .select { appearance: auto; } }
 .textarea { min-height: 96px; resize: vertical; }
 .input-group { display: flex; align-items: stretch; border: 1px solid var(--line-strong); border-radius: var(--radius-s); background: var(--surface); }
 .input-group:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
@@ -563,10 +570,12 @@ label.setting { cursor: pointer; }
   .setting > .select { width: 100%; max-width: none; }
   .setting > .btn { width: 100%; }
   .setting:has(> .switch) { flex-wrap: nowrap; }
-  .card-head > .btn, .card-head > .card-actions { width: 100%; }
+  .card-head > .btn:not(.btn-text), .card-head > .card-actions { width: 100%; }
   .card-head > .card-actions > .btn { flex: 1; }
   /* Rows with several controls: the text keeps a readable width, the controls go under it. */
   .fields > div.row-wraps, .fields > div:has(> .member-role) { flex-wrap: wrap; }
+  .person > .sheet-context { flex-wrap: wrap; }
+  .person > .sheet-context > .grow { min-width: 180px; }
   .fields > div.row-wraps > .grow, .fields > div:has(> .member-role) > .grow { min-width: 180px; }
 }
 

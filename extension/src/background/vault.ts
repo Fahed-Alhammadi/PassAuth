@@ -216,13 +216,17 @@ import {
   type AccountData,
   accountKey,
   activeId,
+  adoptEmail,
+  type DeviceUnlock,
   deviceMemory,
+  deviceUnlocks,
   earlierVaults,
   local,
   memoryUnread,
   offlineChanges,
   pinCopies,
   pinsFloor,
+  quickUnlockAllowed,
   type SessionData,
   scratch,
   session,
@@ -511,6 +515,7 @@ export async function state(): Promise<PopupState> {
   }
   const avatar = status === "unlocked" ? pictures[l.activeId] : undefined;
   const info = await knownServerInfo(l.server);
+  const device = l.tokens && quickUnlockAllowed(l.settings) ? await deviceUnlocks.get(l.activeId) : null;
   const waiting = l.activeId ? ((await offlineChanges.get(l.activeId).catch(() => null))?.count ?? 0) : 0;
   const offlineText = status === "unlocked" && account && currentId === l.activeId && offlineGen === generation ? offlineStatus(offline).text : null;
   return {
@@ -524,6 +529,7 @@ export async function state(): Promise<PopupState> {
     ...(status === "unlocked" && info ? { avatarEditable: info.features.has(AVATAR_FEATURE), iconsOffered: info.features.has("icons") } : {}),
     server: l.server,
     email: l.email,
+    ...(status === "logged-out" && l.sessionEnded ? { sessionEnded: true } : {}),
     secretKeyRequired: await secretKeyRequired(l, s),
     secretKeyStored: !!l.secretKeys[accountKey(l.server, l.email)],
     rememberedDevice: !!l.rememberTokens[accountKey(l.server, l.email)],
@@ -532,6 +538,7 @@ export async function state(): Promise<PopupState> {
     neverSave: l.neverSave,
     hiddenSites: l.hiddenSites,
     pinUnlock: !!l.tokens && !never && !!(await pinCopies.get(l.activeId)),
+    ...(device ? { deviceUnlock: { accountId: l.activeId, credentialId: device.credentialId } } : {}),
     ...(l.tokens ? await policyState(l.activeId) : {}),
     iconsShown: await iconsShown(l.server, l.settings.showIcons),
     ...(status === "logged-out" && info ? { deviceSignIn: info.features.has("login_with_device"), ...(info.signUps === undefined ? {} : { signUps: info.signUps }) } : {}),
@@ -589,7 +596,7 @@ export async function setServer(url: string) {
   // Change server: the account's offline changes that weren't sent are deleted (the popup warned first). The same server again keeps them.
   const { id: active, data } = await local.account();
   if (active && data?.server !== origin) await offlineChanges.clear(active);
-  await local.set({ server: origin, tokens: null });
+  await local.set({ server: origin, tokens: null, sessionEnded: false });
 }
 
 // ------------------------------------------------------------------- login
@@ -680,7 +687,7 @@ export async function login(email: string, password: string, secretKey?: string)
   return { done: true };
 }
 
-/** `remember`: keep a "remember this device" token, so this browser skips the two-step code for 30 days. */
+/** `remember`: keep a "remember this device" token, so this browser skips the two-step code for the days the server allows (30 by default). */
 export async function verifyTwoFactor(token: string, provider: string, code: string, remember: boolean) {
   pendingFor(token);
   const result = await api<LoginFinishResponse>("/auth/2fa/verify", { body: { two_factor_token: token, provider, code, remember }, auth: false });
@@ -730,7 +737,15 @@ async function storeSession(id: string, server: string, userId: string, email: s
   const same = (a: AccountData | undefined) => !!a && a.server === server && (a.userId ? a.userId === userId : !!a.email && accountKey(server, a.email) === accountKey(server, email));
   const target = same(own) ? id : (Object.keys(accounts).find((o) => o !== id && same(accounts[o])) ?? id);
   const before = accounts[target]?.tokens ?? null;
-  await local.set({ tokens, email }, target);
+  // Signed in with another address of the same account than the one its record has (the email was changed): what this
+  // browser keeps for it goes along, or a stored Secret Key would be left where nothing looks for it or deletes it.
+  // A remember token that came with this sign-in is newer than the one moved.
+  await local.update((l) => {
+    const moved = same(l.accounts[target]) ? adoptEmail(l, target, email) : null;
+    const at = accountKey(server, email);
+    const fresh = l.rememberTokens[at];
+    return { ...moved, ...(moved?.rememberTokens && fresh !== undefined ? { rememberTokens: { ...moved.rememberTokens, [at]: fresh } } : {}), tokens, email, sessionEnded: false };
+  }, target);
   if (target === id) return id || (await activeId());
   await local.setActive(target);
   // Never signed in to: nothing in it is anyone's.
@@ -874,7 +889,8 @@ export async function unlock(password: string, secretKey?: string) {
   unlocked(l.server);
   // Started now, so a request that arrives meanwhile waits for this load instead of starting its own.
   const opened = fresh ? acceptFull(fresh, id) : openVault(id, cached);
-  if (typed) await local.setSecretKey(l.server, l.email, typed);
+  // By record, not by address: the load above may move the account to its new email address.
+  if (typed) await local.setSecretKeyOf(id, typed);
   await persistUnlocked();
   await markVerified();
   await opened;
@@ -903,7 +919,10 @@ export async function persistForNever() {
     }, id);
   }
   // PIN unlock isn't offered with "never" (nothing locks by itself), so a PIN set before doesn't linger unseen.
-  if (never) await pinCopies.remove(Object.keys(accounts));
+  if (!never) return;
+  await pinCopies.remove(Object.keys(accounts));
+  // The same for quick unlock, whose copies are on disk.
+  await deviceUnlocks.removeAll();
 }
 
 // ---------------------------------------------------------- profile picture
@@ -946,9 +965,10 @@ export async function removeAvatar() {
   await deleteAvatar(currentId);
 }
 
-/** "Forget this browser" for the active account: its remember-device token and stored Secret Key. */
+/** "Forget this browser" for the active account: its remember-device token, stored Secret Key and quick unlock. */
 export async function forgetBrowser() {
-  const { server, email } = await local.get();
+  const { server, email, activeId: id } = await local.get();
+  await deviceUnlocks.remove([id]);
   if (server && email) await local.forgetDevice(server, email);
 }
 
@@ -961,7 +981,8 @@ const verifiedKey = (id: string) => `verified:${id}`;
 
 /**
  * The user just typed the master password for the loaded account (unlock,
- * sign-in, reauth, a passkey prompt). Kept in session storage, so it lasts for
+ * sign-in, reauth, a passkey prompt), or passed the computer's own check for
+ * quick unlock (an authenticator verified them; like the phones' unlock). Kept in session storage, so it lasts for
  * this browser session only; keys restored from disk (timeout "never") never
  * count as an entry.
  */
@@ -1017,11 +1038,10 @@ export async function wrapForPin(pin: string): Promise<{ wrapped: Bundle; base: 
 /**
  * Unlock `id` with a PIN-wrapped copy: false for a wrong PIN. The account's own bundle (`base`) is installed as
  * after a master-password unlock, but a PIN is never a master-password entry: passkey user verification still
- * asks for the master password (`recentlyVerified` stays as it was).
+ * asks for the master password (`recentlyVerified` stays as it was). `since`: the generation when the unlock began.
  */
-export async function unlockWithPin(wrapped: Bundle, base: Bundle, pin: string, id: string): Promise<boolean> {
+export async function unlockWithPin(wrapped: Bundle, base: Bundle, pin: string, id: string, since = generation): Promise<boolean> {
   await initCore();
-  const gen = generation;
   let acct: core.Account;
   try {
     acct = openBundle(wrapped, pin, undefined);
@@ -1033,8 +1053,9 @@ export async function unlockWithPin(wrapped: Bundle, base: Bundle, pin: string, 
     acct.free();
     throw new Error("This PIN copy doesn't match your account. Unlock with your master password.");
   }
-  // Locked, signed out or switched while the PIN was checked: that wins.
-  if (gen !== generation || (await activeId()) !== id) {
+  // Locked, signed out or switched while the PIN was checked: that wins (the generation is compared after the last wait).
+  const active = await activeId();
+  if (since !== generation || active !== id) {
     acct.free();
     throw lockedError();
   }
@@ -1054,6 +1075,106 @@ async function dropStalePin(id: string, b: Bundle) {
     await pinCopies.update(id, (c) => (c && stableJson(c.base) !== stableJson(b) ? null : undefined));
     log.debug("The account's master password or Secret Key changed: PIN unlock was turned off.");
   }
+}
+
+// ------------------------------------------------------------- quick unlock (device-unlock.ts)
+
+/** The keys of `who` (still loaded) sealed under the passkey's secret, opened once to be sure, and the wrap they belong to. */
+export async function sealForDevice(who: { id: string; generation: number }, secret: Uint8Array): Promise<{ sealed: string; wrappedAccountKey: string }> {
+  await initCore();
+  if (!stillOwner(who) || !account || !bundle) throw lockedError();
+  const sealed = account.sealForDevice(secret);
+  const back = core.accountFromDevice(bundle.account_id, secret, sealed);
+  try {
+    if (!back.matchesBundle(bundle)) throw new AppError(FAILED, "PassAuth couldn't turn on quick unlock. Try again.");
+  } finally {
+    back.free();
+  }
+  return { sealed, wrappedAccountKey: serverText(bundle.wrapped_account_key) };
+}
+
+/** The copy (its `sealed`) a sync removed last because the server has new account keys (`dropStaleDevice`). */
+let staleCopy = "";
+
+const sameCopy = (a: DeviceUnlock | null, b: DeviceUnlock) => !!a && a.sealed === b.sealed && a.credentialId === b.credentialId;
+
+/**
+ * Unlock `id` with its quick unlock copy: false when the copy no longer fits (new account keys, or a secret that doesn't
+ * open it), which also removes it. `since`: the generation when the unlock began. A lock, a sign-out, a switch or turning
+ * quick unlock off meanwhile wins: nothing is left unlocked, and it throws.
+ */
+export async function unlockWithDevice(id: string, copy: DeviceUnlock, secret: Uint8Array, since: number): Promise<boolean> {
+  await initCore();
+  staleCopy = "";
+  const drop = async () => {
+    await deviceUnlocks.update(id, (now) => (sameCopy(now, copy) ? null : undefined));
+    return false;
+  };
+  const cached = await syncCache.get(id);
+  let fresh: SyncResponse | null = null;
+  if (!cached) {
+    // The user is unlocking: the server is asked now, also if it didn't answer a moment ago.
+    forgetFailure((await local.account(id)).data?.server);
+    fresh = await fetchFull(id);
+  }
+  const b = (cached ?? (fresh as SyncResponse)).bundle;
+  // A new master password or Secret Key (or a server that says so) ends quick unlock.
+  if (b.wrapped_account_key !== copy.wrappedAccountKey) return drop();
+  let acct: core.Account;
+  try {
+    acct = core.accountFromDevice(b.account_id, secret, copy.sealed);
+  } catch {
+    return drop();
+  }
+  // The bundle installed with the keys must be this account's (round 5: never another account id than the core's).
+  if (!acct.matchesBundle(b)) {
+    acct.free();
+    return drop();
+  }
+  const usable = async () => {
+    const [now, l] = await Promise.all([deviceUnlocks.get(id), local.get()]);
+    return sameCopy(now, copy) && l.activeId === id && !!l.tokens && quickUnlockAllowed(l.settings);
+  };
+  const ok = await usable().catch((e: unknown) => {
+    acct.free();
+    throw e;
+  });
+  if (!ok || since !== generation) {
+    acct.free();
+    throw lockedError();
+  }
+  install(acct, b, id);
+  const mine = owner();
+  noteSecretKey(id, b);
+  void local.account(id).then((a) => unlocked(a.data?.server ?? ""), logged("Reading the account's server"));
+  // Started now, so a request that arrives meanwhile waits for this load instead of starting its own.
+  const opened = fresh ? acceptFull(fresh, id) : openVault(id, cached);
+  await persistUnlocked();
+  // A sign-out that was on its way before this began (its removals were queued before the write just made): it wins too.
+  // (A copy that this unlock's own sync removed itself, because the server has new account keys, is no reason to lock.
+  // New keys alone say nothing: a sign-out may have removed the copy before that sync could.)
+  if (!(await usable()) && !((await local.account(id)).data?.tokens && staleCopy === copy.sealed) && stillOwner(mine)) await clearUnlocked(id);
+  if (!stillOwner(mine)) {
+    opened.catch(() => {});
+    // An account switch leaves an unlocked account's keys in the session; this unlock didn't get that far.
+    if (currentId !== id) await session.clear(id);
+    throw lockedError();
+  }
+  await markVerified();
+  await opened;
+  return true;
+}
+
+/** The same for a quick unlock copy: every new master password, Secret Key or KDF makes another `wrapped_account_key`. */
+async function dropStaleDevice(id: string, b: Bundle) {
+  const copy = await deviceUnlocks.get(id);
+  if (!copy || copy.wrappedAccountKey === b.wrapped_account_key) return;
+  await deviceUnlocks.update(id, (now) => {
+    if (!sameCopy(now, copy)) return undefined;
+    staleCopy = copy.sealed;
+    return null;
+  });
+  log.debug("The account's master password or Secret Key changed: quick unlock was turned off.");
 }
 
 /**
@@ -1281,11 +1402,17 @@ export async function clearUnlocked(id?: string) {
   if (!id || aid === currentId || restoring?.id === aid) {
     unload();
     restoring = null;
+  } else if (!currentId) {
+    // Nothing is loaded: an unlock (PIN, quick unlock) may be on its way for this account, and must notice. (For another
+    // account it only has to be tried again; asking which one is active would leave a moment in which it finishes.)
+    generation++;
   }
+  // Signed out (or the server ended the session): a PIN or quick unlock can't open this account any more. Queued before
+  // anything else waits, so an unlock that begins from here on finds nothing, or sees it when it has stored its keys.
+  const gone = Promise.all([deviceUnlocks.remove([aid]), pinCopies.remove([aid])]);
   await session.clear(aid);
   await scratch.remove([verifiedKey(aid), POPUP_VIEW_KEY]);
-  // Signed out (or the server ended the session): a PIN can't open this account any more.
-  await pinCopies.remove([aid]);
+  await gone;
   await matchIndex.clear([aid]);
   await forgetPolicyState([aid]);
   await local.set({ persistedKeys: null }, aid);
@@ -1319,7 +1446,7 @@ export async function logout() {
   const { [id]: _gone, ...others } = accounts;
   if (server && email && !sharesDevice(others, { server, email })) await local.forgetDevice(server, email);
   if (Object.values(accounts).filter((a) => a.server).length > 1) await local.removeAccount(id);
-  else await local.set({ tokens: null }, id);
+  else await local.set({ tokens: null, sessionEnded: false }, id);
 }
 
 /** Forget the loaded keys in memory only (the session stays, so switching back is instant). */
@@ -1445,13 +1572,15 @@ export async function anyUnlocked() {
  */
 export async function logoutAll() {
   const { accounts } = await local.get();
+  // Queued with the lock, before the sessions go one by one (see `clearUnlocked`).
+  const gone = Promise.all([deviceUnlocks.removeAll(), pinCopies.remove(Object.keys(accounts))]);
   await lockAll();
+  await gone;
   keysDropped();
   // Signed out here first; the sessions then end on the servers with the tokens as they were (in the background, all at
   // once: a server that doesn't answer never holds up the sign-out).
   for (const [id, a] of Object.entries(accounts)) if (a.tokens) await local.set({ tokens: null }, id);
   for (const a of Object.values(accounts)) void logoutRemote(a.server, a.tokens);
-  await pinCopies.remove(Object.keys(accounts));
   await forgetPolicyState(Object.keys(accounts));
   for (const id of Object.keys(accounts)) {
     await syncCache.clear(id);
@@ -1695,7 +1824,9 @@ async function accept(snap: Snapshot, id: string, full: boolean, arrived: Readon
     }
   }
   await persist(id);
-  await local.set({ lastSync: Date.now(), name: typeof snap.user?.name === "string" ? snap.user.name : "" }, id);
+  // A live answer for the unlocked account, checked above: the server may know it by a new email address.
+  const email = typeof snap.user?.email === "string" ? snap.user.email : "";
+  await local.update((l) => ({ lastSync: Date.now(), name: typeof snap.user?.name === "string" ? snap.user.name : "", ...adoptEmail(l, id, email) }), id);
   syncAvatar(id, snap.user);
   if (sharingResync) {
     sharingResync = false;
@@ -2316,6 +2447,8 @@ async function checkSharing(snap: Snapshot, id: string, mode: "sync" | "open", s
     }
     if (Object.keys(gone).length) memory.gone = gone;
     else delete memory.gone;
+    // The address changes people signed (an invitation names who sent it), before anyone is checked against the pins.
+    if (mode === "sync" && pins && !pinsOffline) pins = noteInvited(acct, pins, invitations, memory.pinsSeq);
     const startDigest = await pinsDigest(pins);
     const rosters = { ...memory.rosters };
     const signed = new Set(memory.signed);
@@ -2411,6 +2544,26 @@ async function checkSharing(snap: Snapshot, id: string, mode: "sync" | "open", s
     // vault without one stays closed.
     log.warn("Checking shared vaults failed:", e);
     if (!stale()) sharingOn = true;
+  }
+}
+
+/**
+ * `pins` with the email address changes the senders of `invitations` signed (`pinsNoteEmail`: only from exactly the
+ * identity pinned). Pins without room for it stay as they are; the person then shows as "listed by your server as …".
+ */
+function noteInvited(acct: core.Account, pins: core.KeyPins, invitations: readonly SignedInvitation[], seq: number): core.KeyPins {
+  let next = pins;
+  for (const inv of invitations) {
+    const s = inv.invited_by?.signed;
+    const known = s && next.pins.find((p) => p.user_id === s.identity.user_id);
+    if (s && known && (known.moved?.seq ?? 0) < s.statement.seq) next = core.pinsNoteEmail(next, s.identity, s.statement);
+  }
+  if (next === pins) return pins;
+  try {
+    acct.sealKeyPins(next, seq);
+    return next;
+  } catch {
+    return pins;
   }
 }
 
@@ -2535,6 +2688,7 @@ const signerOut = (s: SignerView): VaultSigner => ({
   email: s.email,
   pinned: s.pinned,
   ...(s.listedAs ? { listedAs: s.listedAs } : {}),
+  ...(s.nowUses ? { nowUses: s.nowUses } : {}),
   deleted: s.deleted,
   fingerprint: s.fingerprint,
   verified: s.verified && s.pinned,
@@ -3620,6 +3774,7 @@ function commit(p: Prepared, statuses: Map<string, ManifestStatus>, before: Snap
   if (p.snap.bundle) {
     bundle = p.snap.bundle;
     void dropStalePin(currentId, p.snap.bundle).catch(logged("Checking the PIN copy"));
+    void dropStaleDevice(currentId, p.snap.bundle).catch(logged("Checking the quick unlock copy"));
   }
   // Handles the new state no longer uses (a vault gone, or its key replaced).
   for (const v of vaults) if (!p.kept.has(v.key)) v.key.free();
@@ -4721,7 +4876,7 @@ export function weakPassword(password: string) {
 
 /** The current code; `expires`: when it changes (ms, see shared/totp.ts). */
 export function totp(secret: string, now = Date.now()): TotpCode {
-  if (typeof secret !== "string") throw new Error("This verification code key can't be read.");
+  if (typeof secret !== "string") throw new Error("This setup key can't be read.");
   const t = core.totpCode(secret, now / 1000) as { code: string; remaining: number; period: number };
   return { ...t, expires: totpExpiry(t.period, now) };
 }

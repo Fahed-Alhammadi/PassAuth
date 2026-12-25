@@ -451,7 +451,7 @@ export function diffFields(mine: Item | null, other: Item | null): FieldDiff[] {
   add("Username", mine?.login?.username, other?.login?.username);
   add("Password", mine?.login?.password, other?.login?.password, true);
   add("Websites", mine?.login?.urls.map((u) => u.url).filter(Boolean).join("\n"), other?.login?.urls.map((u) => u.url).filter(Boolean).join("\n"));
-  add("Verification code", mine?.login?.totp, other?.login?.totp, true);
+  add("Setup key", mine?.login?.totp, other?.login?.totp, true);
   add("Cardholder name", mine?.card?.cardholder_name, other?.card?.cardholder_name);
   add("Card number", mine?.card?.number, other?.card?.number, true);
   const exp = (i: Item | null) => (i?.card && (i.card.exp_month || i.card.exp_year) ? `${i.card.exp_month}/${i.card.exp_year}` : "");

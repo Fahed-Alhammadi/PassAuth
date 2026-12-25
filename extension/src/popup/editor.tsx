@@ -47,7 +47,7 @@ export async function newItem(kind: ItemKind, prefill?: Prefill): Promise<Item> 
   return item;
 }
 
-/** Under the authenticator key: why it can't make codes (nothing for one that can). */
+/** Under the setup key: why it can't make codes (nothing for one that can). */
 function TotpNote({ problem }: { problem: string | null }) {
   return problem ? (
     <div className="alert alert-warn small" role="status">
@@ -61,7 +61,7 @@ const FIELDS: [label: string, of: (i: Item) => unknown][] = [
   ["user name", (i) => i.login?.username],
   ["password", (i) => i.login?.password],
   ["websites", (i) => i.login?.urls.filter((u) => u.url.trim())],
-  ["verification code", (i) => i.login?.totp],
+  ["setup key", (i) => i.login?.totp],
   ["passkeys", (i) => i.login?.passkeys.map((p) => p.credential_id)],
   ["card", (i) => i.card],
   ["identity", (i) => i.identity],

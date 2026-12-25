@@ -66,6 +66,8 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     writableVaults: () => vaults().filter((v) => v.role !== "read"),
     listItemVersions: async () => [],
     pendingChangeCount: async () => h.pending,
+    reauth: async () => "token",
+    deleteOfflineChanges: async () => {},
     logout: async () => set({ status: "logged-out", items: [] }),
     trashItem: (id: string) => write(`trash ${id}`, id, (e) => ({ ...e, deletedAt: 1_700_000_000 })),
     restoreItem: (id: string) => write(`restore ${id}`, id, (e) => ({ ...e, deletedAt: null })),
@@ -101,7 +103,7 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
 vi.mock("@web/lib/api", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   usePublicConfig: () => h.config,
-  api: async (path: string) => (path === "/account" ? { two_factor: [], passkeys: [], email_verified: true } : {}),
+  api: async (path: string) => (path === "/account" ? { name: "Sam", email: "sam@example.test", two_factor: [], passkeys: [], email_verified: true } : {}),
 }));
 
 interface Router {
@@ -113,6 +115,7 @@ const { createMemoryRouter, RouterProvider } = await import("@web-router");
 const { initSync } = await import("@web/wasm/passauth_core");
 const { emptyItem } = await import("@web/lib/types");
 const { forgetUnsaved } = await import("@web/lib/leave-guard");
+const { registerDesktop } = await import("@web/lib/platform");
 
 const entry = (id: string, name: string, over: Partial<VaultEntry> = {}, item: Partial<VaultEntry["item"]> = {}): VaultEntry => ({
   id,
@@ -414,6 +417,16 @@ test("a folder is renamed on every item the user can change, in the trash too", 
   expect(at()).toBe("/vault/all");
 });
 
+test.each(["Job", "Work/Clients", "50% off: a&b"])("the open folder %s is left when it goes away, with the address the sidebar's links have", async (folder) => {
+  h.state = { ...h.state, items: [entry("a", "Alpha", {}, { folder })] };
+  await open(`/vault/${encodeURIComponent(`folder:${folder}`)}`);
+  expect(text(".list-pane")).toContain("Alpha");
+  await click(`Rename or remove folder ${folder}`);
+  await click("Remove folder…");
+  await click("Remove folder");
+  expect(at()).toBe("/vault/all");
+});
+
 test("a new item in a folder or type view starts there; the search says where else to look", async () => {
   await open("/vault/login");
   await click("New login", ".list-head");
@@ -625,4 +638,23 @@ test("the question about a running import keeps its words when the import ends m
   });
   expect(text("dialog")).toContain("Leave this page?");
   expect(text("dialog")).not.toContain("Discard your changes?");
+});
+
+test("the desktop app forgets a deleted account, once its vault is closed", async () => {
+  const forgotten: string[] = [];
+  registerDesktop({
+    version: "1",
+    lockShortcut: "Ctrl+L",
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    accountDeleted: async (email: string) => void forgotten.push(`${email} ${h.state.status}`),
+  } as never);
+  try {
+    await open("/settings/account");
+    await click("Delete account…");
+    await type(all("dialog input[type=password]")[0], "correct horse");
+    await click("Delete account", "dialog");
+    expect(forgotten).toEqual(["sam@example.test logged-out"]);
+  } finally {
+    registerDesktop(null as never);
+  }
 });

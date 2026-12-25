@@ -1,5 +1,5 @@
 /**
- * "Scan QR code" next to the authenticator key: a picture of the page the user is on (chrome.tabs.captureVisibleTab),
+ * "Scan QR code" next to the setup key: a picture of the page the user is on (chrome.tabs.captureVisibleTab),
  * read in this popup and dropped (@web/lib/qr-picture.ts). Only after the user's click. The browser allows it through
  * `activeTab`: for the tab the user opened PassAuth on from the toolbar or with the shortcut, until that tab goes to
  * another site. PassAuth's own window follows the user's tabs, so there the browser may say no: the text says what to do.

@@ -10,6 +10,7 @@ import { callPopup } from "../shared/protocol";
 import type { PopupState, SecurityKey, SecurityKeys, Settings, SharingIdentity, VaultTimeout } from "../shared/types";
 import { avatarJpeg } from "./avatar-image";
 import { type Ctx, isPopOut, msg, type Notify, seconds } from "./ctx";
+import { DEVICE_UNLOCK, deviceUnlockOff, deviceWindow, onMac, PASSKEY_NAME, setUpDeviceUnlock } from "./device-unlock";
 import { Account, AccountPicture, openPopOut, Page, PopOut } from "./shell";
 import { applyTheme } from "./theme";
 
@@ -79,7 +80,122 @@ export function Shortcuts() {
   );
 }
 
-/** "Unlock with a PIN": set (PIN twice + the master password) or turn off. Not offered with the timeout "Never". */
+/**
+ * Quick unlock ("Unlock with fingerprint, face or device PIN"): set up in PassAuth's own window (the system's prompts
+ * close the toolbar popup), after the master password. Off, with the reason, where the browser can't do it or the vault
+ * is signed out by itself; not shown with "Never", like the PIN.
+ */
+function DeviceSettings({ ctx, settings }: { ctx: Ctx; settings: Settings }) {
+  const { state, notify, reload, quickSetup } = ctx;
+  const never = settings.vaultTimeout === "never";
+  const on = !!state.deviceUnlock;
+  const [none, setNone] = useState<string | null>(null);
+  useEffect(() => {
+    deviceUnlockOff().then(setNone, () => {});
+  }, []);
+  const [asked, setAsked] = useState(!!quickSetup);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the window opened for it shows this page
+  useEffect(() => quickSetup?.taken(), []);
+  if (never) return null;
+  const elsewhere = isFirefox() || isSafari();
+  const off =
+    !elsewhere && settings.timeoutAction === "logout"
+      ? 'Not used when "When time is up" is set to "Sign out", because signing out removes your keys.'
+      : // One that is on can always be turned off, whatever the browser says now.
+        on
+        ? undefined
+        : (none ?? undefined);
+  async function toggle(want: boolean) {
+    try {
+      if (want) return isPopOut() ? setAsked(true) : await deviceWindow("setup");
+      await callPopup("device:remove");
+      notify(`Quick unlock is off. You can also delete the passkey "${PASSKEY_NAME}" where you saved it.`);
+      reload();
+    } catch (e) {
+      notify(msg(e), "error");
+    }
+  }
+  return (
+    <>
+      <Toggle
+        label={DEVICE_UNLOCK}
+        help="Uses this computer's own check instead of your master password, also after you restart the browser. Anyone who can pass that check can open your vault."
+        off={off}
+        checked={on}
+        onChange={(v) => void toggle(v)}
+      />
+      {asked && !off && !on && (
+        <DeviceDialog
+          onClose={() => setAsked(false)}
+          onDone={() => {
+            setAsked(false);
+            notify("Quick unlock is on.");
+            reload();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function DeviceDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (!password) return setError("Enter your master password to turn on quick unlock.");
+    setBusy(true);
+    setError(null);
+    try {
+      await setUpDeviceUnlock(password);
+      onDone();
+    } catch (err) {
+      setError(msg(err));
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal title="Turn on quick unlock" icon="lock" onClose={() => !busy && onClose()}>
+      <form onSubmit={submit}>
+        <p className="card-text">Enter your master password. Your computer then asks you twice: once to create a passkey for PassAuth, and once to test it.</p>
+        {onMac() && <p className="card-text">When it asks where to save the passkey, choose iCloud Keychain or Passwords, not PassAuth. PassAuth can't unlock itself with a passkey it keeps.</p>}
+        <div className="field">
+          <label htmlFor="quick-master">Master password</label>
+          <input
+            id="quick-master"
+            className="input mono"
+            type="password"
+            autoComplete="current-password"
+            aria-describedby="quick-master-why"
+            data-autofocus=""
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            disabled={busy}
+          />
+          <span id="quick-master-why" className="field-hint">
+            Your master password always works, also when quick unlock doesn't.
+          </span>
+        </div>
+        <ErrorText error={error} />
+        <SheetActions
+          quiet={
+            <button type="button" className="btn btn-text" onClick={onClose} disabled={busy}>
+              Cancel
+            </button>
+          }
+        >
+          <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+            {busy ? "Turning on…" : "Turn on"}
+          </button>
+        </SheetActions>
+      </form>
+    </Modal>
+  );
+}
+
+/** "Unlock with a PIN": set (PIN twice + the master password) or turn off. Not offered while "Lock after" is "Never". */
 function PinSettings({ state, never, notify, reload }: { state: PopupState; never: boolean; notify: Notify; reload: () => void }) {
   const [setting, setSetting] = useState(false);
   if (never) return null;
@@ -376,25 +492,25 @@ export const TIMEOUTS: [VaultTimeout, string][] = [
 
 /** Said after "On system lock" was replaced, because this browser can't do it. */
 export const timeoutReplacedText = (now: VaultTimeout) =>
-  `Your vault timeout was "On system lock", which never locked PassAuth in ${browserName()}. It is ${typeof now === "number" ? minutesLabel(now) : "a timed lock"} now.`;
+  `"Lock after" was "On system lock", which never locked PassAuth in ${browserName()}. It is ${typeof now === "number" ? minutesLabel(now) : "a timed lock"} now.`;
 
 const MATCHES: [Settings["defaultMatch"], string][] = [
   ["domain", "Base domain"],
   ["host", "Host"],
   ["starts_with", "Starts with"],
-  ["regex", "Regular expression"],
   ["exact", "Exact"],
+  ["regex", "Regular expression"],
   ["never", "Never"],
 ];
 
 const THEMES: Record<Settings["theme"], string> = { system: "System", light: "Light", dark: "Dark" };
 
 const MATCH_HELP: Record<Settings["defaultMatch"], string> = {
-  domain: "login.example.com and www.example.com both match example.com.",
-  host: "Same host name and port only: login.example.com doesn't match www.example.com.",
-  starts_with: "The page address must start with the saved website address.",
-  regex: "The saved website is a regular expression tested against the page address. Advanced.",
-  exact: "The page address must be exactly the saved website address.",
+  domain: "example.com also matches login.example.com and www.example.com.",
+  host: "The same host name and port only: login.example.com doesn't match www.example.com.",
+  starts_with: "The page address must start with the saved website address: https://example.com/shop also matches https://example.com/shop/cart.",
+  regex: "The saved website is a pattern tested against the page address, such as ^https://example\\.com/. For experts.",
+  exact: "The page address must be exactly the saved website address, such as https://example.com/login.",
   never: "Never suggest or fill logins automatically. Items can still set their own matching.",
 };
 
@@ -666,17 +782,17 @@ function ProfilePicture({ state, notify, reload }: { state: PopupState; notify: 
 }
 
 /**
- * "Forget this browser": the account's Secret Key and two-step "remember this
- * device" token stored here go, so the next unlock or sign-in asks for them again.
+ * "Forget this browser": the account's Secret Key, two-step "remember this
+ * device" token and quick unlock stored here go, so the next unlock or sign-in asks for them again.
  */
 function ForgetBrowser({ state, notify, reload }: { state: PopupState; notify: Notify; reload: () => void }) {
   const [busy, setBusy] = useState(false);
-  const nothing = !state.secretKeyStored && !state.rememberedDevice;
+  const nothing = !state.secretKeyStored && !state.rememberedDevice && !state.deviceUnlock;
   async function forget() {
     setBusy(true);
     try {
       await callPopup("account:forgetBrowser");
-      notify("This browser no longer remembers your Secret Key or skips two-step login.");
+      notify(`This browser no longer remembers your Secret Key or skips two-step login.${state.deviceUnlock ? " Quick unlock is off." : ""}`);
       reload();
     } catch (e) {
       notify(msg(e), "error");
@@ -692,7 +808,7 @@ function ForgetBrowser({ state, notify, reload }: { state: PopupState; notify: N
       <p className="small muted">
         {nothing
           ? "This browser doesn't keep your Secret Key or a two-step login pass for this account."
-          : "Forgetting it means your next sign-in here asks for your Secret Key (if you use one) and a two-step code again."}
+          : "Forgetting it means your next sign-in here asks for your Secret Key (if you use one) and a two-step code again. It also turns quick unlock off."}
       </p>
       <button type="button" className="btn" style={{ alignSelf: "flex-start" }} onClick={forget} disabled={busy || nothing}>
         Forget this browser
@@ -721,8 +837,10 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
     callPopup("settings", { patch }).then(
       (saved) => {
         setSettings(saved);
+        // Both end quick unlock (the background removed it).
+        if (state.deviceUnlock && ((patch.vaultTimeout && saved.vaultTimeout === "never") || patch.timeoutAction === "logout")) notify("Quick unlock is off.");
         // The rest of the popup follows these (the PIN option, the list's density and icons).
-        if ("vaultTimeout" in patch || "density" in patch || "showIcons" in patch) ctx.reload();
+        if ("vaultTimeout" in patch || "timeoutAction" in patch || "density" in patch || "showIcons" in patch) ctx.reload();
       },
       (e) => {
         notify(`Your change wasn't saved. ${msg(e)}`, "error");
@@ -780,7 +898,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
       body: (
         <>
           <label className="field">
-            <span>Vault timeout</span>
+            <span>Lock after</span>
             <select
               className="select"
               value={timeoutValue}
@@ -805,7 +923,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
           )}
           {limit > 0 && (
             <p className="small muted">
-              Your server allows a vault timeout of at most {minutesLabel(limit)}.{loweredFrom ? ` Your choice (${loweredFrom}) was lowered to ${minutesLabel(limit)}.` : ""}
+              Your server's admin allows at most {minutesLabel(limit)}.{loweredFrom ? ` Your choice (${loweredFrom}) was lowered to ${minutesLabel(limit)}.` : ""}
             </p>
           )}
           {settings.vaultTimeout === "never" && (
@@ -816,7 +934,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
             </div>
           )}
           <label className="field">
-            <span>Timeout action</span>
+            <span>When time is up</span>
             <select className="select" value={settings.timeoutAction} onChange={(e) => update({ timeoutAction: e.target.value as Settings["timeoutAction"] })}>
               <option value="lock">Lock</option>
               <option value="logout">Sign out</option>
@@ -824,9 +942,10 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
           </label>
           <p className="small muted">
             {settings.timeoutAction === "lock"
-              ? "Locking keeps your encrypted vault here; unlock with your master password."
+              ? "Locking keeps your encrypted vault here; unlock with your master password or the quick unlock you set up."
               : "Signing out removes the vault from this browser; sign in again (with two-step login) to use it."}
           </p>
+          <DeviceSettings ctx={ctx} settings={settings} />
           <PinSettings state={state} never={settings.vaultTimeout === "never"} notify={notify} reload={ctx.reload} />
           <button type="button" className="btn" onClick={() => callPopup("lock").then(ctx.reload)}>
             <Icon name="lock" /> {state.accounts.length > 1 ? "Lock all accounts now" : "Lock now"}
@@ -849,6 +968,13 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
             <Field label="Signed in as">{state.email}</Field>
             <Field label="Server">{state.server}</Field>
           </div>
+          <p className="small muted">
+            To change your email address, use the{" "}
+            <a href={`${state.server}/settings/account`} target="_blank" rel="noreferrer">
+              web vault
+            </a>
+            .
+          </p>
           <p className="small muted">To use another PassAuth server, sign out and choose "Change server" on the sign-in screen.</p>
           <ProfilePicture state={state} notify={notify} reload={ctx.reload} />
           <hr />
@@ -879,7 +1005,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
             </select>
           </label>
           <label className="field">
-            <span>Default URI match detection</span>
+            <span>Website matching</span>
             <select className="select" value={settings.defaultMatch} onChange={(e) => update({ defaultMatch: e.target.value as Settings["defaultMatch"] })}>
               {MATCHES.map(([v, label]) => (
                 <option key={v} value={v}>
@@ -904,8 +1030,8 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
             />
           )}
           <Toggle
-            label="Copy verification code automatically"
-            help="After filling a login that has an authenticator key, the current code is copied so you can paste it."
+            label="Copy verification code after filling"
+            help="After filling a login that has a setup key, the current code is copied so you can paste it."
             checked={settings.autoCopyTotp}
             onChange={(v) => update({ autoCopyTotp: v })}
           />

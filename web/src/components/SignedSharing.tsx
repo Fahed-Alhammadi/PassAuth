@@ -116,12 +116,19 @@ export function VerifyDialog({
   );
 }
 
-/** What to call someone: the pinned email first, else the server's name or email; and "listed by your server as …". */
-export function personLabel(pinnedEmail: string | null, listedEmail: string, listedName: string): { title: string; sub: string | null } {
-  const pinned = emailText(pinnedEmail);
+/**
+ * What to call someone: the pinned email first, else the server's name or email; and the second line "now uses …" (the
+ * address they signed, `movedEmail`) or "listed by your server as …".
+ */
+export function personLabel(
+  person: { pinnedEmail: string | null; movedEmail: string | null } | null,
+  listedEmail: string,
+  listedName: string,
+): { title: string; sub: string | null } {
+  const pinned = emailText(person?.pinnedEmail);
   const email = emailText(listedEmail);
   const name = cleanText(listedName);
-  if (pinned) return { title: pinned, sub: listedAs(pinned, email) };
+  if (pinned) return { title: pinned, sub: listedAs(pinned, email, person?.movedEmail) };
   return { title: name || email || "Someone on this server", sub: name && email ? email : null };
 }
 

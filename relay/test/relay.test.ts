@@ -1,7 +1,7 @@
 // The relay's contract with PassAuth servers (POST /v1/notify) and its APNs requests, with Apple faked.
 import { describe, expect, it } from "vite-plus/test";
 import { ALERT, type ApnsConfig, JwtCache, makeJwt, payload, sendAlert } from "../src/apns.ts";
-import { type Env, handle, parseNotify } from "../src/index.ts";
+import { addressKey, type Env, handle, parseNotify } from "../src/index.ts";
 
 const TOKEN = "a1".repeat(32);
 
@@ -156,6 +156,50 @@ describe("POST /v1/notify", () => {
 		expect(calls).toHaveLength(0);
 	});
 
+	it("stops reading a big body whose size was not announced", async () => {
+		const { f, calls } = apple({ status: 200 });
+		let sent = 0;
+		const body = new ReadableStream<Uint8Array>({
+			pull(c) {
+				if (sent++ < 1000) c.enqueue(new Uint8Array(1024).fill(120));
+				else c.close();
+			},
+		});
+		const req = new Request("https://relay.test/v1/notify", { method: "POST", body });
+		expect(req.headers.get("content-length")).toBe(null);
+		expect((await handle(req, await makeEnv(), f)).status).toBe(413);
+		expect(sent).toBeLessThan(20);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("counts bytes, not characters", async () => {
+		const { f } = apple({ status: 200 });
+		// 600 characters, 1800 bytes.
+		expect((await handle(notify("\u20ac".repeat(600)), await makeEnv(), f)).status).toBe(413);
+	});
+
+	it("limits an IPv6 network, not each of its addresses", async () => {
+		const seen: string[] = [];
+		const count = {
+			limit: async ({ key }: { key: string }) => (seen.push(key), { success: true }),
+		};
+		const { f } = apple({ status: 200 });
+		for (const ip of ["2001:db8:0:1::5", "2001:0DB8::1:ffff:0:0:9", "2001:db8:0:2::5", "192.0.2.7"])
+			await handle(
+				notify(good, { headers: { "cf-connecting-ip": ip } }),
+				await makeEnv({ IP_LIMIT: count }),
+				f,
+			);
+		expect(seen).toEqual([
+			"2001:db8:0:1::/64",
+			"2001:db8:0:1::/64",
+			"2001:db8:0:2::/64",
+			"192.0.2.7",
+		]);
+		expect(addressKey("::1")).toBe("0:0:0:0::/64");
+		expect(addressKey("2001:db8:1:2:3:4:5:6")).toBe("2001:db8:1:2::/64");
+	});
+
 	it("rate limits per token and per address", async () => {
 		const { f, calls } = apple({ status: 200 });
 		const byToken = await handle(notify(good), await makeEnv({ TOKEN_LIMIT: deny }), f);
@@ -217,6 +261,17 @@ describe("provider token", () => {
 		expect(await cache.get(config)).toBe(first);
 		now += 2 * 60_000;
 		expect(await cache.get(config)).not.toBe(first);
+	});
+
+	it("a network error never names the token", async () => {
+		const { pem } = await testKey();
+		const down = (async (url: string) => {
+			throw new Error(`could not reach ${url}`);
+		}) as unknown as typeof fetch;
+		const config: ApnsConfig = { keyP8: pem, keyId: "K", teamId: "T", topic: "io.passauth.app" };
+		const outcome = await sendAlert(config, new JwtCache(), "production", TOKEN, down);
+		expect(outcome.kind).toBe("failed");
+		expect(JSON.stringify(outcome)).not.toContain(TOKEN);
 	});
 
 	it("sendAlert sets the expiry 15 minutes ahead", async () => {

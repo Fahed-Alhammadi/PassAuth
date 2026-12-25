@@ -1,7 +1,8 @@
 # The apps
 
-Every PassAuth server has a web vault built in. The apps add what a website can't do: they fill your logins, work offline and
-unlock with your fingerprint or face. Set up a [server](../SELF_HOSTING.md) first, or ask the person who runs yours for its address.
+Every PassAuth server has a web vault built in. The apps add what a website can't do: the extension and the phone apps fill your
+logins and work offline, and the phones and the Mac unlock with your fingerprint or face. Set up a [server](../SELF_HOSTING.md)
+first, or ask the person who runs yours for its address.
 
 - [Which app for what](#which-app-for-what)
 - [Sign in](#sign-in)
@@ -40,13 +41,18 @@ the new device.
   you are on and stays open after filling.
 - Passwords you copied from the generator stay under **Recent** on the Generator page until PassAuth locks.
 - To unlock faster, set a PIN under **Settings → Account security**. It works until you close the browser.
+- In Chrome, Edge and Brave you can also turn on **Unlock with fingerprint, face or device PIN** there. It keeps working after you
+  restart the browser. PassAuth creates a passkey for this and tests it at once; if your computer or the place where you save the
+  passkey can't do it, nothing is turned on. On a Mac, save it in iCloud Keychain or Passwords, not in PassAuth. Your master password
+  always works. Anyone who can pass your computer's check, also with its PIN or password, can open your vault. Firefox and Safari don't
+  offer this to extensions.
 - If PassAuth was locked while you signed in, or the site sent you on to another one, a dot shows on its toolbar icon. Unlock and open
   PassAuth within two minutes to save the login.
 - If a website asks for a passkey while PassAuth is locked, its window asks you to unlock first. You can also use the browser instead.
 - What you copy from PassAuth is cleared from the clipboard after 30 seconds, and so is anything you copied in the meantime. To keep
   that, turn on **Only clear what PassAuth copied** under **Settings → Account security** (not in Safari); your browser asks whether PassAuth
   may read the clipboard.
-- The vault locks after the time you choose. **On system lock** works in Chrome, Edge and other Chromium browsers. Firefox and Safari
+- The vault locks after the time you choose under **Lock after**. **On system lock** works in Chrome, Edge and other Chromium browsers. Firefox and Safari
   don't tell extensions when the computer locks, so choose a time there.
 - To stop the browser from offering to save passwords itself, turn on **Make PassAuth your default password manager** in the
   extension's settings.
@@ -68,22 +74,28 @@ the first run. If you downloaded it from the link above, choose **More info**, t
 The desktop app is the web vault in its own window, the same app on all three systems. It remembers your server's address, your email
 and your Secret Key on the computer, never your master password.
 
-- **Locking.** The vault locks after the time you choose. On macOS you can also choose "On system lock": when the screen locks, the Mac
-  sleeps or you switch user. If you choose "Never", the key material is kept in the system keychain (on Windows the Credential
-  Manager), so the vault opens without the master password.
-- **In the background.** It lives in the menu bar (macOS) or system tray (Windows, Linux), can start at login, and keeps running when
-  you close the window. On macOS the Dock icon is optional. It syncs every 2 hours by default; change that in **Settings →
-  Preferences → This app**.
+- **Locking.** The vault locks after the time you choose under **Lock after**. "On system lock" locks it when the screen locks,
+  the computer sleeps or you switch user: on macOS, Windows and Linux desktops with a screen lock PassAuth can see (such as GNOME
+  and KDE; elsewhere the choice isn't offered). If you choose "Never", the key material is kept in the system keychain (on Windows
+  the Credential Manager), so the vault opens without the master password.
+- **In the background.** It lives in the menu bar (macOS) or system tray (Windows, Linux), can start at login, and keeps running
+  when you close the window. It says so the first time. Quitting asks first if something isn't saved yet. On macOS the Dock icon
+  is optional. It syncs every 2 hours by default; change that in **Settings → Preferences → This app**.
+- **Keyboard.** Find (Ctrl+F), New Item (Ctrl+N), Lock Vault (Ctrl+L) and Settings (Ctrl+,). Make the text larger or smaller with
+  Ctrl and + or -, back with Ctrl+0. On a Mac use ⌘ instead of Ctrl. All of it is in the menus too.
+- **Copied passwords** are cleared from the clipboard after 30 seconds, or when you quit. On Linux, only clipboard history tools
+  that honour the password mark leave them out.
+- **Without your server** it can't open the vault: it loads the vault from the server each time.
 - **Verification codes.** It opens `otpauth://` links (on macOS "Set Up Codes In") to add a code to a login.
 
 ### AutoFill on macOS
 
 The app includes an AutoFill extension for Safari and other apps. Turn on PassAuth in **System Settings → General → AutoFill &
-Passwords**. It fills passwords, passkeys and one-time codes, and unlocks with your master password or Touch ID for the time you
+Passwords**. It fills passwords, passkeys and verification codes, and unlocks with your master password or Touch ID for the time you
 choose.
 
 It signs in once on its own. The server address, email and Secret Key come from the desktop app, so you only type the master password.
-Its settings, such as "Default URI match detection", are also in the app: **Settings → Preferences → This app → AutoFill on this
+Its settings, such as **Website matching**, are also in the app: **Settings → Preferences → This app → AutoFill on this
 Mac**.
 
 A code it copies stays on the clipboard until you copy something else, because macOS ends the extension right after it fills.
@@ -97,9 +109,9 @@ with AutoFill.
 
 ### Updates
 
-The app checks GitHub for a new version once a day, downloads it in the background and offers **Restart to update**. It never restarts
-by itself, and a switch in Settings turns the daily check off. Every update is signed with the project's update key, and the app
-installs only updates with a valid signature. Every version is on the
+The app checks GitHub for a new version once a day while it runs, downloads it in the background and offers **Restart to update**.
+It never restarts by itself, and a switch in Settings turns the daily check off. Every update is signed with the project's update
+key, and the app installs only updates with a valid signature. Every version is on the
 [releases page](https://github.com/Fahed-Alhammadi/PassAuth/releases).
 
 **Coming from desktop 0.19 on a Mac:** versions 0.19.0 to 0.19.5 were a separate native Mac app and don't update to 0.20. Quit the app,

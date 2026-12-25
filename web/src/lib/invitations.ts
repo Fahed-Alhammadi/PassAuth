@@ -8,7 +8,7 @@
  * Pure (no WASM, no network, no React) and unit-tested in `invitations.test.ts`; `vault.ts` opens the sealed keys.
  */
 import type { InvitationTrust } from "./signed-sharing";
-import { cleanText, listedAs } from "./signing";
+import { cleanText, listedAs, readSignedEmail } from "./signing";
 import type { Role, SyncInvitation } from "./types";
 
 /** An invitation as the app shows it. */
@@ -52,7 +52,15 @@ export function readInvitations(value: unknown): SyncInvitation[] {
       by && typeof by === "object" && typeof (by as Record<string, unknown>).id === "string"
         ? (() => {
             const b = by as Record<string, unknown>;
-            return { id: b.id as string, email: text(b.email), name: text(b.name), public_key: text(b.public_key) };
+            // Their own signed address change and the identity it is checked against (`signed-sharing.ts`).
+            const signed = readSignedEmail(b, "id");
+            return {
+              id: b.id as string,
+              email: text(b.email),
+              name: text(b.name),
+              public_key: text(b.public_key),
+              ...(signed ? { signed } : {}),
+            };
           })()
         : null;
     seen.add(vaultId);
@@ -121,10 +129,10 @@ export function sharerShortName(inv: Invitation): string {
   return by?.name.trim() || by?.email.trim() || "the person who shared it";
 }
 
-/** "listed by your server as <invited_by email>" when a signed invitation's server-listed sharer isn't its verified signer. */
+/** "now uses …" or "listed by your server as <invited_by email>" when a signed invitation's server-listed sharer isn't its verified signer. */
 export function sharerListedAs(inv: Invitation): string | null {
   const signer = signerLabel(inv);
-  return signer ? listedAs(signer, inv.invitedBy?.email) : null;
+  return signer ? listedAs(signer, inv.invitedBy?.email, inv.trust.kind === "signed" ? inv.trust.signer.movedEmail : null) : null;
 }
 
 /** One quiet line for the vault list while invitations wait; null when there are none. */

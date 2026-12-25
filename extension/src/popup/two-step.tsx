@@ -145,7 +145,7 @@ export function TwoStepForm({
       {onMove && !usingKey && !askFirst && <StayOpen onOpen={() => void onMove().catch((e) => setError(msg(e)))} />}
       <label className="check small">
         <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-        <span>Remember this browser for 30 days</span>
+        <span>Don't ask again in this browser</span>
       </label>
       <ErrorText error={error} />
       <SheetActions

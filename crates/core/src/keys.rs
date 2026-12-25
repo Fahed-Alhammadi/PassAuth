@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{KeyPair, SymmetricKey, seal_to};
+use crate::crypto::{KeyPair, SymmetricKey, hkdf_key, seal_to};
 use crate::item::{b64, unb64};
 use crate::kdf::{KdfParams, MasterKeys, SecretKey};
 use crate::send::{SendContentKey, SendKey};
@@ -41,6 +41,9 @@ const EMERGENCY_ROSTER: &str = "emergency-roster";
 const AVATAR_AAD: &str = "passauth/avatar/v1/";
 /// Largest profile picture the apps seal: they send a small square JPEG (≈256 px).
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
+/// Quick unlock on one device ([`UnlockedAccount::seal_for_device`]): the HKDF info of its key;
+/// followed by `/<account id>` the associated data of the sealed copy.
+const DEVICE_UNLOCK: &str = "passauth/device-unlock/v1";
 const OFFLINE_CHANGES_AAD: &str = "passauth/offline-changes/v1/";
 /// Largest offline change list [`AccountKeys::seal_offline_changes`] seals (its JSON).
 pub const MAX_OFFLINE_CHANGES_BYTES: usize = 8 * 1024 * 1024;
@@ -287,6 +290,34 @@ pub fn wrap_is_bound(wrapped: &str) -> bool {
     unb64(wrapped).is_ok_and(|w| w.first() == Some(&BOUND_WRAP))
 }
 
+fn device_key(prf: &[u8]) -> Result<SymmetricKey> {
+    if prf.len() != 32 || prf.iter().all(|&b| b == 0) {
+        return Err(Error::Malformed("device secret"));
+    }
+    Ok(hkdf_key(prf, &[], DEVICE_UNLOCK.as_bytes()))
+}
+
+fn device_aad(account_id: &str) -> Vec<u8> {
+    format!("{DEVICE_UNLOCK}/{account_id}").into_bytes()
+}
+
+/// Open what [`UnlockedAccount::seal_for_device`] sealed for `account_id`. Check the result
+/// against the account's bundle ([`UnlockedAccount::matches_bundle`]) before using it.
+pub fn open_for_device(account_id: &str, prf: &[u8], sealed: &str) -> Result<UnlockedAccount> {
+    let key = device_key(prf)?;
+    let keys = zeroize::Zeroizing::new(key.decrypt(&unb64(sealed)?, &device_aad(account_id))?);
+    if keys.len() != 64 {
+        return Err(Error::Malformed("device keys length"));
+    }
+    let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+    secret.copy_from_slice(&keys[32..]);
+    Ok(UnlockedAccount {
+        account_id: account_id.into(),
+        account_key: SymmetricKey::from_slice(&keys[..32])?,
+        keypair: KeyPair::from_secret_bytes(*secret),
+    })
+}
+
 impl UnlockedAccount {
     /// Whether `bundle` is this account's own (review round 5, session restore): its
     /// `account_id` is this account's id, its private-key blob opens under this Account
@@ -315,6 +346,23 @@ impl UnlockedAccount {
         let secret = zeroize::Zeroizing::new(secret);
         let own = zeroize::Zeroizing::new(self.keypair.secret_bytes());
         secret.len() == own.len() && bool::from(secret.as_slice().ct_eq(own.as_slice()))
+    }
+
+    /// This account's keys sealed for one device's own unlock check (the browser extension's
+    /// quick unlock): `prf` is the 32-byte secret an authenticator (a WebAuthn passkey's PRF
+    /// output) gives only after it verified the user. Key `HKDF-SHA256(prf, no salt,
+    /// "passauth/device-unlock/v1")`, associated data `passauth/device-unlock/v1/<account
+    /// id>`, plaintext Account Key (32) then X25519 private key (32). No password hashing:
+    /// the secret is already 256 random bits. The copy stays on the device: never send it.
+    pub fn seal_for_device(&self, prf: &[u8]) -> Result<String> {
+        let key = device_key(prf)?;
+        let mut keys = zeroize::Zeroizing::new([0u8; 64]);
+        keys[..32].copy_from_slice(self.account_key.as_bytes());
+        let secret = zeroize::Zeroizing::new(self.keypair.secret_bytes());
+        keys[32..].copy_from_slice(secret.as_slice());
+        Ok(b64(
+            &key.encrypt(keys.as_slice(), &device_aad(&self.account_id))?
+        ))
     }
 
     /// A new vault key and its v1 `account` wrap ([`wrap_vault_key`](Self::wrap_vault_key)).
@@ -727,6 +775,50 @@ mod tests {
         assert!(!u.matches_bundle(&mixed));
         mixed.wrapped_private_key = "not base64!".into();
         assert!(!u.matches_bundle(&mixed));
+    }
+
+    #[test]
+    fn a_device_copy_opens_only_with_its_secret_and_account() {
+        let acct = new(false);
+        let u = &acct.unlocked;
+        let prf = [7u8; 32];
+        let sealed = u.seal_for_device(&prf).unwrap();
+        let back = open_for_device("user-1", &prf, &sealed).unwrap();
+        assert_eq!(back.account_key.as_bytes(), u.account_key.as_bytes());
+        assert!(back.matches_bundle(&acct.bundle));
+
+        assert!(matches!(
+            open_for_device("user-1", &[8u8; 32], &sealed),
+            Err(Error::Decrypt)
+        ));
+        assert!(matches!(
+            open_for_device("user-2", &prf, &sealed),
+            Err(Error::Decrypt)
+        ));
+        let mut changed = unb64(&sealed).unwrap();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            open_for_device("user-1", &prf, &b64(&changed)),
+            Err(Error::Decrypt)
+        ));
+        // Another secret-derived key's box with a plaintext of the wrong length.
+        for len in [0, 32, 63, 65] {
+            let short = device_key(&prf)
+                .unwrap()
+                .encrypt(&vec![1; len], &device_aad("user-1"))
+                .unwrap();
+            assert!(open_for_device("user-1", &prf, &b64(&short)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_device_secret_is_32_bytes_and_not_all_zero() {
+        let acct = new(false);
+        let sealed = acct.unlocked.seal_for_device(&[7u8; 32]).unwrap();
+        for bad in [&[][..], &[7; 31], &[7; 33], &[0; 32]] {
+            assert!(acct.unlocked.seal_for_device(bad).is_err());
+            assert!(open_for_device("user-1", bad, &sealed).is_err());
+        }
     }
 
     #[test]

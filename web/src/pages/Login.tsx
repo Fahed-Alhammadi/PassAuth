@@ -81,6 +81,7 @@ function useNow(ms: number | null) {
 
 export function LoginPage() {
   const config = usePublicConfig();
+  const rememberDays = config?.remember_device_days ?? 0;
   const { status } = useVault();
   const nav = useNavigate();
   // Go back to the page that sent us here (e.g. a link to /settings/two-step), only within the app.
@@ -401,7 +402,10 @@ export function LoginPage() {
             )}
             <label className="check small">
               <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-              <span>Don't ask again on this device for 30 days</span>
+              <span>
+                Don't ask again on this device
+                {rememberDays > 0 && ` for ${rememberDays === 1 ? "1 day" : `${rememberDays} days`}`}
+              </span>
             </label>
             <ErrorText error={error} />
             <SheetActions

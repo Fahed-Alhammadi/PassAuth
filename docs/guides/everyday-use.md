@@ -91,6 +91,10 @@ the server shows a different one.
 
 To change what someone may do, choose another access next to their name in the vault's member list.
 
+When you remove someone, PassAuth gives the vault a new key and encrypts every item again, so they can't read what is saved later. A
+large vault shows its progress: keep PassAuth open and unlocked until it is done. They keep access until then, and nothing changes if
+you stop it.
+
 ## Send a secret to anyone
 
 **Send** shares a text through an encrypted link that expires, also with people who don't use PassAuth. The key is in the part of the
@@ -107,8 +111,22 @@ The Emergency Kit is a page with your server's address, your email and your Secr
 web vault it is in **Settings → Password and keys → Emergency Kit**. Print it or save it as a PDF, and keep it offline together with the recovery
 codes of your two-step login.
 
+The desktop app has the kit in the same place and saves it as a file, which you can print.
+
 When you turn on a Secret Key, PassAuth keeps showing the new key until you confirm that you saved it, also if the connection dropped
 in the middle or the vault locked first.
+
+## Change your email address
+
+In the web vault or the desktop app: **Settings → Account → Change email address**. Enter the new address and your master password, then
+the code PassAuth sends to the new address. If your server can't send email there is no code, so check the spelling twice.
+
+- You sign in with the new address from then on. The old one keeps working too, also in apps you haven't updated yet (unless you had never
+  confirmed it).
+- Security alerts and sign-in codes go to the new address. The old one gets a last email that says it was changed.
+- Your saved Emergency Kit still shows the old address. Make a new one when PassAuth offers it.
+- People you share vaults with keep seeing the address they know, with "now uses" and the new one below it. In older apps it says "listed
+  by your server as" instead. Your keys and fingerprint stay the same.
 
 ## Emergency access
 
@@ -122,8 +140,9 @@ fingerprint on their Account page is a different one.
 
 ## Lock and unlock
 
-Unlock with the master password, or with Touch ID, Face ID, a fingerprint or a PIN where the app offers it. How long the vault stays
-open is in each app's settings. In the web vault it is in **Settings → Preferences**: 1, 5 or 15 minutes without activity, or less if
+Unlock with the master password, or with Touch ID, Face ID, a fingerprint or a PIN where the app offers it. The browser extension can
+use your computer's own check in Chrome, Edge and Brave (see [Apps](apps.md#browser-extension)). How long the vault stays
+open is **Lock after** in each app's settings. In the web vault it is in **Settings → Preferences**: 1, 5 or 15 minutes without activity, or less if
 the server's admin set a shorter limit.
 
 **You can't sign in?** Choose **Can't sign in?** on the web vault's sign-in page. It lists what still helps when you forgot the master
@@ -131,5 +150,5 @@ password, don't have the Secret Key, lost your second step, or never got the con
 
 ## When the server is out of reach
 
-The extension and the apps keep an encrypted copy of your vault on the device. You can unlock it and fill logins without the server.
-The web vault needs the server.
+The extension and the phone apps keep an encrypted copy of your vault on the device, and so does AutoFill on a Mac. You can unlock it and
+fill logins without the server. The web vault and the desktop app need the server.

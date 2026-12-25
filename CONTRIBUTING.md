@@ -53,13 +53,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 node testdata/generate-vectors.mjs --check                   # the test values all clients share
 (cd web && pnpm build && pnpm test)                          # web vault
-(cd extension && pnpm lint && pnpm test && pnpm build)       # extension; pnpm format fixes the style
+(cd extension && pnpm lint && pnpm test && pnpm build)       # extension, after pnpm install in web/; pnpm format fixes the style
 (cd desktop/src-tauri && cargo test)                         # desktop app, after pnpm build in desktop/
 (cd android && ./gradlew :app:testDebugUnitTest)             # Android
-(cd relay && npm ci && npm run typecheck && npm test)        # push relay
+(cd relay && npm ci && npm run typecheck && npx vp check --no-fmt && npm test)   # push relay
+node --test scripts/release.test.mjs scripts/links.test.mjs  # release scripts, links of the website and guides
+python3 scripts/testflight_notes_test.py
 ```
 
-The iPhone and iPad tests run in Xcode, in the simulator.
+CI also runs actionlint on the workflows and shellcheck on the shell scripts. The iPhone and iPad tests run in Xcode, in the simulator.
 
 ## What a good pull request looks like
 

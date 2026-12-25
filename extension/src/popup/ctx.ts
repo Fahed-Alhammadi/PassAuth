@@ -48,12 +48,19 @@ export interface Ctx {
   signOut: () => void;
   /** Sign-ins on other devices put off with "Not now" (a notice above the list offers them again). */
   signIns?: { putOff: number; review: () => void };
+  /** PassAuth's own window was opened to turn quick unlock on: its dialog opens once in Settings, then `taken`. */
+  quickSetup?: { taken: () => void };
   /** Right after a master-password unlock: the hint that a PIN unlocks faster (shown until it is dismissed or followed once). */
   pinHint?: { open: () => void; dismiss: () => void };
 }
 
+/** What the core says about a Secret Key it can't read (a letter missing, say), in the web vault's words. */
+const BAD_SECRET_KEY = "That Secret Key isn't valid. Secret Keys start with PA1 and use only the letters A–Z and the digits 2–7.";
 /** The text to show for a failed request (the background already words its errors for people). */
-export const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const msg = (e: unknown) => {
+  const text = e instanceof Error ? e.message : String(e);
+  return text === "invalid secret key" ? BAD_SECRET_KEY : text;
+};
 
 /**
  * The host of a saved website address, or "" when it isn't a valid address

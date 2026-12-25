@@ -54,6 +54,8 @@ pub struct App {
     pub disk: crate::disk::Disk,
     /// Live-sync channel of each account with open sockets (`ws.rs`).
     pub notify: DashMap<String, broadcast::Sender<Notice>>,
+    /// Key replacements in parts being committed right now (`vault/rekey.rs`).
+    pub rekeys: crate::vault::Rekeys,
     /// Sync notices waiting for their account's collapse window ([`SYNC_COLLAPSE`]).
     pub pending_sync: DashMap<String, SyncNotice>,
     /// Changes when the database is restored from a `backup` copy (which leaves
@@ -123,10 +125,9 @@ impl AdminLogin {
                 "ADMIN_TOKEN is ignored because PASSAUTH_ADMIN_PASSWORD is set; you can remove it from .env"
             );
         }
-        use argon2::password_hash::{PasswordHasher, SaltString};
-        let salt = SaltString::generate(&mut OsRng);
+        use argon2::PasswordHasher;
         let hash = argon2::Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
+            .hash_password(password.as_bytes())
             .map_err(|e| anyhow::anyhow!("hashing the admin password: {e}"))?
             .to_string();
         Ok(Self::Password {
@@ -153,6 +154,8 @@ pub struct PendingLogin {
     /// The account's id and the OPAQUE record this sign-in is proven against. `None`
     /// for unknown emails: the protocol runs against a fake record.
     pub account: Option<(String, String)>,
+    /// The address typed ([`PendingTwoFactor::email`]).
+    pub email: String,
     pub state: Vec<u8>,
 }
 
@@ -167,6 +170,9 @@ pub struct PendingTwoFactor {
     pub user_id: String,
     /// The OPAQUE record the master password was proven against ([`PendingLogin`]).
     pub record: String,
+    /// The address typed, which may be a former one: the session's answer repeats it
+    /// (`auth::issue_session`).
+    pub email: String,
     pub device: DeviceInfo,
     pub attempts: u32,
     /// Security-key challenge issued by `/auth/2fa/passkey/start`, if any.
@@ -396,6 +402,7 @@ impl App {
             failures,
             disk,
             notify: DashMap::new(),
+            rekeys: crate::vault::Rekeys::default(),
             pending_sync: DashMap::new(),
             sync_generation,
             numbers,

@@ -20,19 +20,32 @@ use crate::state::{App, AppState};
 mod admin_email;
 mod attachments;
 mod device_login;
+mod email_change;
 mod emergency;
 mod hardening;
 mod manifest;
 mod push;
+mod rekey;
 mod sec789;
 mod sign_in;
 mod signing;
 mod vault_limits;
 
-/// Undoes migrations 20 (refresh retries), 19 (first sign-in), 18 (push tokens), 17 (vault
+/// Undoes migrations 22 (key replacements in parts), 21 (email change), 20 (refresh
+/// retries), 19 (first sign-in), 18 (push tokens), 17 (vault
 /// manifests), 16 (Send v2), 15 (profile pictures) and 14 (signed sharing), for tests that
 /// go back to an older schema.
 const UNDO_MIGRATION_14: &[&str] = &[
+    "DROP TABLE vault_rekey_items",
+    "DROP TABLE vault_rekeys",
+    "DELETE FROM schema_version WHERE version = 22",
+    "DROP TABLE email_changes",
+    "DROP TABLE former_emails",
+    "ALTER TABLE auth_requests DROP COLUMN sign_in_email",
+    "ALTER TABLE sessions DROP COLUMN email",
+    "ALTER TABLE users DROP COLUMN email_statement",
+    "ALTER TABLE users DROP COLUMN email_seq",
+    "DELETE FROM schema_version WHERE version = 21",
     "DROP TABLE spent_refresh_tokens",
     "ALTER TABLE sessions DROP COLUMN refreshed_at",
     "ALTER TABLE sessions DROP COLUMN refresh_retries",
@@ -66,6 +79,13 @@ const UNDO_MIGRATION_14: &[&str] = &[
     "ALTER TABLE users DROP COLUMN key_pins_seq",
     "DELETE FROM schema_version WHERE version = 14",
 ];
+
+/// The part of [`UNDO_MIGRATION_14`] that goes back to the schema of migration `version`.
+fn undo_to(version: i64) -> &'static [&'static str] {
+    let last = format!("DELETE FROM schema_version WHERE version = {}", version + 1);
+    let at = UNDO_MIGRATION_14.iter().position(|s| *s == last);
+    &UNDO_MIGRATION_14[..=at.expect("a migration that can be undone")]
+}
 
 fn fast_kdf() -> KdfParams {
     KdfParams {
@@ -152,6 +172,11 @@ struct Client {
 }
 
 async fn register(app: &Router, email: &str, pw: &str) -> Client {
+    register_answer(app, email, pw).await.0
+}
+
+/// [`register`] with the server's answer to `register/finish`.
+async fn register_answer(app: &Router, email: &str, pw: &str) -> (Client, Value) {
     let (s, init) = call(
         app,
         Method::POST,
@@ -189,11 +214,12 @@ async fn register(app: &Router, email: &str, pw: &str) -> Client {
         "vault": { "id": vault_id, "meta": meta, "wrapped_key": wrapped },
     })).await;
     assert_eq!(s, StatusCode::OK, "{done}");
-    Client {
+    let client = Client {
         unlocked: acct.unlocked,
         vault_id,
         vault_key,
-    }
+    };
+    (client, done)
 }
 
 /// Runs prelogin + OPAQUE login; returns the login/finish response.
@@ -1031,6 +1057,56 @@ async fn admin_token_still_signs_in() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
+}
+
+/// `ADMIN_TOKEN` hashes stay in `.env` for years: those made with argon2 0.5 (servers up to 0.22)
+/// must keep opening the admin page. The first is the output of 0.22.1's `hash-admin-token`; the
+/// others came from argon2 0.5.3 with settings that other tools use.
+#[tokio::test]
+async fn admin_token_hashes_made_with_argon2_0_5_still_sign_in() {
+    const TOKEN: &str = "legacy-admin-token-from-0.22";
+    for hash in [
+        "$argon2id$v=19$m=19456,t=2,p=1$4x9veymd4KASpcHKnhUURw$RkpXPcw0hdz3r6WI+k1l4P8XqAUlIydPsbX6R4XEAOQ",
+        "$argon2id$v=19$m=65540,t=3,p=4$U5JW90bOys8nLz8mCQlIbg$GoJOCGbTRD5zcfC6R8X+Y/zOyWteIJ8wIWYUWVC7ov0",
+        "$argon2id$v=19$m=65540,t=3,p=4$2M2nwK4laQKL5Kl4vyOIyA$oXxIZ6CAw0PJXV9DkKHgw82DQuXCDWbQXkHtQmNF9dSI5JtPm6661b8srY946G03EnUt/viuMXvAEFFhExMDNA",
+        "$argon2i$v=19$m=4096,t=3,p=1$K53O1+bcGx0saiMboDl9XQ$g6UcEJsDvQyd5uODmtC3MHc3a9Trwvtjx0QBQh3IigI",
+        "$argon2d$v=19$m=4096,t=3,p=1$sGdBppA5fTzJdSQj/R9ffA$oe+i+XviO+CfeiZQXa1RWuH/i1fqxyAUbVbyZs7MiYQ",
+    ] {
+        let app = crate::router(
+            App::new(Config {
+                admin_token: Some(hash.into()),
+                ..test_config().await
+            })
+            .await
+            .unwrap(),
+        );
+        // A wrong token, and the hash itself, are refused.
+        for (token, want) in [
+            ("legacy-admin-token-from-0.23", StatusCode::UNAUTHORIZED),
+            (hash, StatusCode::UNAUTHORIZED),
+            (TOKEN, StatusCode::OK),
+        ] {
+            let login = json!({ "token": token });
+            let (s, v) = call(&app, Method::POST, "/api/admin/login", None, login).await;
+            assert_eq!(s, want, "{hash}: {v}");
+            if s == StatusCode::OK {
+                let session = v["token"].as_str();
+                let (s, _) =
+                    call(&app, Method::GET, "/api/admin/users", session, json!(null)).await;
+                assert_eq!(s, StatusCode::OK, "{hash}");
+            }
+        }
+        // Scripts send it as the bearer token.
+        let (s, _) = call(
+            &app,
+            Method::GET,
+            "/api/admin/users",
+            Some(TOKEN),
+            json!(null),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{hash}");
+    }
 }
 
 #[tokio::test]
@@ -2819,6 +2895,8 @@ async fn config_lists_the_api_version_and_features() {
             "account_wraps_v2",
             "send_v2",
             "vault_manifest",
+            "email_change",
+            "staged_rekey",
             "breach_check",
             "item_history",
             "sends",
@@ -2829,6 +2907,7 @@ async fn config_lists_the_api_version_and_features() {
         ])
     );
     assert_eq!(v["trash_days"], 0);
+    assert_eq!(v["remember_device_days"], 30);
     assert_eq!(
         v["limits"],
         json!({
@@ -4799,6 +4878,7 @@ async fn a_full_sync_keeps_its_shape_for_older_apps() {
             "account_wraps_v2",
             "avatar_seq",
             "email",
+            "email_statement",
             "email_verified",
             "id",
             "identity",
@@ -5986,7 +6066,7 @@ async fn an_invited_vault_stays_out_of_sync_until_accepted() {
         json!({
             "id": a, "email": "inv-a@example.com", "name": "Test",
             "public_key": found["public_key"], "signing_key": null, "identity_signature": null,
-            "x25519_signature": null,
+            "x25519_signature": null, "email_statement": null,
         })
     );
     assert!(inv["invited_at"].is_i64());

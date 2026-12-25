@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { OTHER_QR, readSetupKey, type QrFound } from "../lib/qr-picture";
 import { Icon, type IconName } from "./ui";
 
@@ -27,18 +27,23 @@ export function useQrRead(none: string, onKey: (key: string) => void) {
 }
 
 export function QrReadButton({ icon, label, busy, said, onClick, children }: Pick<ReturnType<typeof useQrRead>, "busy" | "said"> & { icon: IconName; label: string; onClick: () => void; children?: ReactNode }) {
+  const status = useRef<HTMLDivElement>(null);
+  // The editor's bottom bar can cover the place where the answer appears: the middle of the page is always free.
+  useEffect(() => {
+    if (said) status.current?.scrollIntoView?.({ block: "center" });
+  }, [said]);
   return (
     <>
       <button type="button" className="btn btn-text editor-add" disabled={busy} onClick={onClick}>
         <Icon name={icon} /> {busy ? "Reading…" : label}
       </button>
       {children}
-      <div role="status">{said && (said.problem ? <div className="alert alert-warn small">{said.text}</div> : <span className="field-hint">{said.text}</span>)}</div>
+      <div role="status" ref={status}>{said && (said.problem ? <div className="alert alert-warn small">{said.text}</div> : <span className="field-hint">{said.text}</span>)}</div>
     </>
   );
 }
 
-/** "Read from a picture" next to the authenticator key: a screenshot or photo of the website's QR code. */
+/** "Read from a picture" next to the setup key: a screenshot or photo of the website's QR code. */
 export function QrFromPicture({ onKey }: { onKey: (key: string) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const { run, ...state } = useQrRead("No QR code found in this picture. Choose one that shows the whole code.", onKey);

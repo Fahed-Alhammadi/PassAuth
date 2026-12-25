@@ -93,11 +93,11 @@ function useDuplicateGroups(): Group[] {
   }, [items, vaults, offlineChanges, deviceRecordUnreadable]);
 }
 
-/** What combining adds that not every login has: a 2FA code, passkeys. */
+/** What combining adds that not every login has: a verification code, passkeys. */
 function gains(group: Group): string[] {
   const out: string[] = [];
   const logins = group.entries.map((e) => e.item.login);
-  if (!group.differentTotp && group.totps.length && logins.some((l) => !l?.totp?.trim())) out.push("Adds 2FA code");
+  if (!group.differentTotp && group.totps.length && logins.some((l) => !l?.totp?.trim())) out.push("Adds a verification code");
   const all = new Set(logins.flatMap((l) => (l?.passkeys ?? []).map((p) => p.credential_id)));
   const missing = [...all].filter((id) => logins.some((l) => !l?.passkeys.some((p) => p.credential_id === id))).length;
   if (missing) out.push(`Adds ${missing === 1 ? "1 passkey" : `${missing} passkeys`}`);
@@ -256,7 +256,7 @@ function GroupRow({
         </span>
         {(chips.length > 0 || group.differentTotp) && (
           <span className="dup-chips">
-            {group.differentTotp && <span className="dup-chip dup-chip-attn">Different 2FA codes</span>}
+            {group.differentTotp && <span className="dup-chip dup-chip-attn">Different verification codes</span>}
             {chips.map((c) => (
               <span key={c} className="dup-chip">
                 {c}
@@ -294,13 +294,13 @@ function Markers({ of, group }: { of: readonly string[]; group: Group }) {
   );
 }
 
-/** The live code of a 2FA secret with a small countdown ring. */
+/** The live code of a setup key with a small countdown ring. */
 function LiveCode({ secret, now }: { secret: string; now: number }) {
   let code: { code: string; remaining: number; period: number };
   try {
     code = totpCode(secret, now);
   } catch {
-    return <span className="small muted">Invalid authenticator key</span>;
+    return <span className="small muted">Invalid setup key</span>;
   }
   const r = 7;
   const c = 2 * Math.PI * r;
@@ -453,7 +453,7 @@ function CombineDialog({
             <div className="dup-field" style={row()}>
               {frozen.differentTotp ? (
                 <fieldset className="dup-field" disabled={busy}>
-                  <legend className="dup-label">2FA code</legend>
+                  <legend className="dup-label">Verification code</legend>
                   <div className="choices choices-compact" role="radiogroup" aria-required="true" aria-describedby="dup-totp-hint">
                     {frozen.totps.map((t) => (
                       <label key={t.secret} className="choice">
@@ -473,7 +473,7 @@ function CombineDialog({
                 </fieldset>
               ) : (
                 <>
-                  <span className="dup-label">2FA code</span>
+                  <span className="dup-label">Verification code</span>
                   <div className="dup-value dup-from">
                     <span>From</span>
                     <Markers of={frozen.totps[0].from} group={frozen} />

@@ -4,7 +4,8 @@
  * register nothing themselves: importing one has no side effects.
  *
  *   router.ts       messages from PassAuth's pages and content scripts (handler tables in handlers/)
- *   vault.ts        keys, sync (delta sync: sync-rules.ts) and items; storage.ts, migrations.ts, match-index.ts; pin.ts PIN unlock
+ *   vault.ts        keys, sync (delta sync: sync-rules.ts) and items; storage.ts, migrations.ts, match-index.ts; pin.ts PIN unlock,
+ *                   device-unlock.ts quick unlock (fingerprint, face or device PIN)
  *   live-sync.ts    the live-sync socket while unlocked; policies.ts the server admin's account policies
  *   sign-in-requests.ts  sign-ins on other devices waiting for this account's approval
  *   fill.ts         filling logins into pages; save-prompt.ts, inline-menu.ts their in-page UI
@@ -29,6 +30,7 @@ import { noteTwoStepRequired, replaceSystemLock } from "./policies";
 import { onMessage } from "./router";
 import { dropSavesLogged, forgetTab as forgetSaves, setSavesChangedHandler, onTabUpdated as showPendingSave } from "./save-prompt";
 import { forgetSignInRequests, refreshSignInRequests } from "./sign-in-requests";
+import { deviceUnlocks } from "./storage";
 import { lockCheck, onAlarm, onBrowserStart, onConnect, onIdleState } from "./timeout";
 import { onKeyTabUpdated, onKeyWindowGone, setKeySignInFinisher } from "./two-step-key";
 import * as vault from "./vault";
@@ -43,6 +45,9 @@ restrictLocal();
 
 // Data stored by older versions is moved once (reads wait for it); after that this is one read per worker start.
 void migrate();
+
+// Quick unlock copies that should be gone (a worker stopped halfway through a sign-out or a change of the settings).
+void deviceUnlocks.prune().catch(logged("Removing old quick unlock copies"));
 
 // "On system lock" in a browser that never says so: a timed lock instead, with its timer (policies.ts).
 void replaceSystemLock().then((changed) => (changed ? touch(true) : undefined), logged("Replacing the vault timeout on system lock"));

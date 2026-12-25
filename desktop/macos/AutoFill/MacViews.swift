@@ -804,7 +804,7 @@ struct MacPasskey: View {
 
 // MARK: Settings (configuration screen and the gear button)
 
-/// Website matching options, as the iOS app's Settings → AutoFill (`ios/App/SettingsViews.swift`).
+/// The "Website matching" options, as the iOS app's Settings → AutoFill (`ios/App/SettingsViews.swift`).
 /// Same values as `DesktopSettings.matches` and the desktop app's Settings (`desktop/src/app.ts`).
 private let defaultMatches: [(UrlMatch, String)] = [
     (.domain, "Base domain"), (.host, "Host"), (.startsWith, "Starts with"), (.exact, "Exact"), (.regex, "Regular expression"), (.never, "Never"),

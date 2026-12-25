@@ -8,7 +8,8 @@
 // rosters, reviews and chains, key ids, key pins, key epoch pins and vault admission; byte-exact,
 // cross-checked here independently of the core with node:crypto and BigInt arithmetic), the item
 // edit counter rule (`itemRev`), Send v2's password-derived content key (`sendV2`, cross-checked
-// with node:crypto's Argon2id and HKDF) and vault manifests (`vaultManifest`: item terms, sums,
+// with node:crypto's Argon2id and HKDF), the extension's quick unlock copy (`deviceUnlock`, sealed
+// here with node:crypto) and vault manifests (`vaultManifest`: item terms, sums,
 // sealed manifests, their links and chains (forks, key replacement, baseline, pruned logs, logs
 // with rubbish in them), every verdict of the check and of "Use the server's copy", cross-checked with node:crypto's HKDF, HMAC and SHA-256, BigInt sums
 // and ChaCha20-Poly1305).
@@ -606,6 +607,7 @@ function vectors(core) {
     itemRev: itemRevVectors(core),
     sendV2: sendV2Vectors(core),
     vaultManifest: vaultManifestVectors(core),
+    deviceUnlock: deviceUnlockVectors(core),
   };
 }
 
@@ -1482,6 +1484,85 @@ function signedSharingVectors(core) {
 
   vaultKey.free();
   vaultKey2.free();
+
+  // Email statements ("my address is now X, number N", `signEmail`): the bytes built here, the
+  // signature verified with node:crypto. Then what `pinsNoteEmail` remembers of them.
+  const emailStatement = (name, email, seq) => canon("passauth/email/v1", [field(identityHash(full(name))), text(email), num(seq)]);
+  const emailStatements = [
+    ["bob", "bob@new.example", 1],
+    ["bob", "bob@example.com", 2],
+    ["bob", "bob@xn--bcher-kva.example", 9007199254740991],
+    ["carol", "carol+tag@new.example", 1],
+  ].map(([signer, email, seq]) => {
+    const statement = signers[signer].signEmail(email, seq);
+    const bytes = emailStatement(signer, email, seq);
+    must(ed25519Verify(full(signer).signing_key, bytes, statement.signature), "an email statement doesn't verify independently");
+    return { signer, bytes: bytes.toString("hex"), statement };
+  });
+  const emailStatementsRefused = [
+    ["bob@new.example", 0],
+    ["Bob@new.example", 1],
+    ["bob@new.example.", 1],
+    ["bob smith@new.example", 1],
+    ["b\u043Eb@new.example", 1],
+    ["bob@b\u00FCcher.example", 1],
+    ["bob@one@two.example", 1],
+    ["bob", 1],
+    [`${"a".repeat(243)}@new.example`, 1],
+  ].map(([email, seq]) => {
+    must(outcome(() => signers.bob.signEmail(email, seq)).error?.startsWith("malformed"), `an email statement for ${email} was signed`);
+    return { email, seq };
+  });
+  const [bobFirst, bobBack, , carolMove] = emailStatements.map((c) => c.statement);
+  // Alice's pins from above, with Carol pinned with her signing identity instead.
+  const emailPins = core.pinSet(pins, full("carol"), "carol@example.com", false, 1000);
+  const emailMoved = core.pinsNoteEmail(emailPins, full("bob"), bobFirst);
+  must(emailMoved.pins[0].email === "bob@example.com" && emailMoved.pins[0].moved.email === "bob@new.example", "a move wasn't noted beside the pinned address");
+  const emailPinSets = { pins, emailPins, emailMoved };
+  const emailNotes = [
+    ["a first move", "emailPins", "bob", bobFirst],
+    ["back to the pinned address", "emailMoved", "bob", bobBack],
+    ["the same number again", "emailMoved", "bob", bobFirst],
+    ["another person's statement", "emailPins", "bob", carolMove],
+    ["a changed address", "emailPins", "bob", { ...bobFirst, email: "eve@new.example" }],
+    ["a changed number", "emailPins", "bob", { ...bobFirst, seq: 2 }],
+    ["an address pinned for someone else", "emailPins", "carol", signers.carol.signEmail("bob@example.com", 1)],
+    ["an address someone else moved to", "emailMoved", "carol", signers.carol.signEmail("bob@new.example", 1)],
+    ["a person who isn't pinned", "emailPins", "dave", signers.dave.signEmail("dave@new.example", 1)],
+    ["a person pinned as legacy", "pins", "carol", carolMove],
+  ].map(([name, set, identity, statement]) => {
+    const expected = core.pinsNoteEmail(emailPinSets[set], full(identity), statement);
+    const noted = JSON.stringify(expected) !== JSON.stringify(emailPinSets[set]);
+    must(noted === (name === "a first move" || name === "back to the pinned address"), `${name}: noted ${noted}`);
+    return { name, pins: set, identity, statement, expected };
+  });
+  const emailPinChecks = [
+    ["bob", "bob@example.com"],
+    ["bob", "bob@new.example"],
+    ["bob", "someone@else.example"],
+    ["dave", "bob@example.com"],
+    ["dave", "Bob@NEW.example"],
+    ["dave", "dave@example.com"],
+  ].map(([identity, email]) => ({ identity, email, expected: core.pinCheck(emailMoved, full(identity), email) }));
+  must(emailPinChecks.map((c) => c.expected).join() === "match,match,match,email_conflict,email_conflict,new", "a moved address was checked wrongly");
+  const emailReviewMembers = [["alice", "owner"], ["bob", "write", false, "bob@new.example"]];
+  const emailReview = (p) =>
+    core.rosterReview(vaultId, null, full("alice"), emailReviewMembers.map(([n, role, isLegacy, email]) => ({ ...who(n, isLegacy), role, ...(email ? { email } : {}) })), p);
+  must(emailReview(emailMoved).digest === emailReview(emailPins).digest && emailReview(emailMoved).members[1].moved_email === "bob@new.example", "a moved address changed what a review signs");
+  const emailMoves = {
+    statements: emailStatements,
+    refused: emailStatementsRefused,
+    pins: { emailPins, emailMoved },
+    notes: emailNotes,
+    pinChecks: emailPinChecks,
+    review: { members: emailReviewMembers, expected: emailReview(emailMoved) },
+    merges: [
+      [emailPins, emailMoved],
+      [emailMoved, emailPins],
+      [emailMoved, emailNotes[1].expected],
+      [emailNotes[1].expected, emailMoved],
+    ].map(([base, other]) => ({ base, other, merge: core.mergePins(base, other), lastKnown: core.pinsMergeLastKnown(base, other) })),
+  };
   for (const s of Object.values(signers)) s.free();
   for (const a of Object.values(accounts)) a.free();
 
@@ -1522,6 +1603,7 @@ function signedSharingVectors(core) {
     declines: declineCases,
     observations,
     emails: emailCases,
+    emailMoves,
     legacyWraps,
     ownIdentity: { hash: own, pins: withOwn, checks: ownIdentityCases },
   };
@@ -1685,6 +1767,36 @@ function sendV2Vectors(core) {
   owner.free();
   keys.free();
   return { ...fixtures, verifier, contentKey: contentKey.toString("base64url"), data };
+}
+
+// ------------------------------------------------------------ quick unlock (the extension)
+
+/**
+ * The extension's quick unlock (crates/core/src/keys.rs `seal_for_device`): the account's keys (Account Key, then X25519
+ * private key) sealed here with a fixed nonce under HKDF-SHA256 of the passkey's PRF output, without the core.
+ */
+function deviceUnlockVectors(core) {
+  const must = (cond, what) => {
+    if (!cond) throw new Error(what);
+  };
+  const prf = Buffer.from([...Array(32).keys()].map((i) => i + 1));
+  const session = Buffer.from([...Array(64).keys()].map((i) => 200 - i));
+  const accountId = "0f7a3c52-9d1e-4b86-8a55-3e2c1b0d9f47";
+  const info = "passauth/device-unlock/v1";
+  const key = Buffer.from(hkdfSync("sha256", prf, Buffer.alloc(0), Buffer.from(info), 32));
+  const nonce = Buffer.alloc(24, 0x51);
+  const cipher = createCipheriv("chacha20-poly1305", hchacha(key, nonce.subarray(0, 16)), Buffer.concat([Buffer.alloc(4), nonce.subarray(16)]), { authTagLength: 16 });
+  cipher.setAAD(Buffer.from(`${info}/${accountId}`));
+  const box = Buffer.concat([Buffer.from([1]), nonce, cipher.update(session), cipher.final(), cipher.getAuthTag()]).toString("base64url");
+  // What the core restores, through its own session bytes (X25519 secrets are clamped only when used).
+  const same = (a, b) => Buffer.from(a).equals(Buffer.from(b));
+  const direct = core.accountFromSessionBytes(accountId, session);
+  const opened = core.accountFromDevice(accountId, prf, box);
+  must(same(opened.toSessionBytes(), direct.toSessionBytes()), "the core doesn't open a device copy sealed here");
+  const again = core.accountFromDevice(accountId, prf, direct.sealForDevice(prf));
+  must(same(again.toSessionBytes(), direct.toSessionBytes()), "sealForDevice doesn't round-trip");
+  for (const account of [direct, opened, again]) account.free();
+  return { accountId, sessionBytes: session.toString("base64url"), prf: prf.toString("base64url"), sealed: box };
 }
 
 // ------------------------------------------------------------ vault manifests

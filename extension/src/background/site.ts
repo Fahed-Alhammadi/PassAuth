@@ -6,7 +6,7 @@
  * (testdata/vectors.json) pin the answers; test/vectors.test.ts checks these wrappers against them.
  *
  * These are thin wrappers keeping the shapes the worker's call sites use: a saved website as `LoginUrl`, the user's
- * "Default URI match detection" setting for `match: "default"`, `null` for "not offered". The extension's own rules
+ * "Website matching" setting for `match: "default"`, `null` for "not offered". The extension's own rules
  * stay at the call sites: regular expressions count only for logins in the user's own vaults (`allowRegex`, see
  * matching.ts) and "default" follows the setting.
  *
@@ -20,7 +20,7 @@ import * as core from "../wasm/passauth_core";
 export { NEW_LOGIN } from "../shared/save-text";
 export type { PasskeyLogin, PasskeyTarget, SaveCandidate, SavePlan, SaveTarget };
 
-/** The user's "Default URI match detection" setting: what a website saved with `match: "default"` follows. */
+/** The user's "Website matching" setting: what a website saved with `match: "default"` follows. */
 export type DefaultMatch = Exclude<UrlMatch, "default">;
 
 /**

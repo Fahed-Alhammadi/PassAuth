@@ -158,7 +158,7 @@ export async function sendFcm(
 			return { kind: "failed", reason: `network: ${e instanceof Error ? e.message : String(e)}` };
 		}
 		if (res.status === 200) return { kind: "sent" };
-		const j = await res.json<FcmError>().catch(() => ({}) as FcmError);
+		const j = (await res.json<FcmError | null>().catch(() => null)) ?? {};
 		const codes = new Set(
 			[j.error?.status, ...(j.error?.details ?? []).map((d) => d.errorCode)].filter(Boolean),
 		);

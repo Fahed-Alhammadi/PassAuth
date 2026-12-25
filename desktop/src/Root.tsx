@@ -9,6 +9,7 @@ import { pendingKeyKey } from "@web/lib/pending-key";
 import { loadSecrets, secretStore } from "@web/lib/platform";
 import { EMAIL_KEY, boot, holdsKeys, rememberKey, secretKeyKey, useVault } from "@web/lib/vault";
 import { AddCodeHost } from "./AddCode";
+import { ClosingDialog } from "./closing";
 import { Connect } from "./Connect";
 import { pinServerPolicy } from "./csp";
 import { setSecretsHost } from "./secrets";
@@ -106,12 +107,13 @@ export function Root() {
       {stage.kind === "app" && (
         <>
           <App key={stage.base} />
-          <VaultStateForTray />
+          <VaultStateForMenus />
           <AddCodeHost />
         </>
       )}
       <ChangeServerDialog />
       <UpdateDialog />
+      <ClosingDialog />
     </>
   );
 }
@@ -136,14 +138,18 @@ function Splash({ host }: { host: string }) {
   );
 }
 
-/** The tray's "Lock Vault" is enabled only while the keys are open: the vault, or the two-step screen in front of it. */
-function VaultStateForTray() {
+/**
+ * What the menus and the tray can offer: "Lock Vault" while the keys are open (the vault, or the two-step screen in
+ * front of it), Find, New Item and Settings while the vault itself is.
+ */
+function VaultStateForMenus() {
   const { status } = useVault();
-  const open = status === "unlocked" || (status === "two-step" && holdsKeys());
+  const open = status === "unlocked";
+  const lockable = open || (status === "two-step" && holdsKeys());
   useEffect(() => {
-    void emit("vault-state", open);
-    return () => void emit("vault-state", false);
-  }, [open]);
+    void emit("vault-state", { lockable, open });
+    return () => void emit("vault-state", { lockable: false, open: false });
+  }, [lockable, open]);
   return null;
 }
 

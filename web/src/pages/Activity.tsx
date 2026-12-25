@@ -26,6 +26,7 @@ const TYPE_ICON: Record<string, IconName> = {
   "auth.signin_failed": "shield",
   "auth.two_step_locked": "shield",
   "account.password_changed": "key",
+  "account.email_changed": "mail",
   "account.two_step_enabled": "shield",
   "account.two_step_disabled": "shield",
   "account.recovery_codes_created": "shield",

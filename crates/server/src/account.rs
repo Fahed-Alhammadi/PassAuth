@@ -66,6 +66,7 @@ pub fn routes() -> Router<AppState> {
             put(crate::push::register).delete(crate::push::unregister),
         )
         .merge(crate::signing::routes())
+        .merge(crate::email_change::routes())
 }
 
 fn reauth_header(headers: &HeaderMap) -> Option<&str> {
@@ -312,6 +313,11 @@ async fn keys_finish(
     .bind(&user.user_id)
     .execute(&mut *tx)
     .await?;
+    // An email change started with the old password goes with it.
+    sqlx::query("DELETE FROM email_changes WHERE user_id = $1")
+        .bind(&user.user_id)
+        .execute(&mut *tx)
+        .await?;
     // Like the other sessions: no sign-in request still waiting becomes one.
     crate::auth_requests::cancel_open(&mut tx, &user.user_id).await?;
     // `/sync` carries the bundle.
@@ -942,6 +948,7 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
             "DELETE FROM item_tombstones WHERE vault_id = $1",
             "DELETE FROM vault_rosters WHERE vault_id = $1",
             "DELETE FROM vault_manifest_log WHERE vault_id = $1",
+            "DELETE FROM vault_rekeys WHERE vault_id = $1",
             "DELETE FROM vault_members WHERE vault_id = $1",
             "DELETE FROM vaults WHERE id = $1",
         ] {
@@ -974,6 +981,10 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
         "DELETE FROM email_tokens WHERE user_id = $1",
         "DELETE FROM sends WHERE user_id = $1",
         "DELETE FROM auth_requests WHERE user_id = $1",
+        "DELETE FROM email_changes WHERE user_id = $1",
+        "DELETE FROM former_emails WHERE user_id = $1",
+        // Its re-encrypted items go with the sweeper (`vault/rekey.rs`).
+        "DELETE FROM vault_rekeys WHERE user_id = $1",
     ] {
         sqlx::query(stmt).bind(user_id).execute(&mut *tx).await?;
     }

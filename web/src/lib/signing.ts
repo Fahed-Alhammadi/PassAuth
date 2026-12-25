@@ -73,6 +73,32 @@ export function readIdentity(v: unknown, idField: "user_id" | "id" = "user_id"):
   return { user_id: userId, public_key: v.public_key, signing_key: null, identity_signature: null, x25519_signature: null };
 }
 
+/** "My address is now this, change number `seq`", signed by an account's identity (servers with `email_change`). */
+export interface EmailStatement {
+  email: string;
+  seq: number;
+  signature: string;
+}
+
+/** An `email_statement` field with its fields' types checked; null for none or anything else (it never breaks a list). */
+export function readEmailStatement(v: unknown): EmailStatement | null {
+  if (!isRecord(v) || !filled(v.email) || !filled(v.signature) || !wholeNumber(v.seq) || v.seq < 1) return null;
+  return { email: v.email, seq: v.seq, signature: v.signature };
+}
+
+/** Someone's identity with the address change they signed. */
+export interface SignedEmail {
+  identity: PublicIdentity;
+  statement: EmailStatement;
+}
+
+/** Both from one server object (a member row, a lookup answer, an invitation's `invited_by`), or null. */
+export function readSignedEmail(v: unknown, idField: "user_id" | "id" = "user_id"): SignedEmail | null {
+  const identity = readIdentity(v, idField);
+  const statement = isRecord(v) ? readEmailStatement(v.email_statement) : null;
+  return identity?.signing_key && statement ? { identity, statement } : null;
+}
+
 /** Only the five fields the core reads (a server object may carry more). */
 export const identityOf = (i: {
   user_id: string;
@@ -124,6 +150,8 @@ export interface SignedMemberRow extends MemberRow {
   x25519_signature: string | null;
   key_kind: "account" | "sealed" | null;
   share: ShareInfo | null | typeof MALFORMED;
+  /** The address change they signed (servers with `email_change`), if any. */
+  email_statement?: EmailStatement;
 }
 
 /** `GET /vaults/{id}/members` with the vault's key epoch and member roster (servers with `signed_sharing`). */
@@ -150,6 +178,7 @@ export function readMembersAnswer(value: unknown): MembersAnswer | null {
     if (!isRecord(m) || !filled(m.user_id) || typeof m.email !== "string" || typeof m.name !== "string" || !filled(m.role)) return null;
     const id = readIdentity(m);
     if (!id || seen.has(id.user_id)) return null;
+    const statement = readEmailStatement(m.email_statement);
     seen.add(id.user_id);
     members.push({
       ...id,
@@ -158,6 +187,7 @@ export function readMembersAnswer(value: unknown): MembersAnswer | null {
       role: m.role as Role,
       key_kind: m.key_kind === "account" || m.key_kind === "sealed" ? m.key_kind : null,
       share: readShare(m.share),
+      ...(statement ? { email_statement: statement } : {}),
       ...(m.status === "active" || m.status === "invited" ? { status: m.status } : {}),
       ...(typeof m.invited_by === "string" || m.invited_by === null ? { invited_by: m.invited_by } : {}),
       ...(typeof m.invited_at === "number" && Number.isFinite(m.invited_at) ? { invited_at: m.invited_at } : {}),
@@ -545,12 +575,17 @@ export const NOT_NOW_HINT = "Not now? Leave it: it stays locked on this device, 
 /** A vault the server put in the account without an invitation it accepted. */
 export const consentText = (vault: string) => `Your server added "${cleanText(vault) || "a shared vault"}" to your account. Accept only if you expected it.`;
 
-/** "listed by your server as …" when the server lists another email than the one pinned; null otherwise. */
-export function listedAs(pinned: string | null | undefined, listed: string | null | undefined): string | null {
-  const p = cleanText(pinned);
-  const l = cleanText(listed);
-  if (!p || !l || p.toLowerCase() === l.toLowerCase()) return null;
-  return `listed by your server as ${l}`;
+/**
+ * The second line beside someone's pinned email (the name this account knows them by; it never changes): "now uses …"
+ * when they signed a move to `moved` and the server lists that or the pinned one, "listed by your server as …" when it
+ * lists anything else, null when there is nothing to say (also when they moved back to the pinned one).
+ */
+export function listedAs(pinned: string | null | undefined, listed: string | null | undefined, moved?: string | null): string | null {
+  const [p, l, m] = [cleanText(pinned), cleanText(listed), cleanText(moved)];
+  if (!p || !l) return null;
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  if (m && !same(m, p) && (same(l, m) || same(l, p))) return `now uses ${m}`;
+  return same(p, l) ? null : `listed by your server as ${l}`;
 }
 
 /** "Signed by <pinned email, else the one the server kept>", with "(account deleted)" once the signer's account is gone. */

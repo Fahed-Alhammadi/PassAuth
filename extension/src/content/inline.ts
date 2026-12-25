@@ -66,6 +66,8 @@ let menu: Menu | null = null;
 let closedMenu: Menu | null = null;
 let opening = false;
 let suppressUntil = 0;
+/** When that began: a click or Tab after it is the user's own, whatever PassAuth is still filling. */
+let suppressedAt = 0;
 /** The last trusted pointer or key press in this frame: when, on what element (deepest, shadow roots included), whether it was Tab. */
 let lastInput: LastInput = { at: 0, target: null, tab: false };
 let observer: ResizeObserver | null = null;
@@ -97,9 +99,10 @@ async function getInfo(): Promise<InlineInfo | null> {
   return info.value;
 }
 
-/** Called while PassAuth fills the page, so its own focus changes don't reopen the menu. */
+/** Called while PassAuth fills the page, so its own focus changes don't reopen the menu (the user's own click on another field does). */
 export function suppressInlineMenu(ms = 800) {
-  suppressUntil = Date.now() + ms;
+  suppressedAt = Date.now();
+  suppressUntil = suppressedAt + ms;
   info.at = 0;
   closeInlineMenu();
 }
@@ -237,15 +240,19 @@ function openRequest(target: HTMLInputElement, k: FieldKind): InlineOpen {
   return req;
 }
 
+/** The user is typing into `target` already: a list that opens now would only cover the page (its "Sign in" button, say). */
+const typingInto = (target: HTMLInputElement) => !!lastInput.typed && lastInput.target === target;
+
 /** Open the list under the field. `focus`: opened from the keyboard, so the focus moves into it once it has loaded. */
 async function openMenu(focus: boolean) {
   if (!field || menu || opening) return;
   const target = field;
+  if (!focus && typingInto(target)) return;
   opening = true;
   try {
     // No answer (extension reloaded) or refused: no menu.
     const nonce = await callContent("page:inlineOpen", openRequest(target, kind)).catch(() => null);
-    if (typeof nonce !== "string" || field !== target || menu) return;
+    if (typeof nonce !== "string" || field !== target || menu || (!focus && typingInto(target))) return;
     const { el, shadow } = shadowHost(
       `iframe { border: 0; width: 100%; height: 100%; display: block; border-radius: 12px; color-scheme: normal;
                 box-shadow: ${panelShadow}; background: transparent; }`,
@@ -311,6 +318,12 @@ export function menuTouched(nonce: string) {
   if (menu?.nonce === nonce) watchMenu();
 }
 
+/**
+ * The key puts a character into a field ("Process": an input method is composing one). The browser's own autofill sends
+ * key events without a `key`: nobody typed those.
+ */
+const typesText = (e: KeyboardEvent) => (e.key?.length === 1 || e.key === "Process") && !e.ctrlKey && !e.metaKey;
+
 /** The last trusted pointer or key press, as `inputAimedAt` reads it. */
 export interface LastInput {
   at: number;
@@ -318,6 +331,8 @@ export interface LastInput {
   target: Element | null;
   /** It was the Tab key (Shift+Tab too). */
   tab: boolean;
+  /** It was a key that types something. */
+  typed?: boolean;
 }
 
 /**
@@ -348,7 +363,8 @@ function deepElementAt(x: number, y: number): Element | null {
 
 /** A field got the focus: show the icon if PassAuth has something for it, and open the list if the user just put the focus there. */
 async function consider(target: Element | null, byUser: boolean) {
-  if (Date.now() < suppressUntil || target === field || isOurs(target)) return;
+  if (Date.now() < suppressUntil && !(byUser && lastInput.at > suppressedAt)) return;
+  if (target === field || isOurs(target)) return;
   if (!(target instanceof HTMLInputElement)) return;
   const k = fieldKind(target, new Scan());
   // Cards only on https pages (PassAuth never fills one into an http page).
@@ -386,7 +402,7 @@ export function installInlineMenu() {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (e.isTrusted) lastInput = { at: Date.now(), target: eventTarget(e), tab: e.key === "Tab" };
+      if (e.isTrusted) lastInput = { at: Date.now(), target: eventTarget(e), tab: e.key === "Tab", typed: typesText(e) };
     },
     true,
   );
@@ -434,7 +450,7 @@ export function installInlineMenu() {
         else void openMenu(true);
       }
       // Typing hides the list so it doesn't cover what the user is doing.
-      else if (menu && inField && e.key.length === 1 && !e.ctrlKey && !e.metaKey) closeInlineMenu();
+      else if (menu && inField && typesText(e)) closeInlineMenu();
     },
     true,
   );

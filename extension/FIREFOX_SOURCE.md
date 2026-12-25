@@ -13,7 +13,7 @@ WebAssembly (`crates/core-wasm`) with `wasm-bindgen`. Nothing is downloaded at r
   `rustup target add wasm32-unknown-unknown`
 - `wasm-bindgen` CLI, the version in `Cargo.lock`:
   `cargo install wasm-bindgen-cli --version <version> --locked`
-- Node.js 26 and pnpm 10.34.9 (`npm install -g pnpm@10.34.9`)
+- Node.js 26 and pnpm 10.34.10 (`npm install -g pnpm@10.34.10`)
 - `zip`
 
 `wasm-opt` is not used for the release build (the build script skips it when it isn't installed).

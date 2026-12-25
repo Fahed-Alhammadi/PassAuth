@@ -24,11 +24,16 @@
 //! A vault may have a manifest (`manifest.rs`): a record of its items sealed by the
 //! apps. Every write that changes such a vault's items carries the next manifest
 //! and stores it in the same transaction ([`VaultWrite::manifests`]).
+//!
+//! A vault too large to be re-encrypted in one request gets its new key in parts
+//! (`rekey.rs`): the items wait in a table of their own until one vault write puts
+//! them all in place.
 
 mod attachments;
 mod history;
 mod items;
 mod manifest;
+mod rekey;
 mod sharing;
 mod signed;
 mod sync;
@@ -39,6 +44,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use sqlx::{Any, AnyConnection, Transaction};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 
 use crate::auth::AuthUser;
 use crate::db::{is_postgres, now, now_ms};
@@ -59,6 +65,10 @@ pub(crate) use manifest::{
     BASELINES_PER_HOUR, LOG_KEEP as MANIFEST_LOG_KEEP, LogKeep as ManifestLogKeep,
     prune_log as prune_manifest_log,
 };
+pub(crate) use rekey::Rekeys;
+pub use rekey::sweep as sweep_rekeys;
+#[cfg(test)]
+pub(crate) use rekey::{BEGINS_PER_HOUR as REKEYS_PER_HOUR, DONE_TTL, OPEN_TTL, check_of, digest};
 #[cfg(test)]
 pub(crate) use sharing::invitation_email;
 #[cfg(test)]
@@ -114,6 +124,16 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/vaults/{id}/rotate",
             post(sharing::rotate_vault).layer(bulk()),
+        )
+        .route("/vaults/{id}/rekeys", post(rekey::begin))
+        .route("/vaults/{id}/rekeys/{rekey}", delete(rekey::cancel))
+        .route(
+            "/vaults/{id}/rekeys/{rekey}/items",
+            put(rekey::put_items).layer(DefaultBodyLimit::max(rekey::PART_BODY)),
+        )
+        .route(
+            "/vaults/{id}/rekeys/{rekey}/commit",
+            post(rekey::commit).layer(DefaultBodyLimit::max(ITEM_BODY_LIMIT)),
         )
         .route(
             "/vaults/{id}/invitation",
@@ -371,13 +391,36 @@ struct VaultWrite {
     /// The item whose history grew in this write: what [`VaultWrite::check_quota`]
     /// shortens when the owner has no room for it.
     versioned: Option<String>,
+    /// This write's place among the vault writes ([`Rekeys::gate`]), kept until it ends.
+    _place: Place,
+}
+
+/// Held for its drop only.
+#[allow(dead_code)]
+enum Place {
+    /// One vault write among others.
+    Among(OwnedRwLockReadGuard<()>),
+    /// The only vault write of this server: a large vault getting a new key.
+    Alone(OwnedRwLockWriteGuard<()>),
 }
 
 impl VaultWrite {
     /// Begin a write by `me`: lock each vault named in `needs` (in id order, once
     /// each), then check the caller's role (404 for non-members) and the key epoch.
     async fn begin(state: &AppState, me: &AuthUser, needs: &[Need<'_>]) -> ApiResult<Self> {
-        let mut w = Self::start(state, Some(me)).await?;
+        Self::start(state, Some(me)).await?.take(needs).await
+    }
+
+    /// [`Self::begin`] once no other vault write runs; those that come wait until this
+    /// one ends, without holding a database connection.
+    async fn begin_alone(state: &AppState, me: &AuthUser, needs: &[Need<'_>]) -> ApiResult<Self> {
+        let place = Place::Alone(state.rekeys.gate.clone().write_owned().await);
+        let w = Self::start_in(state, Some(me), place).await?;
+        w.take(needs).await
+    }
+
+    async fn take(self, needs: &[Need<'_>]) -> ApiResult<Self> {
+        let mut w = self;
         let mut needs: Vec<&Need> = needs.iter().collect();
         needs.sort_by_key(|n| n.vault);
         for need in needs {
@@ -411,6 +454,11 @@ impl VaultWrite {
     }
 
     async fn start(state: &AppState, me: Option<&AuthUser>) -> ApiResult<Self> {
+        let place = Place::Among(state.rekeys.gate.clone().read_owned().await);
+        Self::start_in(state, me, place).await
+    }
+
+    async fn start_in(state: &AppState, me: Option<&AuthUser>, place: Place) -> ApiResult<Self> {
         Ok(Self {
             tx: state.db.begin().await?,
             me: me.cloned(),
@@ -427,6 +475,7 @@ impl VaultWrite {
             versions_kept: state.num(Num::ItemVersionsKept),
             storage_limited: quota(state).1 > 0,
             versioned: None,
+            _place: place,
         })
     }
 

@@ -5,15 +5,17 @@ import { Link, Navigate, useLocation, useParams } from "react-router";
 import type { VaultSettingsState } from "../lib/routes";
 import QRCode from "qrcode";
 import { About, ABOUT_LINKS } from "../components/About";
+import { EmailChangeDialog } from "../components/EmailChange";
 import { SignInRequestsCard } from "../components/DeviceSignIn";
 import { KitActions } from "../components/KitActions";
+import { RekeyEnded, RekeyProgress } from "../components/RekeyProgress";
 import { PersonTrust, PinBadge, ReviewDialog, SignerTrust, SigningNotices, TrustBadge, VerifyDialog, conflictText, personLabel, runReviewed, signerText } from "../components/SignedSharing";
 import { CodeField, MasterPasswordField, RecoveryCodesModal } from "../components/TwoStep";
 import { AccountPicture, ConfirmDialog, ConfirmPassword, CopyButton, ErrorText, Icon, Modal, PasswordInput, SheetActions, StrengthMeter, toast } from "../components/ui";
 import { ATTACHMENT_QUOTA_EXCEEDED, ApiError, api, friendlyError, hasErrorCode, hasFeature, usePolicies, usePublicConfig } from "../lib/api";
 import { clientInfo, deviceKindInfo } from "../lib/clients";
 import { sharerListedAs, sharerName, sharerShortName, type Invitation } from "../lib/invitations";
-import { clientName, getDesktop, isDesktop, type DesktopAppHook, type DesktopHooks, type TimeoutSettings, type VaultTimeoutHook } from "../lib/platform";
+import { clientName, getDesktop, isDesktop, reloadText, type DesktopAppHook, type DesktopHooks, type TimeoutSettings, type VaultTimeoutHook } from "../lib/platform";
 import { MIN_MASTER_PASSWORD, clampTimeout, minPasswordLength, minutesLabel, newKeysMeetKdf, timeoutOptions, webLockMinutes, webLockOptions } from "../lib/policies";
 import { server } from "../lib/server";
 import { UNEXPECTED_RESPONSE, isTrashed, readRecoveryCodes, type Role } from "../lib/types";
@@ -56,6 +58,7 @@ import {
   declineInvitation,
   deleteOfflineChanges,
   deleteVault,
+  emailChangeProblem,
   forgetDevice,
   getAccount,
   getBundle,
@@ -71,10 +74,11 @@ import {
   notePolicyViolations,
   reauth,
   rememberedSecretKey,
-  removalTooLarge,
+  removalWithoutKey,
   removeMember,
   removeMemberKeepKey,
   renameVault,
+  replacesInParts,
   rotateVaultKey,
   sealAvatar,
   shareVault,
@@ -206,7 +210,7 @@ export function SettingsPage() {
       notePolicyViolations(a.policy_violations);
       setLoadError(null);
     } catch (e) {
-      setLoadError(`Couldn't load your account settings. ${friendly(e)} Reload the page to try again.`);
+      setLoadError(reloadText(`Couldn't load your account settings. ${friendly(e)} Reload the page to try again.`));
     }
   }, []);
 
@@ -414,10 +418,13 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [changingEmail, setChangingEmail] = useState(false);
+  const config = usePublicConfig();
   // Worked out from this app's own key, never taken from the server: it is what others compare a key the server gave them with.
   // The identity fingerprint (user id, encryption and signing key); before the account has a signing key, the encryption key's.
   useVault();
   const identityFp = identityFingerprint();
+  const emailProblem = emailChangeProblem(config);
   const fp = identityFp ?? getAccount()?.fingerprint() ?? (typeof account.fingerprint === "string" ? account.fingerprint : null);
 
   async function saveName(e: FormEvent) {
@@ -442,7 +449,9 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
     await api("/account", { method: "DELETE", headers: { "x-reauth-token": token } });
     // The account is gone: changes waiting on this device for it can never be sent.
     await deleteOfflineChanges();
+    const email = account.email;
     await logout();
+    await getDesktop()?.accountDeleted?.(email);
   }
 
   return (
@@ -469,7 +478,12 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
           {!account.email_verified && (
             <span className="field-hint">Others can't share vaults with you until you verify your email. Check your inbox for the verification link.</span>
           )}
-          <span className="field-hint">The address of an account can't be changed yet.</span>
+          <div className="row row-wrap">
+            <button type="button" className="btn btn-sm" onClick={() => setChangingEmail(true)} disabled={!!emailProblem}>
+              Change email address
+            </button>
+          </div>
+          {emailProblem && <span className="field-hint">{emailProblem}</span>}
         </div>
       </section>
 
@@ -488,7 +502,7 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
             <CopyButton value={fp} label="Copy fingerprint" />
           </div>
         ) : (
-          <p className="muted">Your fingerprint isn't available. Reload the page to try again.</p>
+          <p className="muted">{reloadText("Your fingerprint isn't available. Reload the page to try again.")}</p>
         )}
       </section>
 
@@ -504,6 +518,8 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
           undo this.
         </p>
       </section>
+
+      {changingEmail && <EmailChangeDialog current={account.email} confirmed={account.email_verified} mail={account.email_enabled} onChanged={reload} onClose={() => setChangingEmail(false)} />}
 
       {deleting && (
         <ConfirmPassword
@@ -566,10 +582,10 @@ function WebLockCard() {
   const minutes = webLockMinutes(max, useLockMinutes());
   return (
     <section className="card" aria-labelledby="lock-title">
-      <h2 id="lock-title">Vault timeout</h2>
+      <h2 id="lock-title">Locking</h2>
       <Setting
         as="label"
-        title="Lock the vault after"
+        title="Lock after"
         control={
           <select className="select" value={String(minutes)} onChange={(e) => setLockMinutes(Number(e.target.value))}>
             {webLockOptions(max, minutes).map(([v, label]) => (
@@ -582,7 +598,7 @@ function WebLockCard() {
       >
         Counted from the last click or key press in this tab. Reloading or closing the page locks it at once. Applies to this browser.
       </Setting>
-      {max > 0 && <p className="small muted">Your server's admin allows a vault timeout of at most {minutesLabel(max)}.</p>}
+      {max > 0 && <p className="small muted">Your server's admin allows at most {minutesLabel(max)}.</p>}
     </section>
   );
 }
@@ -662,10 +678,10 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
   const neverActive = effective === "never" && !hook.disabledReason("never");
   return (
     <section className="card" aria-labelledby="timeout-title">
-      <h2 id="timeout-title">Vault timeout</h2>
+      <h2 id="timeout-title">Locking</h2>
       <Setting
         as="label"
-        title="Lock the vault"
+        title="Lock after"
         control={
           <select
             className="select"
@@ -688,14 +704,14 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
       {max > 0 &&
         (clamped ? (
           <div className="alert alert-info small" role="note">
-            Your server's admin allows a vault timeout of at most {minutesLabel(max)}, so the vault locks after {minutesLabel(max)} instead of "{savedLabel}".
+            Your server's admin allows at most {minutesLabel(max)}, so the vault locks after {minutesLabel(max)} instead of "{savedLabel}".
           </div>
         ) : (
-          <p className="small muted">Your server's admin allows a vault timeout of at most {minutesLabel(max)}.</p>
+          <p className="small muted">Your server's admin allows at most {minutesLabel(max)}.</p>
         ))}
       {unavailable.map(([label, reason]) => (
         <p key={label} className="small muted">
-          {label}: {reason}
+          "{label}" isn't available: {reason}
         </p>
       ))}
       {neverActive && (
@@ -706,7 +722,7 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
       )}
       <Setting
         as="label"
-        title="When the time is up"
+        title="When time is up"
         control={
           <select className="select" value={settings.timeoutAction} onChange={(e) => hook.set({ timeoutAction: e.target.value as TimeoutSettings["timeoutAction"] })}>
             <option value="lock">Lock</option>
@@ -715,7 +731,7 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
         }
       >
         {settings.timeoutAction === "lock"
-          ? "Locking keeps your encrypted vault here; unlock with your master password."
+          ? "Locking keeps you signed in; unlock with your master password."
           : "Signing out removes the vault from this app; sign in again (with two-step login) to use it."}
         {lockShortcut && ` Lock at any time with ${lockShortcut}; that always needs the master password again.`}
       </Setting>
@@ -794,7 +810,7 @@ function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
           <h3>AutoFill on this Mac</h3>
           <Setting
             as="label"
-            title="Default URI match detection"
+            title="Website matching"
             control={
               <select className="select" value={s.autofillDefaultMatch} onChange={(e) => void hook.set({ autofillDefaultMatch: e.target.value })}>
                 {hook.autofillMatchOptions.map(([v, label]) => (
@@ -805,7 +821,7 @@ function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
               </select>
             }
           >
-            Used by AutoFill in Safari and apps for websites set to Default in a login.
+            {s.autofillDefaultMatch && hook.autofillMatchHelp?.[s.autofillDefaultMatch]} Used by AutoFill in Safari and apps for websites set to Default in a login.
           </Setting>
           {s.autofillSuggestAll !== undefined && (
             <Setting
@@ -1584,7 +1600,7 @@ export function EmailCard({
           )
         )}
       </div>
-      <p className="card-text">Get a one-time code by email at {email} when you sign in.</p>
+      <p className="card-text">Get a code by email at {email} when you sign in.</p>
 
       {!on && !available && (
         <p className="small muted">This server isn't set up to send email, so email codes aren't available. Ask your PassAuth administrator to configure email.</p>
@@ -1660,6 +1676,7 @@ function VaultsTab() {
 
   return (
     <>
+      <RekeyEnded />
       <SigningNotices />
       <ManifestNotices />
       <InvitationsCard />
@@ -2105,7 +2122,7 @@ function VaultCard({ vault, count, shareAsked }: { vault: Vault; count: number; 
 
 /** What to call a member in a message: the pinned email first, else the server's name or email (cleaned). */
 function memberTitle(m: Member): string {
-  return personLabel(personState(m, m.email).pinnedEmail, m.email, m.name).title;
+  return personLabel(personState(m, m.email), m.email, m.name).title;
 }
 
 function VaultManager({ vault, count }: { vault: Vault; count: number }) {
@@ -2151,8 +2168,8 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
   const [unsigned, setUnsigned] = useState(false);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
-  /** The vault is too large to be sent whole: nobody was removed, and the user decides about the second step. */
-  const [tooLarge, setTooLarge] = useState<Member | null>(null);
+  /** The vault couldn't get a new key now (`why`; null: too large to be sent whole): nobody was removed, and the user decides about the second step. */
+  const [keyLater, setKeyLater] = useState<{ who: Member; why: string | null } | null>(null);
   const [changing, setChanging] = useState<{ member: Member; role: Role } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -2193,9 +2210,10 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
     try {
       await removeMember(vault.id, who.user_id, { confirmed });
     } catch (e) {
-      if (removalTooLarge(e)) {
+      const without = removalWithoutKey(e);
+      if (without) {
         setRemoving(null);
-        return setTooLarge(who);
+        return setKeyLater({ who, why: without.why });
       }
       if (!(e instanceof ReviewNeededError)) throw e;
       setRemoving(null);
@@ -2239,6 +2257,7 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
 
   return (
     <div className="vault-manage">
+      <RekeyProgress vaultId={vault.id} />
       {needsRotation && (
         <div className="alert alert-warn stack-s" role="alert">
           <strong>Finish securing this vault</strong>
@@ -2292,7 +2311,7 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
               const canChange = !self && m.role !== "owner" && (vault.role === "owner" || m.role !== "admin");
               const trouble = !self && ["changed", "email_conflict", "invalid"].includes(personState(m, m.email).status);
               // A known person is called by the email pinned for them; the server's only as "listed by your server as …".
-              const label = !self ? personLabel(personState(m, m.email).pinnedEmail, m.email, m.name) : personLabel(null, m.email, m.name);
+              const label = !self ? personLabel(personState(m, m.email), m.email, m.name) : personLabel(null, m.email, m.name);
               return (
                 <div key={m.user_id} role="listitem">
                   {self ? (
@@ -2384,9 +2403,10 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
           onClose={() => setRemoving(null)}
         >
           <p className="card-text">
-            They can no longer accept it. The invitation already gave their account the vault's key, so PassAuth then replaces the key and re-encrypts every
-            item.
+            They can no longer accept it. The invitation already gave their account the vault's key, so PassAuth replaces the key and encrypts every item
+            again in the same step.
           </p>
+          <RekeyProgress vaultId={vault.id} />
         </ConfirmDialog>
       )}
       {removing && removing.status !== "invited" && (
@@ -2400,37 +2420,40 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
           onClose={() => setRemoving(null)}
         >
           <p className="card-text">
-            They lose access right away. PassAuth then replaces the vault key and re-encrypts every item, so they can't read any future changes.
+            PassAuth replaces the vault key, encrypts every item again and takes their access away in the same step, so they can't read any future changes.
             Anything they already copied or saw stays with them, so change important passwords if needed.
           </p>
+          <RekeyProgress vaultId={vault.id} />
         </ConfirmDialog>
       )}
 
-      {tooLarge && (
+      {keyLater && (
         <ConfirmDialog
-          title={tooLarge.status === "invited" ? "Cancel the invitation now, replace the key later?" : "Remove access now, replace the key later?"}
-          subtitle={`${memberTitle(tooLarge)}, ${vault.name}`}
+          title={keyLater.who.status === "invited" ? "Cancel the invitation now, replace the key later?" : "Remove access now, replace the key later?"}
+          subtitle={`${memberTitle(keyLater.who)}, ${vault.name}`}
           icon="person"
-          action={tooLarge.status === "invited" ? "Cancel invitation, keep the key" : "Remove access, keep the key"}
+          action={keyLater.who.status === "invited" ? "Cancel invitation, keep the key" : "Remove access, keep the key"}
           busyAction="Removing…"
           onConfirm={async () => {
-            await removeMemberKeepKey(vault.id, tooLarge.user_id);
-            setTooLarge(null);
+            await removeMemberKeepKey(vault.id, keyLater.who.user_id);
+            setKeyLater(null);
             toast("Access removed. The vault still needs a new key.");
             await reloadMembers();
           }}
-          onClose={() => setTooLarge(null)}
+          onClose={() => setKeyLater(null)}
         >
           <p className="card-text">
-            This vault is too large to be encrypted again in one step, so nobody was removed. You can take their access away now, without a new key.
+            {keyLater.why ? `${keyLater.why} Nobody was removed.` : "This vault is too large to be encrypted again in one step, so nobody was removed."} You can
+            take their access away now, without a new key.
           </p>
           <div className="alert alert-warn small" role="note">
             They may have kept the vault's key, and it works until it is replaced: they could still read items added from now on if they got hold of the
             server's data.
           </div>
           <p className="card-text">
-            To replace the key afterwards, make the vault smaller: empty the trash, delete large items or move them to another vault. Then choose Replace vault
-            key here. If the vault is small, a proxy in front of the server may refuse large requests: ask the server's admin.
+            {replacesInParts()
+              ? "Then choose Replace vault key here."
+              : "To replace the key afterwards, make the vault smaller: empty the trash, delete large items or move them to another vault. Then choose Replace vault key here. If the vault is small, a proxy in front of the server may refuse large requests: ask the server's admin."}
           </p>
         </ConfirmDialog>
       )}
@@ -2574,7 +2597,7 @@ function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[
         if (err instanceof ReviewNeededError) return setReview(err.review);
         throw err;
       }
-      const who = personLabel(person?.pinnedEmail ?? null, found.email, found.name).title;
+      const who = personLabel(person, found.email, found.name).title;
       if (before?.status === "invited") toast(`Invitation for ${who} changed`);
       else if (before) toast(`${who}'s access changed`);
       else if (status === "invited") toast(`Invitation sent to ${who}. "${vault.name}" reaches them once they accept.`);
@@ -2590,7 +2613,7 @@ function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[
   }
 
   const existing = found && members.find((m) => m.user_id === found.user_id);
-  const foundLabel = found ? personLabel(person?.pinnedEmail ?? null, found.email, found.name) : null;
+  const foundLabel = found ? personLabel(person, found.email, found.name) : null;
 
   return (
     <div className="stack-s">
@@ -2824,7 +2847,7 @@ function SessionsTab() {
             const isCurrent = s.id === data.current;
             const client = clientInfo(s.client);
             return (
-              <div key={s.id} role="listitem">
+              <div key={s.id} role="listitem" className="row-wraps">
                 <span className="tile" aria-hidden="true">
                   <Icon name={client?.icon ?? deviceKindInfo(s.device_kind).icon ?? "desktop"} />
                 </span>
