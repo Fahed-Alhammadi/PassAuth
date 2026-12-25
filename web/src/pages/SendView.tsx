@@ -3,13 +3,14 @@ import * as core from "../wasm/passauth_core";
 import { LogoMark } from "../components/Logo";
 import { copyText, ErrorText, PasswordInput, SheetActions } from "../components/ui";
 import { ApiError, UnreachableError, api, errorMessage, friendlyError } from "../lib/api";
+import { UNEXPECTED_RESPONSE } from "../lib/types";
 import { sendKeys } from "../lib/send-kdf";
 import { parseSendLocation, readOpenedSend, readPublicSend, visitorError, type PublicSend } from "../lib/sends";
 import "../styles/files.css";
 
 type Stage =
   | { kind: "loading" }
-  | { kind: "problem"; title: string; text: string }
+  | { kind: "problem"; title: string; text: string; retry?: boolean }
   | { kind: "ready"; info: PublicSend; name: string | null }
   | { kind: "open"; info: PublicSend; name: string; text: string };
 
@@ -25,13 +26,35 @@ const WRONG_KEY = {
 };
 const GONE_TITLE = "This Send isn't available";
 
-/** What went wrong, for the whole page (the password form shows a wrong password itself). */
-function problem(e: unknown): { title: string; text: string } {
+/** No usable answer from the server (no connection, an answer of a proxy's, a failure inside it): trying again may help. */
+function noAnswer(e: unknown): boolean {
+  if (e instanceof UnreachableError || (e instanceof Error && e.message === UNEXPECTED_RESPONSE)) return true;
+  return e instanceof ApiError && (e.status >= 500 || e.code === "bad_response");
+}
+
+/**
+ * What went wrong, for the whole page (the password form shows a wrong password itself). `retry`: the page can ask the
+ * server again. Reloading can't replace that: the link's key is only in this page's memory (`takeFragment`).
+ */
+export function problem(e: unknown): { title: string; text: string; retry?: boolean } {
   if (e instanceof ApiError && e.status === 404) return { title: GONE_TITLE, text: visitorError(404, e.code) };
-  if (e instanceof ApiError && e.status === 429) return { title: "Too many attempts", text: friendlyError(e) };
-  if (e instanceof UnreachableError) return { title: "Can't reach the server", text: errorMessage(e) };
+  if (e instanceof ApiError && e.status === 429) return { title: "Too many attempts", text: friendlyError(e), retry: true };
+  if (e instanceof UnreachableError) return { title: "Can't reach the server", text: errorMessage(e), retry: true };
   if (e instanceof Error && e.message === "decrypt_failed") return WRONG_KEY;
-  return { title: "PassAuth couldn't open this Send", text: friendlyError(e) };
+  return { title: "PassAuth couldn't open this Send", text: friendlyError(e), ...(noAnswer(e) ? { retry: true } : {}) };
+}
+
+/**
+ * Opening the Send failed: what the form says when the visitor may press "Open text" again, or null when the whole page
+ * has to say it (`problem`). It is never tried again by itself: an answer that got lost may have counted as an opening.
+ */
+export function openProblem(err: unknown): string | null {
+  if (err instanceof ApiError && (err.status === 401 || err.code === "wrong_password")) return visitorError(401, err.code);
+  if (err instanceof ApiError && err.status === 429) return friendlyError(err);
+  if (noAnswer(err)) return `${friendlyError(err)} If the sender limited how often it can be opened, this try may have counted.`;
+  // A salt outside what the core accepts: the Send's settings aren't ones this page will run.
+  if (err instanceof Error && /salt|kdf|parameter/i.test(err.message)) return "This Send's password settings aren't ones PassAuth accepts. Ask the sender to make a new one.";
+  return null;
 }
 
 /** The fragment taken from this page's address, with the path it came with (React may ask twice for the same one). */
@@ -73,6 +96,8 @@ export function SendViewPage() {
   }, []);
   const { id, key } = useMemo(() => parseSendLocation(location.pathname, hash), [hash]);
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
+  // Counted up by "Try again": loads the Send again with the key still in memory.
+  const [attempt, setAttempt] = useState(0);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   // The password's check (Argon2 with the Send's settings) is running: it can take a few seconds.
@@ -87,7 +112,7 @@ export function SendViewPage() {
     (async () => {
       try {
         const info = readPublicSend(await api(`/public/sends/${encodeURIComponent(id)}`, { auth: false }));
-        if (!info) throw new Error("The server sent an unexpected response. Reload the page to try again.");
+        if (!info) throw new Error(UNEXPECTED_RESPONSE);
         // Without a password the name comes first; it also proves the key fits before anything is opened.
         const name = info.name !== null ? core.sendOpen(key, null, "name", info.name) : null;
         if (live) setStage({ kind: "ready", info, name });
@@ -98,7 +123,7 @@ export function SendViewPage() {
     return () => {
       live = false;
     };
-  }, [id, key]);
+  }, [id, key, attempt]);
 
   async function open(e?: FormEvent) {
     e?.preventDefault();
@@ -123,7 +148,7 @@ export function SendViewPage() {
       const opened = readOpenedSend(
         await api(`/public/sends/${encodeURIComponent(id)}/access`, { method: "POST", auth: false, body: verifier ? { verifier } : {} }),
       );
-      if (!opened) throw new Error("The server sent an unexpected response. Reload the page to try again.");
+      if (!opened) throw new Error(UNEXPECTED_RESPONSE);
       // Either version: v1 with the link key alone, v2 with the content key too.
       const name = core.sendOpen(key, contentKey, "name", opened.name);
       const text = core.sendOpen(key, contentKey, "data", opened.data);
@@ -131,10 +156,8 @@ export function SendViewPage() {
       setStage({ kind: "open", info, name, text });
     } catch (err) {
       setBusy(false);
-      if (err instanceof ApiError && (err.status === 401 || err.code === "wrong_password")) return setFormError(visitorError(401, err.code));
-      if (err instanceof ApiError && err.status === 429) return setFormError(friendlyError(err));
-      // A salt outside what the core accepts: the Send's settings aren't ones this page will run.
-      if (err instanceof Error && /salt|kdf|parameter/i.test(err.message)) return setFormError("This Send's password settings aren't ones PassAuth accepts. Ask the sender to make a new one.");
+      const text = openProblem(err);
+      if (text !== null) return setFormError(text);
       setStage({ kind: "problem", ...problem(err) });
     }
   }
@@ -164,9 +187,18 @@ export function SendViewPage() {
             </p>
           )}
           {stage.kind === "problem" && (
-            <p role="alert" className="card-text">
-              {stage.text}
-            </p>
+            <>
+              <p role="alert" className="card-text">
+                {stage.text}
+              </p>
+              {stage.retry && (
+                <SheetActions>
+                  <button type="button" className="btn btn-primary btn-block" onClick={() => setAttempt((n) => n + 1)}>
+                    Try again
+                  </button>
+                </SheetActions>
+              )}
+            </>
           )}
           {stage.kind === "ready" && (
             <form className="stack" onSubmit={open}>
