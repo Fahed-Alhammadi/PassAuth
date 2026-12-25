@@ -6,8 +6,7 @@
 use std::cell::Cell;
 use std::fmt;
 
-use serde::Deserialize;
-use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::err;
 use crate::{Error, Result};
@@ -16,7 +15,7 @@ use crate::{Error, Result};
 pub(super) const ITEMS: usize = 500_000;
 /// Values in a JSON document.
 const VALUES: usize = 8_000_000;
-/// Objects and arrays among them that aren't empty: each takes memory of its own.
+/// Objects, and arrays that aren't empty, among them: each takes memory of its own.
 const CONTAINERS: usize = 2_000_000;
 /// Fields, tags and websites taken from the cells of a CSV file.
 const PARTS: usize = 2_000_000;
@@ -43,28 +42,21 @@ fn json_within(text: &[u8], values: usize, containers: usize, items: usize) -> R
     let left = Left {
         values: Cell::new(values),
         containers: Cell::new(containers),
+        items: Cell::new(items),
         spent: Cell::new(false),
     };
     let mut reader = serde_json::Deserializer::from_slice(text);
-    let _ = Count(&left).deserialize(&mut reader);
+    let _ = Count(&left, At::Document).deserialize(&mut reader);
     if left.spent.get() {
         return Err(too_large());
     }
-    /// The list both JSON formats keep their items in.
-    #[derive(Deserialize)]
-    struct Items {
-        /// Takes no memory: `IgnoredAny` has no size.
-        items: Vec<IgnoredAny>,
-    }
-    match serde_json::from_slice::<Items>(text) {
-        Ok(list) => within(list.items.len(), items),
-        Err(_) => Ok(()),
-    }
+    Ok(())
 }
 
 struct Left {
     values: Cell<usize>,
     containers: Cell<usize>,
+    items: Cell<usize>,
     /// Something ran out.
     spent: Cell<bool>,
 }
@@ -84,9 +76,19 @@ impl Left {
     }
 }
 
+/// Where in the document a value is.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Document,
+    /// The document's `items`: the list both JSON formats keep their items in. Every one
+    /// counts when the name comes more than once; the parser keeps the last.
+    Items,
+    Inside,
+}
+
 /// Counts a value and everything inside it.
 #[derive(Clone, Copy)]
-struct Count<'a>(&'a Left);
+struct Count<'a>(&'a Left, At);
 
 impl<'de> DeserializeSeed<'de> for Count<'_> {
     type Value = ();
@@ -94,6 +96,28 @@ impl<'de> DeserializeSeed<'de> for Count<'_> {
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
         self.0.take::<D::Error>(&self.0.values)?;
         d.deserialize_any(self)
+    }
+}
+
+/// Whether an object's key is `items`, without keeping it.
+struct IsItems;
+
+impl<'de> DeserializeSeed<'de> for IsItems {
+    type Value = bool;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<bool, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for IsItems {
+    type Value = bool;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a key")
+    }
+    fn visit_str<E>(self, key: &str) -> std::result::Result<bool, E> {
+        Ok(key == "items")
     }
 }
 
@@ -122,19 +146,30 @@ impl<'de> Visitor<'de> for Count<'_> {
         Ok(())
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
-        if seq.next_element_seed(self)?.is_some() {
-            self.0.take::<A::Error>(&self.0.containers)?;
-            while seq.next_element_seed(self)?.is_some() {}
+        let Self(left, at) = self;
+        let inside = Count(left, At::Inside);
+        let mut empty = true;
+        while seq.next_element_seed(inside)?.is_some() {
+            if at == At::Items {
+                left.take::<A::Error>(&left.items)?;
+            }
+            if std::mem::take(&mut empty) {
+                left.take::<A::Error>(&left.containers)?;
+            }
         }
         Ok(())
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            self.0.take::<A::Error>(&self.0.containers)?;
-            map.next_value_seed(self)?;
-            while map.next_key::<IgnoredAny>()?.is_some() {
-                map.next_value_seed(self)?;
-            }
+        let Self(left, at) = self;
+        // An empty one too: `{}` can become a passkey or website with all its parts.
+        left.take::<A::Error>(&left.containers)?;
+        while let Some(items) = map.next_key_seed(IsItems)? {
+            let place = if items && at == At::Document {
+                At::Items
+            } else {
+                At::Inside
+            };
+            map.next_value_seed(Count(left, place))?;
         }
         Ok(())
     }
@@ -221,6 +256,13 @@ mod tests {
         }
         let own = r#"{"format":"passauth","version":1,"items":["#;
         refused(many(own, "{}", 500_001, "]}").as_bytes());
+        // A first list with nothing in it doesn't hide the one that is read.
+        let twice = r#"{"format":"passauth","version":1,"items":[],"items":["#;
+        refused(many(twice, "{}", 500_001, "]}").as_bytes());
+        // One item with endless parts: each `{}` is a whole passkey once read.
+        let keys = r#"{"format":"passauth","version":1,"items":[{"login":{"passkeys":["#;
+        let text = many(keys, "{}", 2_000_001, "]}}]}");
+        refused(&archive(&[("data.json", text.as_bytes())]));
     }
 
     /// The same inside PassAuth's own protected export.
@@ -239,13 +281,21 @@ mod tests {
         };
         let text = r#"{"a":[1,"b",null,{}],"items":[{"c":1.5},true]}"#;
         // Itself, 2 lists, 4 + 2 values in them, and the one inside "c".
-        assert!(ok(text, 10, 4, 2));
-        assert!(!ok(text, 9, 4, 2));
-        assert!(!ok(text, 10, 3, 2));
-        assert!(!ok(text, 10, 4, 1));
+        assert!(ok(text, 10, 5, 2));
+        assert!(!ok(text, 9, 5, 2));
+        assert!(!ok(text, 10, 4, 2));
+        assert!(!ok(text, 10, 5, 1));
+        // The parser takes the last of two lists, however its name is written.
+        for name in ["items", r"\u0069tems"] {
+            let text = format!(r#"{{"items":[],"{name}":[1,2]}}"#);
+            assert!(ok(&text, 10, 5, 2));
+            assert!(!ok(&text, 10, 5, 1), "{name}");
+        }
+        // Items are the document's own list only.
+        assert!(ok(r#"{"items":[{"items":[1,2,3]}]}"#, 10, 5, 1));
         // Not JSON: for the parser to say.
-        assert!(ok("{\"a\":[1,2", 10, 4, 2));
-        assert!(ok("nonsense", 10, 4, 2));
+        assert!(ok("{\"a\":[1,2", 10, 5, 2));
+        assert!(ok("nonsense", 10, 5, 2));
     }
 
     #[test]
