@@ -204,6 +204,18 @@ impl Account {
         out
     }
 
+    /// These keys sealed for one device's own unlock check (the extension's quick unlock):
+    /// `prf` is the 32-byte WebAuthn PRF output of its passkey. The copy is for this
+    /// browser's own storage only; `accountFromDevice` opens it.
+    #[wasm_bindgen(js_name = sealForDevice)]
+    pub fn seal_for_device(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] prf: JsValue,
+    ) -> R<String> {
+        let prf = zeroize::Zeroizing::new(bytes(&prf)?);
+        self.0.seal_for_device(&prf).map_err(js_err)
+    }
+
     /// Whether `bundle` (the server's account bundle object) is this account's own: its `account_id` is this
     /// account's and its private-key blob opens under this Account Key (associated data
     /// bound to that id) to this account's private key. Only the Account Key's holder can
@@ -1145,6 +1157,22 @@ pub fn login_phrase_choices(
     count: u32,
 ) -> R<Vec<String>> {
     device_login::login_phrase_choices(&string(public_key)?, count as usize).map_err(js_err)
+}
+
+/// Open the keys [`Account::seal_for_device`] sealed for `account_id` with the same passkey's
+/// PRF output. Refuse the result unless its `matchesBundle` accepts the account's bundle.
+#[wasm_bindgen(js_name = accountFromDevice)]
+pub fn account_from_device(
+    #[wasm_bindgen(unchecked_param_type = "string")] account_id: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] prf: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "string")] sealed: JsValue,
+) -> R<Account> {
+    let account_id = string(account_id)?;
+    let sealed = string(sealed)?;
+    let prf = zeroize::Zeroizing::new(bytes(&prf)?);
+    passauth_core::keys::open_for_device(&account_id, &prf, &sealed)
+        .map(Account)
+        .map_err(js_err)
 }
 
 /// Restore an unlocked account from [`Account::to_session_bytes`].

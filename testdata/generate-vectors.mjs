@@ -8,7 +8,8 @@
 // rosters, reviews and chains, key ids, key pins, key epoch pins and vault admission; byte-exact,
 // cross-checked here independently of the core with node:crypto and BigInt arithmetic), the item
 // edit counter rule (`itemRev`), Send v2's password-derived content key (`sendV2`, cross-checked
-// with node:crypto's Argon2id and HKDF) and vault manifests (`vaultManifest`: item terms, sums,
+// with node:crypto's Argon2id and HKDF), the extension's quick unlock copy (`deviceUnlock`, sealed
+// here with node:crypto) and vault manifests (`vaultManifest`: item terms, sums,
 // sealed manifests, their links and chains (forks, key replacement, baseline, pruned logs, logs
 // with rubbish in them), every verdict of the check and of "Use the server's copy", cross-checked with node:crypto's HKDF, HMAC and SHA-256, BigInt sums
 // and ChaCha20-Poly1305).
@@ -569,6 +570,7 @@ function vectors(core) {
     itemRev: itemRevVectors(core),
     sendV2: sendV2Vectors(core),
     vaultManifest: vaultManifestVectors(core),
+    deviceUnlock: deviceUnlockVectors(core),
   };
 }
 
@@ -1648,6 +1650,36 @@ function sendV2Vectors(core) {
   owner.free();
   keys.free();
   return { ...fixtures, verifier, contentKey: contentKey.toString("base64url"), data };
+}
+
+// ------------------------------------------------------------ quick unlock (the extension)
+
+/**
+ * The extension's quick unlock (crates/core/src/keys.rs `seal_for_device`): the account's keys (Account Key, then X25519
+ * private key) sealed here with a fixed nonce under HKDF-SHA256 of the passkey's PRF output, without the core.
+ */
+function deviceUnlockVectors(core) {
+  const must = (cond, what) => {
+    if (!cond) throw new Error(what);
+  };
+  const prf = Buffer.from([...Array(32).keys()].map((i) => i + 1));
+  const session = Buffer.from([...Array(64).keys()].map((i) => 200 - i));
+  const accountId = "0f7a3c52-9d1e-4b86-8a55-3e2c1b0d9f47";
+  const info = "passauth/device-unlock/v1";
+  const key = Buffer.from(hkdfSync("sha256", prf, Buffer.alloc(0), Buffer.from(info), 32));
+  const nonce = Buffer.alloc(24, 0x51);
+  const cipher = createCipheriv("chacha20-poly1305", hchacha(key, nonce.subarray(0, 16)), Buffer.concat([Buffer.alloc(4), nonce.subarray(16)]), { authTagLength: 16 });
+  cipher.setAAD(Buffer.from(`${info}/${accountId}`));
+  const box = Buffer.concat([Buffer.from([1]), nonce, cipher.update(session), cipher.final(), cipher.getAuthTag()]).toString("base64url");
+  // What the core restores, through its own session bytes (X25519 secrets are clamped only when used).
+  const same = (a, b) => Buffer.from(a).equals(Buffer.from(b));
+  const direct = core.accountFromSessionBytes(accountId, session);
+  const opened = core.accountFromDevice(accountId, prf, box);
+  must(same(opened.toSessionBytes(), direct.toSessionBytes()), "the core doesn't open a device copy sealed here");
+  const again = core.accountFromDevice(accountId, prf, direct.sealForDevice(prf));
+  must(same(again.toSessionBytes(), direct.toSessionBytes()), "sealForDevice doesn't round-trip");
+  for (const account of [direct, opened, again]) account.free();
+  return { accountId, sessionBytes: session.toString("base64url"), prf: prf.toString("base64url"), sealed: box };
 }
 
 // ------------------------------------------------------------ vault manifests
