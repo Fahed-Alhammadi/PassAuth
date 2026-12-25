@@ -194,6 +194,27 @@ test("Keep the other: the change goes; Keep both: mine is a new item '(offline c
   expect(JSON.parse(server.items.find((i) => i.id === bank.id)!.data).notes).toBe("theirs again");
 });
 
+test("a conflict of an item with files: the sheet says so, Keep mine keeps the file another device attached, the copy lists none", async () => {
+  const file = (n: number) => ({ id: `11111111-1111-4111-8111-11111111111${n}`, name: `${n}.pdf`, size: 1, key: "k" });
+  const bank = await signedIn();
+  server.editElsewhere(bank.id, { attachments: [file(1)] });
+  await vault.sync();
+  const edit = async (choice: "mine" | "both") => {
+    const e = vault.getEntry(bank.id)!;
+    down();
+    await vault.updateItem(e, { ...e.item, notes: `${choice} here` });
+    server.editElsewhere(bank.id, { notes: "there", attachments: [file(1), file(2)] });
+    await backOnline();
+    expect((await vault.offlineConflict(bank.id)).hasFiles).toBe(true);
+    await vault.resolveOfflineConflict(bank.id, choice);
+    await backOnline();
+    return server.items.map((i) => JSON.parse(i.data)).find((i) => i.notes === `${choice} here`);
+  };
+  expect((await edit("mine")).attachments).toMatchObject([{ id: file(1).id }, { id: file(2).id }]);
+  expect((await edit("both")).attachments ?? []).toStrictEqual([]);
+  expect(JSON.parse(server.items.find((i) => i.id === bank.id)!.data).attachments).toHaveLength(2);
+});
+
 test("an edit of an item deleted on another device: Save mine as a new item / Discard mine", async () => {
   const bank = await signedIn();
   down();

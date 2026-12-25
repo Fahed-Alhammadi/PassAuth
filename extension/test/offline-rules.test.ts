@@ -272,6 +272,18 @@ test("Keep mine: an edit over the server's current row; Keep the other: removed;
   expect(() => resolveConflict(c, "trash", row(), newId)).toThrow();
 });
 
+test("attached files belong to their item: a new item lists none, Keep mine lists those the server's item has now", () => {
+  const file = (id: string) => ({ id, name: `${id}.pdf`, size: 1, key: "k" });
+  const mine = { ...item("Mine"), attachments: [file("a"), file("b")] };
+  const c = change({ state: "conflict", reason: CHANGED_REASON, sent, item: mine });
+  expect(resolveConflict(c, "both", row(), () => "fresh")?.item).not.toHaveProperty("attachments");
+  expect(resolveConflict({ ...c, reason: DELETED_REASON }, "new", null, () => "fresh")?.item).not.toHaveProperty("attachments");
+  const stored = { ...item("Theirs"), attachments: [file("b"), file("c")] };
+  expect(resolveConflict(c, "mine", row(), newId, stored)?.item).toMatchObject({ name: "Mine", attachments: [{ id: "b" }, { id: "c" }] });
+  // The change itself isn't touched: another choice may still follow a failed store.
+  expect(mine.attachments).toHaveLength(2);
+});
+
 test("deleted on another device: Save mine as a new item / Discard mine", () => {
   const c = change({ state: "conflict", reason: DELETED_REASON, item: item("Mine") });
   expect(resolveConflict(c, "new", null, () => "fresh")).toMatchObject({ kind: "create", item_id: "fresh", item: { name: "Mine" }, state: "waiting" });

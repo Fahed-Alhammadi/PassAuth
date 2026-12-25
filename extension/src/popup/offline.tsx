@@ -302,6 +302,11 @@ export function ConflictPage({ id, ctx }: { id: string; ctx: Ctx }) {
                 onChange={setChoice}
                 disabled={busy}
               />
+              {view.hasFiles && (choice === "both" || choice === "new") && (
+                <p className="small muted" role="note">
+                  {choice === "both" ? "The attached files stay with the original item. The new item doesn't have them." : "The new item doesn't have the attached files."}
+                </p>
+              )}
             </>
           )}
           <ErrorText error={error} />

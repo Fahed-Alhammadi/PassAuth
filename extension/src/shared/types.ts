@@ -182,6 +182,8 @@ export interface ConflictView {
   /** Whether there is a version of this device's to show (not for a trash). */
   hasMine: boolean;
   hasTheirs: boolean;
+  /** This device's version lists attached files: a new item can't take them along, and the sheet says so. */
+  hasFiles?: boolean;
   choices: { id: "mine" | "other" | "both" | "new" | "discard" | "trash"; title: string; sub: string }[];
 }
 

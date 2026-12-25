@@ -13,6 +13,7 @@
  * (live-sync.ts) asks `liveNotice` whether a message needs a sync.
  */
 
+import { readAttachments } from "@web/lib/attachments";
 import { afterWrite, applyOwnWrite, knownSeq, mergeSync, noticeAction, type OwnWrite, type Snapshot, type SyncNotice, sameCiphertext, vaultKeyChanged } from "@web/lib/delta";
 import { approval, type SignInRequest, secretKeyToKeep } from "@web/lib/device-login";
 import { WEAK_BITS } from "@web/lib/health";
@@ -4641,6 +4642,8 @@ function conflictOf(itemId: string): OfflineChange {
   return c;
 }
 
+const hasFiles = (item: Item | null) => readAttachments(item).length > 0;
+
 /** The decision sheet "Changed on another device": both versions, the fields that differ, the choices. */
 export async function offlineConflict(itemId: string): Promise<ConflictView> {
   await loadOffline();
@@ -4658,6 +4661,7 @@ export async function offlineConflict(itemId: string): Promise<ConflictView> {
     fields: compareItems(mine, theirs),
     hasMine: !!mine,
     hasTheirs: !!theirs,
+    ...(hasFiles(mine) ? { hasFiles: true } : {}),
     choices: RESOLUTIONS[kind],
   };
 }
@@ -4668,7 +4672,7 @@ export async function resolveOfflineConflict(itemId: string, choice: Resolution)
     const at = list.findIndex((c) => c.item_id === itemId);
     const c = list[at];
     if (c?.state !== "conflict") throw new AppError(NOT_FOUND, "This change doesn't need a decision any more.");
-    const out = resolveConflict(c, choice, serverRowOf(c), () => core.newId());
+    const out = resolveConflict(c, choice, serverRowOf(c), () => core.newId(), serverEntry(itemId)?.item ?? null);
     const next = [...list];
     if (out) next[at] = out;
     else next.splice(at, 1);

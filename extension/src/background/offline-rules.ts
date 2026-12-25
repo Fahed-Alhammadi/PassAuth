@@ -4,6 +4,7 @@
  * does with each change (send, done, hold, conflict), what an error means, and the user's choices in a conflict.
  * Nothing here touches storage, the network or keys: background/vault.ts does (section "offline changes").
  */
+import { stripAttachments, withAttachmentsOf } from "@web/lib/attachments";
 import type { Item } from "@web/lib/types";
 import { DISCARD_TEXT, lostText } from "../shared/offline-text";
 
@@ -357,8 +358,11 @@ export const RESOLUTIONS: Record<ConflictKind, ResolutionChoice[]> = {
  * Keep the other / Discard mine = removed; Keep both = mine as a new item (new id, name + " (offline copy)") in the same
  * vault; Save mine as a new item = the same without the suffix; Move to trash anyway = a trash at the current revision.
  * Throws when the choice doesn't fit the conflict, or the server's row needed for it is gone (sync and decide again).
+ *
+ * Attached files belong to one item (they are encrypted for its id): a new item never lists them, and Keep mine lists
+ * the ones of the server's item now (`stored`, decrypted), so a file attached or removed on another device stays so.
  */
-export function resolveConflict(change: OfflineChange, choice: Resolution, row: ServerRow | null, newId: () => string): OfflineChange | null {
+export function resolveConflict(change: OfflineChange, choice: Resolution, row: ServerRow | null, newId: () => string, stored: Item | null = null): OfflineChange | null {
   const kind = conflictKind(change, row);
   if (!RESOLUTIONS[kind].some((r) => r.id === choice)) throw new Error("That choice doesn't fit this change.");
   const fresh = { state: "waiting" as const, reason: null, sent: null };
@@ -368,12 +372,12 @@ export function resolveConflict(change: OfflineChange, choice: Resolution, row: 
       return null;
     case "mine":
       if (!row || row.trashed || !change.item) throw new Error(DELETED_REASON);
-      return { ...change, ...fresh, kind: "edit", base_revision: row.revision };
+      return { ...change, ...fresh, kind: "edit", base_revision: row.revision, item: stored ? withAttachmentsOf(change.item, stored) : change.item };
     case "both":
     case "new": {
       if (!change.item) throw new Error("There is no version of yours to keep.");
       const name = choice === "both" ? `${change.item.name || "Untitled"}${OFFLINE_COPY_SUFFIX}` : change.item.name;
-      return { ...change, ...fresh, kind: "create", item_id: newId(), base_revision: null, item: { ...change.item, name } };
+      return { ...change, ...fresh, kind: "create", item_id: newId(), base_revision: null, item: { ...stripAttachments(change.item), name } };
     }
     case "trash":
       // Already gone on the server: nothing left to move.
