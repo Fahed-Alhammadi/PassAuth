@@ -249,7 +249,7 @@ data class SessionInfo(
     /** Unix seconds. */
     val createdAt: Long,
     val lastUsed: Long,
-    /** This app's own session (signing it out is "Log out"). */
+    /** This app's own session (signing it out is "Sign out"). */
     val current: Boolean,
     /** The device the session belongs to (a device can hold several sessions); "" when the server didn't say. */
     val deviceId: String = "",
@@ -585,7 +585,7 @@ class AccountSecurity(
         )
     }
 
-    /** Sign out one of the account's other sessions (this app's own is "Log out"). */
+    /** Sign out one of the account's other sessions (this app's own is "Sign out"). */
     suspend fun revokeSession(sessionId: String) {
         api.call("/account/sessions/${urlPart(sessionId)}", null, "DELETE", true, emptyMap())
     }

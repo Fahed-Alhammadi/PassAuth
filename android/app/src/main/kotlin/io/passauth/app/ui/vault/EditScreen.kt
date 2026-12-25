@@ -6,14 +6,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
@@ -21,6 +18,9 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -30,13 +30,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.passauth.app.data.Card
 import io.passauth.app.data.ConflictException
 import io.passauth.app.data.UserException
@@ -44,7 +44,6 @@ import io.passauth.app.data.Field
 import io.passauth.app.data.FieldType
 import io.passauth.app.data.Identity
 import io.passauth.app.data.Item
-import io.passauth.app.data.ItemCodec
 import io.passauth.app.data.ItemKind
 import io.passauth.app.data.Login
 import io.passauth.app.data.LoginUrl
@@ -53,7 +52,12 @@ import io.passauth.app.data.OtpParse
 import io.passauth.app.data.SshKey
 import io.passauth.app.data.UrlMatch
 import io.passauth.app.data.UrlMatcher
+import io.passauth.app.data.WebsiteMatching
+import io.passauth.app.ui.GeneratorSheet
+import io.passauth.app.ui.components.Announce
 import io.passauth.app.ui.components.DecisionSheet
+import io.passauth.app.ui.components.GuardChanges
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.WarningNote
 import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.PromptText
@@ -72,18 +76,12 @@ import io.passauth.app.ui.components.TextInput
 import io.passauth.app.ui.components.ToggleRow
 import io.passauth.app.ui.errorMessage
 import io.passauth.app.ui.theme.PassAuthTheme
-import io.passauth.core.generatePassword
 import kotlinx.coroutines.launch
 
-val MATCH_OPTIONS = listOf(
-    UrlMatch.Default to "Default (app setting)",
-    UrlMatch.Domain to "Base domain",
-    UrlMatch.Host to "Host",
-    UrlMatch.StartsWith to "Starts with",
-    UrlMatch.Regex to "Regular expression",
-    UrlMatch.Exact to "Exact",
-    UrlMatch.Never to "Never",
-)
+/** "Website matching" of one website of a login. */
+private val ITEM_MATCH_OPTIONS = listOf(UrlMatch.Default to "Default (app setting)") + WebsiteMatching.OPTIONS
+
+private const val NAME_MISSING = "Give this item a name."
 
 /** Said after a save that waits on this phone (offline changes). */
 private const val WAITING_NOTE = "Saved on this device. It's sent when PassAuth reaches your server."
@@ -93,14 +91,12 @@ private const val WAITING_NOTE = "Saved on this device. It's sent when PassAuth 
 fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealth: Boolean = false) {
     val vault by ctx.repo.vault.collectAsStateWithLifecycle()
     val v = vault ?: return
-    // The item as it was when editing started: if live sync brings a newer version meanwhile,
-    // saving reports the conflict (revision check) instead of silently overwriting it.
     val current = id?.let { v.get(it) }
-    val entry = remember(id, current == null) { current }
+    val drafts = viewModel(key = "editor:${ctx.state.activeId}") { EditorViewModel(ctx.repo.vault) }
     // Opened from Password health: saving or leaving goes back there.
     val done = { to: String? -> ctx.go(if (fromHealth) Route.Settings(HEALTH) else if (to != null) Route.ItemView(to) else Route.Vault) }
     // Live sync can remove the item while it's open: say so instead of closing silently.
-    val gone = id != null && (current == null || entry == null)
+    val gone = id != null && current == null
     LaunchedEffect(gone) {
         if (gone) {
             ctx.notify("This item was deleted on another device.")
@@ -109,37 +105,68 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
     }
     if (gone) return
 
-    // Saved as JSON so edits survive rotation.
-    var json by rememberSaveable { mutableStateOf(ItemCodec.encode(entry?.item ?: Item.empty(kind ?: ItemKind.Login))) }
-    val item = remember(json) { ItemCodec.decode(json) }
-    fun set(next: Item) {
-        json = ItemCodec.encode(next)
-        // Typing doesn't reach onUserInteraction: count it as activity for the vault timeout.
-        ctx.graph.lock.touch()
+    // The item as it was when editing started: if live sync brings a newer version meanwhile,
+    // saving reports the conflict (revision check) instead of silently overwriting it.
+    val draft = remember(drafts, id, kind) {
+        drafts.draft(id ?: "new:${kind?.name}") {
+            // New items go to the account's own vault unless the user picks another one.
+            EditorDraft(current, current?.item ?: Item.empty(kind ?: ItemKind.Login), current?.vaultId ?: v.defaultVault?.id.orEmpty())
+        }
     }
-    fun login(f: (Login) -> Login) = set(item.copy(login = f(item.login!!)))
-    fun card(f: (Card) -> Card) = set(item.copy(card = f(item.card!!)))
-    fun identity(f: (Identity) -> Identity) = set(item.copy(identity = f(item.identity!!)))
-    fun ssh(f: (SshKey) -> SshKey) = set(item.copy(sshKey = f(item.sshKey!!)))
+    // Left (not when the activity is only recreated): nothing of it is kept.
+    DisposableEffect(drafts) { onDispose { if (!ctx.activity.isChangingConfigurations) drafts.clear() } }
+    // Nothing typed here could be saved. (A role taken away while something is typed: the save says so.)
+    val viewOnly = current != null && !v.canWrite(current) && !draft.changed
+    LaunchedEffect(viewOnly) {
+        if (viewOnly) {
+            ctx.notify("You can only view items in this vault.")
+            done(id)
+        }
+    }
+    if (viewOnly) return
+    val entry = draft.entry
+    val item = draft.item
+    fun set(next: Item) {
+        draft.item = next
+    }
+    fun login(f: (Login) -> Login) = set(draft.item.copy(login = f(draft.item.login!!)))
+    fun card(f: (Card) -> Card) = set(draft.item.copy(card = f(draft.item.card!!)))
+    fun identity(f: (Identity) -> Identity) = set(draft.item.copy(identity = f(draft.item.identity!!)))
+    fun ssh(f: (SshKey) -> SshKey) = set(draft.item.copy(sshKey = f(draft.item.sshKey!!)))
 
     val writable = v.writable
     // What "Default" resolves to for the pattern notes under the websites.
     val defaultMatch = ctx.state.settings.defaultMatch
-    // New items go to the account's own vault unless the user picks another one.
-    var vaultId by rememberSaveable { mutableStateOf(entry?.vaultId ?: v.defaultVault?.id.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var conflict by remember { mutableStateOf<Item?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    // A new item's id, the same for every Save of this editor: if an earlier Save reached the
-    // server but its answer didn't come back, the next one doesn't add the item twice.
-    val newItemId = rememberSaveable { java.util.UUID.randomUUID().toString() }
+    var nameMissing by remember { mutableStateOf(false) }
+    var generating by remember { mutableStateOf(false) }
+    // The setup key a save was held back for: it doesn't make codes.
+    var badKey by remember { mutableStateOf<String?>(null) }
     val label = item.kind.label.lowercase()
+    val scroll = rememberScrollState()
+    val nameFocus = remember { FocusRequester() }
 
-    fun save() {
+    /** Save sits in the top bar too: what went wrong is shown at the top of the form, in view. */
+    fun fail(message: String?) {
+        error = message
+        ctx.scope.launch { scroll.animateScrollTo(0) }
+    }
+
+    /** [keyAccepted]: the user wants a setup key that doesn't make codes saved as it is. */
+    fun save(keyAccepted: Boolean = false) {
         if (busy) return
         error = null
-        if (item.name.isBlank()) return run { error = "Give this item a name." }
-        if (vaultId.isEmpty()) return run { error = if (writable.isEmpty()) "You don't have a vault you can write to." else "Choose a vault for this item." }
+        if (item.name.isBlank()) {
+            nameMissing = true
+            runCatching { nameFocus.requestFocus() }
+            return fail(null)
+        }
+        val key = item.login?.totp?.trim().orEmpty()
+        if (!keyAccepted && key.isNotEmpty() && key != entry?.item?.login?.totp?.trim() && !makesCodes(key)) return run { badKey = key }
+        val vaultId = draft.vaultId
+        if (vaultId.isEmpty()) return fail(if (writable.isEmpty()) "You don't have a vault you can write to." else "Choose a vault for this item.")
         val clean = item.copy(
             name = item.name.trim(),
             folder = item.folder?.trim()?.ifEmpty { null },
@@ -154,7 +181,7 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
                     ctx.notify(if (ctx.repo.vault.value?.change(entry.id) != null) WAITING_NOTE else "Changes saved.")
                     done(entry.id)
                 } else {
-                    val newId = ctx.repo.createItem(clean, vaultId, id = newItemId)
+                    val newId = ctx.repo.createItem(clean, vaultId, id = draft.newItemId)
                     ctx.notify(if (ctx.repo.vault.value?.change(newId) != null) WAITING_NOTE else "Item saved.")
                     done(newId)
                 }
@@ -162,7 +189,7 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
                 conflict = clean
                 busy = false
             } catch (e: Exception) {
-                error = errorMessage(e)
+                fail(errorMessage(e))
                 busy = false
             }
         }
@@ -185,10 +212,26 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
                 conflict = mine
                 busy = false
             } catch (e: Exception) {
-                error = errorMessage(e)
+                fail(errorMessage(e))
                 busy = false
             }
         }
+    }
+
+    val leave = { done(entry?.id) }
+    val askLeave = { ctx.leave.leave(leave) }
+    GuardChanges(ctx.leave, draft.changed, busy, "this item", leave)
+    if (generating) GeneratorSheet(ctx, { generating = false }) { p -> login { it.copy(password = p) } }
+    if (badKey != null) {
+        DecisionSheet(
+            onDismiss = { badKey = null },
+            title = "Save this setup key anyway?",
+            subtitle = item.name,
+            actions = {
+                PrimaryButton("Save anyway", { badKey = null; save(keyAccepted = true) })
+                QuietActions { QuietButton("Keep editing", { badKey = null }) }
+            },
+        ) { PromptText("This key can't make codes. Copy the setup key from the website again. It has only letters and numbers.") }
     }
 
     conflict?.let { mine ->
@@ -211,17 +254,19 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
 
     Scaffold(
         topBar = {
-            PageBar(if (entry != null) "Edit $label" else "New $label", onBack = { done(entry?.id) }) {
-                TextButton(onClick = ::save, enabled = !busy) { Text("Save", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
+            PageBar(if (entry != null) "Edit $label" else "New $label", onBack = askLeave) {
+                TextButton(onClick = { save() }, enabled = !busy) { Text("Save", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
             }
         },
     ) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding, scroll = scroll) {
+            ErrorText(error)
+            Announce(if (nameMissing) NAME_MISSING else null)
             Group(null) {
-                TextInput(item.name, { set(item.copy(name = it)) }, "Name")
+                TextInput(
+                    item.name, { set(item.copy(name = it)); nameMissing = false }, "Name",
+                    modifier = Modifier.focusRequester(nameFocus), problem = if (nameMissing) NAME_MISSING else null,
+                )
             }
 
             item.login?.let { l ->
@@ -229,12 +274,7 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
                     TextInput(l.username, { u -> login { it.copy(username = u) } }, "Username", keyboardType = KeyboardType.Email)
                     PasswordField(
                         l.password, { p -> login { it.copy(password = p) } }, "Password", mono = true,
-                        onGenerate = {
-                            ctx.launch {
-                                val p = generatePassword(null)
-                                login { it.copy(password = p) }
-                            }
-                        },
+                        onGenerate = { generating = true },
                     )
                     StrengthMeter(l.password)
                     TotpInput(ctx, l.totp.orEmpty()) { t -> login { it.copy(totp = t.ifEmpty { null }) } }
@@ -251,9 +291,9 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
                                 Icon(Icons.Outlined.Delete, "Remove website")
                             }
                         }
-                        SelectField("Match detection", MATCH_OPTIONS, u.match, { m ->
+                        SelectField("Website matching", ITEM_MATCH_OPTIONS, u.match, { m ->
                             login { it.copy(urls = it.urls.mapIndexed { j, x -> if (j == n) x.copy(match = m) else x }) }
-                        })
+                        }, hint = WebsiteMatching::example)
                         // A website run as a regular expression: why the core refuses it, or that it isn't tied to one site.
                         val note = remember(u.url, u.match, defaultMatch) { UrlMatcher.patternNote(u.url, u.match, defaultMatch) }
                         if (note != null) WarningNote(note)
@@ -372,17 +412,16 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
                         suggestions.take(8).forEach { f -> AssistChip(onClick = { set(item.copy(folder = f)) }, label = { Text(f) }) }
                     }
                 }
-                if (entry == null && (writable.size > 1 || vaultId.isEmpty() && writable.isNotEmpty())) {
-                    SelectField("Vault", writable.map { it.id to it.name }, vaultId, { vaultId = it })
+                if (entry == null && (writable.size > 1 || draft.vaultId.isEmpty() && writable.isNotEmpty())) {
+                    SelectField("Vault", writable.map { it.id to it.name }, draft.vaultId, { draft.vaultId = it })
                 }
                 ToggleRow("Favorite", item.favorite, { set(item.copy(favorite = it)) })
             }
 
-            ErrorText(error)
             // The same action as "Save" in the top bar, within reach at the end of the form.
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                PrimaryButton(if (busy) "Saving…" else "Save", ::save, busy = busy)
-                QuietActions { QuietButton("Cancel", { done(entry?.id) }, enabled = !busy) }
+                PrimaryButton(if (busy) "Saving…" else "Save", { save() }, busy = busy)
+                QuietActions { QuietButton("Cancel", askLeave, enabled = !busy) }
             }
         }
     }
@@ -400,3 +439,6 @@ private fun Group(title: String?, content: @Composable ColumnScope.() -> Unit) {
 
 /** A valid plain key is stored cleaned up (upper case, no spaces); URIs and anything else stay as typed. */
 private fun normalizeTotp(value: String): String = (OtpAuth.parse(value) as? OtpParse.Valid)?.key?.value ?: value
+
+/** Whether the core makes codes with this setup key. */
+private fun makesCodes(key: String): Boolean = runCatching { currentTotp(key) }.isSuccess

@@ -7,14 +7,11 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContactEmergency
 import androidx.compose.material.icons.outlined.Key
@@ -57,7 +54,9 @@ import io.passauth.app.data.RosterState
 import io.passauth.app.data.RotationReport
 import io.passauth.app.data.ServerRoster
 import io.passauth.app.data.Tone
+import io.passauth.app.ui.FeatureNote
 import io.passauth.app.ui.Route
+import io.passauth.app.ui.ServerFeatureText
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.data.MasterProof
 import io.passauth.app.ui.auth.SecretKeyAsk
@@ -68,6 +67,7 @@ import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.DecisionSheet
 import io.passauth.app.ui.components.ErrorText
 import io.passauth.app.ui.components.PageBar
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PasswordField
 import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.PromptText
@@ -177,10 +177,7 @@ fun EmergencyScreen(ctx: UiCtx) {
     val pendingShared = waiting.filter { it.id in sharedIds }
 
     Scaffold(topBar = { PageBar("Emergency access", onBack = { ctx.go(Route.Settings()) }) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding) {
             Text(
                 "Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. PassAuth tells you when they ask, and you have the " +
                     "waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.",
@@ -198,6 +195,7 @@ fun EmergencyScreen(ctx: UiCtx) {
                 )
             }
             ErrorText(error)
+            if (features == null && (lists != null || error != null)) FeatureNote(ServerFeatureText.UNKNOWN, retry = { reload++ })
             roster?.problem?.let { problem ->
                 CardSection(null) {
                     Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -250,9 +248,8 @@ fun EmergencyScreen(ctx: UiCtx) {
                     },
                 )
             }
-            if (enabled) {
-                Button(onClick = { asking = Asking.Add }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Add a trusted contact") }
-            }
+            // Off while the server doesn't offer it (the notice above says so), as the cards' buttons.
+            Button(onClick = { asking = Asking.Add }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Add a trusted contact") }
 
             SectionTitle("People who trust you")
             if (l != null && l.asGrantee.isEmpty()) Muted("Nobody has named you as their emergency contact.")
@@ -453,9 +450,9 @@ private fun ContactCard(g: Grant, enabled: Boolean, unlisted: Boolean, removed: 
             )
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (enabled && unlisted) Button(onClick = { onAsk(Asking.Again(g)) }) { Text("Confirm again…") }
-            if (enabled && !removed && GrantorAction.Confirm in actions) {
-                Button(onClick = { onAsk(Asking.Confirm(g)) }) { Text(if (g.reconfirm) "Check and confirm again…" else "Check and confirm…") }
+            if (unlisted) Button(onClick = { onAsk(Asking.Again(g)) }, enabled = enabled) { Text("Confirm again…") }
+            if (!removed && GrantorAction.Confirm in actions) {
+                Button(onClick = { onAsk(Asking.Confirm(g)) }, enabled = enabled) { Text(if (g.reconfirm) "Check and confirm again…" else "Check and confirm…") }
             }
             if (GrantorAction.Approve in actions) Button(onClick = { onAsk(Asking.Approve(g)) }) { Text("Approve now…") }
             if (GrantorAction.Reject in actions) OutlinedButton(onClick = onReject) { Text("Reject request") }
@@ -481,7 +478,7 @@ private fun TrustingCard(g: Grant, enabled: Boolean, onAccept: () -> Unit, onAsk
     val actions = Emergency.granteeActions(g)
     GrantCard(display(g.grantor.name, g.grantor.email, who), g, status.label, status.text, status.tone) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (enabled && GranteeAction.Accept in actions) Button(onClick = onAccept) { Text("Accept") }
+            if (GranteeAction.Accept in actions) Button(onClick = onAccept, enabled = enabled) { Text("Accept") }
             if (GranteeAction.Decline in actions) {
                 TextButton(
                     onClick = { onAsk(Asking.Leave(g, decline = true)) },
@@ -489,8 +486,8 @@ private fun TrustingCard(g: Grant, enabled: Boolean, onAccept: () -> Unit, onAsk
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("Decline…") }
             }
-            if (enabled && GranteeAction.Request in actions) OutlinedButton(onClick = { onAsk(Asking.Request(g)) }) { Text("Ask for access…") }
-            if (enabled && GranteeAction.View in actions) Button(onClick = onView) { Text("View $who's vaults") }
+            if (GranteeAction.Request in actions) OutlinedButton(onClick = { onAsk(Asking.Request(g)) }, enabled = enabled) { Text("Ask for access…") }
+            if (GranteeAction.View in actions) Button(onClick = onView, enabled = enabled) { Text("View $who's vaults") }
             if (GranteeAction.Remove in actions) {
                 TextButton(
                     onClick = { onAsk(Asking.Leave(g, decline = false)) },
@@ -772,10 +769,7 @@ private fun EmergencyVaultScreen(ctx: UiCtx, g: Grant, back: () -> Unit) {
         return EmergencyItemScreen(ctx, g, entry, view?.vaults?.firstOrNull { it.first == entry.vaultId }?.second ?: "Vault") { opened = null }
     }
     Scaffold(topBar = { PageBar("$who's vaults", onBack = back) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        PageColumn(padding, spacing = 12.dp) {
             Alert("View only. Nothing of it is saved on this phone: it's gone when you leave this page or PassAuth locks.")
             ErrorText(error)
             val v = view
@@ -829,10 +823,7 @@ private fun EmergencyVaultScreen(ctx: UiCtx, g: Grant, back: () -> Unit) {
 private fun EmergencyItemScreen(ctx: UiCtx, g: Grant, e: io.passauth.app.data.GrantorEntry, vaultName: String, back: () -> Unit) {
     val i = e.item
     Scaffold(topBar = { PageBar(i.name.ifEmpty { "Untitled" }, onBack = back) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding) {
             Muted("In ${Emergency.personName(g.grantor)}'s vault $vaultName. View only.")
             io.passauth.app.ui.vault.ItemDetailCards(ctx, i)
             io.passauth.app.ui.vault.AttachmentsCard(ctx, e.id, i, canWrite = false, readOnly = true) { a ->

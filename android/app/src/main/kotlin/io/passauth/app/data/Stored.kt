@@ -70,6 +70,24 @@ data class Settings(
      * Android's notifications permission; on by default, so allowing it turns them on.
      */
     val signInNotifications: Boolean = true,
+    /** The password generator's choices as last used (never a generated password). */
+    val generator: GeneratorOptions = GeneratorOptions(),
+)
+
+/** What the password generator makes: a password, or a passphrase of words. */
+@Serializable
+data class GeneratorOptions(
+    val passphrase: Boolean = false,
+    val length: Int = 20,
+    val upper: Boolean = true,
+    val lower: Boolean = true,
+    val digits: Boolean = true,
+    val symbols: Boolean = true,
+    val avoidAmbiguous: Boolean = false,
+    val words: Int = 5,
+    val separator: String = "-",
+    val capitalize: Boolean = true,
+    val number: Boolean = true,
 )
 
 const val BACKGROUND_SYNC_DEFAULT = 120
@@ -115,6 +133,8 @@ data class AccountData(
     val policies: Policies? = null,
     /** The server's `limits.max_import_items` asked with [features] (how many items one batch request may name); null until then. */
     val maxImportItems: Int? = null,
+    /** The server deletes items after this many days in the trash (`/sync` `trash_days`; 0 = never); null until a server said so. */
+    val trashDays: Long? = null,
     /** How many offline changes wait on this device (the list itself is sealed with the account key); shown before they'd be lost. */
     val pendingChanges: Int = 0,
     /**
@@ -159,7 +179,7 @@ data class Onboarding(
     val offerBiometric: Boolean = false,
     /** Android was asked for the notifications permission (tells "not asked" from "denied for good"). */
     val notificationsAsked: Boolean = false,
-    /** The vault card offering sign-in request notifications was dismissed (device-wide, kept). */
+    /** Of the vault card that offered sign-in request notifications (removed): kept so older stored data still reads. */
     val pushOfferDismissed: Boolean = false,
 )
 

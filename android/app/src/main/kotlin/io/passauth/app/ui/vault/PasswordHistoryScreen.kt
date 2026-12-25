@@ -1,13 +1,9 @@
 package io.passauth.app.ui.vault
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -21,7 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +31,7 @@ import io.passauth.app.ui.Route
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.PageBar
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.theme.PassAuthTheme
 
 /** An item's previous passwords, newest first: masked, with reveal and copy. */
@@ -47,10 +44,7 @@ fun PasswordHistoryScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
     val history = PasswordHistory.entries(entry.item.passwordHistory)
 
     Scaffold(topBar = { PageBar("Password history", onBack = { ctx.go(Route.ItemView(id, fromHealth)) }) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        PageColumn(padding, spacing = 12.dp) {
             Text(
                 "Earlier passwords of ${entry.item.name.ifEmpty { "this item" }}. PassAuth keeps the last 20.",
                 style = MaterialTheme.typography.bodyMedium, color = PassAuthTheme.colors.muted,
@@ -61,7 +55,7 @@ fun PasswordHistoryScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
                 }
                 history.forEachIndexed { n, change ->
                     if (n > 0) HorizontalDivider(color = PassAuthTheme.colors.line)
-                    var show by rememberSaveable("history-$n") { mutableStateOf(false) }
+                    var show by remember(id, change) { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
                             Text(

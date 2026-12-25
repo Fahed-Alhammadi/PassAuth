@@ -2,7 +2,7 @@ package io.passauth.app.data
 
 import java.net.URLDecoder
 
-/** An authenticator key ready for the item's `login.totp` field. */
+/** A setup key ready for the item's `login.totp` field. */
 data class OtpKey(
     /** What is stored: the full `otpauth://totp/…` URI, or a bare base32 secret. */
     val value: String,
@@ -23,7 +23,7 @@ sealed interface OtpParse {
 }
 
 /**
- * Reads authenticator keys from scanned QR codes, the clipboard or typing:
+ * Reads setup keys from scanned QR codes, the clipboard or typing:
  * `otpauth://totp/…` URIs (kept whole, as the web vault stores them) and plain
  * base32 secrets. The checks mirror the core's TOTP parser (`crates/core/src/totp.rs`),
  * so anything accepted here produces codes.
@@ -39,7 +39,7 @@ object OtpAuth {
             lower.startsWith("otpauth-migration:") -> OtpParse.Invalid(
                 "This is an authenticator app's export of several accounts. Scan the QR code a website shows when you set up two-step login.",
             )
-            lower.startsWith("otpauth://hotp/") -> OtpParse.Invalid("This is a counter-based key. PassAuth supports time-based keys only.")
+            lower.startsWith("otpauth://hotp/") -> OtpParse.Invalid("This key makes counter-based codes (HOTP). PassAuth supports only codes that change with time.")
             lower.startsWith(PREFIX) -> parseUri(PREFIX + text.substring(PREFIX.length))
             lower.contains("://") -> OtpParse.Invalid("This isn't a setup key. Look for a QR code or key on the website's two-step login setup page.")
             else -> {

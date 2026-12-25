@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -80,6 +81,8 @@ import io.passauth.app.ui.components.PageBar
 import io.passauth.app.ui.components.SiteIcon
 import io.passauth.app.ui.components.Tile
 import io.passauth.app.ui.components.cardSegment
+import io.passauth.app.ui.components.pageInsets
+import io.passauth.app.ui.components.pageListPadding
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Radius
 import io.passauth.app.ui.theme.Space
@@ -110,7 +113,7 @@ private fun passwordOf(e: Entry) = e.item.login?.password.orEmpty()
  * its editor when the user can change it (saving comes back here), else its page.
  */
 @Composable
-fun HealthScreen(ctx: UiCtx) {
+fun HealthScreen(ctx: UiCtx, list: LazyListState) {
     val health = ctx.graph.health
     val vault by ctx.repo.vault.collectAsStateWithLifecycle()
     val check by health.state.collectAsStateWithLifecycle()
@@ -127,7 +130,7 @@ fun HealthScreen(ctx: UiCtx) {
         val unchecked = remember(report, results) { results?.let { r -> report.logins.count { passwordOf(it) !in r } } ?: 0 }
         val reusedLogins = report.reused.sumOf { it.size }
         val weak = remember(report) { report.weak.sortedWith(byName) }
-        LazyColumn(Modifier.padding(padding).fillMaxSize(), contentPadding = PaddingValues(Space.l)) {
+        LazyColumn(Modifier.pageInsets(padding).fillMaxSize(), state = list, contentPadding = pageListPadding()) {
             item(key = "intro") {
                 Text(INTRO, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

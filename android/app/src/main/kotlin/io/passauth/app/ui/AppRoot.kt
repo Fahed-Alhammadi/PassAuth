@@ -4,9 +4,15 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.Lock
@@ -18,10 +24,12 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -45,6 +53,9 @@ import io.passauth.app.data.DeviceLogin
 import io.passauth.app.data.ServerErrors
 import io.passauth.app.data.ShownText
 import io.passauth.app.data.UserException
+import io.passauth.app.ui.components.AnnouncerHost
+import io.passauth.app.ui.components.LeaveGuard
+import io.passauth.app.ui.components.LocalOnTyping
 import io.passauth.core.CoreException
 import io.passauth.app.data.ItemKind
 import io.passauth.app.data.Status
@@ -91,13 +102,17 @@ class UiCtx(
     val scope: CoroutineScope,
     val notify: (String) -> Unit,
     val go: (Route) -> Unit,
+    /** As [notify] for something that went wrong: it stays longer and has a close mark. */
+    val warn: (String) -> Unit = notify,
+    /** Asks before unsaved text on the open page is lost. */
+    val leave: LeaveGuard = LeaveGuard(),
 ) {
     val repo: VaultRepository get() = graph.repo
 
-    fun copy(text: String, label: String) {
-        val after = graph.clipboard.copy(text, label)
-        notify(copiedNote(label, after))
-    }
+    fun copy(text: String, label: String) = notify(copied(text, label))
+
+    /** Copies [text] and returns what to say about it, for a sheet that covers the notices. */
+    fun copied(text: String, label: String): String = copiedNote(label, graph.clipboard.copy(text, label))
 
     /** Run an action, showing its error as a notice. */
     fun launch(block: suspend () -> Unit): Job = scope.launch {
@@ -106,7 +121,7 @@ class UiCtx(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            notify(errorMessage(e))
+            warn(errorMessage(e))
         }
     }
 
@@ -114,7 +129,19 @@ class UiCtx(
         runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) }
             .onFailure { notify("No app can open this address.") }
     }
+
+    /** Android's share sheet for [text]; false when nothing can take it. */
+    fun share(text: String, title: String): Boolean {
+        // The vault stays open while the share sheet is in front, also with "Immediately".
+        graph.lock.expectSystemScreen()
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        return runCatching { activity.startActivity(Intent.createChooser(send, title)) }.isSuccess
+    }
 }
+
+/** How long an error notice stays: until it's closed when it has a reference to write down, else Android's long time. */
+internal fun warningDuration(text: String): SnackbarDuration =
+    if (text.contains("reference", ignoreCase = true)) SnackbarDuration.Indefinite else SnackbarDuration.Long
 
 /**
  * One wording for errors across the app. A server's answer always gets the app's own words
@@ -167,8 +194,17 @@ fun AppRoot(graph: AppGraph, state: AppState, activity: MainActivity) {
             }.let { }
         }
     }
+    val warn: (String) -> Unit = remember {
+        { text: String ->
+            scope.launch {
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar(text, withDismissAction = true, duration = warningDuration(text))
+            }.let { }
+        }
+    }
+    val leave = remember { LeaveGuard { notify("Wait until PassAuth finishes.") } }
     var route by rememberSaveable(state.activeId, stateSaver = RouteSaver) { mutableStateOf<Route>(Route.Vault) }
-    val ctx = UiCtx(graph, state, activity, scope, notify) { route = it }
+    val ctx = UiCtx(graph, state, activity, scope, notify, { route = it }, warn, leave)
     LaunchedEffect(state.status, state.twoStepRequired) { if (state.status != Status.Unlocked || state.twoStepRequired) route = Route.Vault }
     // Sign-in requests from new devices: asked for whenever the vault is open here (and by live sync).
     val vaultOpen = state.status == Status.Unlocked && !state.twoStepRequired
@@ -189,8 +225,8 @@ fun AppRoot(graph: AppGraph, state: AppState, activity: MainActivity) {
     LaunchedEffect(requested, state.status, state.twoStepRequired) {
         val r = requested ?: return@LaunchedEffect
         if (state.status == Status.Unlocked && !state.twoStepRequired) {
-            route = r
             activity.requestedRoute.value = null
+            leave.leave { route = r }
         }
     }
     // Dark status bar icons on the light page colour, light ones in dark mode.
@@ -202,7 +238,8 @@ fun AppRoot(graph: AppGraph, state: AppState, activity: MainActivity) {
         }
     }
 
-    Scaffold(
+    // Typing in any field counts as use for "Lock after".
+    CompositionLocalProvider(LocalOnTyping provides graph.lock::touch) { AnnouncerHost { Scaffold(
         snackbarHost = {
             // Item pages have their own footer (Edit, trash): keep notices above it.
             val aboveFooter = state.status == Status.Unlocked && !state.twoStepRequired && route is Route.ItemView
@@ -218,22 +255,24 @@ fun AppRoot(graph: AppGraph, state: AppState, activity: MainActivity) {
                         indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                     )
                     NavigationBarItem(
-                        selected = route is Route.Vault, onClick = { route = Route.Vault },
+                        selected = route is Route.Vault, onClick = { leave.leave { route = Route.Vault } },
                         icon = { Icon(Icons.Outlined.Lock, null) }, label = { Text("Vault") }, colors = navColors,
                     )
                     NavigationBarItem(
-                        selected = route is Route.Generator, onClick = { route = Route.Generator },
+                        selected = route is Route.Generator, onClick = { leave.leave { route = Route.Generator } },
                         icon = { Icon(Icons.Outlined.Casino, null) }, label = { Text("Generator") }, colors = navColors,
                     )
                     NavigationBarItem(
-                        selected = route is Route.Settings, onClick = { route = Route.Settings() },
+                        selected = route is Route.Settings, onClick = { leave.leave { route = Route.Settings() } },
                         icon = { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") }, colors = navColors,
                     )
                 }
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
+        // Consumed, so a page's own bars and the keyboard don't add this space a second time.
+        val bottom = PaddingValues(bottom = padding.calculateBottomPadding())
+        Box(Modifier.fillMaxSize().padding(bottom).consumeWindowInsets(bottom)) {
             if (!state.loaded) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
                 return@Box
@@ -258,12 +297,17 @@ fun AppRoot(graph: AppGraph, state: AppState, activity: MainActivity) {
                 }
             }
         }
-    }
+    } } }
 }
+
+/** Where the long pages were scrolled to, kept while another page is open; gone with a lock or another account. */
+class PageScrolls(val vault: LazyListState, val health: LazyListState, val trash: LazyListState, val settings: ScrollState)
 
 @Composable
 private fun Main(ctx: UiCtx, route: Route, go: (Route) -> Unit) {
     var filter by remember { mutableStateOf(ListFilter()) }
+    // Only positions are kept here, never a page's state: that could bring a form's secrets back.
+    val scrolls = PageScrolls(rememberLazyListState(), rememberLazyListState(), rememberLazyListState(), rememberScrollState())
     BackHandler(enabled = route != Route.Vault) {
         go(
             when (route) {
@@ -285,13 +329,13 @@ private fun Main(ctx: UiCtx, route: Route, go: (Route) -> Unit) {
     }
     LaunchedEffect(Unit) { runCatching { ctx.repo.refreshIfStale() } }
     when (route) {
-        Route.Vault -> VaultListScreen(ctx, filter) { filter = it }
+        Route.Vault -> VaultListScreen(ctx, filter, scrolls.vault) { filter = it }
         is Route.ItemView -> ItemScreen(ctx, route.id, route.fromHealth)
         is Route.Edit -> EditScreen(ctx, id = route.id, fromHealth = route.fromHealth)
         is Route.History -> PasswordHistoryScreen(ctx, route.id, route.fromHealth)
         is Route.New -> EditScreen(ctx, kind = route.kind)
         Route.Generator -> GeneratorScreen(ctx)
-        is Route.Settings -> SettingsScreen(ctx, route.section)
+        is Route.Settings -> SettingsScreen(ctx, route.section, scrolls)
         is Route.Invitations -> InvitationsScreen(ctx, route.fromVault)
     }
 }

@@ -4,14 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material3.Button
@@ -49,6 +46,7 @@ import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.DecisionSheet
 import io.passauth.app.ui.components.PageBar
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.PromptText
 import io.passauth.app.ui.components.QuietActions
@@ -80,10 +78,7 @@ fun InvitationsScreen(ctx: UiCtx, fromVault: Boolean) {
     val back = { ctx.go(if (fromVault) Route.Vault else Route.Settings()) }
 
     Scaffold(topBar = { PageBar("Vault invitations", onBack = back) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding) {
             Text(InvitationText.INTRO, style = MaterialTheme.typography.bodyMedium)
             if (invitations.isEmpty() && sharing.consent.isEmpty()) {
                 Muted("There are no invitations waiting.")

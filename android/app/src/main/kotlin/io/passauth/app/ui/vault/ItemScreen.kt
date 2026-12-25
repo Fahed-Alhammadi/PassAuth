@@ -10,13 +10,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -60,9 +58,9 @@ import io.passauth.app.data.Entry
 import io.passauth.app.data.FieldType
 import io.passauth.app.data.PasswordHistory
 import io.passauth.app.data.Role
+import io.passauth.app.data.Trash
 import io.passauth.app.data.VaultInfo
-import io.passauth.app.data.UrlMatch
-import io.passauth.app.data.UrlMatcher
+import io.passauth.app.data.WebsiteMatching
 import io.passauth.app.ui.HEALTH
 import io.passauth.app.ui.Route
 import io.passauth.app.ui.UiCtx
@@ -73,6 +71,7 @@ import io.passauth.app.ui.components.ChoiceRow
 import io.passauth.app.ui.components.DecisionSheet
 import io.passauth.app.ui.components.GroupCard
 import io.passauth.app.ui.components.GroupLabel
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.PromptText
 import io.passauth.app.ui.components.QuietActions
@@ -86,6 +85,7 @@ import io.passauth.app.ui.components.PageBar
 import io.passauth.app.ui.components.SiteIcon
 import io.passauth.app.ui.components.TotpRing
 import io.passauth.app.ui.components.ValueText
+import io.passauth.app.ui.components.pageWidth
 import io.passauth.app.ui.theme.PassAuthTheme
 import java.text.DateFormat
 import java.util.Date
@@ -132,7 +132,7 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
                 }, danger = true)
                 QuietActions { QuietButton("Cancel", { confirmDelete = false }) }
             },
-        ) { PromptText("It stays in the trash until you restore it or delete it forever in Settings → Trash.") }
+        ) { PromptText("${Trash.rule(ctx.state.trashDays, listOfNotNull(v.vaults.firstOrNull { it.id == entry.vaultId }))} You can restore it in Settings → Trash.") }
     }
 
     if (moving) {
@@ -164,7 +164,7 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
         bottomBar = {
             if (canWrite) {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
-                    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.navigationBarsPadding().pageWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = { ctx.go(Route.Edit(id, fromHealth)) }) { Text("Edit") }
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { confirmDelete = true }) {
@@ -175,10 +175,7 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
             }
         },
     ) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding) {
             if (entry.id in v.rolledBack) Alert(io.passauth.app.data.ItemRevs.ITEM_WARNING, AlertKind.Error)
             v.change(entry.id)?.let { ChangeCard(ctx, i.name.ifEmpty { "Untitled" }, it) }
             CardSection(null) {
@@ -191,7 +188,7 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
                     Meta(Icons.Outlined.Folder, i.folder?.takeIf { it.isNotEmpty() } ?: "No folder")
                     Meta(
                         Icons.Outlined.Lock,
-                        v.vaultName(entry.vaultId) + (v.vaults.firstOrNull { it.id == entry.vaultId }?.trust?.let(io.passauth.app.data.SignedSharing::label)?.let { " · $it" } ?: ""),
+                        v.vaultName(entry.vaultId) + (v.vaults.firstOrNull { it.id == entry.vaultId }?.trust?.let(io.passauth.app.data.SignedSharing::label)?.let { " · $it" } ?: "") + (if (canWrite) "" else " · View only"),
                     )
                 }
             }
@@ -243,15 +240,18 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
 fun ItemDetailCards(ctx: UiCtx, i: io.passauth.app.data.Item, passwordNotes: @Composable () -> Unit = {}) {
     val l = i.login
     var code by remember { mutableStateOf<TotpCodeView?>(null) }
+    // Known after the first try, so the row doesn't flash while the first code is made.
+    var badKey by remember { mutableStateOf(false) }
     LaunchedEffect(l?.totp) {
-        val secret = l?.totp?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect run { code = null }
+        val secret = l?.totp?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect run { code = null; badKey = false }
         while (true) {
             code = runCatching { currentTotp(secret).let { TotpCodeView(it.code, it.remaining.toInt(), it.period.toInt()) } }.getOrNull()
+            badKey = code == null
             delay(1000 - System.currentTimeMillis() % 1000)
         }
     }
     val c = code
-    if (l != null && (l.username.isNotEmpty() || l.password.isNotEmpty() || l.passkeys.isNotEmpty() || c != null)) {
+    if (l != null && (l.username.isNotEmpty() || l.password.isNotEmpty() || l.passkeys.isNotEmpty() || c != null || badKey)) {
         CardSection("Login credentials") {
             if (l.username.isNotEmpty()) {
                 KeyValue("Username", actions = { CopyButton(ctx, l.username, "Username") }) { ValueText(l.username) }
@@ -276,6 +276,10 @@ fun ItemDetailCards(ctx: UiCtx, i: io.passauth.app.data.Item, passwordNotes: @Co
                         style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                }
+            } else if (badKey) {
+                KeyValue("Verification code") {
+                    Text("This setup key can't be read, so there are no codes. Copy it from the website again.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -323,8 +327,8 @@ fun ItemDetailCards(ctx: UiCtx, i: io.passauth.app.data.Item, passwordNotes: @Co
         CardSection("Autofill options") {
             urls.forEachIndexed { n, u ->
                 KeyValue(if (urls.size > 1) "Website ${n + 1}" else "Website", actions = {
-                    if (u.match != UrlMatch.Regex && UrlMatcher.parse(u.url)?.scheme?.startsWith("http") == true && u.url.contains("://")) {
-                        IconButton(onClick = { ctx.openUrl(u.url) }) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "Open website") }
+                    WebsiteMatching.openable(u)?.let { address ->
+                        IconButton(onClick = { ctx.openUrl(address) }) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "Open website") }
                     }
                     CopyButton(ctx, u.url, "Website")
                 }) { ValueText(u.url, maxLines = 1) }
@@ -348,7 +352,10 @@ fun ItemDetailCards(ctx: UiCtx, i: io.passauth.app.data.Item, passwordNotes: @Co
 
     if (i.notes.isNotEmpty()) {
         CardSection("Notes") {
-            Text(i.notes, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 8.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                SelectionContainer(Modifier.weight(1f)) { Text(i.notes, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 12.dp)) }
+                CopyButton(ctx, i.notes, "Notes")
+            }
         }
     }
 
@@ -419,7 +426,8 @@ fun CopyButton(ctx: UiCtx, text: String, label: String) {
 
 @Composable
 private fun Secret(ctx: UiCtx, label: String, value: String, maxLines: Int = 1) {
-    var show by rememberSaveable(label) { mutableStateOf(false) }
+    // Not saved: a restored "shown" could reveal another item's secret.
+    var show by remember(label, value) { mutableStateOf(false) }
     KeyValue(label, actions = {
         IconButton(onClick = { show = !show }) {
             Icon(if (show) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (show) "Hide ${label.lowercase()}" else "Show ${label.lowercase()}")

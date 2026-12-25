@@ -2,6 +2,7 @@ package io.passauth.app.ui.settings
 
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.runtime.produceState
 import io.passauth.app.data.SecurityKeyInfo
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -20,20 +21,16 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -98,7 +95,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.passauth.app.data.EmergencyKit
-import io.passauth.app.data.MasterPasswordRules
 import io.passauth.app.data.PolicyRules
 import io.passauth.app.data.QrEncoder
 import io.passauth.app.data.TwoStepGate
@@ -108,19 +104,23 @@ import io.passauth.app.data.TwoFactor
 import io.passauth.app.data.Violation
 import io.passauth.app.ui.auth.SecretKeyAsk
 import io.passauth.app.ui.auth.SecretKeyField
+import io.passauth.app.ui.FeatureNote
+import io.passauth.app.ui.ServerFeatureText
 import io.passauth.app.ui.components.DecisionSheet
 import io.passauth.app.ui.components.LocalOnSheet
+import io.passauth.app.ui.components.LocalOnTyping
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.PromptText
 import io.passauth.app.ui.components.QuietActions
 import io.passauth.app.ui.components.QuietButton
+import io.passauth.app.ui.components.SheetNote
 import io.passauth.app.ui.components.Tile
 import io.passauth.app.ui.Route
 import io.passauth.app.ui.SecureWindow
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.auth.StrengthMeter
 import io.passauth.app.ui.components.Alert
-import io.passauth.app.ui.components.AlertKind
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.CheckRow
 import io.passauth.app.ui.components.ErrorText
@@ -191,11 +191,7 @@ private fun SecurityPage(ctx: UiCtx, title: String, vm: SecurityViewModel, conte
     // A running request returns something to show (new Secret Key, recovery codes): stay until it ends.
     BackHandler(enabled = vm.working) { ctx.notify("Wait until PassAuth finishes.") }
     Scaffold(topBar = { PageBar(title, onBack = { if (vm.working) ctx.notify("Wait until PassAuth finishes.") else ctx.go(Route.Settings("security")) }) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            content = content,
-        )
+        PageColumn(padding, content = content)
     }
 }
 
@@ -352,9 +348,15 @@ private fun SecretKeyChoices(on: Boolean, selected: SecretKeyChoice, required: B
     if (on && selected == SecretKeyChoice.Keep) Muted("If this phone doesn't have your Secret Key saved, PassAuth creates a new one.")
 }
 
-/** Saves an Emergency Kit PDF where the user picks (Storage Access Framework). */
+private const val KIT_SAVED = "Emergency Kit saved."
+private const val KIT_FAILED = "Couldn't save the Emergency Kit. Try another place."
+
+/**
+ * Saves an Emergency Kit PDF where the user picks (Storage Access Framework). [onSaved]: whether it
+ * was written; a sheet shows that itself, since it covers the page's notices.
+ */
 @Composable
-private fun rememberKitSaver(ctx: UiCtx): (String) -> Unit {
+private fun rememberKitSaver(ctx: UiCtx, onSaved: (Boolean) -> Unit = { ok -> if (ok) ctx.notify(KIT_SAVED) else ctx.warn(KIT_FAILED) }): (String) -> Unit {
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<String?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
@@ -370,7 +372,7 @@ private fun rememberKitSaver(ctx: UiCtx): (String) -> Unit {
                         EmergencyKit.writePdf(it, server, email, sk, DateFormat.getDateInstance(DateFormat.LONG).format(Date()))
                     }
                 }
-            }.onSuccess { ctx.notify("Emergency Kit saved.") }.onFailure { ctx.notify("Couldn't save the Emergency Kit.") }
+            }.isSuccess.let(onSaved)
         }
     }
     return { sk ->
@@ -405,12 +407,18 @@ fun UnsavedSecretKeySheet(ctx: UiCtx) {
 
 @Composable
 private fun SecretKeyDialog(ctx: UiCtx, once: ShowOnce<String>, update: (ShowOnce<String>) -> Unit, close: () -> Unit) {
-    val saveKit = rememberKitSaver(ctx)
+    var note by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val saveKit = rememberKitSaver(ctx) { ok ->
+        note = KIT_SAVED.takeIf { ok }
+        error = KIT_FAILED.takeIf { !ok }
+    }
     // It stays open until the key is saved somewhere.
     DecisionSheet(
         onDismiss = { if (once.mayClose()) close() },
         title = "Save your new Secret Key",
         tile = { Tile(icon = Icons.Outlined.Key) },
+        error = error,
         dismissable = false,
         actions = { PrimaryButton("Done", { if (once.mayClose()) close() }, enabled = once.saved) },
     ) {
@@ -422,8 +430,9 @@ private fun SecretKeyDialog(ctx: UiCtx, once: ShowOnce<String>, update: (ShowOnc
             SecretBox(once.value, "Secret Key")
             QuietActions {
                 QuietButton("Save Emergency Kit", { saveKit(once.value) }, icon = Icons.Outlined.Download)
-                QuietButton("Copy", { ctx.copy(once.value, "Secret Key") }, icon = Icons.Outlined.ContentCopy)
+                QuietButton("Copy", { error = null; note = ctx.copied(once.value, "Secret Key") }, icon = Icons.Outlined.ContentCopy)
             }
+            SheetNote(note)
         }
         CheckRow("I saved my Secret Key", once.saved, { update(once.confirmSaved(it)) })
     }
@@ -433,18 +442,24 @@ private fun SecretKeyDialog(ctx: UiCtx, once: ShowOnce<String>, update: (ShowOnc
 private fun RecoveryCodesDialog(ctx: UiCtx, once: ShowOnce<List<String>>, update: (ShowOnce<List<String>>) -> Unit, close: () -> Unit) {
     val text = TwoFactor.recoveryText(ctx.state.server, once.value)
     val scope = rememberCoroutineScope()
+    var note by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) { ctx.activity.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) } }
-            }.onSuccess { ctx.notify("Recovery codes saved.") }.onFailure { ctx.notify("Couldn't save the recovery codes.") }
+            }.isSuccess.let { ok ->
+                note = "Recovery codes saved.".takeIf { ok }
+                error = "Couldn't save the recovery codes. Try another place.".takeIf { !ok }
+            }
         }
     }
     DecisionSheet(
         onDismiss = { if (once.mayClose()) close() },
         title = "Save your recovery codes",
         tile = { Tile(icon = Icons.Outlined.Key) },
+        error = error,
         dismissable = false,
         actions = { PrimaryButton("Done", { if (once.mayClose()) close() }, enabled = once.saved) },
     ) {
@@ -466,20 +481,21 @@ private fun RecoveryCodesDialog(ctx: UiCtx, once: ShowOnce<List<String>>, update
                 }
             }
             QuietActions {
-                QuietButton("Copy all", { ctx.copy(once.value.joinToString("\n"), "Recovery codes") }, icon = Icons.Outlined.ContentCopy)
+                QuietButton("Copy all", { error = null; note = ctx.copied(once.value.joinToString("\n"), "Recovery codes") }, icon = Icons.Outlined.ContentCopy)
                 QuietButton("Share", {
                     ctx.graph.lock.expectSystemScreen()
                     val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_SUBJECT, "PassAuth recovery codes")
                         .putExtra(Intent.EXTRA_TEXT, text)
                     runCatching { ctx.activity.startActivity(Intent.createChooser(send, "Share recovery codes")) }
-                        .onFailure { ctx.notify("No app can share these codes. Copy them instead.") }
+                        .onFailure { error = "No app can share these codes. Copy them instead." }
                 }, icon = Icons.Outlined.Share)
                 QuietButton("Save", {
                     ctx.graph.lock.expectSystemScreen()
                     save.launch("PassAuth recovery codes.txt")
                 }, icon = Icons.Outlined.Download)
             }
+            SheetNote(note)
         }
         CheckRow("I saved my recovery codes", once.saved, { update(once.confirmSaved(it)) })
     }
@@ -534,7 +550,7 @@ fun TwoStepScreen(ctx: UiCtx) {
         }
         TotpCard(ctx, vm, status.totpOn)
         EmailCard(vm, status.emailOn, status.emailAvailable, status.email, secretKeyAsk(ctx, vm))
-        SecurityKeysCard(vm, status.securityKeys)
+        SecurityKeysCard(ctx, vm, status.securityKeys)
         Card("Recovery codes") {
             if (status.anyOn) {
                 val n = status.recoveryCodesLeft
@@ -679,9 +695,14 @@ private fun EmailCard(vm: SecurityViewModel, on: Boolean, available: Boolean, em
     }
 }
 
+/** Whether the server has the page this app signs in with a security key on; null while unknown. */
+@Composable
+private fun rememberKeyPage(ctx: UiCtx): Boolean? =
+    produceState<Boolean?>(null, ctx.state.activeId) { value = runCatching { ctx.repo.securityKeyPageAvailable() }.getOrNull() }.value
+
 /** Security keys / passkeys for two-step login: added in the web vault, listed and removed here. */
 @Composable
-private fun SecurityKeysCard(vm: SecurityViewModel, keys: List<SecurityKeyInfo>) {
+private fun SecurityKeysCard(ctx: UiCtx, vm: SecurityViewModel, keys: List<SecurityKeyInfo>) {
     Card("Security keys", keys.isNotEmpty()) {
         if (keys.isEmpty()) {
             Text(
@@ -708,7 +729,7 @@ private fun SecurityKeysCard(vm: SecurityViewModel, keys: List<SecurityKeyInfo>)
                 }
             }
             Text(
-                "Add keys in the web vault. This app can't use a security key to sign in yet, so keep another method on if you sign in here.",
+                ServerFeatureText.securityKeys(rememberKeyPage(ctx)),
                 style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted,
             )
         }
@@ -745,7 +766,7 @@ private fun ConfirmFields(
 ) {
     PasswordField(
         password, onPassword, "Master password",
-        imeAction = if (ask != SecretKeyAsk.No) ImeAction.Next else ImeAction.Done, onImeAction = { if (ask == SecretKeyAsk.No) onDone() },
+        imeAction = if (ask != SecretKeyAsk.No) ImeAction.Next else ImeAction.Done, onImeAction = if (ask != SecretKeyAsk.No) null else onDone,
     )
     SecretKeyField(ask, secretKey, onSecretKey, onDone)
     Muted("Confirms that it's you turning on two-step login.")
@@ -754,9 +775,10 @@ private fun ConfirmFields(
 /** A verification code: number keyboard, offered to the keyboard's one-time-code suggestions. */
 @Composable
 private fun CodeField(value: String, onChange: (String) -> Unit, onDone: () -> Unit) {
+    val typing = LocalOnTyping.current
     OutlinedTextField(
         value = value,
-        onValueChange = { v -> onChange(v.filter { it.isDigit() || it == ' ' }.take(12)) },
+        onValueChange = { v -> typing(); onChange(v.filter { it.isDigit() || it == ' ' }.take(12)) },
         label = { Text("Verification code") },
         singleLine = true,
         textStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
@@ -816,19 +838,21 @@ fun SessionsScreen(ctx: UiCtx) {
                 SessionRow(
                     session,
                     enabled = !vm.signOutBusy && !vm.forgetBusy,
-                    canForget = list.canForget && session.deviceId.isNotEmpty(),
+                    forgettable = session.deviceId.isNotEmpty(),
+                    canForget = list.canForget,
                     onSignOut = { vm.askSignOut(SignOutTarget.One(session)) },
                     onForget = { vm.askForget(session) },
                 )
             }
             if (list.others.isEmpty()) Muted("You're not signed in anywhere else.")
         }
-        if (list.canRevokeOthers && list.others.isNotEmpty()) {
+        if (list.others.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                DangerButton("Sign out other sessions", enabled = !vm.signOutBusy) { vm.askSignOut(SignOutTarget.Others(list.others.size)) }
+                DangerButton("Sign out other sessions", enabled = list.canRevokeOthers && !vm.signOutBusy) { vm.askSignOut(SignOutTarget.Others(list.others.size)) }
                 Muted("Signs out every other device and app at once. This device stays signed in.")
             }
         }
+        if (!list.canRevokeOthers || !list.canForget) FeatureNote(ServerFeatureText.UNKNOWN, retry = vm::loadSessions)
     }
 
     vm.signingOut?.let { target -> SignOutSheet(ctx, vm, target) }
@@ -837,7 +861,7 @@ fun SessionsScreen(ctx: UiCtx) {
 
 /** A session: its device, the app it signed in with, when; "This device" or "Sign out", and "Forget…". */
 @Composable
-private fun SessionRow(session: SessionInfo, enabled: Boolean, canForget: Boolean, onSignOut: () -> Unit, onForget: () -> Unit) {
+private fun SessionRow(session: SessionInfo, enabled: Boolean, forgettable: Boolean, canForget: Boolean, onSignOut: () -> Unit, onForget: () -> Unit) {
     val name = session.deviceName.ifEmpty { "Unknown device" }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Icon(sessionIcon(session), null, tint = MaterialTheme.colorScheme.primary)
@@ -860,10 +884,10 @@ private fun SessionRow(session: SessionInfo, enabled: Boolean, canForget: Boolea
                     modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Sign out $name" },
                 ) { Text("Sign out") }
             }
-            if (canForget) {
+            if (forgettable) {
                 TextButton(
                     onClick = onForget,
-                    enabled = enabled,
+                    enabled = enabled && canForget,
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Forget $name" },
                 ) { Text("Forget…") }
@@ -1039,10 +1063,10 @@ fun TwoStepRequiredScreen(ctx: UiCtx) {
             }
             else -> {
                 TotpCard(ctx, vm, on = false)
-                if (status.emailAvailable) EmailCard(vm, on = false, available = true, email = status.email, askKey = secretKeyAsk(ctx, vm))
+                EmailCard(vm, on = false, available = status.emailAvailable, email = status.email, askKey = secretKeyAsk(ctx, vm))
                 Card("Security keys") {
                     Text(
-                        "You can also add a hardware security key or a passkey in the web vault. This app can't use one to sign in yet, so set up another method too if you sign in here.",
+                        "You can also use a hardware security key or a passkey. ${ServerFeatureText.securityKeys(rememberKeyPage(ctx))}",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     OutlinedButton(onClick = { ctx.openUrl(ctx.state.server.trimEnd('/') + "/settings/two-step") }) {

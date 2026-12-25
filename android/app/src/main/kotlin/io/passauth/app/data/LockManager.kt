@@ -71,6 +71,7 @@ class LockManager(private val repo: VaultRepository, private val scope: Coroutin
      * The app is about to open a system screen it comes back from (e.g. the file
      * picker for an export), so leaving the screen shouldn't trigger "Immediately".
      * If the user doesn't come back within two minutes, the vault locks anyway.
+     * Every other timeout goes on as if PassAuth was left in any other way ([lockAfterLeaving]).
      */
     fun expectSystemScreen() {
         systemScreenUntil = SystemClock.elapsedRealtime() + SYSTEM_SCREEN_GRACE_MS
@@ -82,16 +83,13 @@ class LockManager(private val repo: VaultRepository, private val scope: Coroutin
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        val grace = systemScreenUntil - SystemClock.elapsedRealtime()
-        if (grace > 0) {
-            timer?.cancel()
-            timer = scope.launch {
-                delay(grace)
-                fire()
-            }
-            return
+        val wait = lockAfterLeaving(timeout(), systemScreenUntil - SystemClock.elapsedRealtime()) ?: return schedule()
+        if (wait == 0L) return fire()
+        timer?.cancel()
+        timer = scope.launch {
+            delay(wait)
+            fire()
         }
-        if (timeout() == VaultTimeout.Immediately) fire() else schedule()
     }
 
     /** The vault timeout that applies: the setting, within the servers' longest one (it is lowered when a policy arrives). */
@@ -114,8 +112,15 @@ class LockManager(private val repo: VaultRepository, private val scope: Coroutin
         }
     }
 
-    private companion object {
-        const val SYSTEM_SCREEN_GRACE_MS = 2 * 60_000L
+    internal companion object {
+        private const val SYSTEM_SCREEN_GRACE_MS = 2 * 60_000L
+
+        /**
+         * Milliseconds until the vault locks because PassAuth left the screen: only "Immediately" does
+         * that, [grace] ms later when a system screen was expected. Null: the normal timer decides.
+         */
+        fun lockAfterLeaving(timeout: VaultTimeout, grace: Long): Long? =
+            if (timeout == VaultTimeout.Immediately) grace.coerceAtLeast(0) else null
     }
 
     private fun fire() {

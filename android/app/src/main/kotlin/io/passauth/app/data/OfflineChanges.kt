@@ -393,5 +393,5 @@ object OfflineChanges {
     }
 }
 
-/** No answer from the server (network, DNS, connection, TLS, timeout). */
-class UnreachableException : UserException(UNREACHABLE)
+/** No answer from the server (network, DNS, connection, TLS, timeout); [reason]: which of them, as far as it is known. */
+class UnreachableException(val reason: Unreachable = Unreachable.Other) : UserException(UNREACHABLE)

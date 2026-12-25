@@ -4,12 +4,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +38,7 @@ import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.CheckRow
 import io.passauth.app.ui.components.DecisionSheet
 import io.passauth.app.ui.components.PageBar
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.PromptText
 import io.passauth.app.ui.components.QuietActions
@@ -80,17 +78,14 @@ fun SharingScreen(ctx: UiCtx) {
     var ask by remember { mutableStateOf<Ask?>(null) }
 
     Scaffold(topBar = { PageBar("Shared vaults and keys", onBack = { ctx.go(Route.Settings()) }) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding) {
             if (vault == null) {
                 Muted("Unlock your vault to see this.")
-                return@Column
+                return@PageColumn
             }
             if (!status.enabled) {
                 Muted("Your server doesn't sign shared vaults yet, so PassAuth can't check who shared a vault with you. Accept only invitations you expected.")
-                return@Column
+                return@PageColumn
             }
             Text(
                 "Whoever shares a vault key signs it. PassAuth checks every signature against the keys it has seen for that person, " +

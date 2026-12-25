@@ -1,6 +1,7 @@
 package io.passauth.app.ui.auth
 
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -23,10 +24,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.RadioButton
-import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.passauth.app.data.SecurityKeyHandoff
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,9 +38,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,7 +76,9 @@ import io.passauth.app.data.ServerErrors
 import io.passauth.app.data.Status
 import io.passauth.app.data.UrlMatcher
 import io.passauth.app.data.VaultRepository
+import io.passauth.app.ui.FeatureNote
 import io.passauth.app.ui.SecureWindow
+import io.passauth.app.ui.ServerFeatureText
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.authenticate
 import io.passauth.app.ui.biometricsAvailable
@@ -92,6 +91,7 @@ import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.PromptText
 import io.passauth.app.ui.components.QuietActions
 import io.passauth.app.ui.components.QuietButton
+import io.passauth.app.ui.components.RadioRow
 import io.passauth.app.ui.components.Tile
 import io.passauth.app.ui.components.ErrorText
 import io.passauth.app.ui.components.LogoMark
@@ -165,6 +165,7 @@ fun SetupScreen(ctx: UiCtx, initial: String = "", warning: String? = null, onCan
             busy = false
         }
     }
+    if (onCancel != null) BackHandler { if (!busy) onCancel() }
     AuthFrame("Connect to your PassAuth server") {
         TextInput(
             url, { url = it }, "Server address",
@@ -172,13 +173,17 @@ fun SetupScreen(ctx: UiCtx, initial: String = "", warning: String? = null, onCan
             imeAction = ImeAction.Go, onImeAction = ::submit,
         )
         Text(
-            "Use an https:// address. For a test server on this computer, the emulator reaches it at http://10.0.2.2.",
-            style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted,
+            "PassAuth works with your own server. Enter its address, or ask the person who runs it." +
+                if (io.passauth.app.BuildConfig.DEBUG) " (Debug build: the emulator reaches this computer at http://10.0.2.2.)" else "",
+            style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted, modifier = Modifier.fillMaxWidth(),
         )
         warning?.let { io.passauth.app.ui.components.WarningNote(it) }
         ErrorText(error)
         PrimaryButton(if (busy) "Checking…" else "Connect", ::submit, enabled = url.isNotBlank(), busy = busy)
-        if (onCancel != null) QuietActions { QuietButton("Cancel", onCancel) }
+        QuietActions {
+            QuietButton("How to get a server", { ctx.openUrl(io.passauth.app.ui.settings.AboutLinks.HELP) })
+            if (onCancel != null) QuietButton("Cancel", onCancel)
+        }
         OtherAccounts(ctx)
     }
 }
@@ -200,16 +205,26 @@ fun LoginScreen(ctx: UiCtx) {
     val vm = viewModel(key = "sign-in:${state.activeId}") { SignInViewModel(ctx.repo) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    // "Sign in with another device" only where the server has it.
-    var deviceLoginOffered by remember { mutableStateOf(false) }
-    LaunchedEffect(state.server) {
-        deviceLoginOffered = try {
+    // "Sign in with another device": whether the server has it. Null while it isn't known; asked again
+    // when PassAuth comes back on screen, when the connection returns and with "Try again".
+    var deviceLoginOffered by remember(state.server) { mutableStateOf<Boolean?>(null) }
+    var deviceLoginAsked by remember(state.server) { mutableStateOf(false) }
+    var askAgain by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        if (deviceLoginAsked && deviceLoginOffered == null) askAgain++
+        onPauseOrDispose { }
+    }
+    OnConnection { if (deviceLoginAsked && deviceLoginOffered == null) askAgain++ }
+    LaunchedEffect(state.server, askAgain) {
+        val offered = try {
             ctx.repo.deviceLoginAvailable()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            false
+            null
         }
+        deviceLoginOffered = offered
+        deviceLoginAsked = true
     }
     val deviceRequest by ctx.repo.deviceLogin.collectAsState()
     val deviceCode by ctx.repo.deviceCode.collectAsState()
@@ -297,17 +312,20 @@ fun LoginScreen(ctx: UiCtx) {
         TextInput(email, { email = it }, "Email", keyboardType = KeyboardType.Email)
         PasswordField(
             password, { password = it }, "Master password",
-            imeAction = if (askKey != SecretKeyAsk.No) ImeAction.Next else ImeAction.Done, onImeAction = { if (askKey == SecretKeyAsk.No) submit() },
+            imeAction = if (askKey != SecretKeyAsk.No) ImeAction.Next else ImeAction.Done, onImeAction = if (askKey != SecretKeyAsk.No) null else ::submit,
         )
         SecretKeyField(askKey, secretKey, { secretKey = it }, ::submit)
         ErrorText(error)
         if (unconfirmed) NewLinkButton(ctx, email)
         PrimaryButton(if (busy) "Signing in…" else "Sign in", ::submit, enabled = email.isNotBlank() && password.isNotEmpty(), busy = busy)
-        if (deviceLoginOffered) {
-            OutlinedButton(onClick = { error = null; withDevice = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { error = null; withDevice = true }, enabled = !busy && deviceLoginOffered == true, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Outlined.Devices, null, Modifier.size(18.dp))
                 Spacer(Modifier.size(8.dp))
                 Text(DeviceLogin.LINK)
+            }
+            if (deviceLoginAsked) {
+                ServerFeatureText.reason(deviceLoginOffered, ServerFeatureText.DEVICE_LOGIN)?.let { FeatureNote(it, retry = if (deviceLoginOffered == null) ({ askAgain++ }) else null) }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -358,6 +376,7 @@ private fun DeviceLoginScreen(ctx: UiCtx, initialEmail: String, onBack: () -> Un
                 delay(1_000)
             }
         }
+        BackHandler { ctx.repo.cancelDeviceLogin() }
         AuthFrame(DeviceLogin.WAIT_TITLE) {
             Text(DeviceLogin.waitText(request.email), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.fillMaxWidth())
             Surface(
@@ -400,6 +419,7 @@ private fun DeviceLoginScreen(ctx: UiCtx, initialEmail: String, onBack: () -> Un
         }
     }
 
+    BackHandler { if (!busy) onBack() }
     AuthFrame(DeviceLogin.TITLE) {
         Text(DeviceLogin.INTRO, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.fillMaxWidth())
         TextInput(email, { email = it }, "Email", keyboardType = KeyboardType.Email, imeAction = ImeAction.Go, onImeAction = ::send)
@@ -446,6 +466,11 @@ private fun DeviceCodeScreen(ctx: UiCtx, pending: DeviceCodeRequest, onStopped: 
         }
     }
 
+    val cancel = {
+        ctx.repo.cancelDeviceCode()
+        onCancel()
+    }
+    BackHandler { if (!busy) cancel() }
     AuthFrame(DeviceLogin.CODE_TITLE, pending.email) {
         Text(DeviceLogin.CODE_INTRO, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.fillMaxWidth())
         TextInput(
@@ -455,10 +480,7 @@ private fun DeviceCodeScreen(ctx: UiCtx, pending: DeviceCodeRequest, onStopped: 
         ErrorText(error)
         PrimaryButton(if (busy) "Checking…" else "Sign in", ::submit, enabled = code.isNotBlank(), busy = busy)
         QuietActions {
-            QuietButton("Cancel", {
-                ctx.repo.cancelDeviceCode()
-                onCancel()
-            }, enabled = !busy)
+            QuietButton("Cancel", cancel, enabled = !busy)
         }
     }
 }
@@ -478,18 +500,23 @@ private fun providerLabel(p: String) = when (p) {
 internal fun twoStepChoices(providers: List<String>, keyPage: Boolean) =
     providers.filter { it == "totp" || it == "email" || it == "recovery" || (it == "passkey" && keyPage) }.distinct().ifEmpty { listOf("totp") }
 
-private const val SECURITY_KEY_UNSUPPORTED =
-    "This account uses a security key for two-step login, which this app doesn't support yet. Use a recovery code, or sign in with the web vault."
+private const val SECURITY_KEY_ONLY =
+    "This account uses a security key for two-step login. ${ServerFeatureText.SECURITY_KEY_PAGE} Use a recovery code, or sign in with the web vault."
 
 @Composable
 private fun TwoStepScreen(ctx: UiCtx, challenge: LoginResult.TwoFactor, email: String, onCancel: () -> Unit) {
-    // Whether the server has the key page; until known (or on an older server) security keys stay hidden.
-    var keyPage by remember { mutableStateOf(false) }
-    LaunchedEffect(challenge.token) {
-        if ("passkey" in challenge.providers) keyPage = runCatching { ctx.repo.securityKeyPageAvailable() }.getOrDefault(false)
+    // Whether the server has the key page (null: not known); without it the security key row is off, with the reason.
+    var keyPage by remember { mutableStateOf<Boolean?>(null) }
+    var askAgain by remember { mutableIntStateOf(0) }
+    var asked by remember { mutableStateOf(false) }
+    LaunchedEffect(challenge.token, askAgain) {
+        if ("passkey" !in challenge.providers) return@LaunchedEffect
+        keyPage = runCatching { ctx.repo.securityKeyPageAvailable() }.getOrNull()
+        asked = true
     }
-    val choices = twoStepChoices(challenge.providers, keyPage)
-    val securityKeyOnly = !keyPage && "passkey" in challenge.providers && choices.all { it == "recovery" }
+    val choices = twoStepChoices(challenge.providers, keyPage == true)
+    val keyReason = if (asked && "passkey" in challenge.providers) ServerFeatureText.reason(keyPage, ServerFeatureText.SECURITY_KEY_PAGE) else null
+    val securityKeyOnly = keyPage == false && "passkey" in challenge.providers && choices.all { it == "recovery" }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     val provider = picked?.takeIf { it in choices } ?: choices.first()
     var code by remember { mutableStateOf("") }
@@ -518,37 +545,17 @@ private fun TwoStepScreen(ctx: UiCtx, challenge: LoginResult.TwoFactor, email: S
         error = null
     }
 
+    BackHandler { if (!busy) onCancel() }
     AuthFrame("Two-step login") {
-        if (securityKeyOnly) Alert(SECURITY_KEY_UNSUPPORTED)
-        if (choices.size > 1) {
+        if (securityKeyOnly) Alert(SECURITY_KEY_ONLY)
+        if (choices.size > 1 || keyReason != null) {
             Text("Verify with", style = MaterialTheme.typography.labelLarge, modifier = Modifier.fillMaxWidth())
-            if ("passkey" in choices) {
-                // "Security key or passkey" doesn't fit a segment: one row per method.
-                Column(Modifier.fillMaxWidth().selectableGroup()) {
-                    choices.forEach { p ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                                .selectable(selected = provider == p, role = Role.RadioButton, onClick = { pick(p) })
-                                .padding(vertical = 4.dp),
-                        ) {
-                            RadioButton(selected = provider == p, onClick = null)
-                            Text(providerLabel(p), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 12.dp))
-                        }
-                    }
-                }
-            } else {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    choices.forEachIndexed { i, p ->
-                        SegmentedButton(
-                            selected = provider == p,
-                            onClick = { pick(p) },
-                            shape = SegmentedButtonDefaults.itemShape(i, choices.size),
-                            label = { Text(providerLabel(p), maxLines = 1, style = MaterialTheme.typography.labelMedium) },
-                        )
-                    }
-                }
+            // One row per method: three names don't fit next to each other on a phone.
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                choices.forEach { p -> RadioRow(providerLabel(p), provider == p, { pick(p) }) }
+                if (keyReason != null) RadioRow(SecurityKeyHandoff.METHOD, false, {}, reason = keyReason)
             }
+            if (keyReason != null && keyPage == null) QuietActions { QuietButton("Try again", { askAgain++ }) }
         }
         if (provider == "passkey") {
             CheckRow("Remember this device", remember, { remember = it }, help = "Skip two-step login on this device for a while.")
@@ -613,12 +620,20 @@ private fun RegisterScreen(ctx: UiCtx, vm: SignInViewModel, onSignIn: (String, S
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
             ctx.activity.contentResolver.openOutputStream(uri)!!.use { it.write(emergencyKit(ctx.state.server, made.email, sk).toByteArray()) }
-        }.onSuccess { ctx.notify("Emergency Kit saved.") }.onFailure { ctx.notify("Couldn't save the Emergency Kit.") }
+        }.onSuccess { ctx.notify("Emergency Kit saved.") }.onFailure { ctx.warn("Couldn't save the Emergency Kit. Try another place.") }
     }
 
+    var saveFirst by remember { mutableStateOf(false) }
     vm.made?.let { made ->
         val d = made.account
         if (d.secretKey != null) SecureWindow()
+        val open = {
+            // Confirmed as saved: it isn't shown again after the sign-in. In the app's scope, since this page closes.
+            d.secretKey?.let { sk -> ctx.graph.scope.launch { ctx.repo.secretKeySaved(sk) } }
+            onSignIn(made.email, if (d.emailVerificationRequired) null else made.password, d.secretKey)
+        }
+        // Back would skip saving the key: it waits for the tick, then does what the button does.
+        BackHandler { if (d.secretKey == null || saved) open() else saveFirst = true }
         return AuthFrame("Your vault is ready") {
             if (d.secretKey != null) {
                 Text(
@@ -637,10 +652,11 @@ private fun RegisterScreen(ctx: UiCtx, vm: SignInViewModel, onSignIn: (String, S
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { saveKit.launch("PassAuth-Emergency-Kit.txt") }, modifier = Modifier.weight(1f)) { Text("Save Emergency Kit") }
+                    OutlinedButton(onClick = { ctx.graph.lock.expectSystemScreen(); saveKit.launch("PassAuth-Emergency-Kit.txt") }, modifier = Modifier.weight(1f)) { Text("Save Emergency Kit") }
                     OutlinedButton(onClick = { ctx.copy(d.secretKey, "Secret Key") }, modifier = Modifier.weight(1f)) { Text("Copy Secret Key") }
                 }
-                CheckRow("I saved my Secret Key somewhere safe", saved, { saved = it })
+                CheckRow("I saved my Secret Key somewhere safe", saved, { saved = it; saveFirst = false })
+                ErrorText("Save your Secret Key first, then tick the box above.".takeIf { saveFirst })
             }
             if (d.emailVerificationRequired) {
                 Alert("We sent a verification link to ${made.email}. Open it, then sign in.", AlertKind.Ok)
@@ -648,11 +664,7 @@ private fun RegisterScreen(ctx: UiCtx, vm: SignInViewModel, onSignIn: (String, S
             }
             PrimaryButton(
                 if (d.emailVerificationRequired) "Go to sign in" else "Open my vault",
-                {
-                    // Confirmed as saved: it isn't shown again after the sign-in. In the app's scope, since this page closes.
-                    d.secretKey?.let { sk -> ctx.graph.scope.launch { ctx.repo.secretKeySaved(sk) } }
-                    onSignIn(made.email, if (d.emailVerificationRequired) null else made.password, d.secretKey)
-                },
+                open,
                 enabled = d.secretKey == null || saved,
             )
         }
@@ -669,6 +681,7 @@ private fun RegisterScreen(ctx: UiCtx, vm: SignInViewModel, onSignIn: (String, S
         vm.create(email, name, password, withSecretKey || policies.requireSecretKey)
     }
 
+    BackHandler { if (!busy) onBack() }
     AuthFrame("Create your PassAuth account", "Everything is encrypted on this device before it reaches the server.") {
         if (closed) {
             Alert("Sign-ups are closed on this server. Ask the administrator for an invitation, then create your account with the invited email address.")
@@ -885,7 +898,7 @@ fun rememberUnlockUi(ctx: UiCtx): UnlockUi {
 fun UnlockFields(ui: UnlockUi, modifier: Modifier = Modifier) {
     PasswordField(
         ui.password, { ui.password = it }, "Master password", modifier = modifier,
-        imeAction = if (ui.askKey != SecretKeyAsk.No) ImeAction.Next else ImeAction.Done, onImeAction = { if (ui.askKey == SecretKeyAsk.No) ui.submit() },
+        imeAction = if (ui.askKey != SecretKeyAsk.No) ImeAction.Next else ImeAction.Done, onImeAction = if (ui.askKey != SecretKeyAsk.No) null else ui::submit,
     )
     SecretKeyField(ui.askKey, ui.secretKey, { ui.secretKey = it }, ui::submit)
 }
@@ -902,25 +915,25 @@ fun UnlockScreen(ctx: UiCtx, title: String = "Unlock PassAuth") {
         PrimaryButton(if (ui.busy) "Unlocking…" else "Unlock", ui::submit, enabled = ui.password.isNotEmpty(), busy = ui.busy)
         QuietActions {
             if (ui.canBio) QuietButton("Use biometrics", ui::biometric, enabled = !ui.busy, icon = Icons.Outlined.Fingerprint)
-            QuietButton("Log out", { confirmLogout = true })
+            QuietButton("Sign out", { confirmLogout = true })
         }
         OtherAccounts(ctx)
     }
     if (confirmLogout) LogoutSheet(ctx) { confirmLogout = false }
 }
 
-/** "Log out?": what it removes from this device, with the account it applies to. */
+/** "Sign out?": what it removes from this device, with the account it applies to. */
 @Composable
 fun LogoutSheet(ctx: UiCtx, close: () -> Unit) {
     val state = ctx.state
     val many = state.accounts.size > 1
     DecisionSheet(
         onDismiss = close,
-        title = "Log out?",
+        title = "Sign out?",
         subtitle = state.email,
         tile = { Tile(icon = Icons.AutoMirrored.Outlined.Logout) },
         actions = {
-            PrimaryButton("Log out", {
+            PrimaryButton("Sign out", {
                 close()
                 ctx.launch { ctx.repo.logout() }
             }, danger = true)
@@ -941,7 +954,7 @@ fun LogoutSheet(ctx: UiCtx, close: () -> Unit) {
 private fun statusLabel(s: Status) = when (s) {
     Status.Unlocked -> "Unlocked"
     Status.Locked -> "Locked"
-    Status.LoggedOut -> "Logged out"
+    Status.LoggedOut -> "Signed out"
     Status.Setup -> ""
 }
 

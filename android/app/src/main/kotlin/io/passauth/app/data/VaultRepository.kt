@@ -93,6 +93,8 @@ data class AppState(
     val pushOffered: Boolean? = null,
     /** Offline changes of the active account that haven't been sent ([OfflineChanges]). */
     val pendingChanges: Int = 0,
+    /** Days in the trash after which the active account's server has items deleted (0: never); null until it said so. */
+    val trashDays: Long? = null,
 )
 
 /** A decrypted item of the active account. */
@@ -571,6 +573,7 @@ class VaultRepository(
             avatarAvailable = a?.features?.contains(AvatarRules.FEATURE) == true,
             pushOffered = a?.features?.let { io.passauth.app.push.PushRules.offered(it) },
             pendingChanges = a?.pendingChanges ?: 0,
+            trashDays = a?.trashDays,
         )
     }
 
@@ -584,7 +587,7 @@ class VaultRepository(
         val res = try {
             api.get("$origin/api/config")
         } catch (e: UserException) {
-            throw UserException("No PassAuth server answered at that address.")
+            throw UserException((e as? UnreachableException)?.reason.setupText(networkAvailable()))
         }
         val config = res.use { r ->
             if (!r.isSuccessful) return@use null
@@ -605,7 +608,7 @@ class VaultRepository(
                     activeId = id,
                     accounts = st.accounts + (
                         id to a.copy(
-                            server = origin, tokens = null, bundle = null,
+                            server = origin, tokens = null, bundle = null, trashDays = null,
                             features = config.features, featuresAt = System.currentTimeMillis(), api = config.api,
                             policies = config.policies,
                             maxImportItems = config.maxImportItems,
@@ -790,7 +793,7 @@ class VaultRepository(
         )
 
     /** Whether the server has the key page for security keys (`/api/config` feature `two_step_key_page`). */
-    suspend fun securityKeyPageAvailable(): Boolean = features()?.contains(SecurityKeyHandoff.FEATURE) == true
+    suspend fun securityKeyPageAvailable(): Boolean? = features()?.contains(SecurityKeyHandoff.FEATURE)
 
     /** What `/auth/2fa/passkey/start` answered (the request options and the server's key page), and the server it was asked. */
     class SecurityKeyStart(val options: JsonObject, val keyPage: String?, val server: String)
@@ -1038,8 +1041,8 @@ class VaultRepository(
     /** The new device's requests to account record [record]'s server (no session; the access code in a header). */
     private fun deviceLoginFlow(record: String) = DeviceLoginFlow(ApiDeviceLoginTransport(securityTransport(record)))
 
-    /** Whether the active record's server lets a device sign in with another device's approval (`/api/config` `features`). */
-    suspend fun deviceLoginAvailable(): Boolean = publicConfig()?.features?.contains(DeviceLogin.FEATURE) == true
+    /** Whether the active record's server lets a device sign in with another device's approval (`/api/config` `features`); null when its settings couldn't be read. */
+    suspend fun deviceLoginAvailable(): Boolean? = publicConfig()?.let { DeviceLogin.FEATURE in it.features }
 
     /**
      * Ask the active record's server to let this device sign in to [email] once another device of
@@ -1841,6 +1844,7 @@ class VaultRepository(
             if (e !is Exception || (e is UserException && e.message == DeltaSync.unreadable().message)) throw e
             return unreached(e)
         }
+        next.trashDays?.let { days -> if (store.get().accounts[id]?.trashDays != days) store.updateAccount(id) { it.copy(trashDays = days) } }
         val shown = try {
             showAnswer(id, session, next)
         } catch (e: ManifestLogUnavailable) {

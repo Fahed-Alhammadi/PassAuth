@@ -11,7 +11,7 @@
     <!-- Only to scan authenticator QR codes, requested when the user taps "Scan QR code". -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
-    <!-- Sign-in request notifications, asked for when the user turns them on (vault card, Settings, first launch). -->
+    <!-- Sign-in request notifications, asked for when the user turns them on in Settings. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- No advertising id: Firebase is used for messaging only (no analytics). -->
     <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
