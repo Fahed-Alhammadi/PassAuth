@@ -150,6 +150,7 @@ private struct UnlockScreen: View {
 // MARK: List (choose a login, a passkey or a verification code)
 
 private struct ListScreen: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Bindable var model: AutofillModel
     @State private var query = ""
     /// A website asked for a passkey and the vault has some: choose one and sign in. Off once
@@ -187,6 +188,8 @@ private struct ListScreen: View {
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
         let host = model.requestHost
         return List {
+            // Very large text: a bar under the list would leave no room for the logins.
+            if typeSize.isAccessibilitySize { Section { notes.promptPlainRow() } }
             if !searching {
                 Section {
                     PromptHeader(site: host ?? "", symbol: host == nil ? (model.onlyCodes ? "clock" : "key.fill") : nil,
@@ -243,7 +246,7 @@ private struct ListScreen: View {
         .contentMargins(.top, PA.Space.s, for: .scrollContent)
         .paList()
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search logins")
-        .safeAreaInset(edge: .bottom, spacing: 0) { notes }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if !typeSize.isAccessibilitySize { notes } }
     }
 
     /// What the user should know about this copy, under the list (never on top of the logins).
