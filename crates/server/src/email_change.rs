@@ -9,8 +9,9 @@
 //!   emergency invitations or mail. A sign-in with it is answered with it
 //!   (`sessions.email`), because the apps keep the Secret Key under the address they
 //!   signed in with.
-//! - `sessions.email` is the former address the session's app knows. It goes into the
-//!   sign-in answer and into `/sync` for desktop apps from before this feature
+//! - `sessions.email` is the earlier address the session's app knows: a former one, or one
+//!   that was never confirmed (which is not reserved and signs nobody in). It goes into
+//!   `/sync` for desktop apps from before this feature
 //!   ([`crate::auth::handles_email_change`]), nowhere else: mail always goes to
 //!   `users.email`.
 //! - The account's signing identity signs the change (`users.email_statement`), so
@@ -408,6 +409,13 @@ async fn confirm(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    // The address the signed-in apps know, also one that was never confirmed: only older
+    // desktop apps are told it, in `/sync`. It reserves nothing and signs nobody in.
+    sqlx::query("UPDATE sessions SET email = $1 WHERE user_id = $2 AND email IS NULL")
+        .bind(&old)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     // An address that was never confirmed may be a typo: its real owner can register it.
     if was_confirmed != 0 {
         sqlx::query("INSERT INTO former_emails (email, user_id, changed_at) VALUES ($1, $2, $3)")
@@ -416,18 +424,15 @@ async fn confirm(
             .bind(now())
             .execute(&mut *tx)
             .await?;
-        // The address the signed-in apps know, and the devices asking to sign in right now.
-        for stmt in [
-            "UPDATE sessions SET email = $1 WHERE user_id = $2 AND email IS NULL",
+        // The devices asking to sign in right now.
+        sqlx::query(
             "UPDATE auth_requests SET sign_in_email = $1
              WHERE user_id = $2 AND sign_in_email IS NULL AND status IN ('pending', 'approved')",
-        ] {
-            sqlx::query(stmt)
-                .bind(&old)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-        }
+        )
+        .bind(&old)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     }
     sqlx::query("DELETE FROM invites WHERE email = $1")
         .bind(&email)

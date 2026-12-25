@@ -540,8 +540,8 @@ const SCHEMA_V20: &[&str] = &[
 /// Changing the email address (`email_change.rs`). `users.email_seq` counts an account's
 /// changes, `email_statement` is the last one as its identity signed it (JSON, NULL =
 /// none). `former_emails`: confirmed addresses an account had, kept for it and good for
-/// signing in only. `sessions.email`: the former address the session's app knows (NULL =
-/// the account's current one); never for mail. `auth_requests.sign_in_email`: the former
+/// signing in only. `sessions.email`: the earlier address the session's app knows, also one
+/// that was never confirmed (NULL = the account's current one); never for mail. `auth_requests.sign_in_email`: the former
 /// address a device asked with (NULL = the current one, or no account). `email_changes`:
 /// a started change, one per account (`code_hash` NULL = started while the server had no
 /// email).

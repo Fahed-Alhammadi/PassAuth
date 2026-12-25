@@ -81,7 +81,7 @@ export function EmailChangeDialog({ current, confirmed, mail, onChanged, onClose
     return (
       <Modal title="Email address changed" subtitle={change.email} icon="mail" onClose={onClose}>
         <p className="card-text wrap-anywhere">
-          Your email address is now {change.email}. {kept ? `You can still sign in with ${old}.` : `${old} was never confirmed, so it no longer signs you in.`} Your saved Emergency Kit shows the old address.
+          Your email address is now {change.email}. {kept ? `You can still sign in with ${old}.` : `${old} was never confirmed, so it no longer signs you in. If another device refuses your master password, sign in there again with the new address.`} Your saved Emergency Kit shows the old address.
         </p>
         {kit && saved && <KitActions email={change.email} secretKey={saved} />}
         <SheetActions
