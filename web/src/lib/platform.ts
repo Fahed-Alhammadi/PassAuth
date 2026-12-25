@@ -8,6 +8,8 @@ export interface DesktopHooks {
   lockShortcut: string;
   /** Sign out, forget the server address and show the connect page. */
   changeServer(): Promise<void>;
+  /** The account with this email was deleted and is signed out: forget what the computer still keeps about it. */
+  accountDeleted?(email: string): Promise<void>;
   /**
    * Check for an app update. Resolves with the available version, or null when up to date. The app
    * shows the available/error dialogs itself; the "up to date" dialog only when `tellUpToDate`.
@@ -67,7 +69,7 @@ export interface DesktopAppSettings {
   /** Look for a new app version once a day and download it; off = only when the user asks. Absent: no switch. */
   autoUpdate?: boolean;
   /**
-   * macOS: the AutoFill extension's "Default URI match detection" (`domain`, `host`, …), shared with it through the
+   * macOS: the AutoFill extension's "Website matching" (`domain`, `host`, …), shared with it through the
    * Keychain; the last change on either side counts. Absent on other platforms.
    */
   autofillDefaultMatch?: string;
@@ -82,6 +84,8 @@ export interface DesktopAppHook {
   syncOptions: [number, string][];
   /** macOS: the AutoFill default match options, in display order, with their labels; absent elsewhere. */
   autofillMatchOptions?: [string, string][];
+  /** What each of them does, with an example. */
+  autofillMatchHelp?: Record<string, string>;
   /** Re-read what can change outside the app (the AutoFill extension's setting). */
   refresh?(): Promise<void>;
   get(): DesktopAppSettings;
@@ -99,7 +103,7 @@ export interface TimeoutSettings {
 }
 export interface VaultTimeoutHook {
   /** The options this platform supports, in display order, with their labels. */
-  options: [VaultTimeout, string][];
+  readonly options: [VaultTimeout, string][];
   /** Plain-language note for each option; `minutes` for a number of minutes that isn't an option (the server's limit). */
   help: Partial<Record<string, string>>;
   /** Why an option can't be chosen right now (e.g. "Never" without a keychain), or null when it can. */

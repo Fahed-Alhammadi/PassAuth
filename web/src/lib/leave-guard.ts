@@ -4,7 +4,7 @@
  * and the browser asks before the tab closes. Only the user's own clicks are asked about: the idle timer, a lock from
  * another tab and an ended session never wait for an answer.
  */
-import { hasUnsavedEdit, setEditorDirty } from "./drafts";
+import { hasUnsavedEdit, setEditorDirty, unsavedChanged } from "./drafts";
 
 export interface LeaveQuestion {
   title: string;
@@ -26,6 +26,7 @@ export const DISCARD_EDIT: LeaveQuestion = {
 let pageQuestion: LeaveQuestion | null = null;
 export const setLeaveQuestion = (q: LeaveQuestion | null) => {
   pageQuestion = q;
+  unsavedChanged();
 };
 
 /** What to ask before the open page goes away; null: nothing would be lost. */
@@ -33,8 +34,8 @@ export const leaveQuestion = (): LeaveQuestion | null => (hasUnsavedEdit() ? DIS
 
 /** The user chose to leave (or saved): nothing is asked about what is open now. */
 export function forgetUnsaved() {
-  setEditorDirty(false);
   pageQuestion = null;
+  setEditorDirty(false);
 }
 
 /** Whether the router has to ask first. A new state or hash on the same page takes nothing away. */
@@ -46,9 +47,11 @@ let working = 0;
 export function holdPage(): () => void {
   let held = true;
   working++;
+  unsavedChanged();
   return () => {
     if (held) working--;
     held = false;
+    unsavedChanged();
   };
 }
 

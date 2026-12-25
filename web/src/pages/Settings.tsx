@@ -439,7 +439,9 @@ function AccountTab({ account, reload }: { account: AccountInfo; reload: () => P
     await api("/account", { method: "DELETE", headers: { "x-reauth-token": token } });
     // The account is gone: changes waiting on this device for it can never be sent.
     await deleteOfflineChanges();
+    const email = account.email;
     await logout();
+    await getDesktop()?.accountDeleted?.(email);
   }
 
   return (
@@ -628,10 +630,10 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
   const neverActive = effective === "never" && !hook.disabledReason("never");
   return (
     <section className="card" aria-labelledby="timeout-title">
-      <h2 id="timeout-title">Vault timeout</h2>
+      <h2 id="timeout-title">Locking</h2>
       <Setting
         as="label"
-        title="Lock the vault"
+        title="Lock after"
         control={
           <select
             className="select"
@@ -672,7 +674,7 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
       )}
       <Setting
         as="label"
-        title="When the time is up"
+        title="When time is up"
         control={
           <select className="select" value={settings.timeoutAction} onChange={(e) => hook.set({ timeoutAction: e.target.value as TimeoutSettings["timeoutAction"] })}>
             <option value="lock">Lock</option>
@@ -760,7 +762,7 @@ function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
           <h3>AutoFill on this Mac</h3>
           <Setting
             as="label"
-            title="Default URI match detection"
+            title="Website matching"
             control={
               <select className="select" value={s.autofillDefaultMatch} onChange={(e) => void hook.set({ autofillDefaultMatch: e.target.value })}>
                 {hook.autofillMatchOptions.map(([v, label]) => (
@@ -771,7 +773,7 @@ function DesktopAppSettingsRows({ hook }: { hook: DesktopAppHook }) {
               </select>
             }
           >
-            Used by AutoFill in Safari and apps for websites set to Default in a login.
+            {s.autofillDefaultMatch && hook.autofillMatchHelp?.[s.autofillDefaultMatch]} Used by AutoFill in Safari and apps for websites set to Default in a login.
           </Setting>
           {s.autofillSuggestAll !== undefined && (
             <Setting
