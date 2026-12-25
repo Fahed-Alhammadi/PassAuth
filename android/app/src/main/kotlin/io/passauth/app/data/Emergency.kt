@@ -314,6 +314,18 @@ object Emergency {
         else -> listOf(GrantorAction.Wait, GrantorAction.Remove)
     }
 
+    /**
+     * Whether the server still takes [a] while its admin has emergency access turned off: everything that only
+     * takes access away, and the waiting period. A request made before stays answerable.
+     */
+    fun worksWhileOff(a: GrantorAction): Boolean = a != GrantorAction.Confirm && a != GrantorAction.Approve
+
+    /** Said on the page while the admin has emergency access turned off; [named]: contacts are listed below it. */
+    fun offText(named: Boolean): String =
+        "Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. " +
+            (if (named) "You can still reject a request, end access and remove contacts. " else "") +
+            "Ask the server's admin if you need it."
+
     /** What the contact can do now, most important first. */
     fun granteeActions(g: Grant): List<GranteeAction> = when (g.status) {
         GrantStatus.Invited -> listOf(GranteeAction.Accept, GranteeAction.Decline)

@@ -652,8 +652,8 @@ private fun RegisterScreen(ctx: UiCtx, vm: SignInViewModel, onSignIn: (String, S
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { ctx.graph.lock.expectSystemScreen(); saveKit.launch("PassAuth-Emergency-Kit.txt") }, modifier = Modifier.weight(1f)) { Text("Save Emergency Kit") }
-                    OutlinedButton(onClick = { ctx.copy(d.secretKey, "Secret Key") }, modifier = Modifier.weight(1f)) { Text("Copy Secret Key") }
+                    OutlinedButton(onClick = { ctx.graph.lock.expectSystemScreen(); saveKit.launch("PassAuth-Emergency-Kit.txt") }, modifier = Modifier.weight(1f)) { Text("Save Emergency Kit", textAlign = TextAlign.Center) }
+                    OutlinedButton(onClick = { ctx.copy(d.secretKey, "Secret Key") }, modifier = Modifier.weight(1f)) { Text("Copy Secret Key", textAlign = TextAlign.Center) }
                 }
                 CheckRow("I saved my Secret Key somewhere safe", saved, { saved = it; saveFirst = false })
                 ErrorText("Save your Secret Key first, then tick the box above.".takeIf { saveFirst })

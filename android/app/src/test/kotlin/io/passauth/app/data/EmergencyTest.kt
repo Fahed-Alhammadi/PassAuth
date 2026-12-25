@@ -624,4 +624,13 @@ class EmergencyTest {
         assertEquals(r, Emergency.readRoster(Emergency.rosterJson(r)))
         assertTrue(AppJson.parseToJsonElement(Emergency.rosterJson(r)).jsonObject.containsKey("removed"))
     }
+
+    @Test
+    fun aRequestStaysAnswerableWhileTheAdminTurnedItOff() {
+        // The server takes these while the feature is off (it refuses confirm and approve then).
+        val works = GrantorAction.entries.filter(Emergency::worksWhileOff)
+        assertEquals(listOf(GrantorAction.Reject, GrantorAction.End, GrantorAction.Wait, GrantorAction.Remove), works)
+        assertTrue("reject a request" in Emergency.offText(named = true))
+        assertTrue("reject" !in Emergency.offText(named = false))
+    }
 }

@@ -2,6 +2,7 @@ package io.passauth.app.ui.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.passauth.app.data.urlPart
+import io.passauth.app.data.ApiException
 import io.passauth.app.data.Emergency
 import io.passauth.app.data.EmergencyClient
 import io.passauth.app.data.Grant
@@ -76,6 +78,7 @@ import io.passauth.app.ui.components.QuietButton
 import io.passauth.app.ui.components.TextInput
 import io.passauth.app.ui.components.Tile
 import io.passauth.app.ui.components.WarningNote
+import io.passauth.app.ui.components.largeText
 import io.passauth.app.ui.errorMessage
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Space
@@ -138,8 +141,13 @@ fun EmergencyScreen(ctx: UiCtx) {
         try {
             val f = ctx.repo.features()
             features = f
-            if (f != null && Emergency.FEATURE !in f) return@LaunchedEffect
-            lists = client.listGrants()
+            // Also while the admin has it turned off: a request made before can still be rejected, and a contact removed.
+            lists = try {
+                client.listGrants()
+            } catch (e: ApiException) {
+                // A server without emergency access at all.
+                if (e.status == 404 && f != null && Emergency.FEATURE !in f) GrantLists(emptyList(), emptyList(), roster = null, rosterSeq = null) else throw e
+            }
             roster = runCatching { client.rosterState() }.getOrNull()
             error = null
         } catch (e: CancellationException) {
@@ -190,9 +198,7 @@ fun EmergencyScreen(ctx: UiCtx) {
             )
             when {
                 outdated -> Alert(EmergencyClient.SERVER_TOO_OLD)
-                features != null && !enabled -> Alert(
-                    "Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. Ask the server's admin if you need it.",
-                )
+                features != null && !enabled -> Alert(Emergency.offText(named = lists?.asGrantor?.isNotEmpty() == true))
             }
             ErrorText(error)
             if (features == null && (lists != null || error != null)) FeatureNote(ServerFeatureText.UNKNOWN, retry = { reload++ })
@@ -231,12 +237,13 @@ fun EmergencyScreen(ctx: UiCtx) {
 
             SectionTitle("Your trusted contacts")
             val l = lists
-            if (l == null && error == null && (features == null || enabled)) Muted("Loading…")
+            if (l == null && error == null) Muted("Loading…")
             if (l != null && l.asGrantor.isEmpty()) Muted("You haven't named anyone yet.")
             l?.asGrantor?.forEach { g ->
                 ContactCard(
                     g,
-                    enabled = enabled && !outdated,
+                    offered = enabled,
+                    keys = !outdated,
                     unlisted = roster?.confirmAgain?.contains(g.id) == true,
                     removed = roster?.removed?.contains(g.id) == true,
                     onAsk = { asking = it },
@@ -422,8 +429,9 @@ private fun GrantCard(who: String, g: Grant, label: String, text: String, tone: 
                 Column(Modifier.weight(1f)) {
                     Text(who, style = MaterialTheme.typography.titleMedium)
                     Text("Waiting period: ${Emergency.daysText(g.waitDays)}", style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
+                    if (largeText()) Box(Modifier.padding(top = 4.dp)) { StatusBadge(label, tone) }
                 }
-                StatusBadge(label, tone)
+                if (!largeText()) StatusBadge(label, tone)
             }
             Text(text, style = MaterialTheme.typography.bodyMedium)
             content()
@@ -436,10 +444,11 @@ private fun display(name: String, email: String, shown: String) = if (name.trim(
 /** Someone the account named (the account is the grantor). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ContactCard(g: Grant, enabled: Boolean, unlisted: Boolean, removed: Boolean, onAsk: (Asking) -> Unit, onReject: () -> Unit) {
+private fun ContactCard(g: Grant, offered: Boolean, keys: Boolean, unlisted: Boolean, removed: Boolean, onAsk: (Asking) -> Unit, onReject: () -> Unit) {
     val who = Emergency.personName(g.grantee)
     val status = Emergency.grantorStatus(g, whenText)
     val actions = Emergency.grantorActions(g)
+    fun works(a: GrantorAction) = offered || Emergency.worksWhileOff(a)
     GrantCard(display(g.grantee.name, g.grantee.email, who), g, status.label, status.text, status.tone) {
         if (g.v1Exposed) WarningNote(Emergency.v1Warning(who))
         if (removed) WarningNote(Emergency.removedText(who))
@@ -450,11 +459,11 @@ private fun ContactCard(g: Grant, enabled: Boolean, unlisted: Boolean, removed: 
             )
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (unlisted) Button(onClick = { onAsk(Asking.Again(g)) }, enabled = enabled) { Text("Confirm again…") }
+            if (unlisted) Button(onClick = { onAsk(Asking.Again(g)) }, enabled = offered && keys) { Text("Confirm again…") }
             if (!removed && GrantorAction.Confirm in actions) {
-                Button(onClick = { onAsk(Asking.Confirm(g)) }, enabled = enabled) { Text(if (g.reconfirm) "Check and confirm again…" else "Check and confirm…") }
+                Button(onClick = { onAsk(Asking.Confirm(g)) }, enabled = works(GrantorAction.Confirm) && keys) { Text(if (g.reconfirm) "Check and confirm again…" else "Check and confirm…") }
             }
-            if (GrantorAction.Approve in actions) Button(onClick = { onAsk(Asking.Approve(g)) }) { Text("Approve now…") }
+            if (GrantorAction.Approve in actions) Button(onClick = { onAsk(Asking.Approve(g)) }, enabled = works(GrantorAction.Approve)) { Text("Approve now…") }
             if (GrantorAction.Reject in actions) OutlinedButton(onClick = onReject) { Text("Reject request") }
             if (GrantorAction.End in actions) OutlinedButton(onClick = { onAsk(Asking.End(g)) }) { Text("End access…") }
             if (GrantorAction.Wait in actions) TextButton(onClick = { onAsk(Asking.Wait(g)) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Change waiting period") }

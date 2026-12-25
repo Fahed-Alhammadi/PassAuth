@@ -438,8 +438,8 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, list: LazyListState, setFilt
                     if (favorites.isNotEmpty()) section(ctx, v, "Favorites", favorites)
                     section(ctx, v, "All items", all) {
                         Column(Modifier.fillMaxWidth().padding(vertical = Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Your vault is empty.", style = MaterialTheme.typography.bodyLarge)
-                            Text("Add your first login to fill it in apps and websites.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Your vault is empty.", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                            Text("Add your first login to fill it in apps and websites.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                             Spacer(Modifier.size(Space.l))
                             Button(onClick = { ctx.go(Route.New(ItemKind.Login)) }) {
                                 Icon(Icons.Outlined.Add, null)
@@ -740,7 +740,7 @@ private fun NoticeCard(icon: androidx.compose.ui.graphics.vector.ImageVector, li
         border = BorderStroke(1.dp, PassAuthTheme.colors.line),
         modifier = Modifier.fillMaxWidth().padding(top = Space.s),
     ) {
-        Row(Modifier.padding(start = Space.l, top = Space.s, bottom = Space.xs), verticalAlignment = Alignment.Top) {
+        Row(Modifier.padding(start = Space.l, top = Space.s, end = if (onDismiss == null) Space.l else 0.dp, bottom = Space.xs), verticalAlignment = Alignment.Top) {
             Icon(icon, null, Modifier.padding(top = Space.s).size(20.dp), tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f).padding(start = Space.m, top = Space.s)) {
                 lines.forEach { line ->

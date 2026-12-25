@@ -125,6 +125,7 @@ import io.passauth.app.ui.components.KeyValue
 import io.passauth.app.ui.components.PageBar
 import io.passauth.app.ui.components.SelectField
 import io.passauth.app.ui.components.ToggleRow
+import io.passauth.app.ui.components.WordsAndAction
 import io.passauth.app.ui.components.ValueText
 import io.passauth.app.ui.errorMessage
 import io.passauth.app.ui.theme.PassAuthTheme
@@ -688,8 +689,10 @@ private fun neverSaveLabel(key: String) = key.removePrefix("androidapp://").let 
 /** A system service PassAuth can be chosen for, with its status. */
 @Composable
 private fun ServiceRow(title: String, on: Boolean, help: String, action: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    WordsAndAction(
+        action = { OutlinedButton(onClick = onClick) { Text(action) } },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
                 if (on) "On: PassAuth is selected" else "Off",
@@ -699,7 +702,6 @@ private fun ServiceRow(title: String, on: Boolean, help: String, action: String,
             )
             Muted(help)
         }
-        OutlinedButton(onClick = onClick) { Text(action) }
     }
 }
 

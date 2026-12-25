@@ -99,6 +99,22 @@ val LocalOnSheet = staticCompositionLocalOf { false }
 @Composable
 fun largeText(): Boolean = LocalDensity.current.fontScale >= 1.5f
 
+/** Words with one button: beside them, or under them with large text, so neither is squeezed. */
+@Composable
+fun WordsAndAction(modifier: Modifier = Modifier, action: @Composable () -> Unit, words: @Composable () -> Unit) {
+    if (largeText()) {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            words()
+            action()
+        }
+    } else {
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.weight(1f)) { words() }
+            action()
+        }
+    }
+}
+
 /** A rounded tile with a symbol, or the first letter of [text] (a site, an item); [globe]: a login while website icons are off. */
 @Composable
 fun Tile(text: String = "", icon: ImageVector? = null, size: Dp = 40.dp, onCard: Boolean = false, danger: Boolean = false, globe: Boolean = false) {
