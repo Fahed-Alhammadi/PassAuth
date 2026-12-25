@@ -218,6 +218,33 @@ test("an old Secret Key kept here: a field for the new one appears and may stay 
   expect(sent("login").at(-1)).toMatchObject({ secretKey: "PA1-NEW" });
 });
 
+test("signed out by the server while the popup is open: the sign-in form says why it is there, until the next sign-in", async () => {
+  Object.assign(state, { status: "locked" });
+  answers.state = () => ({ ...state });
+  await open();
+  answers.unlock = () => {
+    Object.assign(state, { status: "logged-out" });
+    return refuse("signed_out", "You were signed out of PassAuth. Sign in again.");
+  };
+  await type(all('input[type="password"]')[0] as HTMLInputElement, "hunter2");
+  await click("Unlock");
+  expect(button("Sign in")).toBeTruthy();
+  expect(text()).toContain("You were signed out of PassAuth. Sign in again.");
+  // Signed in again, then out by the user: nothing to explain.
+  answers.login = () => {
+    Object.assign(state, { status: "unlocked" });
+    return { done: true };
+  };
+  list([]);
+  await signIn();
+  expect(text()).not.toContain("You were signed out");
+  Object.assign(state, { status: "logged-out" });
+  await fake.session.set({ stateChanged: Date.now() });
+  await wait();
+  expect(button("Sign in")).toBeTruthy();
+  expect(text()).not.toContain("You were signed out");
+});
+
 test("the Secret Key is asked for: its field has the focus, and one that can't be read is explained in plain words", async () => {
   signedOut();
   answers.login = () => refuse("secret_key_required", "This account uses a Secret Key. Enter it from your Emergency Kit.");
