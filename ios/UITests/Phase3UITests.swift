@@ -88,7 +88,7 @@ final class Phase3UITests: UITestBase {
         // The picker runs out of process (its contents aren't in the app's element tree):
         // wait for it to load, then tap the first cell (the newest photo, the QR code added
         // with simctl addmedia). Retried once if the library was still loading.
-        let added = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Authenticator key added'")).firstMatch
+        let added = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Setup key added'")).firstMatch
         for attempt in 0..<3 where !added.exists {
             sleep(attempt == 0 ? 8 : 5)
             if attempt == 0 { shot("p3-03-photos-picker") }
@@ -97,7 +97,7 @@ final class Phase3UITests: UITestBase {
             }
             _ = added.waitForExistence(timeout: 5)
         }
-        XCTAssertTrue(added.exists || (app.textFields["edit.totp"].value as? String ?? "").hasPrefix("otpauth://"), "key read from the QR image")
+        XCTAssertTrue(added.exists , "key read from the QR image")
         shot("p3-04-edit-totp")
         app.buttons["edit.save"].tap()
         wait(app.navigationBars["View login"], 30)
@@ -302,7 +302,7 @@ final class Phase3UITests: UITestBase {
         app.swipeDown(velocity: .fast)
         app.swipeDown(velocity: .fast)
         wait(button("Edit")).tap()
-        let totp = app.textFields["edit.totp"]
+        let totp = app.secureTextFields["edit.totp"]
         scrollTo(totp, max: 6)
         app.swipeUp(velocity: .slow)
         shot("big-06-edit-totp")

@@ -360,10 +360,10 @@ final class PassAuthUITests: UITestBase {
         back()
         wait(app.buttons["settings.account"]).tap()
         shot("25a-account")
-        // Log out is at the end of the Account page.
+        // Sign out is at the end of the Account page.
         for _ in 0..<6 where !app.buttons["logout"].exists || !app.buttons["logout"].isHittable { app.swipeUp(velocity: .slow) }
         wait(app.buttons["logout"]).tap()
-        confirm("Log out")
+        confirm("Sign out")
         // The other account remains and becomes active (locked after the restart).
         wait(app.staticTexts["Unlock PassAuth"], 20)
         shot("25b-after-logout")

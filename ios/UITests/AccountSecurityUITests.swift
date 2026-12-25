@@ -197,7 +197,7 @@ final class AccountSecurityUITests: UITestBase {
         let logout = app.buttons["logout"]
         scrollTo(logout)
         logout.tap()
-        confirm("Log out")
+        confirm("Sign out")
         wait(app.staticTexts["Sign in to PassAuth"], 30)
         // The sign-in screen remembers the last account's email.
         let emailField = wait(app.textFields["Email"])
