@@ -5,7 +5,8 @@ import { runBulk, toFolder, toVault, type BulkResult, type ItemAction } from "..
 import { holdPage } from "../lib/leave-guard";
 import { filterPath } from "../lib/routes";
 import { isTrashed } from "../lib/types";
-import { useVault } from "../lib/vault";
+import { getState, useVault } from "../lib/vault";
+import { savedText } from "./OfflineChanges";
 import { ErrorText, Icon, Modal, SheetActions, toast, type IconName } from "./ui";
 import "../styles/tools.css";
 
@@ -61,11 +62,14 @@ export function BulkDialog({
   const [error, setError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const stop = useRef(false);
+  const gone = useRef(false);
   // Gone from the screen (locked, signed out): nothing more is changed behind the user's back.
   useEffect(() => {
     stop.current = false;
+    gone.current = false;
     return () => {
       stop.current = true;
+      gone.current = true;
     };
   }, []);
 
@@ -77,8 +81,13 @@ export function BulkDialog({
     const release = holdPage();
     try {
       const r = await runBulk(all, act(), { progress: (tried) => setRun({ ids: all, tried }), stopped: () => stop.current });
-      if (r.done.length === all.length) {
-        toast(doneText(all.length));
+      const complete = r.done.length === all.length;
+      if (gone.current) {
+        // Back or a lock took the dialog away: still say what was done.
+        if (getState().status !== "logged-out") toast(complete ? doneText(all.length) : partialText(r, all.length));
+      } else if (complete) {
+        // Desktop, without a connection: the changes wait on this device.
+        toast(r.done.map((id) => savedText(id, "")).find(Boolean) ?? doneText(all.length));
         onClose();
         onDone?.();
       } else setResult({ r, total: all.length });

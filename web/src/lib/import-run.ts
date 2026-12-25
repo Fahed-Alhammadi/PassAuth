@@ -19,6 +19,14 @@ export interface ImportRun {
   error: string | null;
 }
 
+/** An error or a core warning (terse lower-case notes) as a sentence. */
+export function sentence(s: string) {
+  const t = s.trim();
+  if (!t) return t;
+  const up = t[0].toUpperCase() + t.slice(1);
+  return /[.!?]$/.test(up) ? up : `${up}.`;
+}
+
 let run: ImportRun | null = null;
 const listeners = new Set<() => void>();
 function set(next: ImportRun | null) {
@@ -61,7 +69,7 @@ export async function startImport(o: { vaultId: string; items: Item[]; ids: stri
   } catch (cause) {
     // Every item saved and only the sync after it failed: that is a finished import.
     if (mine.done >= mine.total) show({ ...mine, state: "done" });
-    else show({ ...mine, state: "stopped", error: errorMessage(cause) });
+    else show({ ...mine, state: "stopped", error: sentence(errorMessage(cause)) });
     return { ...mine, cause };
   } finally {
     release();

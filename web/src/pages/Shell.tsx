@@ -9,7 +9,7 @@ import { FolderDialog } from "../components/BulkItems";
 import { LeaveGuard } from "../components/LeaveGuard";
 import { ConfirmDialog, Icon, toast, type IconName } from "../components/ui";
 import { SERVER_UPDATE_NEEDED, api, friendlyError, hasFeature, usePolicies, usePublicConfig } from "../lib/api";
-import { keepDraftFor } from "../lib/drafts";
+import { clearDraft, keepDraftFor } from "../lib/drafts";
 import { dismissImport, useImportRun } from "../lib/import-run";
 import { askLeave } from "../lib/leave-guard";
 import { filterPath, NEW_VAULT, VAULT_SETTINGS } from "../lib/routes";
@@ -68,6 +68,8 @@ export function Shell() {
   // A prepared edit lives only while its item's route is open.
   const { pathname } = useLocation();
   useEffect(() => keepDraftFor(pathname), [pathname]);
+  // Locked or signed out: it may hold a password, which must not wait in memory or meet the next account.
+  useEffect(() => clearDraft, []);
 
   return (
     // data-passauth-ignore: the extension offers no fill and no save in PassAuth's own vault (item editor, Send,

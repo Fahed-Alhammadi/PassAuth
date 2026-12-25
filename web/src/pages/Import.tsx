@@ -3,7 +3,7 @@ import { clientName } from "../lib/platform";
 import { Link } from "react-router";
 import { ErrorText, Icon, PasswordField } from "../components/ui";
 import { errorMessage, isOutOfStorage, isQuotaExceeded, usePublicConfig } from "../lib/api";
-import { dismissImport, startImport, useImportRun } from "../lib/import-run";
+import { dismissImport, sentence, startImport, useImportRun } from "../lib/import-run";
 import { setLeaveQuestion, type LeaveQuestion } from "../lib/leave-guard";
 import { formatBytes } from "../lib/sizes";
 import { kindOf, type Item, type ItemKind } from "../lib/types";
@@ -57,14 +57,6 @@ const KIND_PLURAL: Record<ItemKind, [string, string]> = {
 
 const ACCEPT = ".json,.csv,.1pux,.kdbx";
 const fmt = (n: number) => n.toLocaleString();
-
-/** Core warnings are terse lower-case notes; present them as sentences. */
-function sentence(s: string) {
-  const t = s.trim();
-  if (!t) return t;
-  const up = t[0].toUpperCase() + t.slice(1);
-  return /[.!?]$/.test(up) ? up : `${up}.`;
-}
 
 function summarize(items: Item[]) {
   const counts = new Map<ItemKind, number>();

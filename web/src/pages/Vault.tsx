@@ -357,7 +357,9 @@ export function VaultPage() {
                   aria-current={e.id === itemId}
                   onClick={(ev) => {
                     // Opened with the keyboard (no press count): the focus goes on to the item. A mouse click leaves it here.
-                    if (ev.detail === 0) showing();
+                    showing(ev.detail === 0);
+                    // Open already: nothing changes, so nothing else would move the focus.
+                    if (ev.detail === 0 && e.id === itemId) document.querySelector<HTMLElement>(".detail-pane h1")?.focus();
                     open(e.id);
                   }}
                 >
@@ -487,7 +489,7 @@ export function VaultPage() {
  * form was saved. A form puts it in Name itself. Closed: back to the item's row, else to New item, when what had the
  * focus is gone. A mouse click or a sync never moves it.
  */
-function usePaneFocus(itemId: string | undefined): () => void {
+function usePaneFocus(itemId: string | undefined): (byKeyboard?: boolean) => void {
   const last = useRef<string | undefined>(undefined);
   const asked = useRef(false);
   useEffect(() => {
@@ -500,8 +502,8 @@ function usePaneFocus(itemId: string | undefined): () => void {
       (document.querySelector<HTMLElement>(`[data-item="${CSS.escape(before)}"]`) ?? document.querySelector<HTMLElement>("[data-new-item]"))?.focus();
     asked.current = false;
   }, [itemId]);
-  return () => {
-    asked.current = true;
+  return (byKeyboard = true) => {
+    asked.current = byKeyboard;
   };
 }
 

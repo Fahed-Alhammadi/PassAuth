@@ -1626,7 +1626,13 @@ export function EmailCard({
 function VaultsTab() {
   const { vaults, items } = useVault();
   // Opened from "New vault" or "Share" in the vault page (`VaultSettingsState`).
-  const asked = useLocation().state as VaultSettingsState | null;
+  const { state, key } = useLocation();
+  const asked = state as VaultSettingsState | null;
+  const nameInput = useRef<HTMLInputElement>(null);
+  // By `key`: pressed again while this page is open, it asks again.
+  useEffect(() => {
+    if (asked?.newVault) nameInput.current?.focus();
+  }, [key]);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1662,7 +1668,7 @@ function VaultsTab() {
         <form className="inline-form" onSubmit={create}>
           <label className="field">
             <span>Vault name</span>
-            <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} autoFocus={asked?.newVault === true} />
+            <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} ref={nameInput} />
           </label>
           <button type="submit" className="btn btn-primary" disabled={busy || !name.trim()}>
             {busy ? "Creating…" : "Create vault"}
@@ -1672,7 +1678,7 @@ function VaultsTab() {
       </section>
 
       {vaults.map((v) => (
-        <VaultCard key={v.id} vault={v} count={counts.get(v.id) ?? 0} startOpen={asked?.manageVault === v.id} />
+        <VaultCard key={v.id} vault={v} count={counts.get(v.id) ?? 0} shareAsked={asked?.manageVault === v.id ? key : null} />
       ))}
     </>
   );
@@ -2027,12 +2033,14 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
   );
 }
 
-function VaultCard({ vault, count, startOpen }: { vault: Vault; count: number; /** Opened with "Share": in view, with its members. */ startOpen: boolean }) {
-  const [open, setOpen] = useState(startOpen);
+function VaultCard({ vault, count, shareAsked }: { vault: Vault; count: number; /** "Share" was pressed (a new value each time): in view, with its members. */ shareAsked: string | null }) {
+  const [open, setOpen] = useState(shareAsked !== null);
   const card = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (startOpen) card.current?.scrollIntoView();
-  }, [startOpen]);
+    if (shareAsked === null) return;
+    setOpen(true);
+    card.current?.scrollIntoView();
+  }, [shareAsked]);
   const [leaving, setLeaving] = useState(false);
   const canManage = vault.role === "owner" || vault.role === "admin";
   // Signed sharing: a vault without a member roster yet may be shared from before; its managers are asked to sign it.

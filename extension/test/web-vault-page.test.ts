@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SignOutPrompt } from "@web/components/OfflineChanges";
 import { ToastHost } from "@web/components/ui";
 import type { VaultEntry } from "@web/lib/types";
 import { act, createElement, Fragment } from "react";
@@ -24,6 +25,8 @@ const h = vi.hoisted(() => {
     gate: Promise.resolve() as Promise<unknown>,
     fail: new Set<string>(),
     lock: () => {},
+    /** Offline changes waiting (desktop). */
+    pending: 0,
   };
 });
 
@@ -60,6 +63,8 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     defaultVaultId: () => "me",
     writableVaults: () => vaults().filter((v) => v.role !== "read"),
     listItemVersions: async () => [],
+    pendingChangeCount: async () => h.pending,
+    logout: async () => set({ status: "logged-out", items: [] }),
     trashItem: (id: string) => write(`trash ${id}`, id, (e) => ({ ...e, deletedAt: 1_700_000_000 })),
     restoreItem: (id: string) => write(`restore ${id}`, id, (e) => ({ ...e, deletedAt: null })),
     purgeItem: (id: string) => write(`purge ${id}`, id, () => null),
@@ -88,11 +93,15 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     },
   };
 });
-vi.mock("@web/lib/api", async (importOriginal) => ({ ...(await importOriginal<object>()), usePublicConfig: () => h.config, api: async () => ({}) }));
+vi.mock("@web/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  usePublicConfig: () => h.config,
+  api: async (path: string) => (path === "/account" ? { two_factor: [], passkeys: [], email_verified: true } : {}),
+}));
 
 interface Router {
   state: { location: { pathname: string } };
-  navigate(to: string | number): Promise<void>;
+  navigate(to: string | number, options?: { state?: unknown }): Promise<void>;
 }
 const { routes } = await import("@web/App");
 const { createMemoryRouter, RouterProvider } = await import("@web-router");
@@ -122,6 +131,7 @@ beforeEach(() => {
   h.calls = [];
   h.gate = Promise.resolve();
   h.fail.clear();
+  h.pending = 0;
   const vault = (id: string, name: string, role = "owner", kind = "account") => ({ id, name, role, kind, rosterSeq: 0, key: {} });
   h.state = {
     status: "unlocked",
@@ -159,7 +169,7 @@ afterEach(() => act(() => root.unmount()));
 
 async function open(path: string) {
   router = createMemoryRouter(routes, { initialEntries: ["/vault/all", path], initialIndex: 1 });
-  await act(async () => root.render(createElement(Fragment, null, createElement(RouterProvider, { router }), createElement(ToastHost))));
+  await act(async () => root.render(createElement(Fragment, null, createElement(RouterProvider, { router }), createElement(ToastHost), createElement(SignOutPrompt))));
 }
 const at = () => decodeURIComponent(router.state.location.pathname);
 const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
@@ -233,6 +243,53 @@ test("saving, and a lock that nobody clicked, never ask", async () => {
   expect(text()).toContain("Master password");
 });
 
+test("Sign out asks once, and a sign-out called off leaves the form unsaved", async () => {
+  await open("/vault/all/a");
+  await click("Edit");
+  await type(nameField(), "Alpha 2");
+  h.pending = 2;
+  await click("Sign out", ".sidebar");
+  await click("Discard changes");
+  expect(text("dialog")).toContain("Sign out?");
+  await click("Cancel", "dialog");
+  expect((nameField() as HTMLInputElement).value).toBe("Alpha 2");
+  await act(async () => row("b")?.click());
+  expect(text("dialog")).toContain("Discard your changes?");
+  await click("Keep editing");
+  h.pending = 0;
+  await click("Sign out", ".sidebar");
+  await click("Discard changes");
+  expect(at()).toBe("/");
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
+test("a password from the Generator page doesn't survive a lock", async () => {
+  await open("/generator");
+  await click("Save as new login");
+  const password = () => (document.querySelector(".detail-pane input[autocomplete=new-password]") as HTMLInputElement).value;
+  expect(password()).toHaveLength(20);
+  await act(async () => h.lock());
+  await act(async () => {
+    h.state = { ...h.state, status: "unlocked" };
+    for (const fn of h.subs) fn();
+  });
+  expect(at()).toBe("/vault/all/new-login");
+  expect(password()).toBe("");
+});
+
+test("New vault and Share work again while the vault settings are open", async () => {
+  await open("/settings/vaults");
+  const name = () => document.querySelector('[aria-labelledby="newvault-title"] input');
+  expect(document.activeElement).not.toBe(name());
+  await click("New vault", ".sidebar");
+  expect(document.activeElement).toBe(name());
+  (document.activeElement as HTMLElement).blur();
+  await click("New vault", ".sidebar");
+  expect(document.activeElement).toBe(name());
+  await act(async () => void router.navigate("/settings/vaults", { state: { manageVault: "me" } }));
+  expect(document.querySelector('[aria-labelledby="vault-me"] [aria-expanded="true"]')).not.toBeNull();
+});
+
 test("a slow answer never pulls the user off the item they opened meanwhile, and the trash can be undone", async () => {
   await open("/vault/all/a");
   const answer = hold();
@@ -296,6 +353,29 @@ test("several items: only ones that can be changed, only what is on the screen, 
   expect(h.calls).toEqual(["update a fam Alpha Job", "update b fam Beta null"]);
   expect(text("[data-bulk-result]")).toContain("1 of 2 items done. 1 item couldn't be changed.");
   expect(text(".bulk-failed")).toContain("AlphaRefused.");
+});
+
+test("a run that Back takes away stops, and says how far it came", async () => {
+  await open("/vault/login");
+  await click("Select");
+  await act(async () => (document.querySelector(".list-head .check input") as HTMLElement).click());
+  await click("Move to trash");
+  const answer = hold();
+  await click("Move to trash", "dialog");
+  await act(async () => void router.navigate("/vault/all"));
+  await answer();
+  expect(h.calls).toEqual(["trash a"]);
+  expect(text(".toast")).toContain("1 of 2 items done. 1 item was not tried.");
+});
+
+test("without a connection the desktop app says that the changes wait", async () => {
+  await open("/vault/all");
+  await click("Select");
+  await act(async () => (document.querySelector(".list-head .check input") as HTMLElement).click());
+  await click("Move to trash");
+  h.state = { ...h.state, offlineChanges: ["a", "b"].map((id) => ({ id: `c${id}`, item_id: id, kind: "trash", state: "waiting", item: null })) };
+  await click("Move to trash", "dialog");
+  expect(text(".toast")).toContain("Saved on this device");
 });
 
 test("Empty trash deletes the editable items for good, after a question with their number", async () => {
@@ -399,6 +479,13 @@ test("the keyboard goes to the opened item, the mouse stays in the list", async 
   await click("Edit");
   await click("Cancel", ".detail-pane");
   expect(document.activeElement).toBe(document.querySelector("[data-edit-item]"));
+  // Enter on the row that is open goes to it, and the next mouse click still leaves the focus alone.
+  row("b")?.focus();
+  await act(async () => row("b")?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })));
+  expect(document.activeElement?.textContent).toBe("Beta");
+  row("a")?.focus();
+  await act(async () => row("a")?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+  expect(document.activeElement).toBe(row("a"));
 });
 
 /** The Import page with a file read, at its preview. */
@@ -450,4 +537,18 @@ test("an import left running shows its progress and its failure above the item l
   expect(text("[data-import-run]")).toContain("The import stopped after 2 of 3 items. The connection broke.");
   await click("Dismiss", "[data-import-run]");
   expect(document.querySelector("[data-import-run]")).toBeNull();
+});
+
+test("the question about a running import keeps its words when the import ends meanwhile", async () => {
+  await chooseFile();
+  const go = hold();
+  await click("Import 3 items");
+  await act(async () => void router.navigate("/vault/all"));
+  await go();
+  await act(async () => {
+    h.state = { ...h.state, revision: 2 };
+    for (const fn of h.subs) fn();
+  });
+  expect(text("dialog")).toContain("Leave this page?");
+  expect(text("dialog")).not.toContain("Discard your changes?");
 });
