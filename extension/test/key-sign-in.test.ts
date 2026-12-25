@@ -5,7 +5,7 @@
 
 import { jsonToB64url } from "@web/lib/key-page";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { installedChrome, resetChrome } from "./chrome";
+import { installedChrome, resetChrome, storageQuiet } from "./chrome";
 import { accountRecord, type FakeServer, fakeServer, sessionKeys } from "./fake-server";
 import { deferred, expectReject, toB64u } from "./helpers";
 
@@ -20,7 +20,10 @@ const { onAlarm, onConnect } = await import("../src/background/timeout");
 const fake = installedChrome();
 const EMAIL = "alex@example.com";
 const DONE = "https://vault.test/two-step/key/done";
-const settle = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+const settle = async (ms = 15) => {
+  await new Promise((r) => setTimeout(r, ms));
+  await storageQuiet();
+};
 const keysHeld = () => [...fake.session.data.keys()].filter((k) => k.startsWith("unlocked:"));
 const tokens = (id = "a1") => (fake.local.data.get("accounts") as Record<string, { tokens: { refresh: string } | null }>)[id]?.tokens;
 const finishes = () => server.requests.filter((r) => r.path === "/auth/2fa/passkey/finish").length;

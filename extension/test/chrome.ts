@@ -28,7 +28,18 @@ export class FakeEvent<F extends Fn = Fn> {
 }
 
 /** Let other pending promise callbacks run, like a real storage round trip. */
-const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const tick = () => {
+  steps++;
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+};
+let steps = 0;
+/** Waits until nothing uses the storage any more, however long a busy machine takes. */
+export async function storageQuiet() {
+  for (let seen = -1, still = 0; still < 5; still = steps === seen ? still + 1 : 0) {
+    seen = steps;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
 
 type Changes = Record<string, { oldValue?: unknown; newValue?: unknown }>;
 
