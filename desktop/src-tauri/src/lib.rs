@@ -801,6 +801,10 @@ fn build_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         .title("PassAuth")
         .inner_size(1100.0, 760.0)
         .min_inner_size(900.0, 620.0)
+        // On a small screen (1366×768) the taskbar would cover the bottom, where Save is. Later starts restore the
+        // window as the user left it.
+        .prevent_overflow()
+        .center()
         // The login item starts the app in the tray.
         .visible(!hidden)
         .on_navigation(allowed_navigation)
