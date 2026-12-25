@@ -398,6 +398,44 @@ describe("Use a strong password", () => {
   });
 });
 
+describe("a pending save that changes", () => {
+  const promptFrame = (documentId = "doc-prompt") => ({ ...menuFrame, documentId, url: `chrome-extension://${EXTENSION_ID}/save-prompt.html` });
+
+  test("the submit of a generated password brings the user name typed after it, also with Ask to save off or the site on the never-save list", async () => {
+    for (const off of [{ settings: { askToSave: false } }, { neverSave: ["shop.example"] }]) {
+      await fake.local.set({ settings: {}, neverSave: [], ...off });
+      fake.setTabResponder((s: SentToTab) => (s.message.type === "fill:generated" ? { filled: true, username: "" } : null));
+      const nonce = await openMenu({ kind: "new-password" });
+      await fake.deliver({ type: "inline:generate", nonce }, { ...menuFrame, documentId: `doc-${nonce}` });
+      const kept = fake.session.data.get("save:1") as { username: string; password: string };
+      expect(kept.username).toBe("");
+      // Another password on that page isn't PassAuth's: the setting holds.
+      expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "typed" }, page(0))).data).toBe(false);
+      expect((await fake.deliver({ type: "page:submitted", username: "alex@example.com", password: kept.password }, page(0))).data).toBe(true);
+      expect(fake.session.data.get("save:1")).toMatchObject({ username: "alex@example.com", password: kept.password, generated: true });
+      // A submit that doesn't show the user name keeps the one known.
+      await fake.deliver({ type: "page:submitted", username: "", password: kept.password }, page(0));
+      expect(fake.session.data.get("save:1")).toMatchObject({ username: "alex@example.com" });
+      fake.session.data.delete("save:1");
+    }
+  });
+
+  test("a second submit closes the prompt of the first, by its nonce; the first can only be taken away", async () => {
+    frames();
+    await fake.deliver({ type: "page:submitted", username: "alex", password: "wrong" }, page(0));
+    const first = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+    expect(sent("save:close")).toStrictEqual([]);
+    await fake.deliver({ type: "page:submitted", username: "alex", password: "right" }, page(0));
+    expect(sent("save:close").map((s) => [s.message.nonce, s.options])).toStrictEqual([[first, { frameId: 0 }]]);
+    fake.sentToTabs.length = 0;
+    expect(await fake.deliver({ type: "save:answer", nonce: first, accept: "dismiss" }, promptFrame())).toMatchObject({ ok: false, code: "expired" });
+    expect((await fake.deliver({ type: "save:gone", nonce: first }, promptFrame())).ok).toBe(true);
+    expect(sent("save:close").map((s) => s.message.nonce)).toStrictEqual([first]);
+    // The right one is still there to be answered.
+    expect(fake.session.data.get("save:1")).toMatchObject({ password: "right" });
+  });
+});
+
 describe("the save prompt after a page load (no content script asks)", () => {
   test("shown in the top frame of a page on the same site, with the focus only after a keyboard submit", async () => {
     frames();

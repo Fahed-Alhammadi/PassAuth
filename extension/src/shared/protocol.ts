@@ -224,6 +224,8 @@ export interface SaveFrameApi {
   "save:resize": Rpc<{ nonce: string; height: number }, void>;
   /** The user touched the prompt with a finger or pen: the content script checks it in every animation frame from now on. */
   "save:touch": Rpc<{ nonce: string }, void>;
+  /** The pending save is gone, so nothing can be answered: take the prompt with this nonce away. Needs no live record. */
+  "save:gone": Rpc<{ nonce: string }, void>;
 }
 
 // ------------------------------------------------------------ content scripts (every frame of every page)
@@ -352,7 +354,8 @@ export interface ContentCommandApi {
   /** `afterLoad`: shown because a page finished loading; not when that page asks for a password again (the sign-in most likely failed). */
   showSave: Rpc<SavePrompt & { afterLoad?: boolean }, void>;
   "save:size": Rpc<{ height: number }, void>;
-  "save:close": Rpc<None, void>;
+  /** `nonce`: only the prompt it belongs to (default: whichever is open). */
+  "save:close": Rpc<{ nonce?: string }, void>;
   /** From the prompt frame through the worker, which checked its nonce: a finger or pen touched the prompt. */
   "save:touch": Rpc<{ nonce: string }, void>;
 }

@@ -17,9 +17,9 @@ import { clampPromptHeight, SAVE_PROMPT } from "../shared/save-layout";
 import type { SavePrompt } from "../shared/types";
 import { panelShadow } from "./brand";
 import { Scan } from "./fields";
-import { type Placement, placementDiffers, shadowHost, tampered } from "./guard";
+import { type Placement, shadowHost, tampered } from "./guard";
 
-let prompt: { nonce: string; host: HTMLElement; frame: HTMLIFrameElement; src: string; at: Placement | null; close: () => void; touched: () => void } | null = null;
+let prompt: { nonce: string; host: HTMLElement; frame: HTMLIFrameElement; close: () => void; touched: () => void } | null = null;
 /** A prompt waiting to be shown after a page load (see showSavePrompt). */
 let waiting: ReturnType<typeof setTimeout> | undefined;
 
@@ -35,11 +35,6 @@ const promptPlacements = (at: Placement): Placement[] => [at, { ...at, left: inn
 
 function setPromptHeight(frame: HTMLIFrameElement, height: number) {
   frame.style.height = `${Math.max(0, Math.min(clampPromptHeight(height), innerHeight - 2 * SAVE_PROMPT.edge))}px`;
-  if (!prompt || prompt.frame !== frame) return;
-  // A new size: the frame waits again before it takes a click.
-  const at = promptPlacement(frame);
-  if (prompt.at && placementDiffers(prompt.at, at)) postToFrame(frame, prompt.src, { passauth: "moved" });
-  prompt.at = at;
 }
 
 /** save:size: the prompt's content changed height. */
@@ -47,9 +42,9 @@ export function resizeSavePrompt(height: number) {
   if (prompt) setPromptHeight(prompt.frame, height);
 }
 
-/** save:close. */
-export function closeSavePrompt() {
-  prompt?.close();
+/** save:close; with a nonce only the prompt it belongs to (its save is gone, or another one took its place). */
+export function closeSavePrompt(nonce?: string) {
+  if (nonce === undefined || prompt?.nonce === nonce) prompt?.close();
 }
 
 /** The prompt's bottom edge (viewport pixels) while it is open, for notes shown beneath it. */
@@ -60,19 +55,20 @@ export function savePromptBottom(): number | null {
 /**
  * showSave. `afterLoad`: the background shows a pending save once a page has loaded; a page that asks for a
  * password again (the sign-in most likely failed) doesn't get it. The check waits a moment for pages that draw
- * their form after loading.
+ * their form after loading. A prompt still open for an earlier save makes way: only the latest can be answered.
  */
 export function showSavePrompt(p: SavePrompt & { afterLoad?: boolean }) {
-  if (window.top !== window || prompt || typeof p.nonce !== "string" || !/^[\w-]{8,64}$/.test(p.nonce)) return;
-  if (!p.afterLoad) return open(p);
+  if (window.top !== window || typeof p.nonce !== "string" || !/^[\w-]{8,64}$/.test(p.nonce) || prompt?.nonce === p.nonce) return;
   clearTimeout(waiting);
+  if (!p.afterLoad) return open(p);
   waiting = setTimeout(() => {
-    if (!new Scan().passwords().length) open(p);
+    if (!new Scan().loginPasswords().length) open(p);
   }, 600);
 }
 
 function open({ nonce, height, focus }: SavePrompt) {
-  if (prompt) return;
+  if (prompt?.nonce === nonce) return;
+  prompt?.close();
   // Static markup only. The page can restyle the host element; the frame checks that it is really visible before it accepts a click.
   const { el: hostEl, shadow } = shadowHost(`:host { top: ${SAVE_PROMPT.edge}px !important; right: ${SAVE_PROMPT.edge}px !important; left: auto !important;
       width: auto !important; height: auto !important; }
@@ -105,18 +101,14 @@ function open({ nonce, height, focus }: SavePrompt) {
   shadow.append(frame);
 
   // The page hid, restyled or moved the prompt: take it away rather than leave it to be clicked blind. Where it
-  // should be is worked out each time from the viewport, so resizing the window moves it legitimately (and the
-  // frame then waits again before it takes a click).
+  // should be is worked out each time from the viewport, so resizing the window moves it legitimately.
   const check = () => {
     if (!prompt || prompt.host !== hostEl) return;
-    const at = promptPlacement(frame);
-    if (tampered(hostEl, frame, promptPlacements(at))) return close();
-    if (prompt.at && placementDiffers(prompt.at, at)) postToFrame(frame, src, { passauth: "moved" });
-    prompt.at = at;
+    if (tampered(hostEl, frame, promptPlacements(promptPlacement(frame)))) close();
   };
   // Every 250 ms; once the user touched the prompt with a finger or pen ("touch" from the frame), also in every
-  // animation frame: its gate then waits for a confirm tap (content/guard.ts), and between the two taps the page
-  // must not restyle or move the prompt unseen. Not for the mouse (frame-channel.ts says why).
+  // animation frame: a tap has no pointer that came in by moving (content/guard.ts), so the page must not restyle or
+  // move the prompt unseen just before one. Not for the mouse (frame-channel.ts says why).
   const watch = setInterval(check, 250);
   let raf = 0;
   const tick = () => {
@@ -139,14 +131,12 @@ function open({ nonce, height, focus }: SavePrompt) {
     if (prompt?.host === hostEl) prompt = null;
   }
   (document.body ?? document.documentElement).appendChild(hostEl);
-  prompt = { nonce, host: hostEl, frame, src, at: null, close, touched };
-  prompt.at = promptPlacement(frame);
+  prompt = { nonce, host: hostEl, frame, close, touched };
 }
 
 /**
  * save:touch (from the worker, which checked the prompt frame's nonce): the user touched the prompt with a finger or
- * pen, so its gate waits for a confirm tap (content/guard.ts), and between the two taps the page must not restyle or
- * move the prompt unseen: it is checked in every animation frame from now on.
+ * pen: it is checked in every animation frame from now on, so the page can't restyle or move it unseen before a tap.
  */
 export function savePromptTouched(nonce: string) {
   if (prompt?.nonce === nonce) prompt.touched();

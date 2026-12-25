@@ -28,7 +28,8 @@ import "@web/styles/app.css";
 import "./save.css";
 import { closeSvg, eyeOffSvg, eyeSvg, logoSvg, plusSvg } from "../content/brand";
 import { againHint, clickGate, inputKind } from "../content/guard";
-import { onFocusRequest, onMoved, receiveNonce, reportTouch } from "../shared/dom/frame-channel";
+import { onFocusRequest, receiveNonce, reportTouch } from "../shared/dom/frame-channel";
+import { codeOf, EXPIRED } from "../shared/errors";
 import { callSave } from "../shared/protocol";
 import { addSiteWarning, describeAddSite, describeSave, NEW_LOGIN, sharedWarning, type TextPart } from "../shared/save-text";
 import type { SaveAnswer, SaveDetails, SaveEdits, SaveOffer } from "../shared/types";
@@ -37,7 +38,6 @@ import type { SaveAnswer, SaveDetails, SaveEdits, SaveOffer } from "../shared/ty
 let nonce = "";
 const root = document.getElementById("prompt")!;
 const gate = clickGate(document.documentElement);
-onMoved(gate.moved);
 /** A finger or pen touched the frame before the nonce arrived: said once it has. */
 let touchPending = false;
 const sendTouch = () => void callSave("save:touch", { nonce }).catch(() => {});
@@ -116,9 +116,15 @@ document.body.append(live);
 
 /** The "Edit" form is open: the prompt doesn't go away by itself. */
 let editing = false;
+/** The pending save is gone (expired, locked, replaced by a later one): nothing here can be answered any more, only closed. */
+let closed = false;
+
+/** Take this frame away without an answer: the content script that placed it removes it (its nonce is all that is needed). */
+const leave = () => void callSave("save:gone", { nonce }).catch(() => {});
 
 async function answer(accept: "save" | "never" | "dismiss", edits?: SaveEdits) {
   if (busy || !nonce) return;
+  if (closed) return leave();
   busy = true;
   clearTimeout(timer);
   root.setAttribute("aria-busy", "true");
@@ -127,10 +133,13 @@ async function answer(accept: "save" | "never" | "dismiss", edits?: SaveEdits) {
     reply = await callSave("save:answer", { nonce, accept, target: selected, ...(edits && accept === "save" ? { edits } : {}) });
   } catch (e) {
     // The pending save is gone (expired, locked, another account): nothing more to do here.
+    if (accept === "dismiss" && codeOf(e) === EXPIRED) closed = true;
     reply = { error: e instanceof Error ? e.message : String(e), retry: false };
   }
   busy = false;
   root.removeAttribute("aria-busy");
+  // Not wanted any more, and nothing left to answer: just go.
+  if (closed) return leave();
   if ("done" in reply) return; // the content script removes the frame
   if ("again" in reply) render(reply.again, { notice: reply.notice });
   else if (edits && reply.retry && last) renderEdit(last, edits, reply.error);
@@ -261,6 +270,7 @@ function renderEdit(offer: SaveOffer, login: SaveDetails, error?: string) {
 function render(offer: SaveOffer, state: { notice?: string; error?: string; closed?: boolean } = {}) {
   last = offer;
   editing = false;
+  closed = !!state.closed;
   const { host, username, targets } = offer;
   const addTo = offer.addTo ?? [];
   if (offer.theme !== "system") document.documentElement.dataset.theme = offer.theme;
@@ -430,8 +440,9 @@ if (framed) {
   void receiveNonce().then((n) => {
     nonce = n;
     if (touchPending) sendTouch();
-    callSave("save:offer", { nonce }).then(render, () => {
-      /* expired, or not this frame's to show: nothing to do here (the real prompt is left alone) */
+    callSave("save:offer", { nonce }).then(render, (e) => {
+      // Expired or replaced before it could show: an empty frame goes. Not this frame's to show: the real prompt is left alone.
+      if (codeOf(e) === EXPIRED) leave();
     });
   });
 }

@@ -350,6 +350,7 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
     "save:details": { nonce: NONCE },
     "save:resize": { nonce: NONCE, height: 300 },
     "save:touch": { nonce: NONCE },
+    "save:gone": { nonce: NONCE },
   },
   content: {
     "page:submitted": { username: "alex", password: "pw", keyboard: true },
@@ -461,6 +462,7 @@ test("C7: malformed messages from content scripts and frames are refused before 
     [{ type: "inline:close", nonce: NONCE, refocus: "yes" }, framed("inline-menu.html", 5)],
     [{ type: "inline:return", nonce: 5 }, framed("inline-menu.html", 5)],
     [{ type: "save:touch" }, framed("save-prompt.html", 7)],
+    [{ type: "save:gone" }, framed("save-prompt.html", 7)],
     // "Edit": only with "save", and only a whole form with a password, each value within the typed-login caps.
     [{ type: "save:answer", nonce: NONCE, accept: "dismiss", edits: { name: "", username: "a", password: "pw" } }, framed("save-prompt.html", 7)],
     [{ type: "save:answer", nonce: NONCE, accept: "save", edits: { name: "", username: "a", password: "" } }, framed("save-prompt.html", 7)],

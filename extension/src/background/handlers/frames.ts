@@ -10,7 +10,7 @@ import type { SaveEdits } from "../../shared/types";
 import { all, isRecord, num, oneOf, optional, text, token, yesNo } from "../checks";
 import { close, fillFromMenu, generate, hide, items, touched as menuTouched, newItem, returnFocus, unlockFromMenu } from "../inline-menu";
 import type { CheckedHandlers } from "../router";
-import { answer, details, offer, touched as promptTouched, resize } from "../save-prompt";
+import { answer, details, gone, offer, touched as promptTouched, resize } from "../save-prompt";
 import type { SenderKind } from "../senders";
 
 const INLINE: readonly SenderKind[] = ["inline"];
@@ -68,4 +68,5 @@ export const saveHandlers = {
   "save:details": { from: SAVE, parse: nonceOnly, run: ({ nonce }, sender) => details(sender, nonce) },
   "save:resize": { from: SAVE, parse: (m) => all({ nonce: token(m.nonce), height: num(m.height) }), run: ({ nonce, height }, sender) => resize(sender, nonce, height) },
   "save:touch": { from: SAVE, parse: nonceOnly, run: ({ nonce }, sender) => promptTouched(sender, nonce) },
+  "save:gone": { from: SAVE, parse: nonceOnly, run: ({ nonce }, sender) => gone(sender, nonce) },
 } satisfies CheckedHandlers<SaveFrameApi>;
