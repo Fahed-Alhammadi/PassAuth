@@ -421,9 +421,9 @@ test("'Fill a strong password': shown when the user moves into a password field 
   expect(fake.menus.get(STRONG_ID)?.visible).toBe(false);
   noteContextField(sender("https://example.com"), true);
   expect(fake.menus.get(STRONG_ID)?.visible).toBe(true);
-  // The next rebuild draws it the same way.
+  // The next rebuild leaves it so.
   await applyMenu();
-  expect(fake.menus.get(STRONG_ID)?.visible).toBeUndefined();
+  expect(fake.menus.get(STRONG_ID)?.visible).toBe(true);
   noteContextField(sender("https://example.com"), false);
   expect(fake.menus.get(STRONG_ID)?.visible).toBe(false);
 });
@@ -472,4 +472,28 @@ test("why a fill didn't work is kept per tab for the popup (no secrets), for tha
   await click("pa:fill:i1", { frameId: 0, frameUrl: "https://example.com/login" });
   await forgetFillProblem(TAB.id);
   expect(await fillProblem(TAB.id, TAB.url)).toBeUndefined();
+});
+
+test("'Fill a strong password' is right after switching between two tabs of one site (ext-bg-11)", async () => {
+  await signedIn([["i1", "https://example.com", "Example"]]);
+  const other = { ...TAB, id: 77 };
+  const sender = (tab: { id: number; url: string }) => ({ id: "x", origin: "https://example.com", url: tab.url, frameId: 0, tab: { ...tab, active: true } }) as chrome.runtime.MessageSender;
+  const front = async (id: number) => {
+    fake.tabs.set(TAB.id, { ...TAB, active: id === TAB.id });
+    fake.tabs.set(other.id, { ...other, active: id === other.id });
+    await applyMenu();
+  };
+  // Both tabs are in their password field; the second one then moves to a text field.
+  await front(TAB.id);
+  noteContextField(sender(TAB), true);
+  await front(other.id);
+  noteContextField(sender(other), true);
+  await applyMenu();
+  noteContextField(sender(other), false);
+  expect(fake.menus.get(STRONG_ID)?.visible).toBe(false);
+  await front(TAB.id);
+  expect(fake.menus.get(STRONG_ID)?.visible).toBe(true);
+  // And the other way round.
+  await front(other.id);
+  expect(fake.menus.get(STRONG_ID)?.visible).toBe(false);
 });

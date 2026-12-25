@@ -255,7 +255,7 @@ async function fillables(): Promise<Pick<MenuExtras, "cards" | "identities">> {
 }
 
 /** What the menus show for the active tab of the last focused window. */
-async function snapshot(): Promise<{ state: MenuState; matches: MenuLogin[]; settings: Settings; hidden: boolean; extras: MenuExtras }> {
+async function snapshot(): Promise<{ tabId: number | undefined; state: MenuState; matches: MenuLogin[]; settings: Settings; hidden: boolean; extras: MenuExtras }> {
   const l = await local.get();
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const page = tab?.url ? parse(tab.url) : null;
@@ -265,7 +265,7 @@ async function snapshot(): Promise<{ state: MenuState; matches: MenuLogin[]; set
   const status = await vault.lockStatus();
   const https = page?.protocol === "https:";
   const extras: MenuExtras = { ...NO_EXTRAS, https, passwordField: tab?.id !== undefined && contextFields.get(tab.id) === true };
-  const base = { settings: l.settings, hidden, extras };
+  const base = { tabId: tab?.id, settings: l.settings, hidden, extras };
   if (status !== "unlocked" || !web || !tab?.url || !l.settings.contextMenu) return { ...base, state: { status, host }, matches: [] };
   // No logins for the page and nothing else to list by the match index: no need to open (decrypt) the vault for the menu.
   const index = await vault.unlockedIndex().catch(() => null);
@@ -306,8 +306,10 @@ async function rebuild() {
     await initCore();
     const s = await snapshot();
     const entries = forBrowser([...menuModel(s.state, s.matches, s.settings, s.hidden, s.extras), ...actionMenuModel(s.state.status)]);
-    const key = await digest(JSON.stringify(entries));
-    if ((await scratch.get<string>(BUILT_KEY)) === key) return;
+    // Whether "Fill a strong password" shows isn't part of the digest: it changes with every field (`noteContextField`)
+    // without a rebuild, so it is set at the end of every one instead, for the tab the menu is for.
+    const key = await digest(JSON.stringify(entries.map(({ visible: _v, ...e }) => e)));
+    if ((await scratch.get<string>(BUILT_KEY)) === key) return showStrong(s.tabId);
     await chrome.contextMenus.removeAll();
     for (const e of entries) {
       const common = {
@@ -324,6 +326,7 @@ async function rebuild() {
       else chrome.contextMenus.create({ ...common, ...pages, title: e.title ?? "" }, done);
     }
     await scratch.set(BUILT_KEY, key);
+    showStrong(s.tabId);
   } catch (e) {
     log.warn("Updating the right-click menu failed:", e);
   }
@@ -333,6 +336,11 @@ async function rebuild() {
 
 /** Per tab: whether the field the user is in is a password field on the tab's site (content/context-field.ts). */
 const contextFields = new Map<number, boolean>();
+
+/** Show or hide "Fill a strong password" for the field the user is in in `tabId`. Not in the menu right now (locked, hidden site, the setting off): an error to ignore. */
+function showStrong(tabId: number | undefined) {
+  chrome.contextMenus?.update(STRONG_ID, { visible: tabId !== undefined && contextFields.get(tabId) === true }, () => void chrome.runtime.lastError);
+}
 
 /**
  * page:contextField: the user moved into a password field, or out of one. "Fill a strong password" is shown or hidden
@@ -345,8 +353,7 @@ export function noteContextField(sender: chrome.runtime.MessageSender, password:
   const value = password && sameSiteAsTab(webFrame(sender));
   if (contextFields.get(tabId) === value) return;
   contextFields.set(tabId, value);
-  // Not in the menu right now (locked, hidden site, the setting off): an error to ignore.
-  if (sender.tab?.active && chrome.contextMenus) chrome.contextMenus.update(STRONG_ID, { visible: value }, () => void chrome.runtime.lastError);
+  if (sender.tab?.active) showStrong(tabId);
 }
 
 /** A tab closed. */
