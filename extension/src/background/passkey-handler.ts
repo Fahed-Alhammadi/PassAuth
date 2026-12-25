@@ -54,7 +54,7 @@ import {
   userVerification,
 } from "./passkeys";
 import { NEW_LOGIN, type PasskeyTarget, passkeyDefaultTarget, passkeySaveTargets } from "./site";
-import { accountKey, local, pinCopies } from "./storage";
+import { accountKey, deviceUnlocks, local, pinCopies, quickUnlockAllowed } from "./storage";
 import { type FrameTarget, toBridge } from "./tabs";
 import { notifyTab } from "./toast";
 import { isKeyPageRequest } from "./two-step-key";
@@ -670,7 +670,9 @@ export async function pendingRequest(id: string): Promise<PasskeyRequestInfo | n
     // Nothing but what the page itself said, and what this account needs to unlock.
     const secretKey = (await local.account()).data?.secretKeyEnabled === true && !secretKeys[accountKey(server, email)];
     const pin = settings.vaultTimeout !== "never" && !!(await pinCopies.get(activeId));
-    return { kind: p.kind, origin: p.origin, rpId: p.rpId, userName: "", candidates: [], needsPassword: false, server, showIcons: false, unlock: { email, pin, secretKey } };
+    const device = quickUnlockAllowed(settings) ? await deviceUnlocks.get(activeId) : null;
+    const deviceUnlock = device ? { deviceUnlock: { accountId: activeId, credentialId: device.credentialId } } : {};
+    return { kind: p.kind, origin: p.origin, rpId: p.rpId, userName: "", candidates: [], needsPassword: false, server, showIcons: false, unlock: { email, pin, secretKey, ...deviceUnlock } };
   }
   const { unlock: _u, decide: _decide, tabId: _t, frameId: _f, bridgeId: _b, documentId: _d, uv: _uv, activated: _a, ...info } = p;
   // The site icon comes from the user's server, which fetches it from the site. Only for a site the vault

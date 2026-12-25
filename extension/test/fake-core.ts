@@ -145,6 +145,10 @@ export class FakeAccount {
   openLoginChallenge(challenge: string, requestId: string) {
     return `proof(${challenge},${requestId})`;
   }
+  /** Quick unlock: like the core, opens only with the same secret (`accountFromDevice`). */
+  sealForDevice(prf: Uint8Array) {
+    return `device:${control.userId}:${btoa(String.fromCharCode(...prf))}`;
+  }
   openVaultKey(_id: string, wrapped: string, _kind: string, _keyEpoch?: number, _legacyAllowed?: boolean) {
     return new FakeVaultKey(wrapped);
   }
@@ -272,6 +276,10 @@ export async function module() {
     default: vi.fn(() => control.init()),
     accountFromSessionBytes: vi.fn(() => {
       control.restored++;
+      return new FakeAccount();
+    }),
+    accountFromDevice: vi.fn((_id: string, prf: Uint8Array, sealed: string) => {
+      if (sealed !== `device:${control.userId}:${btoa(String.fromCharCode(...prf))}`) throw new Error("decrypt_failed");
       return new FakeAccount();
     }),
     deriveMasterKeys: vi.fn((password: string, secretKey: string | null | undefined) => new FakeMaster(password, secretKey)),

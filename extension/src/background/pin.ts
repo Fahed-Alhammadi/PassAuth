@@ -37,7 +37,7 @@ const serial = <T>(fn: () => Promise<T>): Promise<T> => {
 /** Turn PIN unlock on for the active account, after checking the master password (typed in the same dialog). */
 export async function setPin(pin: string, password: string): Promise<void> {
   if (!validPin(pin)) throw new AppError("bad_pin", `Use ${PIN_MIN_DIGITS} or more digits, numbers only.`);
-  if ((await getSettings()).vaultTimeout === "never") throw new AppError("bad_pin", 'PIN unlock isn\'t used with the vault timeout "Never".');
+  if ((await getSettings()).vaultTimeout === "never") throw new AppError("bad_pin", 'PIN unlock isn\'t used when "Lock after" is "Never".');
   if (!(await vault.ensureUnlocked())) throw lockedError();
   // Throws "Wrong master password or Secret Key." (and records a master-password entry when it is right).
   await vault.verifyMasterPassword(password);
@@ -63,12 +63,14 @@ export async function removePin(): Promise<void> {
  */
 export function unlockWithPin(pin: string): Promise<PinUnlockResult> {
   return serial(async () => {
+    // Before the copy is read: a lock or sign-out from here on wins.
+    const since = vault.owner().generation;
     const { id, data } = await local.account();
     if (!id || !data?.tokens) throw signedOutError();
     // Count the try before checking it: a worker stopped in the middle can't hand out free tries.
     const counted = await pinCopies.update(id, (c) => (c ? { ...c, failures: c.failures + 1 } : undefined));
     if (!counted) throw new AppError(PIN_UNAVAILABLE, "Unlock with your master password.", true);
-    const right = validPin(pin) && (await vault.unlockWithPin(counted.wrapped, counted.base, pin, id));
+    const right = validPin(pin) && (await vault.unlockWithPin(counted.wrapped, counted.base, pin, id, since));
     if (right) {
       // Only the same copy is reset: one deleted meanwhile (sign-out, a new master password) stays deleted.
       await pinCopies.update(id, (c) => (c && JSON.stringify(c.wrapped) === JSON.stringify(counted.wrapped) ? { ...c, failures: 0 } : undefined));

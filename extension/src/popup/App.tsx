@@ -11,6 +11,7 @@ import { openCentered, POPUP_WINDOW } from "../shared/windows";
 import { AddSitePage } from "./add-site";
 import { activeTab, type CopyRequest, type Ctx, hostOf, isPopOut, KEY_PAGE_WARNING, msg, type Notify, type Route, seconds } from "./ctx";
 import { DeviceSignIn, deviceSignInEmail, deviceSignInUrl } from "./device-sign-in";
+import { DEVICE_UNLOCK, deviceWindow, takeQuick, unlockByDevice } from "./device-unlock";
 import { EditPage } from "./editor";
 import { GeneratorPage } from "./generator";
 import { HistoryPage, ItemPage } from "./item";
@@ -36,6 +37,9 @@ export function App() {
   const [startNote, setStartNote] = useState<StartNote | undefined>();
   /** Unlocked with the master password just now: the vault may hint at the PIN. */
   const [typedPassword, setTypedPassword] = useState(false);
+  /** What this window was opened for: setting up quick unlock, or unlocking with it. Used up once. */
+  const [quick, setQuick] = useState(takeQuick);
+  const quickTaken = useCallback(() => setQuick(null), []);
   const load = useCallback((check?: "wait" | "none") => callPopup("state", check ? { check } : {}).then(setState, (e) => setError(msg(e))), []);
   const reload = useCallback(() => load(), [load]);
   /** After the server was asked ("Check again" waits for it). */
@@ -57,6 +61,11 @@ export function App() {
     });
     return () => setFailureHandler(() => {});
   }, [reload]);
+
+  // Open already: nothing to unlock, also not at a later lock in this window.
+  useEffect(() => {
+    if (quick === "unlock" && state && state.status !== "locked") quickTaken();
+  }, [quick, state, quickTaken]);
 
   if (!state) return <div className="pop-auth">{error ? <ErrorText error={error} /> : <Loading />}</div>;
   // Keyed by account so switching accounts starts each screen fresh.
@@ -83,6 +92,8 @@ export function App() {
     return screen(
       <Unlock
         state={state}
+        askDevice={quick === "unlock"}
+        onDeviceAsked={quickTaken}
         onDone={(note, withPassword) => {
           setTypedPassword(!!withPassword);
           setStartNote(note);
@@ -91,7 +102,7 @@ export function App() {
       />,
     );
   if (state.twoStepRequired) return screen(<TwoStepRequired state={state} onDone={reload} onCheck={recheck} />);
-  return <Main key={state.activeId} state={state} onChange={reload} startNote={startNote} typedPassword={typedPassword} />;
+  return <Main key={state.activeId} state={state} onChange={reload} startNote={startNote} typedPassword={typedPassword} quickSetup={quick === "setup" ? quickTaken : undefined} />;
 }
 
 /** Until the state is there. Said only when it takes a moment, so a normal start doesn't flash it. */
@@ -572,11 +583,17 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote
   );
 }
 
-/** Unlock with the PIN (first, when one is set for this browser session) or the master password. */
-function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: StartNote, withPassword?: boolean) => void }) {
-  // The PIN copy can go while this screen is open (the last wrong try): then only the master password is offered.
+/**
+ * Unlock with quick unlock (first, when it is set up), the PIN (when one is set for this browser session) or the master
+ * password, which always works. `askDevice`: this window was opened for quick unlock, so its prompt starts once by itself.
+ */
+function Unlock({ state, askDevice, onDeviceAsked, onDone }: { state: PopupState; askDevice: boolean; onDeviceAsked: () => void; onDone: (note?: StartNote, withPassword?: boolean) => void }) {
+  // The PIN copy can go while this screen is open (the last wrong try), and so can quick unlock's (it no longer fits).
   const [pinAvailable, setPinAvailable] = useState(!!state.pinUnlock);
-  const [withPin, setWithPin] = useState(pinAvailable);
+  const [deviceGone, setDeviceGone] = useState(false);
+  const device = deviceGone ? undefined : state.deviceUnlock;
+  const [chosen, setWay] = useState<"device" | "pin" | "password">(device ? "device" : pinAvailable ? "pin" : "password");
+  const way = chosen === "device" && !device ? "password" : chosen;
   const [pin, setPin] = useState("");
   const [password, setPassword] = useState("");
   const [secretKey, setSecretKey] = useState("");
@@ -611,6 +628,32 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: StartNot
     }
   }
 
+  async function withDevice() {
+    if (busy || !device) return;
+    setBusy(true);
+    setError(null);
+    try {
+      // The toolbar popup would close at the system's prompt: PassAuth's own window goes on.
+      if (!isPopOut()) return await deviceWindow("unlock");
+      const r = await unlockByDevice(device);
+      if (r === true) return await finish(false);
+      setError(r.text);
+      if (r.gone) {
+        setDeviceGone(true);
+        setWay("password");
+      }
+    } catch (e) {
+      setError(msg(e));
+    }
+    setBusy(false);
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the window opens
+  useEffect(() => {
+    if (!askDevice) return;
+    onDeviceAsked();
+    void withDevice();
+  }, []);
+
   async function submitPin(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -622,33 +665,39 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: StartNot
       if (r.triesLeft > 0) setError(`Wrong PIN. ${r.triesLeft} ${r.triesLeft === 1 ? "try" : "tries"} left.`);
       else {
         setPinAvailable(false);
-        setWithPin(false);
+        setWay("password");
         setError("Too many wrong PINs, so PIN unlock is off. Unlock with your master password.");
       }
     } catch (err) {
       if (codeOf(err) === "pin_unavailable") {
         setPinAvailable(false);
-        setWithPin(false);
+        setWay("password");
         setError("PIN unlock is off. Unlock with your master password.");
       } else setError(msg(err));
     }
     setBusy(false);
   }
 
+  /** The other ways to unlock. Off while one is being tried. */
+  const other = (to: typeof way, label: string) =>
+    way !== to && (
+      <button
+        type="button"
+        className="btn btn-text"
+        disabled={busy}
+        onClick={() => {
+          setWay(to);
+          setError(null);
+        }}
+      >
+        {label}
+      </button>
+    );
   const quiet = (
     <>
-      {pinAvailable && (
-        <button
-          type="button"
-          className="btn btn-text"
-          onClick={() => {
-            setWithPin(!withPin);
-            setError(null);
-          }}
-        >
-          {withPin ? "Use master password" : "Use PIN"}
-        </button>
-      )}
+      {device && other("device", "Use fingerprint, face or device PIN")}
+      {pinAvailable && other("pin", "Use PIN")}
+      {other("password", "Use master password")}
       <button type="button" className="btn btn-text" onClick={() => setSigningOut(true)}>
         Sign out…
       </button>
@@ -657,7 +706,17 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: StartNot
 
   return (
     <>
-      {withPin ? (
+      {way === "device" ? (
+        <div className="pop-auth">
+          <AuthHead title="Unlock PassAuth" sub={state.email} onWindow={() => void openPopOut()} />
+          <ErrorText error={error} />
+          <SheetActions quiet={quiet}>
+            <button type="button" className="btn btn-primary btn-block" disabled={busy} autoFocus onClick={() => void withDevice()}>
+              {busy ? "Unlocking…" : DEVICE_UNLOCK}
+            </button>
+          </SheetActions>
+        </div>
+      ) : way === "pin" ? (
         <form className="pop-auth" onSubmit={submitPin}>
           <AuthHead title="Unlock PassAuth" sub={state.email} onWindow={() => void openPopOut()} />
           <label className="field">
@@ -718,13 +777,27 @@ function Unlock({ state, onDone }: { state: PopupState; onDone: (note?: StartNot
 // ------------------------------------------------------------------- main
 
 /** The unlocked popup: first where it should start (a page the background asked for, or where it was), then the screens. */
-function Main({ state, onChange, startNote, typedPassword }: { state: PopupState; onChange: () => void; startNote?: StartNote | undefined; typedPassword: boolean }) {
+function Main({ quickSetup, ...rest }: ScreensProps) {
+  const { state } = rest;
   const [start, setStart] = useState<Start | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: where it starts is decided once
   useEffect(() => {
-    takeStart(state.activeId).then(setStart, () => setStart({ route: LIST, filter: NO_FILTER, scroll: 0 }));
+    takeStart(state.activeId).then(
+      (s) => setStart(quickSetup ? { ...s, route: { tab: "settings", section: "security" }, draft: undefined } : s),
+      () => setStart({ route: LIST, filter: NO_FILTER, scroll: 0 }),
+    );
   }, [state.activeId]);
   if (!start) return <div className="pop" />;
-  return <Screens state={state} onChange={onChange} start={start} startNote={startNote} typedPassword={typedPassword} />;
+  return <Screens {...rest} quickSetup={quickSetup} start={start} />;
+}
+
+interface ScreensProps {
+  state: PopupState;
+  onChange: () => void;
+  startNote?: StartNote | undefined;
+  typedPassword: boolean;
+  /** The window was opened to turn quick unlock on (called once its dialog is open). */
+  quickSetup?: (() => void) | undefined;
 }
 
 /** The hint that a PIN unlocks faster, after a master-password unlock, until it was dismissed or followed once in this browser. */
@@ -753,7 +826,7 @@ function usePinHint(wanted: boolean, go: (r: Route) => void): Ctx["pinHint"] {
   }, [shown, go]);
 }
 
-function Screens({ state, onChange, start, startNote, typedPassword }: { state: PopupState; onChange: () => void; start: Start; startNote?: StartNote | undefined; typedPassword: boolean }) {
+function Screens({ state, onChange, start, startNote, typedPassword, quickSetup }: ScreensProps & { start: Start }) {
   const [route, setRoute] = useState<Route>(start.route);
   // Bumped on every navigation so pages remount and load fresh data (the list stays mounted and reloads its data).
   const [visit, setVisit] = useState(0);
@@ -817,8 +890,8 @@ function Screens({ state, onChange, start, startNote, typedPassword }: { state: 
   const putOffSignIns = useMemo(() => ({ putOff: signIns.putOff, review: signIns.review }), [signIns.putOff, signIns.review]);
   const pinHint = usePinHint(typedPassword && !state.pinUnlock && state.settings.vaultTimeout !== "never", go);
   const ctx = useMemo<Ctx>(
-    () => ({ state, copy, notify, go, reload: onChange, signOut, signIns: putOffSignIns, ...(pinHint ? { pinHint } : {}) }),
-    [state, copy, notify, go, onChange, signOut, putOffSignIns, pinHint],
+    () => ({ state, copy, notify, go, reload: onChange, signOut, signIns: putOffSignIns, ...(pinHint ? { pinHint } : {}), ...(quickSetup ? { quickSetup: { taken: quickSetup } } : {}) }),
+    [state, copy, notify, go, onChange, signOut, putOffSignIns, pinHint, quickSetup],
   );
 
   // The vault changed while the popup is open (live sync, another device, a save from the page): the list loads its

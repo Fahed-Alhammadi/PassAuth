@@ -48,6 +48,8 @@ export interface Ctx {
   signOut: () => void;
   /** Sign-ins on other devices put off with "Not now" (a notice above the list offers them again). */
   signIns?: { putOff: number; review: () => void };
+  /** PassAuth's own window was opened to turn quick unlock on: its dialog opens once in Settings, then `taken`. */
+  quickSetup?: { taken: () => void };
   /** Right after a master-password unlock: the hint that a PIN unlocks faster (shown until it is dismissed or followed once). */
   pinHint?: { open: () => void; dismiss: () => void };
 }
