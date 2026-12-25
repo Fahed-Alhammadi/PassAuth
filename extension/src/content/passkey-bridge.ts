@@ -71,6 +71,16 @@ export function installPasskeyBridge(): void {
       void chrome.runtime.sendMessage({ type: "passkey:cancel", bridgeId: id } satisfies PasskeyRuntimeMessage).catch(() => {});
       return;
     }
+    if (kind === "available") {
+      // The background answers for a tab's top page with a real origin only, and never says locked or unlocked.
+      const answer = (available: boolean) => window.postMessage({ source: "passauth-bridge", id, available } satisfies BridgeToPageMessage, self.origin === "null" ? "*" : self.origin);
+      if (window.top !== window || self.origin === "null") return answer(false);
+      chrome.runtime.sendMessage({ type: "passkey:available" } satisfies PasskeyRuntimeMessage).then(
+        (r) => answer(isObj(r) && r.available === true),
+        () => answer(false),
+      );
+      return;
+    }
     if (kind !== "create" && kind !== "get") return;
 
     // The document's own origin (`self.origin`): "null" for a sandboxed frame even when its URL looks like the site's.

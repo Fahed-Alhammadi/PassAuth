@@ -67,7 +67,16 @@ const GENERATED_MS = 10 * 60_000;
 const saves = store<PendingSave>("save:");
 const lastUsers = store<{ site: string; username: string } & Expiring>("user:");
 
-const closePrompt = (tabId: number) => toTabQuietly(tabId, { type: "save:close" }, TOP_FRAME);
+/** `nonce`: only that prompt (default: whichever is open). */
+const closePrompt = (tabId: number, nonce?: string) => toTabQuietly(tabId, { type: "save:close", ...(nonce ? { nonce } : {}) }, TOP_FRAME);
+
+/** `p` becomes the tab's pending save. A prompt still open for the one before could only answer "expired": it closes. */
+async function keep(tabId: number, p: PendingSave, before: PendingSave | undefined) {
+  await saves.put(tabId, p);
+  if (!before || before.nonce === p.nonce) return;
+  forgetNonce(before.nonce);
+  await closePrompt(tabId, before.nonce);
+}
 
 /** Lock, sign-out, account switch: what was typed and not yet saved is forgotten, and open prompts close. */
 export async function dropSaves() {
@@ -150,21 +159,31 @@ export async function onSubmitted(sender: Sender, username: string, password: st
   if (!(await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault for a save")))) return false;
   const host = page.hostname;
   const { neverSave, settings, activeId } = await local.get();
-  if (!settings.askToSave || !host || neverSave.includes(baseDomain(host))) return false;
+  if (!host) return false;
+  // The submit of a password PassAuth generated here: its pending save is brought up to date (the user name is often
+  // typed after the password), and like `rememberGenerated` that doesn't depend on "Ask to save".
+  const before = await saves.get(tabId);
+  const generated = !!before?.generated && before.password === password && before.accountId === activeId && baseDomain(parse(before.url)?.hostname ?? "") === baseDomain(host);
+  if (!generated && (!settings.askToSave || neverSave.includes(baseDomain(host)))) return false;
   let user = username;
   if (!user) {
     // Identifier-first logins ask for the password on a second step without the username field.
     const last = await lastUsers.get(tabId);
     if (last && last.site === baseDomain(host)) user = last.username;
   }
-  user = user.trim();
+  user = user.trim() || (generated && before ? before.username : "");
   // Update a login the vault already has for this site instead of saving a second one.
   const plan = await planFor(page.href, user, password);
-  if (!plan) return false;
-  // The submit of a generated password: its save keeps the longer wait.
-  const before = await saves.get(tabId);
-  const generated = !!before?.generated && before.password === password;
-  await saves.put(tabId, {
+  if (!plan) {
+    // This one is saved already: an earlier try with another password (a mistyped one) isn't offered over it any more.
+    if (before && !before.generated) {
+      await saves.remove(tabId);
+      forgetNonce(before.nonce);
+      await closePrompt(tabId, before.nonce);
+    }
+    return false;
+  }
+  const next: PendingSave = {
     accountId: activeId,
     url: page.href,
     username: user,
@@ -172,10 +191,12 @@ export async function onSubmitted(sender: Sender, username: string, password: st
     ...plan,
     nonce: crypto.randomUUID(),
     itemId: crypto.randomUUID(),
+    // A generated password's save keeps the longer wait.
     expires: generated && before ? Math.max(before.expires, Date.now() + SAVE_MS) : Date.now() + SAVE_MS,
     ...(keyboard ? { keyboard: true } : {}),
     ...(generated ? { generated: true } : {}),
-  });
+  };
+  await keep(tabId, next, before);
   return true;
 }
 
@@ -195,7 +216,7 @@ export async function rememberGenerated(tabId: number, url: string, username: st
   const plan = await planFor(page.href, user, password);
   if (!plan) return;
   const { activeId } = await local.get();
-  await saves.put(tabId, {
+  const next: PendingSave = {
     accountId: activeId,
     url: page.href,
     username: user,
@@ -205,7 +226,8 @@ export async function rememberGenerated(tabId: number, url: string, username: st
     itemId: crypto.randomUUID(),
     expires: Date.now() + GENERATED_MS,
     generated: true,
-  });
+  };
+  await keep(tabId, next, await saves.get(tabId));
 }
 
 /** What the page side gets: the nonce for the prompt frame, a first height for it and whether it takes the focus. Nothing from the vault. */
@@ -323,6 +345,17 @@ export async function resize(sender: Sender, nonce: string, height: number) {
 export async function touched(sender: Sender, nonce: string) {
   const { tabId, p } = await promptSave(sender, nonce);
   await toTabQuietly(tabId, { type: "save:touch", nonce: p.nonce }, TOP_FRAME);
+}
+
+/**
+ * save:gone: the prompt's pending save is gone (expired, or replaced by a later one), so it can't be answered, only
+ * taken away. No record to check the nonce against: the content script closes only the prompt that has this nonce,
+ * which the website never sees.
+ */
+export async function gone(sender: Sender, nonce: string) {
+  const tabId = sender.tab?.id;
+  if (tabId === undefined || !sender.frameId) throw notAllowed();
+  await closePrompt(tabId, nonce);
 }
 
 /** Saves being written right now, by nonce: a second click can't apply one twice. */

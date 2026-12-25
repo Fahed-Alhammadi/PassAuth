@@ -8,10 +8,10 @@
  */
 import { MAX_USERNAME } from "../shared/limits";
 import type { CardFillCommand, FillCommand, IdentityFillCommand } from "../shared/protocol";
-import { watchForm } from "./capture";
+import { markOwn, watchForm } from "./capture";
 import { contextField } from "./context-field";
 import { fieldKind, isPasswordField, loginPasswordField, otpBoxes, otpField, passwordRole, Scan, scopeOf, usernameFieldFor } from "./fields";
-import { cardValue, type Field, identityValue } from "./forms";
+import { type CardPart, cardValue, type Field, type IdentityPart, identityValue } from "./forms";
 import { menuField, suppressInlineMenu, targetField } from "./inline";
 import { pageUrl } from "./origin";
 
@@ -75,8 +75,8 @@ export function fillLogin(cmd: FillCommand): boolean {
     // A one-time-code field: the code, nothing else.
     if (kind === "otp") return !!cmd.totp && fillCode(focused, cmd.totp, scan);
     if (isPasswordField(focused, scan)) {
-      // A new-password field: the form's current-password field, if it has one, never that field.
-      pw = passwordRole(focused, scan) === "current" ? focused : loginPasswordField(scan, scope);
+      // A new-password field or a masked code: the form's current-password field, if it has one, never that field.
+      pw = scan.loginPassword(focused) && passwordRole(focused, scan) === "current" ? focused : loginPasswordField(scan, scope);
       user = usernameFieldFor(pw ?? focused, scan);
     } else {
       pw = loginPasswordField(scan, scope);
@@ -104,21 +104,8 @@ export function fillLogin(cmd: FillCommand): boolean {
 /** The form with the most fields `wanted` takes (null: fields outside any form, the document). */
 function bestScope(scan: Scan, wanted: (f: Field) => boolean): HTMLFormElement | null {
   const counts = new Map<HTMLFormElement | null, number>();
-  for (const f of scan.fields) if (scan.usable(f) && wanted(f)) counts.set(f.form, (counts.get(f.form) ?? 0) + 1);
+  for (const f of scan.fields) if (scan.fillable(f) && wanted(f)) counts.set(f.form, (counts.get(f.form) ?? 0) + 1);
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-}
-
-/** Fill every usable field of `scope` that `valueFor` has a value for; true if any was. */
-function fillParts(scan: Scan, scope: HTMLFormElement | null, valueFor: (f: Field) => string | null): boolean {
-  let filled = false;
-  for (const f of scan.in(scope)) {
-    if (!scan.usable(f)) continue;
-    const v = valueFor(f);
-    if (v === null) continue;
-    setValue(f, v);
-    filled = true;
-  }
-  return filled;
 }
 
 /** What an inline-menu fill of a card or identity came to after asking (`askFirst`). */
@@ -135,20 +122,64 @@ export function askFirst(question: string): "yes" | "no" | "blocked" {
   return performance.now() - started < 40 ? "blocked" : "no";
 }
 
-/** Fill the fields `valueFor` has values for, in the scope of the focused field or the best form; with `ask`, only after the dialog said yes. */
-function fillAsked(cmd: { focused: boolean; ask?: string }, wanted: (scan: Scan, f: Field) => boolean, valueFor: (scan: Scan, f: Field) => string | null): AskedFill {
+/** What the question calls each part, in the order it lists them. */
+const PART_WORDS: [string, readonly (CardPart | IdentityPart)[]][] = [
+  ["card number", ["number"]],
+  ["expiry date", ["exp", "exp-month", "exp-year"]],
+  ["security code", ["csc"]],
+  ["card type", ["type"]],
+  ["name", ["name", "given", "middle", "family", "title"]],
+  ["user name", ["username"]],
+  ["company", ["company"]],
+  ["email", ["email"]],
+  ["phone", ["tel"]],
+  ["address", ["street", "address1", "address2", "city", "state", "postal", "country"]],
+];
+
+/** What a fill will put into the page, for the question: "Fills: name, email, address." Only this document knows its fields. */
+export function fillsText(parts: ReadonlySet<CardPart | IdentityPart>): string {
+  const words = PART_WORDS.filter(([, of]) => of.some((p) => parts.has(p))).map(([word]) => word);
+  return words.length ? `Fills: ${words.join(", ")}.` : "";
+}
+
+/**
+ * Fill the fields `partOf` names a part for and `valueFor` has values for, in the scope of the focused field or the
+ * best form, and only where the user can see them (`Scan.fillable`); with `ask`, only after the dialog said yes. The
+ * question lists what will be filled, so a page asking for more than it seems to is noticed.
+ */
+function fillAsked<P extends CardPart | IdentityPart>(
+  cmd: { focused: boolean; ask?: string },
+  partOf: (scan: Scan, f: Field) => P | null,
+  valueIn: (scan: Scan, f: Field, part: P) => string | null,
+): AskedFill {
   const scan = new Scan();
   const focused = cmd.focused ? targetField() : null;
-  const scope = focused?.isConnected ? scopeOf(focused) : bestScope(scan, (f) => wanted(scan, f));
+  const scope = focused?.isConnected ? scopeOf(focused) : bestScope(scan, (f) => partOf(scan, f) !== null);
+  // What each field is for is settled here, before the question: the page's own code runs with every field filled, and
+  // one it renames meanwhile must not get a part the question didn't list.
+  const fields = scan.in(scope).flatMap((f): { f: Field; part: P }[] => {
+    const part = scan.fillable(f) ? partOf(scan, f) : null;
+    return part ? [{ f, part }] : [];
+  });
+  const fits = fields.filter(({ f, part }) => valueIn(scan, f, part) !== null);
   // Nothing to fill here: no question either.
-  if (!scan.in(scope).some((f) => scan.usable(f) && valueFor(scan, f) !== null)) return { filled: false };
+  if (!fits.length) return { filled: false };
   if (cmd.ask) {
-    const answer = askFirst(cmd.ask);
+    // A select may get its options only once another field is filled (the states of a country): named as well.
+    const parts = new Set(fields.filter((x) => x.f instanceof HTMLSelectElement || fits.includes(x)).map((x) => x.part));
+    const answer = askFirst(`${cmd.ask}\n\n${fillsText(parts)}`);
     if (answer === "no") return { filled: false, declined: true };
     if (answer === "blocked") return { filled: false, blocked: true };
   }
   suppressInlineMenu();
-  return { filled: fillParts(scan, scope, (f) => valueFor(scan, f)) };
+  let filled = false;
+  for (const { f, part } of fields) {
+    const v = valueIn(scan, f, part);
+    if (v === null) continue;
+    setValue(f, v);
+    filled = true;
+  }
+  return { filled };
 }
 
 /** fill:card: only on https pages, only into fields that ask for a card part (the security code only into a security-code field). */
@@ -156,11 +187,8 @@ export function fillCard(cmd: CardFillCommand): AskedFill {
   if (!atOrigin(cmd.origin, true)) return { filled: false };
   return fillAsked(
     cmd,
-    (scan, f) => !!scan.cardPart(f),
-    (scan, f) => {
-      const part = scan.cardPart(f);
-      return part ? cardValue(part, cmd.card, f, scan.hint(f)) : null;
-    },
+    (scan, f) => scan.cardPart(f),
+    (scan, f, part) => cardValue(part, cmd.card, f, scan.hint(f)),
   );
 }
 
@@ -169,11 +197,8 @@ export function fillIdentity(cmd: IdentityFillCommand): AskedFill {
   if (!atOrigin(cmd.origin)) return { filled: false };
   return fillAsked(
     cmd,
-    (scan, f) => !!scan.identityPart(f),
-    (scan, f) => {
-      const part = scan.identityPart(f);
-      return part ? identityValue(part, cmd.identity, f) : null;
-    },
+    (scan, f) => scan.identityPart(f),
+    (_scan, f, part) => identityValue(part, cmd.identity, f),
   );
 }
 
@@ -193,8 +218,12 @@ export function fillGenerated(password: string, origin: string, field: "menu" | 
   const role = passwordRole(target, scan);
   if (field === "menu" && role !== "new") return none;
   suppressInlineMenu();
-  const targets = role === "new" ? scan.passwords(scopeOf(target)).filter((p) => p === target || passwordRole(p, scan) === "new") : [target];
-  for (const p of targets) setValue(p, password);
+  const targets = role === "new" && scan.loginPassword(target) ? scan.loginPasswords(scopeOf(target)).filter((p) => p === target || passwordRole(p, scan) === "new") : [target];
+  for (const p of targets) {
+    setValue(p, password);
+    // PassAuth put it there for the user: the submit then counts like a typed one and brings the final user name.
+    markOwn(p, password);
+  }
   watchForm(target, 10 * 60_000);
   const username = usernameFieldFor(target, scan)?.value ?? "";
   return { filled: true, username: username.length <= MAX_USERNAME ? username : "" };

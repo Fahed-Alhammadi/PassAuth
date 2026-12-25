@@ -23,7 +23,7 @@ import "@web/styles/app.css";
 import "./inline.css";
 import { cardSvg, keySvg, logoSvg, moreSvg, personSvg, plusSvg } from "../content/brand";
 import { againHint, clickGate, inputKind } from "../content/guard";
-import { onFocusRequest, onMoved, receiveNonce, reportTouch } from "../shared/dom/frame-channel";
+import { onFocusRequest, receiveNonce, reportTouch } from "../shared/dom/frame-channel";
 import { callInline, type InlineFrameApi } from "../shared/protocol";
 import type { InlineItems, InlineKind, ItemSummary } from "../shared/types";
 import { siteIcon } from "./site-icon";
@@ -40,7 +40,6 @@ let hintTimer: ReturnType<typeof setTimeout> | undefined;
 const menu = document.getElementById("menu")!;
 // Clicks count only while this frame is fully visible (not covered or made transparent by the page around it).
 const gate = clickGate(document.documentElement);
-onMoved(gate.moved);
 /** A finger or pen touched the frame before the nonce arrived: said once it has. */
 let touchPending = false;
 const sendTouch = () => void callInline("inline:touch", { nonce }).catch(() => {});

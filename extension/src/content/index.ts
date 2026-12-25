@@ -43,7 +43,7 @@ const commands: { [K in keyof ContentCommandApi]: (cmd: Message<ContentCommandAp
   "context:field": () => contextFieldInfo(),
   showSave: (cmd) => showSavePrompt(cmd),
   "save:size": (cmd) => resizeSavePrompt(cmd.height),
-  "save:close": () => closeSavePrompt(),
+  "save:close": (cmd) => closeSavePrompt(cmd.nonce),
   "save:touch": (cmd) => savePromptTouched(String(cmd.nonce)),
   toast: (cmd) => showToast(cmd.text, cmd.theme),
   "inline:close": (cmd) => {

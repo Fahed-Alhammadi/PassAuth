@@ -5,8 +5,8 @@
  * extension page in an iframe (inline-menu.html), so the website can't read the names, user names or codes in it.
  *
  * What the page can learn: the icon shows on every such field whether PassAuth is locked or not and whatever it
- * has for the site, and the list's frame always has the same size, so neither tells the page the lock state or
- * how many logins match.
+ * has for the site, and the list's frame has the same size whatever it shows (in a low window it is lower, by the
+ * room there is: place.ts), so neither tells the page the lock state or how many logins match.
  *
  * Clickjacking: the list opens by itself only right after the user clicked the field (or its label) or tabbed into
  * it — never on a focus() call from the page, even right after an unrelated click — closes when the page restyles it
@@ -26,15 +26,14 @@
  */
 
 import { postToFrame } from "../shared/dom/frame-channel";
-import { INLINE_MENU_HEIGHT } from "../shared/inline-layout";
 import { MAX_USERNAME } from "../shared/limits";
 import { callContent, type InlineOpen } from "../shared/protocol";
 import type { InlineInfo } from "../shared/types";
 import { logoSvg, panelShadow } from "./brand";
-import { composedContains, deepActiveElement, eventTarget, type FieldKind, fieldKind, isPasswordField, Scan, shadowOf, usernameFieldFor } from "./fields";
-import { type Placement, placeHost, placementDiffers, shadowHost, tampered } from "./guard";
+import { composedContains, deepActiveElement, eventTarget, type FieldKind, fieldKind, isPasswordField, onFocusMayHaveMoved, Scan, shadowOf, usernameFieldFor } from "./fields";
+import { type Placement, placeHost, shadowHost, tampered } from "./guard";
 import { pageUrl } from "./origin";
-import { type IconSpot, iconPlacement, iconSpot } from "./place";
+import { type IconSpot, iconPlacement, iconSpot, menuPlacement } from "./place";
 
 interface Icon {
   el: HTMLDivElement;
@@ -116,9 +115,9 @@ export function closeInlineMenu() {
 
 /**
  * Once the user has touched the open menu with a finger or pen (the frame says "touch"), its frame is checked (and
- * kept in place) in every animation frame, not only every 250 ms: a touch user confirms with a second tap
- * (content/guard.ts), and between the two taps the page must not be able to restyle or move the frame unseen. Any
- * change closes the menu (`place`), or tells the frame it moved. Not for the mouse (frame-channel.ts says why).
+ * kept in place) in every animation frame, not only every 250 ms: a tap has no pointer that came in by moving
+ * (content/guard.ts), so the page must not be able to restyle or move the frame unseen just before one. Any change
+ * closes the menu (`place`). Not for the mouse (frame-channel.ts says why).
  */
 function watchMenu() {
   if (menuFrame) return;
@@ -169,13 +168,8 @@ function place() {
     icon.at = at;
   }
   if (menu) {
-    const width = Math.min(Math.max(r.width, 300), innerWidth - 16);
-    const height = INLINE_MENU_HEIGHT;
-    const below = r.bottom + 4 + height <= innerHeight || r.top - 4 - height < 0;
-    const at = { left: Math.max(8, Math.min(r.left, innerWidth - width - 8)), top: below ? r.bottom + 4 : r.top - 4 - height, width, height };
+    const at = menuPlacement(r, { width: innerWidth, height: innerHeight });
     placeHost(menu.el, at);
-    // Moved (it follows the field): the frame waits again before it takes a click.
-    if (menu.at && placementDiffers(menu.at, at)) postToFrame(menu.frame, menu.src, { passauth: "moved" });
     menu.at = at;
   }
 }
@@ -368,6 +362,8 @@ async function consider(target: Element | null, byUser: boolean) {
     if (deepActiveElement() === target) hideAll();
     return;
   }
+  // Asked for twice (the focus event and the click that made it): the first one has shown it.
+  if (field === target) return;
   closeInlineMenu();
   showIcon(target, k, i.status === "locked");
   if (i.mode === "focus" && byUser) await openMenu(false);
@@ -402,15 +398,18 @@ export function installInlineMenu() {
     },
     true,
   );
-  window.addEventListener(
-    "focusout",
-    () =>
-      setTimeout(() => {
-        const active = deepActiveElement();
-        if (field && active !== field && !isOurs(active)) hideAll();
-      }, 200),
-    true,
-  );
+  const hideWhenLeft = () =>
+    setTimeout(() => {
+      const active = deepActiveElement();
+      if (field && active !== field && !isOurs(active)) hideAll();
+    }, 200);
+  window.addEventListener("focusout", hideWhenLeft, true);
+  // Inside one shadow root (a login form made as a web component) neither event gets here: look after the click or Tab.
+  onFocusMayHaveMoved(() => {
+    const active = deepActiveElement();
+    if (field && active !== field && !isOurs(active)) hideWhenLeft();
+    void consider(active, active instanceof HTMLInputElement && inputAimedAt(lastInput, active));
+  });
   window.addEventListener(
     "pointerdown",
     (e) => {

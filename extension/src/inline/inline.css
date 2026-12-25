@@ -1,7 +1,8 @@
 /*
  * Inline autofill menu: a small PassAuth surface under the field. Colours and radii are the shared tokens
  * (@web/styles/app.css, loaded first); the heights must match shared/inline-layout.ts, which sizes the frame. The
- * frame has one size whatever it shows: the list scrolls and messages wrap inside it.
+ * frame has one size whatever it shows: the list scrolls and messages wrap inside it. In a low window the frame is
+ * lower: the list gives way, the brand line and the footer stay.
  */
 :root { --radius-s: 8px; --radius-m: 12px; }
 html, body { margin: 0; height: 100%; background: transparent; }

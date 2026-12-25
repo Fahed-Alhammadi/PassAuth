@@ -154,6 +154,12 @@ export function timeoutOf(options: unknown): number {
   return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, t));
 }
 
+/**
+ * passkey:available: whether an account is signed in. The same answer locked or unlocked, so a website can't tell which;
+ * that an account is there it could already see from the icon in its fields.
+ */
+export const passkeysOffered = async (): Promise<boolean> => !!(await local.get()).tokens;
+
 export async function handlePasskey(msg: PasskeyMessage): Promise<Reply> {
   // The user just cancelled in this tab (or the page aborted): no window again without a fresh click or key press.
   if (!msg.activated && backedOff(msg.tabId)) return notAllowed();

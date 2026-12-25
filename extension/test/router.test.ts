@@ -350,6 +350,7 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
     "save:details": { nonce: NONCE },
     "save:resize": { nonce: NONCE, height: 300 },
     "save:touch": { nonce: NONCE },
+    "save:gone": { nonce: NONCE },
   },
   content: {
     "page:submitted": { username: "alex", password: "pw", keyboard: true },
@@ -461,6 +462,7 @@ test("C7: malformed messages from content scripts and frames are refused before 
     [{ type: "inline:close", nonce: NONCE, refocus: "yes" }, framed("inline-menu.html", 5)],
     [{ type: "inline:return", nonce: 5 }, framed("inline-menu.html", 5)],
     [{ type: "save:touch" }, framed("save-prompt.html", 7)],
+    [{ type: "save:gone" }, framed("save-prompt.html", 7)],
     // "Edit": only with "save", and only a whole form with a password, each value within the typed-login caps.
     [{ type: "save:answer", nonce: NONCE, accept: "dismiss", edits: { name: "", username: "a", password: "pw" } }, framed("save-prompt.html", 7)],
     [{ type: "save:answer", nonce: NONCE, accept: "save", edits: { name: "", username: "a", password: "" } }, framed("save-prompt.html", 7)],
@@ -503,7 +505,7 @@ test("S12: over-long user names and passwords are not offered (1 KiB / 4 KiB)", 
 test('S7: a sandboxed frame (origin "null") on the site\'s URL is not the site', async () => {
   expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "pw" }, { ...page(0), origin: "null" })).data).toBe(false);
   expect(fake.session.data.has("save:1")).toBe(false);
-  expect((await fake.deliver({ type: "page:inlineInfo" }, { ...page(3), origin: "null" })).data).toStrictEqual({ mode: "off", status: "locked", count: 0 });
+  expect((await fake.deliver({ type: "page:inlineInfo" }, { ...page(3), origin: "null" })).data).toStrictEqual({ mode: "off", status: "locked" });
   // A passkey request from it goes to the browser's own authenticators.
   expect(await fake.deliver({ type: "passkey:get", options: { challenge: "AAAA" }, bridgeId: "b" }, { ...page(0), origin: "null" })).toStrictEqual({ fallback: true });
 });
@@ -786,4 +788,16 @@ test('save prompt "Edit": edits never apply to "add this site to" (nothing typed
     expect(await fake.deliver({ type: "save:answer", nonce, accept: "save", target: "gmail", edits }, framed("save-prompt.html", 7))).toStrictEqual(NOT_ALLOWED);
     expect(updates).toHaveLength(0);
   });
+});
+
+test("passkey:available: an account signed in, the same locked or unlocked; only for a tab's top page with a real origin", async () => {
+  const ask = async (sender: Record<string, unknown>) => (await fake.deliver({ type: "passkey:available" }, sender)) as { available: boolean };
+  for (const unlocked of [true, false]) {
+    v.data.unlocked = unlocked;
+    expect(await ask(page(0))).toStrictEqual({ available: true });
+  }
+  expect(await ask(page(3))).toStrictEqual({ available: false });
+  expect(await ask({ ...page(0), origin: "null" })).toStrictEqual({ available: false });
+  fake.local.data.clear();
+  expect(await ask(page(0))).toStrictEqual({ available: false });
 });

@@ -507,7 +507,6 @@ export type SaveAnswer =
 export interface InlineInfo {
   mode: Settings["inlineMenu"];
   status: "locked" | "unlocked";
-  count: number;
 }
 
 /** What the field an inline menu belongs to is for (content/fields.ts `FieldKind`): the menu's rows follow it. */

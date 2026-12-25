@@ -18,5 +18,8 @@ export const INLINE_MENU = {
   border: 2,
 } as const;
 
-/** The menu frame's one height. */
+/** The menu frame's height; only a window too low for it makes it lower (content/place.ts `menuPlacement`), never what it shows. */
 export const INLINE_MENU_HEIGHT = INLINE_MENU.border + INLINE_MENU.head + INLINE_MENU.listPad + INLINE_MENU.rows * INLINE_MENU.row + INLINE_MENU.foot;
+
+/** The lowest it gets: the brand line, most of a row and the footer. */
+export const INLINE_MENU_MIN_HEIGHT = 120;
