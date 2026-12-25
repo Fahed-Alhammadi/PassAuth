@@ -13,6 +13,9 @@ export default defineConfig({
     environment: "node",
     setupFiles: ["test/setup.ts"],
     restoreMocks: true,
+    // About reads the licence texts from outside this folder. With only part of the files in Vitest's cache on disk, the
+    // file check refuses them ("Denied ID …THIRD_PARTY_NOTICES.txt"), so nothing is cached between runs.
+    fsModuleCache: false,
     // That router must use the one React too.
     server: { deps: { inline: [/react-router/] } },
   },
