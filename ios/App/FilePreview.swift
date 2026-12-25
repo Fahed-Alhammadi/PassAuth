@@ -1,5 +1,6 @@
 import PassAuthKit
 import QuickLook
+import SwiftUI
 import UIKit
 
 /// Shows a decrypted attachment inside the app with the system's preview (its own share button is
@@ -23,15 +24,20 @@ enum FilePreview {
         }
         while let next = top.presentedViewController { top = next }
         let vc = Preview(url: url, completion: completion)
+        // In a bar of our own: presented alone, the system opens pictures full screen without a
+        // visible way out.
+        let bar = UINavigationController(rootViewController: vc)
+        bar.modalPresentationStyle = .fullScreen
+        bar.view.tintColor = UIColor(Color.paAccent)
         shown = vc
-        top.present(vc, animated: true)
+        top.present(bar, animated: true)
     }
 
     /// Close the preview with everything on it (the vault closed) and delete its file.
     static func dismiss() {
         guard let vc = shown else { return }
         shown = nil
-        vc.presentingViewController?.dismiss(animated: false)
+        (vc.navigationController ?? vc).presentingViewController?.dismiss(animated: false)
         vc.finish()
     }
 
@@ -45,6 +51,9 @@ enum FilePreview {
             super.init(nibName: nil, bundle: nil)
             dataSource = self
             delegate = self
+            let done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+            done.accessibilityIdentifier = "preview.done"
+            navigationItem.leftBarButtonItem = done
         }
 
         @available(*, unavailable)
@@ -67,7 +76,7 @@ enum FilePreview {
         /// Also when the screen below it was closed.
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
-            if isBeingDismissed || presentingViewController == nil { finish() }
+            if isBeingDismissed || navigationController?.isBeingDismissed == true || presentingViewController == nil { finish() }
         }
     }
 }

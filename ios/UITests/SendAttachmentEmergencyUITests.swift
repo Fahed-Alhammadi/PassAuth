@@ -161,7 +161,7 @@ final class SendAttachmentEmergencyUITests: UITestBase {
         shot("se-06-attached")
         // A tap shows it inside the app, the button next to it shares it.
         app.buttons["attachments.view"].firstMatch.tap()
-        let closePreview = app.navigationBars.buttons["Done"].firstMatch
+        let closePreview = app.buttons["preview.done"].firstMatch
         XCTAssertTrue(closePreview.waitForExistence(timeout: 30), "the system preview")
         shot("se-06b-preview")
         closePreview.tap()
