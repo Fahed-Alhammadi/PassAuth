@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use sqlx::any::{AnyPoolOptions, install_default_drivers};
 
-pub type Db = sqlx::AnyPool;
+pub use crate::pool::Db;
 
 const SCHEMA_V1: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS server_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -127,8 +127,8 @@ pub async fn open(url: &str, max_connections: u32) -> Result<Db> {
         .max_connections(max)
         .after_connect(move |conn, _| {
             Box::pin(async move {
-                // SQLite writers take turns. A large vault getting a new key holds the
-                // turn for some seconds, longer than the driver's own 5.
+                // This server's writes wait for each other in front of the pool
+                // (`pool.rs`); this is for another process writing the same file.
                 if sqlite {
                     sqlx::query("PRAGMA busy_timeout = 30000")
                         .execute(&mut *conn)
@@ -151,7 +151,7 @@ pub async fn open(url: &str, max_connections: u32) -> Result<Db> {
             sqlx::query(pragma).execute(&pool).await.ok();
         }
     }
-    Ok(pool)
+    Ok(Db::new(pool, sqlite))
 }
 
 /// Schema changes in order; each runs once, in one transaction, when the stored version is lower.
@@ -718,7 +718,7 @@ async fn scrub_sqlite(db: &Db) -> Result<()> {
     if setting(db, "test_fail_vacuum").await?.is_some() {
         anyhow::bail!("VACUUM failed (a test's fault)");
     }
-    let mut conn = db.acquire().await?;
+    let mut conn = db.writer().await?;
     sqlx::query("VACUUM")
         .execute(&mut *conn)
         .await

@@ -58,13 +58,14 @@ use axum::{Json, Router};
 use passauth_core::item::unb64;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{Any, AnyConnection, Transaction};
+use sqlx::AnyConnection;
 
 use crate::auth::{AuthUser, REAUTH_FIRST, check_reauth, require_reauth_or};
 use crate::db::{is_postgres, now};
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::Event;
 use crate::mail::Email;
+use crate::pool::WriteTx;
 use crate::settings::Flag;
 use crate::state::{AppState, Class, SyncNotice, normalize_email};
 
@@ -284,12 +285,7 @@ async fn grant_for(conn: &mut AnyConnection, id: &str, me: &str, side: Side) -> 
 
 /// Begin a change of access `id` by `me` on `side`: its row locked (a write first,
 /// so SQLite never upgrades a read transaction) and the access as it is now.
-async fn begin(
-    state: &AppState,
-    id: &str,
-    me: &str,
-    side: Side,
-) -> ApiResult<(Transaction<'static, Any>, Grant)> {
+async fn begin(state: &AppState, id: &str, me: &str, side: Side) -> ApiResult<(WriteTx, Grant)> {
     let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE emergency_access SET updated_at = updated_at WHERE id = $1")
         .bind(id)
@@ -420,7 +416,7 @@ async fn begin_with_vaults(
     state: &AppState,
     id: &str,
     me: &str,
-) -> ApiResult<(Transaction<'static, Any>, Grant, Vec<String>)> {
+) -> ApiResult<(WriteTx, Grant, Vec<String>)> {
     let locked = {
         let mut conn = state.db.acquire().await?;
         let mut ids = personal_vaults(&mut conn, me).await?;
@@ -1491,7 +1487,7 @@ async fn vault(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     enabled(&state)?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.snapshot().await?;
     if is_postgres(&state.config.database_url) {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
@@ -1532,7 +1528,7 @@ async fn vault(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let mut conn = state.db.acquire().await?;
+    let mut conn = state.db.writer().await?;
     Event::new("emergency.viewed")
         .by(&user)
         .target(&g.grantor_id)

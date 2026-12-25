@@ -323,7 +323,7 @@ async fn asking_for_too_many_codes_keeps_the_sign_in() {
     register(&app, email, pw).await;
     let t = token(&app, email, pw).await;
     let id = user_id(&app, &t).await;
-    let mut conn = state.db.acquire().await.unwrap();
+    let mut conn = state.db.writer().await.unwrap();
     twofactor::upsert(&mut conn, &id, twofactor::EMAIL, "{}", true)
         .await
         .unwrap();

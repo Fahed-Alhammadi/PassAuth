@@ -293,7 +293,7 @@ pub(super) async fn list_members(
 ) -> ApiResult<Json<Value>> {
     require(&state, &user.user_id, &id, Role::Read).await?;
     // One snapshot: the members and the roster they are compared with.
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.snapshot().await?;
     if crate::db::is_postgres(&state.config.database_url) {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)

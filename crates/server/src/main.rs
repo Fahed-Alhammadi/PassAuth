@@ -16,6 +16,7 @@ mod logging;
 mod mail;
 mod passkeys;
 mod policies;
+mod pool;
 mod privileges;
 mod push;
 mod secrets;

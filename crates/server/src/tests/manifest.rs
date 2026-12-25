@@ -1984,7 +1984,7 @@ async fn the_manifest_log_follows_every_stored_manifest() {
     let prune = |keep, at: i64| {
         let (state, vault) = (state.clone(), vault.0.to_owned());
         async move {
-            let mut conn = state.db.acquire().await.unwrap();
+            let mut conn = state.db.writer().await.unwrap();
             crate::vault::prune_manifest_log(&mut conn, &vault, 7, keep, at)
                 .await
                 .unwrap();
@@ -2149,7 +2149,7 @@ async fn the_manifest_log_follows_every_stored_manifest() {
     assert_eq!(count().await, (68, -5010));
     // By the real rule at a later time and a higher version: what is old and not
     // among the newest goes, what is young stays, the cap holds.
-    let mut conn = state.db.acquire().await.unwrap();
+    let mut conn = state.db.writer().await.unwrap();
     sqlx::query("UPDATE vault_manifest_log SET created_at = $2 WHERE vault_id = $1 AND seq > 60 AND seq < 64")
         .bind(vault.0)
         .bind(t0)
@@ -2167,7 +2167,7 @@ async fn the_manifest_log_follows_every_stored_manifest() {
         [-5007, -5006, -4998, -4997, 61, 62, 63, 64, 65]
     );
     // The cap counts whatever the age.
-    let mut conn = state.db.acquire().await.unwrap();
+    let mut conn = state.db.writer().await.unwrap();
     let capped = crate::vault::ManifestLogKeep { most: 3, ..keep };
     crate::vault::prune_manifest_log(&mut conn, vault.0, 65, capped, t0)
         .await

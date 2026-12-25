@@ -333,6 +333,7 @@ const CODE_TEXT = new Map<string, string>([
   ["revision_conflict", "This was changed on another device or by someone you share the vault with just now, so nothing was saved. Try again."],
   ["quota_exceeded", QUOTA_EXCEEDED],
   ["insufficient_storage", OUT_OF_STORAGE],
+  ["busy", "Your PassAuth server is busy saving a large change. Try again in a moment."],
   ["expired", "This took too long and expired. Start again."],
   ["invalid_code", "That code didn't work. Enter the newest code and try again."],
   ["invalid_credentials", "That master password is wrong. Check it and try again."],

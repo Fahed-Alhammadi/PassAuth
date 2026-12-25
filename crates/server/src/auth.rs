@@ -208,16 +208,18 @@ pub async fn authenticate(state: &AppState, token: &str) -> ApiResult<AuthUser> 
     if retries > 0 {
         // The first use of the tokens of a refresh: its answer arrived, so the token
         // before them is now spent for good ([`refresh`]). No row: a retry replaced
-        // this access token since the read above.
-        let current = sqlx::query(
+        // this access token since the read above. While a long write holds the database
+        // this must not hold up a request that only reads: it is remembered here instead,
+        // and a later request writes it down.
+        let clear = sqlx::query(
             "UPDATE sessions SET refresh_retries = 0 WHERE id = $1 AND access_hash = $2",
         )
         .bind(&session_id)
-        .bind(&hash)
-        .execute(&state.db)
-        .await?;
-        if current.rows_affected() == 0 {
-            return Err(ApiError::Unauthorized);
+        .bind(&hash);
+        match state.db.execute_if_free(clear).await? {
+            Some(done) if done.rows_affected() == 0 => return Err(ApiError::Unauthorized),
+            Some(_) => {}
+            None => state.used_tokens.add(&session_id, &hash),
         }
     }
     Ok(AuthUser {
@@ -1642,7 +1644,7 @@ struct RefreshBody {
 
 /// How long after a rotation its refresh token may be presented again, when the
 /// answer with the new tokens may have been lost.
-const REFRESH_RETRY_SECS: i64 = 60;
+pub(crate) const REFRESH_RETRY_SECS: i64 = 60;
 /// How often within [`REFRESH_RETRY_SECS`].
 const REFRESH_RETRIES: i64 = 3;
 
@@ -1652,6 +1654,7 @@ struct Rotated {
     id: String,
     user_id: String,
     created_at: i64,
+    access_hash: String,
     refresh_hash: String,
     refreshed_at: i64,
     refresh_retries: i64,
@@ -1662,8 +1665,8 @@ struct Rotated {
 /// the whole session is revoked. One exception: the answer to a refresh can get lost
 /// (a phone changing networks), and the app then only has the old token. So for
 /// [`REFRESH_RETRY_SECS`] after the rotation, and only while neither of the new tokens
-/// has been used (`sessions.refresh_retries`, set to 0 by [`authenticate`]), the
-/// token just rotated is accepted again. The unused tokens are replaced and stop
+/// has been used (`sessions.refresh_retries`, set to 0 by [`authenticate`], or
+/// `App::used_tokens` while that couldn't be written), the token just rotated is accepted again. The unused tokens are replaced and stop
 /// working; their refresh token is remembered as spent (`spent_refresh_tokens`), so
 /// whoever holds it revokes the session by using it, and so does any later use of the
 /// old one. A session can't be refreshed past `session_days` (admin page) after sign-in.
@@ -1677,7 +1680,7 @@ async fn refresh(
     // Again when another request changed the session between the read and the write.
     for _ in 0..REFRESH_RETRIES + 1 {
         let rotated: Option<Rotated> = sqlx::query_as(
-            "SELECT s.id, s.user_id, s.created_at, s.refresh_hash, s.refreshed_at, s.refresh_retries, u.disabled
+            "SELECT s.id, s.user_id, s.created_at, s.access_hash, s.refresh_hash, s.refreshed_at, s.refresh_retries, u.disabled
              FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.prev_refresh_hash = $1",
         )
         .bind(&h)
@@ -1686,7 +1689,8 @@ async fn refresh(
         let Some(s) = rotated else { break };
         let retry = s.refresh_retries > 0
             && (0..=REFRESH_RETRY_SECS).contains(&(t - s.refreshed_at))
-            && s.disabled == 0;
+            && s.disabled == 0
+            && !state.used_tokens.has(&s.id, &s.access_hash);
         if !retry {
             return Err(revoke_reused(&state, &headers, &s.id, &s.user_id).await?);
         }
@@ -1750,16 +1754,15 @@ async fn refresh(
     // Best effort: the rotation above is committed, so the client must get the new
     // tokens. An error here would leave it with the old refresh token, whose next
     // use counts as reuse and revokes the session.
-    if let Err(e) = sqlx::query(
+    // For the same reason it doesn't wait for its turn: the answer must not be late.
+    let seen = sqlx::query(
         "UPDATE devices SET last_seen = $1 WHERE user_id = $2 AND id = $3 AND last_seen < $4",
     )
     .bind(t)
     .bind(&user_id)
     .bind(&device_id)
-    .bind(t - 3600)
-    .execute(&state.db)
-    .await
-    {
+    .bind(t - 3600);
+    if let Err(e) = state.db.execute_if_free(seen).await {
         tracing::warn!(user = %user_id, error = %e, "refresh: device last-seen not recorded");
     }
     Ok(Json(
@@ -1788,6 +1791,10 @@ async fn refresh_again(
     let (access, refresh) = (random_token(), random_token());
     let client = client_app(headers);
     let mut tx = state.db.begin().await?;
+    // Used since `s` was read, while this waited for its turn.
+    if state.used_tokens.has(&s.id, &s.access_hash) {
+        return Ok(None);
+    }
     let done = sqlx::query(
         "UPDATE sessions SET access_hash = $1, access_expires = $2, refresh_hash = $3, refresh_expires = $4,
          last_used = $5, client = COALESCE($6, client), refresh_retries = refresh_retries - 1

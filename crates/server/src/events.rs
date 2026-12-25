@@ -258,7 +258,7 @@ async fn count_failure(db: &Db, f: Failure) -> ApiResult<()> {
     } = f;
     let t = now();
     let hour = t - t.rem_euclid(3600);
-    let mut conn = db.acquire().await?;
+    let mut conn = db.patient_writer().await?;
     // Compare-and-swap on the row's data: two failures at once never lose a count.
     for _ in 0..3 {
         let rows: Vec<(String, Option<String>)> = sqlx::query_as(

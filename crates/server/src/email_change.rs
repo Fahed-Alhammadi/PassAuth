@@ -191,7 +191,7 @@ async fn start(
         STARTS_PER_ADDRESS,
         3600,
     )?;
-    let mut conn = state.db.acquire().await?;
+    let mut conn = state.db.writer().await?;
     let (t, day) = (now(), 86_400);
     let (changes, first): (i64, Option<i64>) = sqlx::query_as(
         "SELECT COUNT(*), MIN(at) FROM events

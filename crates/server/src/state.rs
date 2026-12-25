@@ -40,6 +40,9 @@ pub struct App {
     pub logins: Expiring<PendingLogin>,
     pub two_factor: Expiring<PendingTwoFactor>,
     pub reauth: Expiring<String>,
+    /// Access tokens used when that couldn't be written down at once
+    /// ([`crate::auth::authenticate`]).
+    pub used_tokens: UsedTokens,
     /// Security-key registrations in progress (`passkeys.rs`).
     pub passkey_registrations: Expiring<PendingPasskeyRegistration>,
     /// Security-key challenge → its two-factor token, for the key page's context
@@ -398,6 +401,7 @@ impl App {
             logins: Expiring::default(),
             two_factor: Expiring::default(),
             reauth: Expiring::default(),
+            used_tokens: UsedTokens::default(),
             limiter: RateLimiter::default(),
             failures,
             disk,
@@ -542,6 +546,7 @@ impl App {
         self.logins.sweep();
         self.two_factor.sweep();
         self.reauth.sweep();
+        self.used_tokens.sweep();
         self.passkey_registrations.sweep();
         self.passkey_challenges.sweep();
         self.admin_pending.sweep();
@@ -592,6 +597,29 @@ impl<T> Expiring<T> {
     fn sweep(&self) {
         let t = now();
         self.0.retain(|_, (exp, _)| *exp > t);
+    }
+}
+
+/// The access token (its hash) each session was seen using while the database was busy
+/// with a long write, so `sessions.refresh_retries` still says that it wasn't used. Kept
+/// as long as that could matter ([`crate::auth::REFRESH_RETRY_SECS`]).
+#[derive(Default)]
+pub struct UsedTokens(DashMap<String, (String, i64)>);
+
+impl UsedTokens {
+    pub fn add(&self, session: &str, access_hash: &str) {
+        let until = now() + crate::auth::REFRESH_RETRY_SECS;
+        self.0
+            .insert(session.to_owned(), (access_hash.to_owned(), until));
+    }
+
+    pub fn has(&self, session: &str, access_hash: &str) -> bool {
+        self.0.get(session).is_some_and(|e| e.0 == access_hash)
+    }
+
+    fn sweep(&self) {
+        let t = now();
+        self.0.retain(|_, (_, until)| *until >= t);
     }
 }
 

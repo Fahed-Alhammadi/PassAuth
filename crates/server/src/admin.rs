@@ -262,7 +262,7 @@ async fn login_two_factor(
 }
 
 async fn start_session(state: &AppState, headers: &HeaderMap) -> ApiResult<Value> {
-    let mut conn = state.db.acquire().await?;
+    let mut conn = state.db.writer().await?;
     Event::new("admin.signed_in")
         .by_admin(&Admin::of(state, headers))
         .record(&mut conn, state)
@@ -591,7 +591,7 @@ async fn resend_confirmation(
         return Err(ApiError::bad("email is not configured on this server"));
     }
     let message = crate::auth::verification_email(&state, &id).await?;
-    let mut conn = state.db.acquire().await?;
+    let mut conn = state.db.writer().await?;
     Event::new("admin.confirmation_resent")
         .by_admin(&admin)
         .target(&id)

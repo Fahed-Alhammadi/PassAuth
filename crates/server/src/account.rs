@@ -374,7 +374,7 @@ async fn totp_setup(State(state): State<AppState>, user: AuthUser) -> ApiResult<
             "authenticator app already enabled; disable it first",
         ));
     }
-    let mut conn = state.db.acquire().await?;
+    let mut conn = state.db.writer().await?;
     twofactor::upsert(&mut conn, &user.user_id, twofactor::TOTP, &data, false).await?;
     drop(conn);
     let label = urlencode(&format!("PassAuth:{}", user.email));
