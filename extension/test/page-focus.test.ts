@@ -18,12 +18,18 @@ vi.mock("../src/content/guard", async (original) => ({ ...(await original<typeof
 fakeLayout();
 const fake = installedChrome();
 const sent: { type: string; [k: string]: unknown }[] = [];
+/** The menu setting, and how long the background takes to allow a menu (null: it doesn't). */
+let menus: { mode: string; opens: number | null } = { mode: "click", opens: null };
 
 beforeAll(() => {
   fake.chrome.runtime.sendMessage = (async (m: { type: string }) => {
     sent.push(m);
-    if (m.type === "page:inlineInfo") return { ok: true, data: { mode: "click", status: "unlocked" } };
+    if (m.type === "page:inlineInfo") return { ok: true, data: { mode: menus.mode, status: "unlocked" } };
     if (m.type === "page:submitted") return { ok: true, data: true };
+    if (m.type === "page:inlineOpen" && menus.opens !== null) {
+      await new Promise((r) => setTimeout(r, menus.opens!));
+      return { ok: true, data: "nonce-1234" };
+    }
     return { ok: true, data: null };
   }) as unknown as typeof fake.chrome.runtime.sendMessage;
   Object.defineProperty(navigator, "userActivation", { value: { isActive: true }, configurable: true });
@@ -122,6 +128,26 @@ test("right after a fill the page moving the focus shows nothing, the user's own
   p.focus();
   await settle();
   expect(iconTops()).toHaveLength(1);
+});
+
+test("a menu that is slow to open stays away once the user types: it would cover the page's button", async () => {
+  menus = { mode: "focus", opens: 60 };
+  try {
+    for (const typing of [false, true]) {
+      inlineMenuOff();
+      document.body.innerHTML = `<form><input id="p" type="password"></form>`;
+      const p = document.getElementById("p") as HTMLInputElement;
+      p.dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })));
+      p.focus();
+      await settle();
+      if (typing) p.dispatchEvent(trusted(new KeyboardEvent("keydown", { key: "s", bubbles: true, composed: true })));
+      await new Promise((r) => setTimeout(r, 80));
+      // The icon, and the menu under it.
+      expect(iconTops()).toHaveLength(typing ? 1 : 2);
+    }
+  } finally {
+    menus = { mode: "click", opens: null };
+  }
 });
 
 test("a strong password first, the email after it: the submit is sent with both; one the page changed isn't", async () => {
