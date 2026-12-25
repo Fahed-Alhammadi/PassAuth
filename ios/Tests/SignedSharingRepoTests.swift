@@ -878,6 +878,222 @@ final class SignedSharingRepoTests: XCTestCase {
         XCTAssertEqual(recorded["epochs"]?[s.id]?["roster_hash"]?.string, try rosterHash(rosterJson: roster))
     }
 
+    // MARK: Someone's email changed (no false alarms)
+
+    /// The key pins of `me` with `known` pinned under the address they had.
+    private func pinned(_ me: Person, _ known: Person, verified: Bool = true, vault s: Shared? = nil) throws -> String {
+        var pins = try pinsSetOwnIdentity(pinsJson: nil, hash: me.signing.identityHash())
+        pins = try pinsGrandfather(pinsJson: pins, vaultsJson: "[]", createdIdentity: true)
+        pins = try pinSet(pinsJson: pins, identityJson: known.pub, email: known.email, verified: verified, now: 1)
+        if let s {
+            pins = try pinsRecordRotation(pinsJson: pins, vaultId: s.id, keyKind: "sealed", currentJson: try s.key.epochPinJson(vaultId: s.id, keyEpoch: 0),
+                                          rosterVersion: 1, rosterHash: try rosterHash(rosterJson: s.roster))
+        }
+        return pins
+    }
+
+    /// `p` after changing their address (the same account and keys), and the statement they signed.
+    private func renamed(_ p: Person, _ email: String, seq: UInt64 = 1) throws -> (person: Person, statement: Any) {
+        (Person(id: p.id, email: email, created: p.created, signing: p.signing, record: p.record), json(try p.signing.signEmailJson(email: email, seq: seq)))
+    }
+
+    /// An invitation's sharer row with everything the server lists.
+    private func sharer(_ p: Person, statement: Any?) -> [String: Any] {
+        var o = json(p.pub) as? [String: Any] ?? [:]
+        o["user_id"] = nil
+        o["id"] = p.id
+        o["email"] = p.email
+        o["name"] = "Alice"
+        o["email_statement"] = statement ?? NSNull()
+        return o
+    }
+
+    func testAKnownPersonsNewAddressIsNoAlarmInASharedVaultOrAnInvitation() async throws {
+        for signed in [true, false] {
+            ScriptedServer.reset()
+            SecureStore.wipeAll(directory: dir)
+            let bob = try person("bob@example.com")
+            let alice = try person("alice@example.com")
+            let moved = try renamed(alice, "alice@new.example")
+            let s = try shared(owner: alice, member: bob), asked = try shared(owner: alice, member: bob)
+            let own = try personal(bob)
+            // The server lists the new address with the vault's share and as the sharer; the
+            // invitation's share still has the one from when it was signed.
+            var invitation = try signedInvitation(asked, by: alice)
+            invitation["invited_by"] = sharer(moved.person, statement: signed ? moved.statement : nil)
+            let body = try syncBody(bob, vaults: [own.row, try bobRow(s, by: moved.person)], items: [own.item, try item("Bank", s.key, vault: s.id, id: s.itemId)],
+                                    invitations: [invitation], pinsSeq: 1)
+            for _ in 0..<3 { try rosterAnswer(asked) }
+            let memory = try memory(bob, pins: try pinned(bob, alice, vault: s), rosters: [s.id: s.roster])
+            let repo = try await repo(bob, [body], memory: memory)
+
+            XCTAssertEqual(repo.vault?.refused, [], "signed \(signed)")
+            XCTAssertNil(repo.sharingNotice)
+            guard case .signed(let signer)? = repo.vault?.vaults.first(where: { $0.id == s.id })?.trust else { return XCTFail("the vault isn't used") }
+            XCTAssertEqual(signer.pin, .verified)
+            XCTAssertEqual(signer.email, "alice@example.com", "the pinned address stays the name")
+            XCTAssertEqual(signer.secondLine, signed ? .usesNow("alice@new.example") : .listed("alice@new.example"))
+            XCTAssertEqual(SharingText.pinLabel(signer), signed ? SharingText.verified : nil, "never beside an address only the server claims")
+            let shown = try shownInvitation(repo, asked.id)
+            guard case .signed(let by)? = shown.trust else { return XCTFail("\(String(describing: shown.trust))") }
+            XCTAssertEqual(by.pin, .verified)
+            XCTAssertEqual(by.secondLine, signed ? .usesNow("alice@new.example") : nil)
+            XCTAssertTrue(shown.canAccept)
+            XCTAssertEqual(InvitationText.sharerHeading(shown), "alice@example.com")
+
+            // Kept like any other change of the pins: written, with the pin's own email unchanged.
+            if signed {
+                let pin = try writtenPins(bob)["pins"]?.array.first
+                XCTAssertEqual(pin?.str("email"), "alice@example.com")
+                XCTAssertEqual(pin?["moved"]?["email"]?.string, "alice@new.example")
+                let writes = requests("PUT", "/api/account/key-pins").count
+                try await repo.sync()
+                XCTAssertEqual(requests("PUT", "/api/account/key-pins").count, writes, "noted once")
+            } else {
+                XCTAssertNil(try writtenPins(bob)["pins"]?.array.first?["moved"], "only a signed move is noted")
+            }
+        }
+    }
+
+    /// A stranger at the address a known person moved to is a conflict, also in the very list that
+    /// brings the news.
+    func testAStrangerAtAKnownPersonsNewAddressIsAConflict() async throws {
+        let bob = try person("bob@example.com")
+        let alice = try person("alice@example.com")
+        let moved = try renamed(alice, "alice@new.example")
+        let stranger = try person("alice@new.example")
+        let first = try shared(owner: stranger, member: bob), second = try shared(owner: alice, member: bob)
+        let own = try personal(bob)
+        var news = try signedInvitation(second, by: alice)
+        news["invited_by"] = sharer(moved.person, statement: moved.statement)
+        for s in [first, second] { try rosterAnswer(s, times: 2) }
+        let repo = try await repo(bob, [try syncBody(bob, vaults: [own.row], items: [own.item], invitations: [try signedInvitation(first, by: stranger), news], pinsSeq: 1)],
+                                  memory: try memory(bob, pins: try pinned(bob, alice)))
+        guard case .keyChanged(let s)? = try shownInvitation(repo, first.id).trust else { return XCTFail("the stranger passes") }
+        XCTAssertEqual(s.pin, .emailConflict)
+        XCTAssertTrue(try shownInvitation(repo, second.id).canAccept)
+    }
+
+    /// Moves that don't count change nothing: another person's signature, someone not pinned, a
+    /// copy read from the device.
+    func testMovesThatDontCountAreIgnored() async throws {
+        let bob = try person("bob@example.com")
+        let alice = try person("alice@example.com"), mallory = try person("mallory@example.com")
+        let moved = try renamed(alice, "alice@new.example")
+        let forged = try renamed(mallory, "alice@new.example").statement
+        let s = try shared(owner: alice, member: bob)
+        let own = try personal(bob)
+        var invitation = try signedInvitation(s, by: alice)
+        invitation["invited_by"] = sharer(moved.person, statement: forged)
+        try rosterAnswer(s, times: 3)
+        let repo = try await repo(bob, [try syncBody(bob, vaults: [own.row], items: [own.item], invitations: [invitation], pinsSeq: 1)],
+                                  memory: try memory(bob, pins: try pinned(bob, alice)))
+        guard case .signed(let by)? = try shownInvitation(repo, s.id).trust else { return XCTFail("refused") }
+        XCTAssertNil(by.secondLine)
+        XCTAssertNil(try writtenPins(bob)["pins"]?.array.first?["moved"])
+        XCTAssertNil(SignedSharing.noteMoves(try pinned(bob, alice), SignedSharing.emailClaims([
+            .object(["user_id": .string(mallory.id), "email_statement": try JSON.parse(try text(forged))]),
+        ])), "someone not pinned")
+        // From the copy on the device nothing is noted: it isn't the server speaking.
+        invitation["invited_by"] = sharer(moved.person, statement: moved.statement)
+        var stored = try XCTUnwrap(SyncSnapshot.decode(try syncBody(bob, vaults: [own.row], items: [own.item], invitations: [invitation], pinsSeq: 1)))
+        let session = try XCTUnwrap(repo.sessions["acc"])
+        let offline = try await repo.sharingInputs("acc", session, &stored, network: false)
+        XCTAssertNil(KeyPinsReader.pin(offline?.pins, alice.id)?.moved)
+        let live = try await repo.sharingInputs("acc", session, &stored, network: true)
+        XCTAssertEqual(KeyPinsReader.pin(live?.pins, alice.id)?.moved, "alice@new.example")
+    }
+
+    func testReplacingAKeyGoesOnAfterAMemberChangedTheirAddress() async throws {
+        for signed in [true, false] {
+            ScriptedServer.reset()
+            SecureStore.wipeAll(directory: dir)
+            let (alice, bob, s, repo, _) = try await ownerWorld()
+            try await repo.updatePins("acc", try XCTUnwrap(repo.sessions["acc"])) { try pinSet(pinsJson: $0, identityJson: bob.pub, email: bob.email, verified: true, now: 1) }
+            let moved = try renamed(bob, "bob@new.example")
+            var row = moved.person.row("write", kind: "sealed")
+            row["email_statement"] = signed ? moved.statement : NSNull()
+            ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200, try membersAnswer([alice.row("owner", kind: "account"), row], s))
+            let done = try await repo.rotateVaultKeys([s.id])
+            XCTAssertEqual(done.rotated, [s.id], "signed \(signed): neither changed nor a conflict")
+            let pin = try writtenPins(alice)["pins"]?.array.first { $0.str("user_id") == bob.id }
+            XCTAssertEqual(pin?.str("email"), "bob@example.com")
+            XCTAssertEqual(pin?["moved"]?["email"]?.string, signed ? "bob@new.example" : nil)
+        }
+    }
+
+    func testAMemberReviewIsntBlockedByANewAddress() async throws {
+        for signed in [true, false] {
+            ScriptedServer.reset()
+            SecureStore.wipeAll(directory: dir)
+            let (alice, carol, vid, repo) = try await unsignedOwnerWorld()
+            try await repo.updatePins("acc", try XCTUnwrap(repo.sessions["acc"])) { try pinSet(pinsJson: $0, identityJson: carol.pub, email: carol.email, verified: true, now: 1) }
+            let moved = try renamed(carol, "carol@new.example")
+            var row = moved.person.row("write", kind: "sealed")
+            row["email_statement"] = signed ? moved.statement : NSNull()
+            ScriptedServer.answer("GET /api/vaults/\(vid)/members", 200, try membersAnswer([alice.row("owner", kind: "account"), row], nil))
+            let done = try await repo.rotateVaultKeys([vid])
+            let review = try XCTUnwrap(done.review.first?.review)
+            XCTAssertFalse(review.blocked)
+            let shown = try XCTUnwrap(review.members.first { $0.userId == carol.id })
+            XCTAssertEqual(shown.pin, "match")
+            XCTAssertEqual(shown.shownEmail, carol.email)
+            XCTAssertEqual(shown.secondLine, signed ? .usesNow("carol@new.example") : .listed("carol@new.example"))
+            XCTAssertEqual(shown.pinLabel, signed ? SharingText.verified : nil)
+        }
+    }
+
+    // MARK: A vault too large to get a new key here
+
+    /// An account's two own vaults, each with an item and the answers about its members.
+    private func twoOwnVaults() async throws -> (alice: Person, repo: VaultRepository, large: String, small: String) {
+        let alice = try person("alice@example.com")
+        let big = try personal(alice), small = try personal(alice)
+        let repo = try await repo(alice, [try syncBody(alice, vaults: [big.row, small.row], items: [big.item, small.item])])
+        let ids = [big, small].map { $0.row["id"] as? String ?? "" }
+        for id in ids {
+            for _ in 0..<2 { ScriptedServer.answer("GET /api/vaults/\(id)/members", 200, try membersAnswer([alice.row("owner", kind: "account")], nil)) }
+        }
+        return (alice, repo, ids[0], ids[1])
+    }
+
+    func testAVaultTooLargeForThisPhoneIsLeftAndTheNextOneIsStillReplaced() async throws {
+        let (alice, repo, large, small) = try await twoOwnVaults()
+        // Refused by the server (or a proxy, with a page instead of JSON).
+        ScriptedServer.answer("POST /api/vaults/\(large)/rotate", 413, "<html>Request Entity Too Large</html>")
+        let done = try await repo.rotateVaultKeys([large, small])
+        XCTAssertEqual(done.tooLarge.map(\.id), [large])
+        XCTAssertEqual(done.rotated, [small])
+        XCTAssertEqual(done.tooLargeText(device: "phone"), "\"Personal\" is too large to get a new key on this phone. "
+            + "Open the web vault or the desktop app, go to Settings, then Vaults, and choose Replace vault key.")
+        let epochs = try writtenPins(alice)["epochs"]
+        XCTAssertEqual(epochs?[small]?["key_epoch"]?.number, 1)
+        XCTAssertNotEqual(epochs?[large]?["key_epoch"]?.number, 1, "not recorded as replaced")
+    }
+
+    func testAVaultAboveTheLimitIsNeitherEncryptedNorSent() async throws {
+        let (_, repo, large, _) = try await twoOwnVaults()
+        repo.rekeyLimit = 100
+        let done = try await repo.rotateVaultKeys([large])
+        XCTAssertEqual(done.tooLarge.map(\.id), [large])
+        XCTAssertTrue(done.rotated.isEmpty)
+        XCTAssertTrue(requests("POST", "/api/vaults/\(large)/rotate").isEmpty)
+        // A shared vault: before anyone is asked to check its members.
+        ScriptedServer.reset()
+        SecureStore.wipeAll(directory: dir)
+        let (alice, mallory, vid, shared) = try await unsignedOwnerWorld()
+        shared.rekeyLimit = 100
+        ScriptedServer.answer("GET /api/vaults/\(vid)/members", 200, try membersAnswer([alice.row("owner", kind: "account"), mallory.row("write", kind: "sealed")], nil))
+        let left = try await shared.rotateVaultKeys([vid])
+        XCTAssertEqual(left.tooLarge.map(\.id), [vid])
+        XCTAssertTrue(left.review.isEmpty)
+        // The limit itself: every row's key and data, with room for its other fields.
+        let row = SyncItem(id: "i", vaultId: "v", itemKey: String(repeating: "k", count: 100), data: String(repeating: "d", count: 700))
+        XCTAssertFalse(VaultRepository.tooLargeToRekey([row, row], limit: 2000))
+        XCTAssertTrue(VaultRepository.tooLargeToRekey([row, row], limit: 1999))
+        XCTAssertEqual(VaultRepository.maxRekeyBytes, 62_914_560)
+    }
+
     func testMembersTheSignedRosterDoesntKnowStopTheReplacement() async throws {
         let (alice, bob, s, repo, _) = try await ownerWorld()
         let carol = try person("carol@example.com")

@@ -287,6 +287,11 @@ private func update(_ model: AppModel, _ f: @escaping @Sendable (inout Settings)
 
 // MARK: Account
 
+enum AccountText {
+    /// Under the account's email, with a link to that page of its web vault.
+    static let changeEmail = "To change your email address, use the web vault."
+}
+
 /// Settings → Account: everything about the signed-in account in one place. Who and where, the sharing identity,
 /// the accounts on this device (switch, add), then Lock and Sign out, then Delete account at the bottom.
 private struct AccountPage: View {
@@ -324,6 +329,17 @@ private struct AccountPage: View {
             .accessibilityHint("Changes your name")
             .accessibilityIdentifier("account.name")
             .sheet(isPresented: $editingName) { ProfileNameSheet(name: s.name) }
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent("Email") { Text(s.email).textSelection(.enabled) }
+                Button { model.openWebVault("/settings/account") } label: {
+                    Text(AccountText.changeEmail).font(.footnote).foregroundStyle(Color.paAccent).multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityAddTraits(.isLink)
+                .accessibilityIdentifier("account.changeEmail")
+            }
             LabeledContent("Server") { Text(s.server).textSelection(.enabled).lineLimit(2) }
         } footer: {
             Text("To use another PassAuth server, add an account or sign out and choose \"Change server\" on the sign-in screen.")
@@ -361,12 +377,7 @@ private struct AccountPage: View {
             Text("Locking keeps the encrypted vault on this device. Signing out removes it.")
         }
         .paRow()
-        .confirmationDialog("Sign out?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("Sign out", role: .destructive) { model.run { await model.logOut() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(LogoutCopy.message(email: s.email, others: s.accounts.count > 1, pending: model.repo.offlineCount()))
-        }
+        .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
         Section {
             NavigationLink {
                 DeleteAccountPage()
@@ -759,7 +770,7 @@ private struct VaultOptionsPage: View {
             .paRow()
         }
         Section("In the web vault") {
-            WebLink(title: "Vaults & sharing", help: "Create vaults and share them with others.", path: "/settings/vaults")
+            WebLink(title: "Vaults", help: "Create vaults and share them with others.", path: "/settings/vaults")
             WebLink(title: "Import items", help: "From another password manager or a PassAuth export.", path: "/import")
             WebLink(title: "Open web vault", help: "Everything else, in the browser.", path: "/vault")
         }

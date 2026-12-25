@@ -125,12 +125,25 @@ public struct KeyReplacement: Equatable, Sendable {
     public var shared: [Shared] = []
     public var confirm: [Confirm] = []
     public var review: [Review] = []
+    /// Too large to be encrypted again in one request from here (`VaultRepository.maxRekeyBytes`, or
+    /// the server or a proxy before it refused the size): the web vault or the desktop app does it.
+    public var tooLarge: [Shared] = []
 
-    public init(rotated: [String] = [], shared: [Shared] = [], confirm: [Confirm] = [], review: [Review] = []) {
+    public init(rotated: [String] = [], shared: [Shared] = [], confirm: [Confirm] = [], review: [Review] = [], tooLarge: [Shared] = []) {
         self.rotated = rotated
         self.shared = shared
         self.confirm = confirm
         self.review = review
+        self.tooLarge = tooLarge
+    }
+
+    /// ""Family" is too large to get a new key on this phone. Open the web vault …", or nil.
+    /// `device`: `DeviceWord.current`.
+    public func tooLargeText(device: String) -> String? {
+        guard !tooLarge.isEmpty else { return nil }
+        let names = tooLarge.map { $0.name.isEmpty ? (tooLarge.count == 1 ? "This vault" : "A vault") : "\"\($0.name)\"" }.joined(separator: ", ")
+        return "\(names) \(tooLarge.count == 1 ? "is" : "are") too large to get a new key on this \(device). "
+            + "Open the web vault or the desktop app, go to Settings, then Vaults, and choose Replace vault key."
     }
 
     /// The confirmations as `rotateVaultKeys(confirmed:)` takes them: per vault, the user ids
@@ -158,6 +171,17 @@ public struct KeyReplacement: Equatable, Sendable {
         return shared.count == 1
             ? "\(names) is shared, so replace its key in the web vault or the desktop app."
             : "\(names) are shared, so replace their keys in the web vault or the desktop app."
+    }
+}
+
+/// What sentences call this device: "on this phone", "on this iPad".
+public enum DeviceWord {
+    @MainActor public static var current: String {
+        #if canImport(UIKit)
+        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "phone"
+        #else
+        "Mac"
+        #endif
     }
 }
 
@@ -519,6 +543,8 @@ public final class VaultRepository {
     /// Another device's approval of that request, waiting for the code it shows
     /// (`confirmDeviceLogin`); memory only, nothing of it stored before the code is confirmed.
     @ObservationIgnored var approvedDevice: ApprovedDeviceLogin?
+    /// `maxRekeyBytes`; tests lower it.
+    @ObservationIgnored var rekeyLimit = VaultRepository.maxRekeyBytes
     /// How the device sign-in waits between polls; tests make it instant (real time otherwise).
     @ObservationIgnored public var deviceLoginSleep: (@Sendable (Double) async throws -> Void)?
     /// Vault names read from the invitations shown now (see `OpenedVault.names`).
@@ -594,6 +620,9 @@ public final class VaultRepository {
     /// The sender is running / another run was asked for meanwhile.
     @ObservationIgnored var sendingOffline = false
     @ObservationIgnored var sendAgain = false
+    /// The last sync, or the sending of a waiting change, failed at the server (`noteFailure`);
+    /// cleared by the next sync that worked.
+    @ObservationIgnored private(set) var serverFailing = false
     /// The body of this write's last request that may have reached the server (kept in the
     /// offline change when the request got no answer).
     @ObservationIgnored var lastAttempt: OfflineAttempt?
@@ -781,8 +810,21 @@ public final class VaultRepository {
         #endif
     }
 
+    /// Sign-ins and unlocks under way, also ones waiting for the lock.
+    @ObservationIgnored private var openings = 0
+    /// A sign-in or an unlock isn't done yet: a lock that comes now must still win, although
+    /// nothing is open yet (`LockManager`).
+    public var isOpening: Bool { openings > 0 }
+
+    /// A sign-in or an unlock: under the lock, counted from when it was asked for.
+    func opening<T>(_ body: () async throws -> T) async throws -> T {
+        openings += 1
+        defer { openings -= 1 }
+        return try await lock.run(body)
+    }
+
     public func login(email: String, password: String, secretKey: String?) async throws -> LoginResult {
-        try await lock.run {
+        try await opening {
             dropDeviceLogin()
             let s = store.get()
             let id = s.activeId
@@ -827,7 +869,9 @@ public final class VaultRepository {
 
     /// The master password (with one of `keys`) opened account `id`: that Secret Key is kept for
     /// it, in place of an out-of-date one.
-    private func secretKeyWorked(_ id: String, _ key: String, server: String, email: String) {
+    /// Without `email`: kept under the address the record has now (a sync may have moved it since).
+    private func secretKeyWorked(_ id: String, _ key: String, server: String, email: String? = nil) {
+        guard let email = email ?? store.get().file.accounts[id]?.email else { return }
         rejectedSecretKeys.remove(id)
         if store.get().secrets.secretKeys[Secrets.accountKey(server: server, email: email)] == key { return }
         store.update { $0.secrets.keepSecretKey(key, server: server, email: email) }
@@ -880,7 +924,7 @@ public final class VaultRepository {
     /// code that device shows comes next (`.enterDeviceCode`, then `confirmDeviceLogin`).
     @discardableResult
     public func verifyTwoFactor(token: String, provider: String, code: String, remember: Bool) async throws -> TwoStepNext {
-        try await lock.run {
+        try await opening {
             let id = activeId
             let clean = code.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: " ", with: "")
             let result = try await api.call(id, "/auth/2fa/verify", body: [
@@ -904,7 +948,7 @@ public final class VaultRepository {
     /// challenge), sent as the web vault does; the rest of the sign-in as `verifyTwoFactor`.
     @discardableResult
     public func finishSecurityKey(token: String, credential: JSON, remember: Bool) async throws -> TwoStepNext {
-        try await lock.run {
+        try await opening {
             let id = activeId
             let result = try await api.call(id, "/auth/2fa/passkey/finish", body: [
                 "two_factor_token": .string(token), "credential": credential, "remember": .bool(remember),
@@ -945,16 +989,18 @@ public final class VaultRepository {
     private func finishLogin(_ id: String, _ master: MasterKeys, _ result: JSON) async throws {
         let bundle = (result["bundle"] ?? .null).text
         let account = try await core { try master.unlock(bundleJson: bundle) }
-        finishSession(id, account: account, result)
+        // The Secret Key that just worked is kept under the address typed (`login`).
+        finishSession(id, account: account, result, newKey: true)
     }
 
     /// What every sign-in does once the account is unlocked (with the master password or another
     /// device's approval): the session answer's tokens and bundle are kept, and the vault opened in
     /// memory. An account already listed keeps its record, with the changes waiting on it, its copy
     /// and this device's memory of it; the record "Add account" made for this sign-in goes. Returns
-    /// the record used (the active one from now on).
+    /// the record used (the active one from now on). `newKey`: a Secret Key kept under the address
+    /// signed in with came with this sign-in, so an older one never takes its place.
     @discardableResult
-    func finishSession(_ given: String, account: Account, _ result: JSON) -> String {
+    func finishSession(_ given: String, account: Account, _ result: JSON, newKey: Bool = false) -> String {
         let bundle = (result["bundle"] ?? .null).text
         let email = result.str("email")
         let before = store.get()
@@ -984,9 +1030,18 @@ public final class VaultRepository {
         if !memory.unreadable, !memory.userId.isEmpty, memory.userId != authenticated, memory.server.isEmpty || memory.server == server {
             sharingMemory.clear(id)
         }
-        // Another record with this email on this server is an account that no longer exists there
-        // (deleted and made again): it goes, with a word about changes that waited on it.
-        let dupes = before.file.accounts.filter { $0.key != id && $0.value.server == server && $0.value.email.lowercased() == email.lowercased() }.map(\.key)
+        // Another record of this account (its email may have changed since), or one with this email on
+        // this server: an account that no longer exists there (deleted and made again). It goes,
+        // with a word about changes that waited on it.
+        // A second record of this very account that still has changes to send stays listed.
+        func same(_ a: AccountData) -> Bool { a.server == server && a.isListed && a.accountId == authenticated }
+        let dupes = before.file.accounts.filter {
+            $0.key != id && $0.value.server == server
+                && ($0.value.email.lowercased() == email.lowercased() || (same($0.value) && store.readOfflineChanges($0.key) == .missing))
+        }.map(\.key)
+        // The addresses this device knows the account by: what is kept under them goes along.
+        let known = ([id] + dupes.sorted()).compactMap { before.file.accounts[$0] }.filter(same).map(\.email)
+        let newToken = result["remember_token"]?.string?.isEmpty == false
         for d in dupes {
             closeSession(d)
             dropWaitingChanges(d)
@@ -1018,6 +1073,12 @@ public final class VaultRepository {
             a.accountId = authenticated
             a.biometric = false
             s.file.accounts[id] = a
+            if let server {
+                let others = s.file.accounts.filter { $0.key != id }.map(\.value)
+                for (n, old) in known.enumerated() {
+                    s.secrets.move(server: server, from: old, to: email, others: others, keepKey: newKey || n > 0, keepToken: newToken || n > 0)
+                }
+            }
             s.file.activeId = id
             s.file.previousId = nil
             s.secrets.tokens[id] = Tokens(access: result.str("access_token"), refresh: result.str("refresh_token"))
@@ -1124,7 +1185,7 @@ public final class VaultRepository {
     // MARK: Unlock
 
     public func unlock(password: String, secretKey: String?) async throws {
-        try await lock.run {
+        try await opening {
             let s = store.get()
             let id = s.activeId
             guard let a = s.active else { throw UserError("Sign in first.") }
@@ -1147,7 +1208,7 @@ public final class VaultRepository {
                 throw UserError(keys.stored ? storedSecretKeyRejectedMessage : skEnabled ? "Wrong master password or Secret Key." : "Wrong master password.")
             }
             let account = opened.account
-            if let sk = opened.secretKey { secretKeyWorked(id, sk, server: a.server, email: a.email) }
+            if let sk = opened.secretKey { secretKeyWorked(id, sk, server: a.server) }
             // Opened with the master password: the bundle's account id is authenticated.
             let authenticated = Self.authenticatedId(account)
             store.updateAccount(id) { acc in
@@ -1181,7 +1242,7 @@ public final class VaultRepository {
     /// Unlock with Face ID / Touch ID. Returns false when the user cancelled. `cancelTitle`: the
     /// prompt's own way out, naming what follows.
     public func unlockWithBiometric(reason: String, cancelTitle: String = "Use master password") async throws -> Bool {
-        try await lock.run {
+        try await opening {
             let s = store.get()
             let id = s.activeId
             guard let a = s.active else { throw UserError("Sign in first.") }
@@ -1271,6 +1332,7 @@ public final class VaultRepository {
         firstSyncError = nil
         sharingNotice = nil
         serverProblem = nil
+        serverFailing = false
         memoryProblem = false
         knownPeople = []
         onVaultClosed?()
@@ -1342,8 +1404,29 @@ public final class VaultRepository {
 
     /// Sign out of the active account and remove it from this device; the next one becomes active.
     /// `only`: the account the user confirmed it for; nothing happens when another one is active by now.
-    public func logout(only: String? = nil) async {
-        await signOut(remote: true, forgetRememberToken: false, only: only)
+    /// `forgetSecretKey`: the user chose to have this device forget the Secret Key too.
+    public func logout(only: String? = nil, forgetSecretKey: Bool = false) async {
+        await signOut(remote: true, forgetRememberToken: false, only: only, forgetSecretKey: forgetSecretKey)
+    }
+
+    /// What the sign-out question says about the active account's Secret Key.
+    public enum SecretKeyAtSignOut: Equatable, Sendable {
+        /// None is kept, or another account record here uses it too: nothing to ask.
+        case none
+        /// Kept: the user may have it forgotten.
+        case kept
+        /// A new one was never confirmed as saved, so it isn't offered: it may be the only copy.
+        case unsaved
+    }
+
+    public var secretKeyAtSignOut: SecretKeyAtSignOut { Self.secretKeyAtSignOut(store.stored) }
+
+    nonisolated static func secretKeyAtSignOut(_ s: Stored) -> SecretKeyAtSignOut {
+        guard let a = s.active, a.isListed else { return .none }
+        let key = Secrets.accountKey(server: a.server, email: a.email)
+        if s.secrets.pendingSecretKeys?[key] != nil { return .unsaved }
+        let shared = s.file.accounts.contains { $0.key != s.activeId && $0.value.isListed && Secrets.accountKey(server: $0.value.server, email: $0.value.email) == key }
+        return shared || s.secrets.secretKey(server: a.server, email: a.email) == nil ? .none : .kept
     }
 
     /// Sign the active account out on this device (Sign out). `remote: false` when the server
@@ -1351,7 +1434,7 @@ public final class VaultRepository {
     /// two-step "remember this device" token the server no longer knows. This device forgets
     /// first; ending the session on the server (which drops this device's notification token too)
     /// follows in the background, so an unreachable server never keeps the vault open.
-    func signOut(remote: Bool, forgetRememberToken: Bool, only: String? = nil) async {
+    func signOut(remote: Bool, forgetRememberToken: Bool, only: String? = nil, forgetSecretKey: Bool = false) async {
         var ended: Task<Void, Never>?
         await lock.run {
             let s = store.get()
@@ -1359,8 +1442,14 @@ public final class VaultRepository {
             if let only, only != id { return }
             defer { if remote, let a = s.active, let t = s.tokens(id) { ended = endRemotely([(a.server, t)]) } }
             if forgetRememberToken, let a = s.active {
-                let key = "\(a.server)|\(a.email.lowercased())"
-                store.update { $0.secrets.rememberTokens[key] = nil }
+                store.update { $0.secrets.rememberTokens[Secrets.accountKey(server: a.server, email: a.email)] = nil }
+            }
+            if forgetSecretKey {
+                store.update { st in
+                    // As stored now: a new key made meanwhile and not saved yet stays.
+                    guard st.activeId == id, Self.secretKeyAtSignOut(st) == .kept, let a = st.active else { return }
+                    st.secrets.forgetSecretKeyByChoice(server: a.server, email: a.email, others: st.file.accounts.filter { $0.key != id }.map(\.value))
+                }
             }
             twoStepGated.remove(id)
             violations[id] = nil
@@ -1585,7 +1674,63 @@ public final class VaultRepository {
     /// Sync the active account (pull to refresh, live sync, before AutoFill saves). One sync runs
     /// at a time and at most one waits: a request made while one is waiting joins it.
     public func sync() async throws {
-        try await syncQueue.run { try await self.lock.run { try await self.syncLocked() } }
+        do {
+            try await syncQueue.run { try await self.lock.run { try await self.syncLocked() } }
+        } catch {
+            noteFailure(error)
+            throw error
+        }
+    }
+
+    // MARK: Asking a failing server again
+
+    /// The server gave no answer, failed itself or asked to wait: worth asking again. Not a full
+    /// disk (507): that is never tried again by itself.
+    nonisolated static func worthRetrying(_ error: Error) -> Bool {
+        if OfflineQueue.waits(error) { return true }
+        guard let e = error as? ApiError else { return false }
+        return e.isRateLimited || (e.status >= 500 && e.status != 507)
+    }
+
+    /// A request that nobody repeats (a sync, a waiting change) failed at the server.
+    func noteFailure(_ error: Error) {
+        if Self.worthRetrying(error) { serverFailing = true }
+    }
+
+    /// Something of the open account waits for its server and only another try brings it: the copy
+    /// is behind or marked offline, a change isn't sent, or the vault never came. A live sync
+    /// connection doesn't end that: it says nothing until something changes on the server.
+    var needsServer: Bool {
+        let id = activeId
+        guard isApp, networkAvailable != false, serverProblem == nil, sessions[id] != nil, !twoStepGated.contains(id) else { return false }
+        guard let v = vault else { return firstSyncError != nil }
+        return serverFailing || v.offline || (queuesOffline && !offlineUnreadable && offlineChanges.contains { $0.state == .waiting })
+    }
+
+    func retryServer() async {
+        guard needsServer else { return }
+        if vault != nil, serverFailing || !offlineChanges.isEmpty {
+            // The changes go out after a sync whose checks passed.
+            try? await sync()
+        } else {
+            await refreshIfStale()
+        }
+    }
+
+    /// While the app is on screen with the account open (`LiveSync`): ask again, less and less
+    /// often, for as long as something waits for the server.
+    public func retryWhileOpen(sleep: @Sendable (Int64) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0) * 1_000_000) }) async {
+        var attempt = 0
+        while !Task.isCancelled {
+            try? await sleep(LiveSyncProtocol.retryMillis(attempt: attempt, jitter: Double.random(in: 0...1)))
+            if Task.isCancelled { return }
+            if needsServer {
+                attempt += 1
+                await retryServer()
+            } else {
+                attempt = 0
+            }
+        }
     }
 
     /// The active account's server's `/api/config` `features` as last asked (empty when never).
@@ -2078,7 +2223,10 @@ public final class VaultRepository {
                                    items: (opened.data.rollback.map { $0.items.subtracting($0.kept) } ?? []).sorted())
         kept.warned = warned.isEmpty ? nil : warned
         let snapshot = kept
-        if mode == .synced { session.accountWrapsV2 = snapshot.user?["account_wraps_v2"] == .bool(true) }
+        if mode == .synced {
+            serverFailing = false
+            session.accountWrapsV2 = snapshot.user?["account_wraps_v2"] == .bool(true)
+        }
         if mode != .none {
             let data = try await core { try snapshot.encoded() }
             await store.writeCacheInBackground(id, data)
@@ -2092,12 +2240,19 @@ public final class VaultRepository {
                 let bundle = snapshot.bundle?.text
                 let storeBundle = bundle.map { Self.bundleMayBeStored($0, account: account, authenticatedId: session.meId) } ?? false
                 if storeBundle, let bundle { settlePendingKey(id, bundle: bundle) }
-                store.updateAccount(id) { a in
+                // Only the server's own answer for this very account, while it is open, moves its address.
+                let email = sessions[id] === session && !session.meId.isEmpty && snapshot.user?["id"]?.string == session.meId
+                    ? snapshot.user?["email"]?.string : nil
+                store.update { st in
+                    guard var a = st.file.accounts[id] else { return }
                     a.lastSync = Date().timeIntervalSince1970
                     if let name = snapshot.user?["name"]?.string { a.name = name }
                     if storeBundle, let bundle { a.bundle = bundle }
                     if a.accountId == nil, storeBundle { a.accountId = session.meId }
+                    st.file.accounts[id] = a
+                    if let email { st.adoptEmail(id, email) }
                 }
+                followEmail(id)
                 refreshAvatar(id, session, serverSeq: snapshot.user?["avatar_seq"]?.number)
             }
         }
@@ -3695,6 +3850,7 @@ public final class VaultRepository {
                     done.confirm.append(KeyReplacement.Confirm(id: vid, name: name, people: people.map { $0.email ?? SharingText.unknownMember },
                                                                userIds: people.map(\.userId)))
                 case .review(let name, let review): done.review.append(KeyReplacement.Review(id: vid, name: name, review: review))
+                case .tooLarge(let name): done.tooLarge.append(KeyReplacement.Shared(id: vid, name: name))
                 case .skipped: break
                 }
             }
@@ -3704,13 +3860,25 @@ public final class VaultRepository {
     }
 
     enum RotationOutcome: Equatable {
-        case rotated, skipped, shared(String)
+        case rotated, skipped, shared(String), tooLarge(String)
         case confirm(String, [MemberReview.MissingPerson])
         case review(String, MemberReview)
     }
 
     /// How often a key replacement is tried again when an item changed meanwhile (`revision_conflict`).
     nonisolated static let rotationAttempts = 3
+    /// The most a key replacement sends from here: a server may close the connection on a larger
+    /// upload, which looks like a lost network and not like a refusal.
+    nonisolated static let maxRekeyBytes = 60 << 20
+
+    /// `POST /vaults/{id}/rotate` was answered 413 (the server, or a proxy before it): nothing changed.
+    private struct RekeyTooLarge: Error {}
+
+    /// Whether re-encrypting `rows` makes a request beyond `maxRekeyBytes` (each row's key and data,
+    /// with room for its other fields).
+    nonisolated static func tooLargeToRekey(_ rows: [SyncItem], limit: Int = maxRekeyBytes) -> Bool {
+        rows.reduce(0) { $0 + ($1.itemKey?.utf8.count ?? 0) + ($1.data?.utf8.count ?? 0) + 200 } > limit
+    }
 
     private func rotateLocked(_ vid: String, confirmed: Set<String>, reviewed: String?, personalOnly: Bool) async throws -> RotationOutcome {
         var attempt = 1
@@ -3725,6 +3893,8 @@ public final class VaultRepository {
                 guard attempt < Self.rotationAttempts else { throw VaultManifest.retry(e) ? UserError(ManifestText.busy) : e }
                 attempt += 1
                 try await syncLocked()
+            } catch is RekeyTooLarge {
+                return .tooLarge(served?.vaults.first { $0.id == vid }?.name ?? "")
             } catch let e as MembersChanged {
                 // Signed sharing: the members (or their roster, or the key) changed after the list
                 // it was built from. Sync and check again once; then say who differs.
@@ -3770,6 +3940,7 @@ public final class VaultRepository {
     /// items (the key that seals and sums it changes with the vault key), naming the row's
     /// manifest as the one it replaces (`VaultManifest.rotation`).
     func rotatePlain(_ id: String, _ session: Session, _ info: VaultInfo, oldKey: VaultKey, rows: [SyncItem], row: SyncVault?) async throws -> RotationOutcome {
+        if Self.tooLargeToRekey(rows, limit: rekeyLimit) { return .tooLarge(info.name) }
         let vid = info.id
         let me = session.meId
         let account = session.account
@@ -3806,6 +3977,8 @@ public final class VaultRepository {
         } catch let e as ApiError where e.status == 409 && e.hasCode("vault_key_changed") {
             try? await syncLocked()
             throw UserError("Someone else replaced this vault's key just now. If the vault still asks for a new key, replace it again.")
+        } catch let e as ApiError where e.status == 413 {
+            throw RekeyTooLarge()
         } catch let e as ApiError where e.isRateLimited {
             // At most 30 key replacements per vault and hour (signed sharing's retired key ids).
             throw UserError(SharingText.keyReplacementLimited(e.retryAfter))
@@ -3864,7 +4037,7 @@ public final class VaultRepository {
         let result = try await api.call(id, "/auth/login/finish", body: [
             "login_id": .string(proof.loginId), "message": .string(proof.message), "device": deviceInfo, "purpose": "reauth",
         ])
-        if let sk = proof.secretKey { secretKeyWorked(id, sk, server: a.server, email: a.email) }
+        if let sk = proof.secretKey { secretKeyWorked(id, sk, server: a.server) }
         guard let token = result["reauth_token"]?.string, !token.isEmpty else {
             throw UserError("Your server didn't confirm the master password. Try again.")
         }
@@ -3892,9 +4065,10 @@ public final class VaultRepository {
             store.deleteCache(id)
             store.deleteOfflineChanges(id)
             forgetAvatar(id)
-            let email = a.email.lowercased()
-            let sameEmailElsewhere = s.file.accounts.contains { $0.key != id && $0.value.email.lowercased() == email }
             store.update { st in
+                // The address it has now.
+                let email = (st.file.accounts[id]?.email ?? a.email).lowercased()
+                let sameEmailElsewhere = st.file.accounts.contains { $0.key != id && $0.value.email.lowercased() == email }
                 st.secrets.forgetSecretKey(server: a.server, email: email, alone: !sameEmailElsewhere)
                 st.secrets.rememberTokens["\(a.server)|\(email)"] = nil
                 st.secrets.setPending(nil, server: a.server, email: email)
@@ -3931,7 +4105,7 @@ public final class VaultRepository {
             if keys.stored { rejectedSecretKeys.insert(s.activeId) }
             throw UserError(keys.stored ? storedSecretKeyRejectedMessage : skEnabled ? "Wrong master password or Secret Key." : "Wrong master password.")
         }
-        if let sk = opened.secretKey { secretKeyWorked(s.activeId, sk, server: a.server, email: a.email) }
+        if let sk = opened.secretKey { secretKeyWorked(s.activeId, sk, server: a.server) }
     }
 
     /// The unlocked vault's items (not the trash) as a JSON array in the item format: the input

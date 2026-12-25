@@ -303,6 +303,46 @@ public struct Secrets: Codable, Equatable, Sendable {
         if alone || secretKeys[Self.mail(email)] == old { secretKeys[Self.mail(email)] = nil }
     }
 
+    /// The user had this device forget the account's Secret Key: its own entry and one an earlier
+    /// version kept for the email go. An account of `others` with the same email that has only that
+    /// older entry gets it as its own first.
+    mutating func forgetSecretKeyByChoice(server: String, email: String, others: [AccountData]) {
+        if let legacy = secretKeys[Self.mail(email)] {
+            for o in others where o.isListed && Self.mail(o.email) == Self.mail(email) {
+                let key = Self.accountKey(server: o.server, email: o.email)
+                if secretKeys[key] == nil { secretKeys[key] = legacy }
+            }
+        }
+        forgetSecretKey(server: server, email: email, alone: true)
+    }
+
+    /// What is kept under the address `from` of an account on `server` goes to its address `to`,
+    /// replacing what is there: the entries under the old name are the ones this account uses.
+    /// Without an old entry the new one stays. The old entries go unless one of `others` (the other
+    /// account records on this device) still uses them. `keepKey` / `keepToken`: one that is under
+    /// the new name already came with the sign-in that brought the new address, so it stays.
+    mutating func move(server: String, from: String, to: String, others: [AccountData], keepKey: Bool = false, keepToken: Bool = false) {
+        let old = Self.accountKey(server: server, email: from), new = Self.accountKey(server: server, email: to)
+        guard old != new else { return }
+        let shared = others.contains { $0.isListed && Self.accountKey(server: $0.server, email: $0.email) == old }
+        let sharedAnywhere = others.contains { $0.isListed && Self.mail($0.email) == Self.mail(from) }
+        if let key = secretKeys[old] ?? secretKeys[Self.mail(from)] {
+            if !keepKey || secretKeys[new] == nil { secretKeys[new] = key }
+            // An earlier version's entry with another key may be another server's: it stays.
+            if !sharedAnywhere, secretKeys[Self.mail(from)] == key { secretKeys[Self.mail(from)] = nil }
+        }
+        if !shared { secretKeys[old] = nil }
+        if let token = rememberTokens[old] {
+            if !keepToken || rememberTokens[new] == nil { rememberTokens[new] = token }
+            if !shared { rememberTokens[old] = nil }
+        }
+        if var pending = pendingSecretKeys, let p = pending[old] {
+            pending[new] = p
+            if !shared { pending[old] = nil }
+            pendingSecretKeys = pending
+        }
+    }
+
     mutating func setPending(_ p: PendingSecretKey?, server: String, email: String) {
         var all = pendingSecretKeys ?? [:]
         all[Self.accountKey(server: server, email: email)] = p
@@ -329,6 +369,20 @@ public struct Stored: Equatable, Sendable {
     public var settings: Settings { file.settings }
 
     public func tokens(_ id: String) -> Tokens? { secrets.tokens[id] }
+
+    /// The server knows account `id` by another address than this device (its email was changed):
+    /// the record takes it, and what is kept under the old one (Secret Key, "remember this device"
+    /// token, pending Secret Key) goes along, in the one store update this is part of. Nothing
+    /// changes while another account on this device, on any server, already uses the new address:
+    /// the old one keeps signing in. Doing it twice changes nothing.
+    mutating func adoptEmail(_ id: String, _ email: String) {
+        let next = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let a = file.accounts[id], a.isListed, !next.isEmpty, a.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != next.lowercased() else { return }
+        let others = file.accounts.filter { $0.key != id }.map(\.value)
+        guard !others.contains(where: { $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == next.lowercased() }) else { return }
+        secrets.move(server: a.server, from: a.email, to: next, others: others)
+        file.accounts[id]?.email = next
+    }
 
     /// The longest vault timeout the servers of the signed-in accounts allow (the strictest
     /// policy; the timeout locks every account), in minutes; 0 = no limit.

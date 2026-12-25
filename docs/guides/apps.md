@@ -138,4 +138,6 @@ active in the app.
   item.
 - **Verification codes at a glance:** choose **With verification code** in the vault's filter menu.
 - **Your Secret Key again:** **Settings → Account security → Emergency Kit**, on a device that has the key.
+- **Signing out:** the phone keeps your Secret Key so that signing in again is easy. Turn on **Also forget the Secret Key on this phone**
+  in the sign-out question to remove it; you then need your Emergency Kit to sign in there again.
 - **iPad with a keyboard:** hold Command to see the shortcuts, such as Command-F to search and Shift-Command-P to copy the password.

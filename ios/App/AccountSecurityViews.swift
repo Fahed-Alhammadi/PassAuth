@@ -394,12 +394,7 @@ struct TwoStepPage: View {
                     }
                     .disabled(continuing)
                     .accessibilityIdentifier("twoStepGate.signOut")
-                    .confirmationDialog("Sign out?", isPresented: $confirmLogout, titleVisibility: .visible) {
-                        Button("Sign out", role: .destructive) { model.run { await model.logOut() } }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text(LogoutCopy.message(email: model.state.email, others: model.state.accounts.count > 1, pending: model.repo.offlineCount()))
-                    }
+                    .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
                     NavigationLink { DeleteAccountPage() } label: {
                         Label("Delete account", systemImage: "trash").foregroundStyle(Color.paDanger)
                     }
@@ -562,7 +557,7 @@ struct TwoStepPage: View {
                 .accessibilityIdentifier("email.send")
             }
         } footer: {
-            Text("Get a one-time code by email at \(s.email) when you sign in.")
+            Text("Get a verification code by email at \(s.email) when you sign in.")
         }
         .paRow()
     }

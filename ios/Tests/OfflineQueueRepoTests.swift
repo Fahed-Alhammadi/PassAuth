@@ -211,6 +211,119 @@ final class OfflineQueueRepoTests: XCTestCase {
         XCTAssertEqual(try decrypt(f, put).notes, "offline edit")
     }
 
+    // MARK: A server that fails while live sync stays connected
+
+    /// Runs the app's retry loop without its real pauses until `done`; returns the pauses it asked for.
+    @discardableResult
+    private func retrying(_ repo: VaultRepository, _ what: String, _ done: @escaping @MainActor () -> Bool) async throws -> [Int64] {
+        let pauses = Pauses()
+        let loop = Task { @MainActor in
+            await repo.retryWhileOpen { ms in
+                await pauses.add(ms)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        defer { loop.cancel() }
+        try await until(what, done)
+        return await pauses.all
+    }
+
+    private actor Pauses {
+        private(set) var all: [Int64] = []
+        func add(_ ms: Int64) { all.append(ms) }
+    }
+
+    /// (a) A save whose request got a 5xx or no answer: the socket is still connected and says
+    /// nothing, so only this device can send it.
+    func testASaveTheServerDidntTakeIsSentAgainByItself() async throws {
+        for status in [500, 502, 503] {
+            ScriptedServer.reset()
+            SecureStore.wipeAll(directory: dir)
+            let f = try fixture()
+            ScriptedServer.syncBodies = [try syncBody(f)]
+            let repo = try await repo(f)
+            repo.networkAvailable = true
+            let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+            var mine = e.item
+            mine.notes = "sent later"
+            ScriptedServer.answer("PUT /api/items/\(f.itemId)", 503, "{}")
+            try await repo.updateItem(e, mine)
+            XCTAssertTrue(repo.lastWriteQueued)
+            // The sender's own first try fails too: with a 500 the change is held, not only waiting.
+            ScriptedServer.answer("PUT /api/items/\(f.itemId)", status, "{}")
+            try await retrying(repo, "sent after \(status)") { repo.offlineChanges.isEmpty }
+            XCTAssertEqual(try decrypt(f, try XCTUnwrap(writes("PUT").last)).notes, "sent later")
+            XCTAssertGreaterThanOrEqual(writes("PUT").count, 3)
+            try await until("quiet") { !repo.sendingOffline && !repo.needsServer }
+        }
+    }
+
+    /// (c) A save made beside a failing sync, and an edit that joins a change already waiting.
+    func testASaveBesideAFailingSyncIsSentByItself() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var mine = e.item
+        mine.notes = "one"
+        try await repo.updateItem(e, mine)
+        repo.networkAvailable = true
+        for _ in 0..<4 { ScriptedServer.answer("GET /api/sync", 503, "{}") }
+        async let failing: Void? = try? await repo.sync()
+        let waiting = try XCTUnwrap(repo.vault?.get(f.itemId))
+        mine.notes = "two"
+        try await repo.updateItem(waiting, mine)
+        _ = await failing
+        XCTAssertTrue(repo.needsServer)
+        try await retrying(repo, "sent") { repo.offlineChanges.isEmpty }
+        XCTAssertEqual(try decrypt(f, try XCTUnwrap(writes("PUT").last)).notes, "two")
+    }
+
+    /// A sync that failed is tried again: the live message that asked for it doesn't come twice.
+    func testAFailedSyncIsTriedAgainWithGrowingPauses() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        XCTAssertFalse(repo.needsServer)
+        var newer = f.item
+        newer.notes = "from elsewhere"
+        ScriptedServer.syncBodies = [try syncBody(f, item: newer, revision: 8)]
+        for _ in 0..<3 { ScriptedServer.answer("GET /api/sync", 500, "{}") }
+        try? await repo.sync()
+        let pauses = try await retrying(repo, "synced") { repo.vault?.get(f.itemId)?.item.notes == "from elsewhere" }
+        XCTAssertFalse(repo.needsServer)
+        XCTAssertEqual(pauses.prefix(3).map { $0 / 5000 }, [1, 2, 4], "5, 10, 20 seconds (plus jitter)")
+        XCTAssertEqual(LiveSyncProtocol.retryMillis(attempt: 30), 60_000)
+    }
+
+    /// What asking again can't help, or must not: a decision the user has to make, a refusal, a full
+    /// disk, no network, a locked vault.
+    func testNothingIsAskedAgainWithoutNeed() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        for status in [400, 403, 404, 413, 507] { XCTAssertFalse(VaultRepository.worthRetrying(ApiError(status: status, code: "x", message: "")), "\(status)") }
+        for status in [429, 500, 502, 503, 504] { XCTAssertTrue(VaultRepository.worthRetrying(ApiError(status: status, code: "x", message: "")), "\(status)") }
+        ScriptedServer.answer("PUT /api/items/\(f.itemId)", 503, "{}")
+        let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var mine = e.item
+        mine.notes = "x"
+        ScriptedServer.answer("PUT /api/items/\(f.itemId)", 403, #"{"error":"quota_exceeded","message":"x"}"#)
+        try await repo.updateItem(e, mine)
+        try? await repo.sync()
+        try await until("held") { repo.offlineChanges.first?.state == .held && !repo.sendingOffline }
+        XCTAssertFalse(repo.needsServer, "held for good until something changes")
+        ScriptedServer.answer("GET /api/sync", 503, "{}")
+        try? await repo.sync()
+        XCTAssertTrue(repo.needsServer)
+        repo.networkAvailable = false
+        XCTAssertFalse(repo.needsServer, "the network's return syncs")
+        repo.networkAvailable = true
+        await repo.lockActive()
+        XCTAssertFalse(repo.needsServer)
+    }
+
     /// Trash while offline shows the item in the trash and is sent later; a trash of an item
     /// changed meanwhile asks, and "Move to trash anyway" trashes it.
     func testTrashWaitsAndIsSent() async throws {

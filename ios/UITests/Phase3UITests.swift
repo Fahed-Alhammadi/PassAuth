@@ -195,7 +195,7 @@ final class Phase3UITests: UITestBase {
 
         // Web vault shortcuts open the server in Safari with path routes.
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        for (page, title, path) in [("vault", "Vaults & sharing", "/settings/vaults"), ("vault", "Import items", "/import"), ("vault", "Open web vault", "/vault")] {
+        for (page, title, path) in [("vault", "Vaults", "/settings/vaults"), ("vault", "Import items", "/import"), ("vault", "Open web vault", "/vault")] {
             settingsPage(page)
             let link = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
             scrollTo(link)

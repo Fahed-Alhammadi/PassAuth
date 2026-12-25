@@ -120,7 +120,7 @@ extension VaultRepository {
     /// that turns out unusable) ends it all: the session is signed out, the keys are dropped, and
     /// `DeviceLoginStopped` says why (the start screen shows it).
     public func confirmDeviceLogin(code: String) async throws {
-        try await lock.run {
+        try await opening {
             guard let a = approvedDevice else { throw DeviceLoginStopped(DeviceLogin.gone) }
             do {
                 try a.approved.confirm(code: code)
@@ -210,13 +210,15 @@ extension VaultRepository {
         let server = store.get().file.accounts[p.record]?.server ?? ""
         let typed = p.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let answered = result.str("email")
+        var newKey = false
         store.update { s in
             if let t = result["remember_token"]?.string, !t.isEmpty { s.secrets.rememberTokens[Self.rememberKey(server: server, email: typed)] = t }
             if let sk = opened.1, DeviceLogin.keepsSecretKey(typedEmail: typed, sessionEmail: answered) {
                 s.secrets.keepSecretKey(sk, server: server, email: typed)
+                newKey = true
             }
         }
-        finishSession(p.record, account: opened.0, result)
+        finishSession(p.record, account: opened.0, result, newKey: newKey)
         await firstSync()
         afterOpen()
     }

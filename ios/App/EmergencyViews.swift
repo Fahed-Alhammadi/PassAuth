@@ -68,8 +68,8 @@ struct EmergencyPage: View {
     @State private var busy: String?
     @State private var viewing: Grant?
     @State private var rotating = false
-    /// Pending vaults found shared at the last try (a server without signed sharing): their keys
-    /// are replaced in the web vault or the desktop app.
+    /// Pending vaults found shared (a server without signed sharing) or too large at the last try:
+    /// their keys are replaced in the web vault or the desktop app.
     @State private var sharedPending = KeyReplacement()
     /// Signed sharing: vaults whose signed member list names people who left, waiting for the
     /// user to confirm before their keys are replaced without them.
@@ -182,14 +182,18 @@ struct EmergencyPage: View {
         }
         let pending = model.repo.pendingRotations
         if !pending.isEmpty {
-            let sharedIds = Set(sharedPending.shared.map(\.id))
-            let own = pending.filter { !sharedIds.contains($0.id) }
-            let shared = KeyReplacement(shared: pending.filter { sharedIds.contains($0.id) }.map { KeyReplacement.Shared(id: $0.id, name: $0.name) })
+            let sharedIds = Set(sharedPending.shared.map(\.id)), largeIds = Set(sharedPending.tooLarge.map(\.id))
+            let own = pending.filter { !sharedIds.contains($0.id) && !largeIds.contains($0.id) }
+            let shared = KeyReplacement(shared: pending.filter { sharedIds.contains($0.id) }.map { KeyReplacement.Shared(id: $0.id, name: $0.name) },
+                                        tooLarge: pending.filter { largeIds.contains($0.id) }.map { KeyReplacement.Shared(id: $0.id, name: $0.name) })
             Section {
                 Notice(text: "\(pending.map(\.name).joined(separator: ", ")) \(pending.count == 1 ? "needs" : "need") a new key: someone who may have kept the current one no longer has access.", kind: .error)
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 if let text = shared.sharedText {
                     Text(text).foregroundStyle(Color.paInk)
+                }
+                if let text = shared.tooLargeText(device: DeviceWord.current) {
+                    Text(text).foregroundStyle(Color.paInk).accessibilityIdentifier("emergency.tooLarge")
                 }
                 if !own.isEmpty {
                     Button(rotating ? "Replacing keys…" : "Replace the keys now") { rotate(own.map(\.id)) }
@@ -349,7 +353,9 @@ struct EmergencyPage: View {
                 if !done.confirm.isEmpty { confirming = KeyReplacement(confirm: done.confirm) }
                 if let first = done.review.first { reviewing = first }
                 for v in done.shared where !sharedPending.shared.contains(where: { $0.id == v.id }) { sharedPending.shared.append(v) }
-                if let text = done.sharedText {
+                for v in done.tooLarge where !sharedPending.tooLarge.contains(where: { $0.id == v.id }) { sharedPending.tooLarge.append(v) }
+                let text = [done.sharedText, done.tooLargeText(device: DeviceWord.current)].compactMap { $0 }.joined(separator: " ")
+                if !text.isEmpty {
                     model.notify(done.rotated.isEmpty ? text : "Vault keys replaced. \(text)")
                 } else if !done.rotated.isEmpty {
                     model.notify("Vault keys replaced.")

@@ -350,14 +350,19 @@ extension VaultRepository {
         let newBundle = try JSON.parse(next.bundleJson)
         // Before the server is asked: from here on it may use the new Secret Key (`settlePendingKey`).
         let pending = next.secretKey.map { PendingSecretKey(key: $0, wrapped: newBundle.str("wrapped_account_key")) }
-        store.update { $0.secrets.setPending(pending, server: a.server, email: email) }
+        // Each write goes under the address the record has then: a sync elsewhere (the AutoFill
+        // extension) may move it meanwhile (`adoptEmail`).
+        func setPending(_ p: PendingSecretKey?) {
+            store.update { $0.secrets.setPending(p, server: a.server, email: $0.file.accounts[id]?.email ?? email) }
+        }
+        setPending(pending)
         keyChanges += 1
         defer { keyChanges -= 1 }
         do {
             _ = try await api.call(id, "/account/keys/finish", body: ["upload": .string(upload), "bundle": newBundle], headers: ["x-reauth-token": reauthToken])
         } catch let e as ApiError where e.status < 500 {
             // Refused: nothing changed.
-            store.update { $0.secrets.setPending(nil, server: a.server, email: email) }
+            setPending(nil)
             throw e
         } catch {
             // No answer (or a proxy's): the change may still have reached the server. If the server
@@ -375,9 +380,10 @@ extension VaultRepository {
         // change (only their wrapping), so the Face ID item and the "never" session bytes stay
         // valid: the session bytes are rewritten from the new session, the Face ID item is
         // left alone (replacing it deletes it first, and a failed add would lose it).
-        let sameEmailElsewhere = s.file.accounts.contains { $0.key != id && $0.value.email.lowercased() == email }
         let server = a.server
         store.update { st in
+            let email = (st.file.accounts[id]?.email ?? a.email).lowercased()
+            let sameEmailElsewhere = st.file.accounts.contains { $0.key != id && $0.value.email.lowercased() == email }
             st.file.accounts[id]?.bundle = next.bundleJson
             if let sk = next.secretKey {
                 st.secrets.keepSecretKey(sk, server: server, email: email)
@@ -408,6 +414,12 @@ extension VaultRepository {
         if isApp, keyChanges == 0, recoveredSecretKey?.key != p.key {
             recoveredSecretKey = RecoveredSecretKey(accountId: id, key: p.key, email: a.email, server: a.server)
         }
+    }
+
+    /// The Emergency Kit offered with a recovered Secret Key names the account's address as it is now.
+    func followEmail(_ id: String) {
+        guard let r = recoveredSecretKey, r.accountId == id, let email = store.get().file.accounts[id]?.email, email != r.email else { return }
+        recoveredSecretKey = RecoveredSecretKey(accountId: id, key: r.key, email: email, server: r.server)
     }
 
     /// The user has saved the new Secret Key: it is no longer pending.

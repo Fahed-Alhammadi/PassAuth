@@ -345,6 +345,7 @@ extension VaultRepository {
                 return true
             } catch {
                 tries += 1
+                noteFailure(error)
                 switch OfflineQueue.afterError(error, tries: tries) {
                 case .stop:
                     if sessions[id] === session, activeId == id { served?.offline = true }
@@ -353,6 +354,7 @@ extension VaultRepository {
                     do {
                         try await syncLocked()
                     } catch {
+                        noteFailure(error)
                         if OfflineQueue.waits(error) { return false }
                         try? setOffline(id, changeId, .held, errorMessage(error))
                         return true

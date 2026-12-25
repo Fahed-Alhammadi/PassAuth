@@ -18,6 +18,8 @@ final class LiveSync {
     private let inbox: AuthRequestInbox
     private var target: String?
     private var loop: Task<Void, Never>?
+    /// Asks a failing server again: the socket stays silent while nothing changes there.
+    private var retry: Task<Void, Never>?
 
     private let events = SocketEvents()
     private let sockets: URLSession
@@ -40,9 +42,12 @@ final class LiveSync {
         guard want != target else { return }
         loop?.cancel()
         loop = nil
+        retry?.cancel()
+        retry = nil
         target = want
         if let id = want {
             loop = Task { [weak self] in await self?.connectLoop(id) }
+            retry = Task { [repo] in await repo.retryWhileOpen() }
         }
     }
 

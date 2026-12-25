@@ -120,7 +120,7 @@ public struct Removal: Equatable, Sendable {
     /// Vaults given a new key.
     public var rotated: Int
     public var failed: String?
-    /// Shared vaults left for the web vault or the desktop app (`KeyReplacement.sharedText`).
+    /// Vaults left for the web vault or the desktop app (`KeyReplacement.sharedText`, `tooLargeText`).
     public var shared: String?
 
     public init(rotated: Int, failed: String?, shared: String? = nil) {
@@ -620,7 +620,8 @@ public final class EmergencyClient {
             if vaults.isEmpty { return Removal(rotated: 0, failed: nil) }
             try checkPin()
             let done = try await env.rotate(vaults)
-            return Removal(rotated: done.rotated.count, failed: nil, shared: done.sharedText ?? done.confirmText.map { _ in EmergencyText.confirmMembers })
+            let left = [done.sharedText ?? done.confirmText.map { _ in EmergencyText.confirmMembers }, done.tooLargeText(device: DeviceWord.current)].compactMap { $0 }
+            return Removal(rotated: done.rotated.count, failed: nil, shared: left.isEmpty ? nil : left.joined(separator: " "))
         } catch {
             return Removal(rotated: 0, failed: errorMessage(error))
         }

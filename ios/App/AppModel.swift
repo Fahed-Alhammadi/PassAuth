@@ -172,9 +172,9 @@ final class AppModel {
 
     /// Sign out of the active account: this device forgets it at once. Its server ends the session
     /// in the background and drops this device's notification token with it.
-    func logOut() async {
+    func logOut(forgetSecretKey: Bool = false) async {
         let id = state.activeId
-        await repo.logout(only: id)
+        await repo.logout(only: id, forgetSecretKey: forgetSecretKey)
         forgetUnfinished(id)
     }
 
@@ -345,7 +345,8 @@ final class LockManager {
 
     private func fire() {
         timer?.cancel()
-        guard repo.anyUnlocked else { return }
+        // Also a sign-in or an unlock still under way: it ends locked.
+        guard repo.anyUnlocked || repo.isOpening else { return }
         let action = repo.state.settings.timeoutAction
         Task {
             if action == .logout {

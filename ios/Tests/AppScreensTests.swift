@@ -54,6 +54,16 @@ final class AppScreensTests: XCTestCase {
         XCTAssertFalse(TrashEmptier.stops(ApiError(status: 403, code: "forbidden", message: "")))
     }
 
+    // MARK: Signing out
+
+    func testSignOutWording() {
+        XCTAssertEqual(LogoutCopy.forgetKey("phone"), "Also forget the Secret Key on this phone")
+        XCTAssertEqual(LogoutCopy.forgetKey("iPad"), "Also forget the Secret Key on this iPad")
+        XCTAssertEqual(LogoutCopy.forgetKeyHelp, "You'll need your Emergency Kit to sign in here again.")
+        XCTAssertTrue(LogoutCopy.unsavedKey("phone").contains("it stays on this phone"))
+        XCTAssertEqual(AccountText.changeEmail, "To change your email address, use the web vault.")
+    }
+
     // MARK: Vault list
 
     func testSortKeepsTheNameOrderForTies() {

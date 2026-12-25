@@ -93,6 +93,13 @@ public enum LiveSyncProtocol {
         return URL(string: base + "/api/ws")
     }
 
+    /// When to ask a server again that failed (`VaultRepository.retryWhileOpen`): 5 s, 10 s, 20 s, 40 s,
+    /// then every minute, plus up to 20% jitter.
+    static func retryMillis(attempt: Int, jitter: Double = 0) -> Int64 {
+        let base = min(Int64(5_000) << Int64(min(max(attempt, 0), 4)), 60_000)
+        return base + Int64(Double(base) * min(max(jitter, 0), 1) * 0.2)
+    }
+
     /// Reconnect delay in milliseconds: 1 s, 2 s, 4 s … up to a minute, plus up to 20% jitter (0…1).
     public static func backoffMillis(attempt: Int, jitter: Double = 0) -> Int64 {
         let base = min(Int64(1_000) << Int64(min(max(attempt, 0), 6)), 60_000)

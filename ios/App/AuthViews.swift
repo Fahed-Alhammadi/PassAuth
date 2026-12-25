@@ -792,12 +792,7 @@ struct UnlockView: View {
             }
             OtherAccounts()
         }
-        .confirmationDialog("Sign out?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("Sign out", role: .destructive) { model.run { await model.logOut() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(LogoutCopy.message(email: state.email, others: state.accounts.count > 1, pending: model.repo.offlineCount()))
-        }
+        .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
         // Offer Face ID / Touch ID right away, once, and only while the app is on screen (with
         // "Immediately" the vault locks as the app goes to the background, where the Keychain
         // refuses the biometric read).
@@ -858,6 +853,14 @@ enum LogoutCopy {
             ? "This removes \(email) from this device, with its offline copy and biometric unlock. Your vault stays on your server."
             : "This device forgets the offline copy of your vault, and you'll need your master password to sign in again. Your vault stays on your server."
         return OfflineText.lost(pending).map { $0 + " " + text } ?? text
+    }
+
+    /// `device`: `DeviceWord.current`.
+    static func forgetKey(_ device: String) -> String { "Also forget the Secret Key on this \(device)" }
+    static let forgetKeyHelp = "You'll need your Emergency Kit to sign in here again."
+    /// A new Secret Key was made and never confirmed as saved.
+    static func unsavedKey(_ device: String) -> String {
+        "You haven't confirmed that you saved your new Secret Key, so it stays on this \(device)."
     }
 }
 

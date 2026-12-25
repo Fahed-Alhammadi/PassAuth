@@ -612,11 +612,6 @@ struct AccountMenu: View {
         }
         .accessibilityLabel("Account menu: \(s.name.isEmpty ? s.email : s.name)")
         .accessibilityIdentifier("accountMenu")
-        .confirmationDialog("Sign out?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("Sign out", role: .destructive) { model.run { await model.logOut() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(LogoutCopy.message(email: s.email, others: s.accounts.count > 1, pending: model.repo.offlineCount()))
-        }
+        .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
     }
 }
