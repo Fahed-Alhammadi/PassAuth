@@ -9,8 +9,10 @@ struct ListFilter: Equatable {
     /// nil = any, "" = no folder.
     var folder: String?
     var vaultId: String?
+    /// Only logins with a verification code; their rows show it.
+    var codes = false
 
-    var active: Bool { scope != .all || kind != nil || folder != nil || vaultId != nil }
+    var active: Bool { scope != .all || kind != nil || folder != nil || vaultId != nil || codes }
 }
 
 /// List row data, like the extension's `ItemSummary`.
@@ -60,19 +62,54 @@ struct VaultTab: View {
     @State private var query = ""
     @State private var filter = ListFilter()
     @State private var editing: EditTarget?
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// iPad with room for both: the list on the left, the item on the right. An iPhone keeps the one
+    /// column, also in landscape. The open item (`path`) carries over when the window changes size.
+    static func splits(_ idiom: UIUserInterfaceIdiom, _ sizeClass: UserInterfaceSizeClass?) -> Bool {
+        idiom == .pad && sizeClass == .regular
+    }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            VaultList(query: $query, filter: $filter, editing: $editing)
-                .navigationDestination(for: String.self) { id in
-                    ItemView(id: id) { editing = .edit(id) }
-                }
+        Group {
+            if Self.splits(UIDevice.current.userInterfaceIdiom, sizeClass) { split } else { stack }
         }
         .sheet(item: $editing) { target in
             EditSheet(target: target) { savedId in
                 if case .new = target, let savedId { path = [savedId] }
             }
         }
+    }
+}
+
+extension VaultTab {
+    private var stack: some View {
+        NavigationStack(path: $path) {
+            VaultList(query: $query, filter: $filter, editing: $editing)
+                .navigationDestination(for: String.self) { id in
+                    ItemView(id: id) { editing = .edit(id) }
+                }
+        }
+    }
+
+    private var split: some View {
+        NavigationSplitView {
+            VaultList(query: $query, filter: $filter, editing: $editing,
+                      selection: Binding(get: { path.last }, set: { path = $0.map { [$0] } ?? [] }))
+                .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 460)
+        } detail: {
+            NavigationStack {
+                if let id = path.last {
+                    ItemView(id: id, onEdit: { editing = .edit(id) }, onClose: { path = [] })
+                        // Another item starts fresh (revealed fields, open questions).
+                        .id(id)
+                } else {
+                    ContentUnavailableView("No item selected", systemImage: "lock.shield", description: Text("Choose an item from the list."))
+                        .background(Color.paBackground.ignoresSafeArea())
+                }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
     }
 }
 
@@ -98,6 +135,15 @@ private struct VaultList: View {
     @Binding var query: String
     @Binding var filter: ListFilter
     @Binding var editing: EditTarget?
+    /// The item shown beside the list (iPad); nil: a row opens its item on top of the list.
+    var selection: Binding<String?>?
+    @State private var searching = false
+    @AppStorage(VaultSort.key) private var sort = VaultSort.name
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var autofillOff = false
+    /// One clock for every code on screen.
+    @State private var clock = CodeClock()
     @State private var trashing: Entry?
     @State private var purging: Entry?
     /// The section of the row that asked (a favorite is listed twice; one row shows the dialog).
@@ -108,17 +154,19 @@ private struct VaultList: View {
     var body: some View {
         let v = model.repo.vault
         let source = filter.scope == .trash ? (v?.trash ?? []) : (v?.entries ?? [])
-        let all = source.map(ItemSummary.init)
+        // The trash keeps its own order, most recent first.
+        let all = (filter.scope == .trash ? source : sort.apply(source, \.item)).map(ItemSummary.init)
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let filtered = all.filter { s in
             (filter.kind == nil || s.item.kind == filter.kind)
                 && (filter.folder == nil || (s.item.folder ?? "") == filter.folder)
                 && (filter.vaultId == nil || s.entry.vaultId == filter.vaultId)
                 && (filter.scope != .favorites || s.item.favorite)
+                && (!filter.codes || setupKey(s.item) != nil)
         }
         // Every word in the name, user name, any website, tags or folder; name/website prefixes first.
         let found = ItemSearch.search(filtered, q, item: \.item, extra: { [$0.subtitle] })
-        List {
+        List(selection: selection) {
             if v?.offline == true {
                 Section {
                     // A server this app no longer uses (no signed sharing) is said as such.
@@ -143,7 +191,7 @@ private struct VaultList: View {
                 }
             }
             if q.isEmpty && !filter.active {
-                VaultNotices(target: $noticeTarget)
+                VaultNotices(target: $noticeTarget, autofillOff: autofillOff)
             }
             if filter.active {
                 Section {
@@ -165,7 +213,7 @@ private struct VaultList: View {
                             .foregroundStyle(Color.paMuted).listRowBackground(Color.clear)
                     }
                     if filter.scope == .trash && !found.isEmpty {
-                        Text("Items in the trash can be restored or deleted for good.").font(.footnote).foregroundStyle(Color.paMuted).listRowBackground(Color.clear)
+                        Text(TrashText.rule(model.repo.trashDays)).font(.footnote).foregroundStyle(Color.paMuted).listRowBackground(Color.clear)
                     }
                 } else if v.entries.isEmpty {
                     ContentUnavailableView {
@@ -174,6 +222,11 @@ private struct VaultList: View {
                         Text("Save your first login and it's encrypted on this device before it reaches your server.")
                     } actions: {
                         Button("New login") { editing = .new(.login) }.buttonStyle(.borderedProminent)
+                        Button("Import from another app") { model.openWebVault("/import") }
+                            .accessibilityHint("Opens in the browser")
+                            .accessibilityIdentifier("vault.import")
+                        Text("Importing happens in the web vault, in your browser.")
+                            .font(.footnote).foregroundStyle(Color.paMuted).multilineTextAlignment(.center)
                     }
                     .listRowBackground(Color.clear)
                 } else {
@@ -187,9 +240,17 @@ private struct VaultList: View {
         }
         .listStyle(.insetGrouped)
         .paList()
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search vault")
+        .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search vault")
         .refreshable {
             do { try await model.repo.sync() } catch { model.notify("Sync failed: \(errorMessage(error))") }
+        }
+        .task(id: "\(scenePhase == .active)|\(noticeTarget == nil)") {
+            if scenePhase == .active { autofillOff = await CredentialIdentitySync.isEnabled(timeout: .seconds(3)) == false }
+        }
+        .task(id: filter.codes) { if filter.codes { await clock.run() } }
+        .background {
+            ShortcutButton(title: "Search vault", key: "f") { searching = true }
+            ShortcutButton(title: "New login", key: "n") { editing = .new(.login) }
         }
         .sheet(item: $noticeTarget) { VaultNoticeSheet(target: $0) }
         .navigationTitle(filter.scope == .trash ? "Trash" : "Vault")
@@ -198,7 +259,7 @@ private struct VaultList: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                FilterMenu(filter: $filter)
+                FilterMenu(filter: $filter, sort: $sort)
                 Menu {
                     ForEach(ItemKind.allCases) { k in
                         Button { editing = .new(k) } label: { Label(k.label, systemImage: k.symbol) }
@@ -225,6 +286,7 @@ private struct VaultList: View {
         case .trash: parts.append("Trash")
         case .all: break
         }
+        if filter.codes { parts.append("With verification code") }
         if let k = filter.kind { parts.append(k.label) }
         if let f = filter.folder { parts.append(f.isEmpty ? "No folder" : "Folder \(f)") }
         if let id = filter.vaultId { parts.append(v?.vaultName(id) ?? "Vault") }
@@ -250,10 +312,21 @@ private struct VaultList: View {
         let canWrite = model.repo.vault?.canWrite(s.entry) ?? false
         let login = s.item.login
         let trashed = s.entry.deletedAt != nil
+        let canRestore = ItemActions.canRestore(canWrite: canWrite, pending: s.entry.pending?.kind)
+        let canPurge = ItemActions.canPurge(canWrite: canWrite, pending: s.entry.pending?.kind)
         return NavigationLink(value: s.entry.id) {
-            ItemRow(summary: s)
+            // Large text: the code under the name, so neither is squeezed.
+            let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: PA.Space.s))
+            row {
+                ItemRow(summary: s)
+                if filter.codes, !trashed, let key = setupKey(s.item) {
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    CodeButton(secret: key, name: s.name, clock: clock)
+                }
+            }
         }
-        .paRow()
+        .textCase(nil)
+        .listRowBackground(selection?.wrappedValue == s.entry.id ? Color.paAccentSoft : Color.paSurface)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !trashed, let p = login?.password, !p.isEmpty {
                 Button { model.copy(p, "Password") } label: { Label("Copy password", systemImage: "key") }.tint(Color.paAccent)
@@ -263,24 +336,26 @@ private struct VaultList: View {
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if canWrite {
-                if trashed {
-                    // Not the destructive role: these ask first, the row stays where it is.
+            if trashed {
+                // Not the destructive role: these ask first, the row stays where it is.
+                if canPurge {
                     Button { askingIn = section; purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Color.paDanger)
+                }
+                if canRestore {
                     Button {
                         model.run {
                             try await model.repo.restoreItem(s.entry)
                             model.notify("Item restored.")
                         }
                     } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Color.paOk)
-                } else {
-                    Button { askingIn = section; trashing = s.entry } label: { Label("Move to trash", systemImage: "trash") }.tint(Color.paDanger)
-                    Button {
-                        model.run { try await model.repo.setFavorite(s.entry, !s.item.favorite) }
-                    } label: {
-                        Label(s.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: s.item.favorite ? "star.slash" : "star")
-                    }.tint(.orange)
                 }
+            } else if canWrite {
+                Button { askingIn = section; trashing = s.entry } label: { Label("Move to trash", systemImage: "trash") }.tint(Color.paDanger)
+                Button {
+                    model.run { try await model.repo.setFavorite(s.entry, !s.item.favorite) }
+                } label: {
+                    Label(s.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: s.item.favorite ? "star.slash" : "star")
+                }.tint(.orange)
             }
         }
         .confirmationDialog("Move to trash?", isPresented: asking($trashing, s.entry, in: section), titleVisibility: .visible) {
@@ -309,7 +384,7 @@ private struct VaultList: View {
             if !trashed {
                 if let u = login?.username, !u.isEmpty { Button { model.copy(u, "Username") } label: { Label("Copy username", systemImage: "person") } }
                 if let p = login?.password, !p.isEmpty { Button { model.copy(p, "Password") } label: { Label("Copy password", systemImage: "key") } }
-                if let t = login?.totp, !t.trimmingCharacters(in: .whitespaces).isEmpty {
+                if let t = setupKey(s.item) {
                     Button { model.copyTotp(t) } label: { Label("Copy verification code", systemImage: "clock") }
                 }
                 if !s.url.isEmpty { Button { model.open(s.url) } label: { Label("Open \(s.host)", systemImage: "safari") } }
@@ -321,15 +396,62 @@ private struct VaultList: View {
                     }
                     Button(role: .destructive) { askingIn = section; trashing = s.entry } label: { Label("Move to trash", systemImage: "trash") }
                 }
-            } else if canWrite {
-                Button {
-                    model.run {
-                        try await model.repo.restoreItem(s.entry)
-                        model.notify("Item restored.")
-                    }
-                } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
-                Button(role: .destructive) { askingIn = section; purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }
+            } else {
+                if canRestore {
+                    Button {
+                        model.run {
+                            try await model.repo.restoreItem(s.entry)
+                            model.notify("Item restored.")
+                        }
+                    } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
+                }
+                if canPurge {
+                    Button(role: .destructive) { askingIn = section; purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }
+                }
             }
+        }
+    }
+}
+
+/// The time the codes on screen are worked out for, once a second while the list shows codes. Only
+/// rows on screen read it, so only their codes are computed.
+@MainActor
+@Observable
+final class CodeClock {
+    private(set) var now = Date()
+
+    func run() async {
+        while !Task.isCancelled {
+            now = Date()
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+}
+
+/// A login's live code in the list, with its ring; a tap copies it.
+private struct CodeButton: View {
+    @Environment(AppModel.self) private var model
+    let secret: String
+    let name: String
+    let clock: CodeClock
+
+    var body: some View {
+        if let c = try? totpCode(secret: secret, unixSeconds: UInt64(clock.now.timeIntervalSince1970)) {
+            Button { model.copyTotp(secret) } label: {
+                HStack(spacing: PA.Space.s) {
+                    Text(c.code.count == 6 ? "\(c.code.prefix(3)) \(c.code.suffix(3))" : c.code)
+                        .font(.body.monospacedDigit().weight(.semibold)).foregroundStyle(Color.paAccent)
+                    TotpRing(remaining: Int(c.remaining), period: Int(c.period), size: 24)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Copy verification code for \(name)")
+            .accessibilityValue(spelled(c.code))
+            .accessibilityIdentifier("code:\(name)")
+        } else {
+            Text("Invalid setup key").font(.footnote).foregroundStyle(Color.paDanger)
         }
     }
 }
@@ -365,6 +487,7 @@ struct ItemRow: View {
 private struct FilterMenu: View {
     @Environment(AppModel.self) private var model
     @Binding var filter: ListFilter
+    @Binding var sort: VaultSort
 
     var body: some View {
         let v = model.repo.vault
@@ -376,6 +499,7 @@ private struct FilterMenu: View {
                 Label("Trash", systemImage: "trash").tag(ListFilter.Scope.trash)
             }
             .pickerStyle(.inline)
+            Toggle(isOn: $filter.codes) { Label("With verification code", systemImage: "clock") }
             Picker(selection: $filter.kind) {
                 Text("All types").tag(ItemKind?.none)
                 ForEach(ItemKind.allCases) { Label($0.label, systemImage: $0.symbol).tag(ItemKind?.some($0)) }
@@ -400,6 +524,12 @@ private struct FilterMenu: View {
                 }
                 .pickerStyle(.menu)
             }
+            Picker(selection: $sort) {
+                ForEach(VaultSort.allCases) { Text($0.label).tag($0) }
+            } label: {
+                Label("Sort by", systemImage: "arrow.up.arrow.down")
+            }
+            .pickerStyle(.menu)
             if filter.active {
                 Divider()
                 Button("Clear filters", role: .destructive) { filter = ListFilter() }
@@ -407,12 +537,12 @@ private struct FilterMenu: View {
         } label: {
             Image(systemName: filter.active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
         }
-        .accessibilityLabel("Filters")
+        .accessibilityLabel("Filters and sorting")
         .accessibilityIdentifier("filters")
     }
 }
 
-/// Account menu: who is signed in, other accounts to switch to, add account, lock, web vault, log out.
+/// Account menu: who is signed in, other accounts to switch to, add account, lock, web vault, sign out.
 struct AccountMenu: View {
     @Environment(AppModel.self) private var model
     @State private var confirmLogout = false
@@ -441,14 +571,14 @@ struct AccountMenu: View {
             Divider()
             Button { model.run { await model.repo.lockActive() } } label: { Label("Lock", systemImage: "lock") }
             Button { model.openWebVault() } label: { Label("Open web vault", systemImage: "safari") }
-            Button(role: .destructive) { confirmLogout = true } label: { Label("Log out…", systemImage: "rectangle.portrait.and.arrow.right") }
+            Button(role: .destructive) { confirmLogout = true } label: { Label("Sign out…", systemImage: "rectangle.portrait.and.arrow.right") }
         } label: {
             AccountAvatar(id: s.activeId, name: s.name, email: s.email, size: 30)
         }
         .accessibilityLabel("Account menu: \(s.name.isEmpty ? s.email : s.name)")
         .accessibilityIdentifier("accountMenu")
-        .confirmationDialog("Log out?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("Log out", role: .destructive) { model.run { await model.logOut() } }
+        .confirmationDialog("Sign out?", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { model.run { await model.logOut() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(LogoutCopy.message(email: s.email, others: s.accounts.count > 1, pending: model.repo.offlineCount()))

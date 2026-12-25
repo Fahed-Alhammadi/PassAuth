@@ -2,8 +2,44 @@ import PassAuthCore
 import PassAuthKit
 import SwiftUI
 
-/// Password and passphrase generator (options go to the core as JSON). The options are kept
-/// in the shared settings (`Settings.generator`), so AutoFill's password generation uses them.
+enum GeneratorOptions {
+    /// A password or passphrase by the user's options (the Generator tab and the item editor).
+    static func generate(_ g: GeneratorSettings) -> String? {
+        g.passphrase ? try? generatePassphrase(optionsJson: PasswordGeneration.passphraseJSON(g))
+            : try? generatePassword(optionsJson: PasswordGeneration.passwordJSON(g))
+    }
+
+    private static let oldKeys = ["passphrase", "length", "upper", "lower", "digits", "symbols", "avoidAmbiguous", "words", "separator", "capitalize", "number"].map { "generator.\($0)" }
+
+    /// Options from before they were shared with AutoFill (app-only user defaults), once, at the
+    /// app's start: whatever generates a password next follows them.
+    @MainActor
+    static func migrate(_ repo: VaultRepository, from d: UserDefaults = .standard) async {
+        guard repo.state.loaded, oldKeys.contains(where: { d.object(forKey: $0) != nil }) else { return }
+        let old = migrated(repo.state.settings.generator, d)
+        await repo.updateSettings { $0.generator = old }
+        oldKeys.forEach(d.removeObject)
+    }
+
+    static func migrated(_ current: GeneratorSettings, _ d: UserDefaults) -> GeneratorSettings {
+        var g = current
+        if d.object(forKey: "generator.passphrase") != nil { g.passphrase = d.bool(forKey: "generator.passphrase") }
+        if d.object(forKey: "generator.length") != nil { g.length = min(max(Int(d.double(forKey: "generator.length")), 8), 128) }
+        if d.object(forKey: "generator.upper") != nil { g.uppercase = d.bool(forKey: "generator.upper") }
+        if d.object(forKey: "generator.lower") != nil { g.lowercase = d.bool(forKey: "generator.lower") }
+        if d.object(forKey: "generator.digits") != nil { g.digits = d.bool(forKey: "generator.digits") }
+        if d.object(forKey: "generator.symbols") != nil { g.symbols = d.bool(forKey: "generator.symbols") }
+        if d.object(forKey: "generator.avoidAmbiguous") != nil { g.avoidAmbiguous = d.bool(forKey: "generator.avoidAmbiguous") }
+        if d.object(forKey: "generator.words") != nil { g.words = min(max(Int(d.double(forKey: "generator.words")), 3), 20) }
+        if let s = d.string(forKey: "generator.separator") { g.separator = String(s.prefix(3)) }
+        if d.object(forKey: "generator.capitalize") != nil { g.capitalize = d.bool(forKey: "generator.capitalize") }
+        if d.object(forKey: "generator.number") != nil { g.includeNumber = d.bool(forKey: "generator.number") }
+        return g
+    }
+}
+
+/// Password and passphrase generator (options go to the core as JSON). The options are kept in the
+/// shared settings (`Settings.generator`): the item editor and AutoFill generate by them too.
 struct GeneratorTab: View {
     @Environment(AppModel.self) private var model
     @State private var g = GeneratorSettings()
@@ -63,16 +99,16 @@ struct GeneratorTab: View {
                 Section("Options") {
                     if passphrase {
                         VStack(alignment: .leading) {
-                            Text("Words: \(g.words)")
-                            Slider(value: wordsValue, in: 3...12, step: 1).accessibilityLabel("Words")
+                            Text("Words: \(g.words)").accessibilityHidden(true)
+                            Slider(value: wordsValue, in: 3...12, step: 1).accessibilityLabel("Words").accessibilityValue("\(g.words) words")
                         }
                         LabeledInput(label: "Word separator", text: Binding(get: { g.separator }, set: { g.separator = String($0.prefix(3)) }), autocap: .never)
                         Toggle("Capitalize words", isOn: $g.capitalize)
                         Toggle("Include a number", isOn: $g.includeNumber)
                     } else {
                         VStack(alignment: .leading) {
-                            Text("Length: \(g.length)")
-                            Slider(value: lengthValue, in: 8...64, step: 1).accessibilityLabel("Length")
+                            Text("Length: \(g.length)").accessibilityHidden(true)
+                            Slider(value: lengthValue, in: 8...64, step: 1).accessibilityLabel("Length").accessibilityValue("\(g.length) characters")
                         }
                         Toggle("Uppercase (A-Z)", isOn: guarded(\.uppercase))
                         Toggle("Lowercase (a-z)", isOn: guarded(\.lowercase))
@@ -113,7 +149,7 @@ struct GeneratorTab: View {
     private func load() {
         guard !loaded else { return }
         loaded = true
-        g = Self.migrated(model.state.settings.generator)
+        g = model.state.settings.generator
     }
 
     /// Saved shortly after the last change (a slider drag doesn't write the settings file each step).
@@ -125,29 +161,7 @@ struct GeneratorTab: View {
         await model.repo.updateSettings { $0.generator = next }
     }
 
-    /// Options from before they were shared with AutoFill (app-only user defaults), once.
-    private static func migrated(_ current: GeneratorSettings) -> GeneratorSettings {
-        let d = UserDefaults.standard
-        let keys = ["passphrase", "length", "upper", "lower", "digits", "symbols", "avoidAmbiguous", "words", "separator", "capitalize", "number"].map { "generator.\($0)" }
-        guard keys.contains(where: { d.object(forKey: $0) != nil }) else { return current }
-        var g = current
-        if d.object(forKey: "generator.passphrase") != nil { g.passphrase = d.bool(forKey: "generator.passphrase") }
-        if d.object(forKey: "generator.length") != nil { g.length = min(max(Int(d.double(forKey: "generator.length")), 8), 128) }
-        if d.object(forKey: "generator.upper") != nil { g.uppercase = d.bool(forKey: "generator.upper") }
-        if d.object(forKey: "generator.lower") != nil { g.lowercase = d.bool(forKey: "generator.lower") }
-        if d.object(forKey: "generator.digits") != nil { g.digits = d.bool(forKey: "generator.digits") }
-        if d.object(forKey: "generator.symbols") != nil { g.symbols = d.bool(forKey: "generator.symbols") }
-        if d.object(forKey: "generator.avoidAmbiguous") != nil { g.avoidAmbiguous = d.bool(forKey: "generator.avoidAmbiguous") }
-        if d.object(forKey: "generator.words") != nil { g.words = min(max(Int(d.double(forKey: "generator.words")), 3), 20) }
-        if let s = d.string(forKey: "generator.separator") { g.separator = String(s.prefix(3)) }
-        if d.object(forKey: "generator.capitalize") != nil { g.capitalize = d.bool(forKey: "generator.capitalize") }
-        if d.object(forKey: "generator.number") != nil { g.includeNumber = d.bool(forKey: "generator.number") }
-        keys.forEach(d.removeObject)
-        return g
-    }
-
     private func regenerate() {
-        let o = options
-        value = (try? passphrase ? generatePassphrase(optionsJson: o) : generatePassword(optionsJson: o)) ?? ""
+        value = GeneratorOptions.generate(g) ?? ""
     }
 }

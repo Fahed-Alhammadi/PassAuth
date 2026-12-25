@@ -250,6 +250,24 @@ private struct SendEditor: View {
     @State private var disabled = false
     @State private var busy = false
     @State private var error: String?
+    @State private var confirmDiscard = false
+    /// Everything that can be changed, as it was loaded.
+    @State private var start: Values?
+
+    private struct Values: Equatable {
+        var name, text, password, views: String
+        var passwordMode: PasswordMode
+        var deletion, expiry: When
+        var deletionAt, expiryAt: Date
+        var hideEmail, disabled: Bool
+    }
+
+    private var values: Values {
+        Values(name: name, text: text, password: password, views: views, passwordMode: passwordMode, deletion: deletion, expiry: expiry,
+               deletionAt: deletionAt, expiryAt: expiryAt, hideEmail: hideEmail, disabled: disabled)
+    }
+
+    private var changed: Bool { start.map { $0 != values } ?? false }
 
     private var isNew: Bool { send == nil }
     private var maxText: Int { SendRules.maxTextBytes(maxBytes) }
@@ -263,11 +281,21 @@ private struct SendEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .paNavBar()
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { if changed { confirmDiscard = true } else { dismiss() } }
+                        .disabled(busy)
+                        .confirmationDialog(isNew ? "Discard this Send?" : "Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                            Button(isNew ? "Discard Send" : "Discard changes", role: .destructive) { dismiss() }
+                            Button("Keep editing", role: .cancel) {}
+                        }
+                }
             }
         }
-        .interactiveDismissDisabled(busy || !text.isEmpty)
-        .task { await open() }
+        .interactiveDismissDisabled(busy || changed)
+        .task {
+            await open()
+            if loaded != nil && start == nil { start = values }
+        }
         .onDisappear {
             text = ""
             password = ""

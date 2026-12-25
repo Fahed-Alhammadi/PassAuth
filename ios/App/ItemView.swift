@@ -9,6 +9,8 @@ struct ItemView: View {
     @Environment(\.dismiss) private var dismiss
     let id: String
     let onEdit: () -> Void
+    /// Beside the list (iPad): what to do instead of going back.
+    var onClose: (() -> Void)? = nil
     @State private var confirmTrash = false
     @State private var confirmPurge = false
     @State private var busy = false
@@ -20,8 +22,12 @@ struct ItemView: View {
             content(v, entry)
         } else {
             Color.paBackground
-                .onAppear { if v != nil { dismiss() } }
+                .onAppear { if v != nil { close() } }
         }
+    }
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
     }
 
     @ViewBuilder
@@ -47,6 +53,14 @@ struct ItemView: View {
                         }
                         .labelStyle(TightLabel())
                         .font(.caption).foregroundStyle(Color.paMuted)
+                        // Read-only, like the web vault: search finds items by their tags.
+                        if !i.tags.isEmpty {
+                            Label(i.tags.joined(separator: ", "), systemImage: "tag")
+                                .labelStyle(TightLabel())
+                                .font(.caption).foregroundStyle(Color.paMuted)
+                                .accessibilityLabel("Tags: \(i.tags.joined(separator: ", "))")
+                                .accessibilityIdentifier("item.tags")
+                        }
                         // Signed sharing: who signed the shared vault's key ("Not yet signed" for a share from before).
                         if let info = v.vaults.first(where: { $0.id == entry.vaultId }), let label = trustLabel(info) {
                             Label(label, systemImage: info.trust == .notYetSigned ? "seal" : "checkmark.seal")
@@ -61,6 +75,13 @@ struct ItemView: View {
                 .padding(.vertical, 4)
                 .paRow()
             }
+            if !canWrite {
+                Section {
+                    Notice(text: ItemActions.viewOnly)
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                        .accessibilityIdentifier("item.viewOnly")
+                }
+            }
             if let mark = entry.pending {
                 OfflineItemSection(entry: entry, mark: mark)
             }
@@ -73,7 +94,7 @@ struct ItemView: View {
             }
             if trashed {
                 Section {
-                    Notice(text: "This item is in the trash" + (entry.deletedAt.map { " since \(formatDate($0))" } ?? "") + ".")
+                    Notice(text: "This item is in the trash" + (entry.deletedAt.map { " since \(formatDate($0))" } ?? "") + "." + (canWrite ? " Restore it to change it." : ""))
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
             }
@@ -113,7 +134,7 @@ struct ItemView: View {
             }
             let urls = (i.login?.urls ?? []).filter { !$0.url.isEmpty }
             if !urls.isEmpty {
-                Section("Autofill options") {
+                Section("Websites") {
                     ForEach(Array(urls.enumerated()), id: \.offset) { n, u in
                         let openable = u.match != .regex && u.url.contains("://") && (UrlMatcher.parse(u.url)?.scheme.hasPrefix("http") ?? false)
                         FieldRow(label: urls.count > 1 ? "Website \(n + 1)" : "Website", value: u.url, copyLabel: "Website", lines: 1,
@@ -166,28 +187,7 @@ struct ItemView: View {
                     .paRow()
                 }
             }
-            if canWrite {
-                Section {
-                    if trashed {
-                        Button {
-                            run { try await model.repo.restoreItem(entry); model.notify("Item restored.") }
-                        } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
-                            .disabled(busy).paRow()
-                        if entry.pending == nil {
-                            Button(role: .destructive) { confirmPurge = true } label: { Label("Delete forever", systemImage: "trash.slash").foregroundStyle(Color.paDanger) }
-                                .disabled(busy).paRow()
-                        }
-                    } else {
-                        if !model.repo.moveTargets(entry).isEmpty && entry.pending == nil {
-                            Button { moving = true } label: { Label("Move to another vault", systemImage: "folder.badge.gearshape") }
-                                .disabled(busy).paRow()
-                                .accessibilityIdentifier("moveItem")
-                        }
-                        Button(role: .destructive) { confirmTrash = true } label: { Label("Move to trash", systemImage: "trash").foregroundStyle(Color.paDanger) }
-                            .disabled(busy).paRow()
-                    }
-                }
-            }
+            if trashed { trashActions(entry, canWrite: canWrite) } else { itemActions(entry, canWrite: canWrite) }
         }
         .listStyle(.insetGrouped)
         .paList()
@@ -195,16 +195,18 @@ struct ItemView: View {
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .toolbar {
-            if canWrite && !trashed {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        model.run { try await model.repo.setFavorite(entry, !i.favorite) }
-                    } label: { Image(systemName: i.favorite ? "star.fill" : "star") }
-                        .accessibilityLabel(i.favorite ? "Remove from favorites" : "Add to favorites")
-                    Button("Edit", action: onEdit).fontWeight(.semibold)
-                }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    model.run { try await model.repo.setFavorite(entry, !i.favorite) }
+                } label: { Image(systemName: i.favorite ? "star.fill" : "star") }
+                    .accessibilityLabel(i.favorite ? "Remove from favorites" : "Add to favorites")
+                    .disabled(!canWrite || trashed)
+                Button("Edit", action: onEdit).fontWeight(.semibold)
+                    .keyboardShortcut("e", modifiers: .command)
+                    .disabled(!canWrite || trashed)
             }
         }
+        .background { if !trashed { copyShortcuts(i) } }
         .sheet(isPresented: $moving) {
             MoveSheet(entry: entry, from: v.vaultName(entry.vaultId), targets: model.repo.moveTargets(entry))
                 .presentationDetents([.medium, .large])
@@ -214,7 +216,7 @@ struct ItemView: View {
                 run {
                     try await model.repo.trashItem(entry)
                     model.notify(model.repo.lastWriteQueued ? OfflineText.trashedWaiting : "Moved to trash. You can restore it from the trash.")
-                    dismiss()
+                    close()
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -225,6 +227,48 @@ struct ItemView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { Text("“\(i.name)” will be deleted for good. This can't be undone.") }
+    }
+
+    /// What can be done with the item: always listed, off with the reason when it can't be.
+    private func itemActions(_ entry: Entry, canWrite: Bool) -> some View {
+        let problem = canWrite ? ItemActions.moveProblem(targets: model.repo.moveTargets(entry).count, pending: entry.pending?.kind) : nil
+        return Section {
+            Button { moving = true } label: { Label("Move to another vault", systemImage: "folder.badge.gearshape").fadedWhenOff() }
+                .disabled(busy || !canWrite || problem != nil).paRow()
+                .accessibilityIdentifier("moveItem")
+            Button(role: .destructive) { confirmTrash = true } label: { Label("Move to trash", systemImage: "trash").foregroundStyle(Color.paDanger).fadedWhenOff() }
+                .disabled(busy || !canWrite).paRow()
+        } footer: {
+            if let problem { Text(problem).accessibilityIdentifier("moveItem.reason") }
+        }
+    }
+
+    private func trashActions(_ entry: Entry, canWrite: Bool) -> some View {
+        let canPurge = ItemActions.canPurge(canWrite: canWrite, pending: entry.pending?.kind)
+        return Section {
+            Button {
+                run { try await model.repo.restoreItem(entry); model.notify("Item restored.") }
+            } label: { Label("Restore", systemImage: "arrow.uturn.backward").fadedWhenOff() }
+                .disabled(busy || !ItemActions.canRestore(canWrite: canWrite, pending: entry.pending?.kind)).paRow()
+            Button(role: .destructive) { confirmPurge = true } label: { Label("Delete forever", systemImage: "trash.slash").foregroundStyle(Color.paDanger).fadedWhenOff() }
+                .disabled(busy || !canPurge).paRow()
+        } footer: {
+            if canWrite && !canPurge { Text(ItemActions.purgeWaits) }
+        }
+    }
+
+    /// Hardware keyboards: copy without looking for the button.
+    @ViewBuilder
+    private func copyShortcuts(_ i: Item) -> some View {
+        if let u = i.login?.username, !u.isEmpty {
+            ShortcutButton(title: "Copy username", key: "c", modifiers: [.command, .shift]) { model.copy(u, "Username") }
+        }
+        if let p = i.login?.password, !p.isEmpty {
+            ShortcutButton(title: "Copy password", key: "p", modifiers: [.command, .shift]) { model.copy(p, "Password") }
+        }
+        if let t = setupKey(i) {
+            ShortcutButton(title: "Copy verification code", key: "c", modifiers: [.command, .option]) { model.copyTotp(t) }
+        }
     }
 
     @ViewBuilder
@@ -279,7 +323,7 @@ private struct TotpRow: View {
                             .foregroundStyle(Color.paAccent)
                             .accessibilityIdentifier("totpCode")
                     } else {
-                        Text("This authenticator key isn't valid.").font(.subheadline).foregroundStyle(Color.paDanger)
+                        Text("This setup key isn't valid.").font(.subheadline).foregroundStyle(Color.paDanger)
                     }
                 }
                 Spacer()
@@ -293,6 +337,15 @@ private struct TotpRow: View {
         }
         .paRow()
     }
+}
+
+/// A shown secret for VoiceOver, character by character: read as a word, capitals and symbols
+/// can't be told apart. Separate characters (as the Secret Key sheet does) also survive rows that
+/// combine their texts, which lose a speech attribute. A long key stays as it is: nobody listens
+/// to thousands of characters.
+func spelled(_ secret: String) -> String {
+    guard secret.count <= 200 else { return secret }
+    return secret.map { $0.isNewline ? "new line" : $0 == " " ? "space" : String($0) }.joined(separator: " ")
 }
 
 /// Label + value with copy (and reveal for secrets).
@@ -318,7 +371,7 @@ struct FieldRow: View {
                     .foregroundStyle(Color.paInk)
                     .lineLimit(secret && !reveal ? 1 : (reveal ? nil : lines))
                     .selectable(!secret)
-                    .accessibilityLabel(secret && !reveal ? "hidden" : value)
+                    .accessibilityLabel(secret && !reveal ? "hidden" : secret ? spelled(value) : value)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
@@ -393,7 +446,7 @@ private struct HistoryRow: View {
                 Text(reveal ? change.password : "••••••••")
                     .font(.body.monospaced())
                     .foregroundStyle(Color.paInk)
-                    .accessibilityLabel(reveal ? change.password : "Password \(n), hidden")
+                    .accessibilityLabel(reveal ? spelled(change.password) : "Password \(n), hidden")
                 Text(change.changedAt > 0 ? "Changed \(formatDate(change.changedAt))" : "Date unknown")
                     .font(.caption).foregroundStyle(Color.paMuted)
             }

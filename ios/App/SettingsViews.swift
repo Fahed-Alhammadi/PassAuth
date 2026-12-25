@@ -2,21 +2,6 @@ import AuthenticationServices
 import PassAuthKit
 import SwiftUI
 
-private let defaultMatches: [(UrlMatch, String)] = [
-    (.domain, "Base domain"), (.host, "Host"), (.startsWith, "Starts with"), (.regex, "Regular expression"), (.exact, "Exact"), (.never, "Never"),
-]
-
-private func matchHelp(_ m: UrlMatch) -> String {
-    switch m {
-    case .host: "Same host name and port only: login.example.com doesn't match www.example.com."
-    case .startsWith: "The page address must start with the saved website address."
-    case .regex: "A saved website written as a pattern (such as ^https://example\\.com/) is tested against the page address; a plain address matches by base domain. Advanced."
-    case .exact: "The page address must be exactly the saved website address."
-    case .never: "Never suggest or fill logins automatically. Items can still set their own matching."
-    default: "login.example.com and www.example.com both match example.com."
-    }
-}
-
 private func backgroundSyncLabel(_ minutes: Int) -> String {
     switch minutes {
     case 0: "Off"
@@ -111,7 +96,7 @@ private struct AttentionMark: View {
 
 /// Settings: the account on top, then one group per job without header labels (like the Settings app): what you do
 /// with the vault, how it's protected and filled, how the app looks and what it may use, and About. Everything about
-/// the account itself (switching, adding, locking, logging out, deleting) is on the Account page behind the card.
+/// the account itself (switching, adding, locking, signing out, deleting) is on the Account page behind the card.
 struct SettingsTab: View {
     @Environment(AppModel.self) private var model
 
@@ -243,7 +228,6 @@ private struct AccountCard: View {
 struct SettingsPageView: View {
     @Environment(AppModel.self) private var model
     let page: SettingsPage
-    @State private var width: CGFloat = 0
 
     var body: some View {
         Form {
@@ -258,9 +242,6 @@ struct SettingsPageView: View {
             }
         }
         .paList()
-        // About keeps its content at a readable width on iPad and wide windows.
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .modifier(ReadableWidth(margin: page == .about && width > 720 ? (width - 640) / 2 : nil))
         .navigationTitle(page.title)
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
@@ -272,19 +253,14 @@ private func update(_ model: AppModel, _ f: @escaping @Sendable (inout Settings)
     Task { @MainActor in await model.repo.updateSettings(f) }
 }
 
-private struct Help: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var body: some View { Text(text).font(.footnote).foregroundStyle(Color.paMuted) }
-}
-
 // MARK: Account
 
 /// Settings → Account: everything about the signed-in account in one place. Who and where, the sharing identity,
-/// the accounts on this device (switch, add), then Lock and Log out, then Delete account at the bottom.
+/// the accounts on this device (switch, add), then Lock and Sign out, then Delete account at the bottom.
 private struct AccountPage: View {
     @Environment(AppModel.self) private var model
     @State private var confirmLogout = false
+    @State private var editingName = false
 
     var body: some View {
         let s = model.state
@@ -303,9 +279,22 @@ private struct AccountPage: View {
             .listRowBackground(Color.clear)
         }
         Section {
+            Button { editingName = true } label: {
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        Text(s.name.isEmpty ? "Add your name" : s.name).lineLimit(2)
+                        Image(systemName: "pencil").imageScale(.small).foregroundStyle(Color.paAccent).accessibilityHidden(true)
+                    }
+                } label: {
+                    Text("Name").foregroundStyle(Color.paInk)
+                }
+            }
+            .accessibilityHint("Changes your name")
+            .accessibilityIdentifier("account.name")
+            .sheet(isPresented: $editingName) { ProfileNameSheet(name: s.name) }
             LabeledContent("Server") { Text(s.server).textSelection(.enabled).lineLimit(2) }
         } footer: {
-            Text("To use another PassAuth server, add an account or log out and choose \"Change server\" on the sign-in screen.")
+            Text("To use another PassAuth server, add an account or sign out and choose \"Change server\" on the sign-in screen.")
         }
         .paRow()
         SigningIdentitySection()
@@ -334,14 +323,14 @@ private struct AccountPage: View {
         Section {
             Button { model.run { await model.repo.lockActive() } } label: { Label("Lock", systemImage: "lock") }
                 .accessibilityIdentifier("account.lock")
-            Button(role: .destructive) { confirmLogout = true } label: { Label("Log out", systemImage: "rectangle.portrait.and.arrow.right").foregroundStyle(Color.paDanger) }
+            Button(role: .destructive) { confirmLogout = true } label: { Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right").foregroundStyle(Color.paDanger) }
                 .accessibilityIdentifier("logout")
         } footer: {
-            Text("Locking keeps the encrypted vault on this device. Logging out removes it.")
+            Text("Locking keeps the encrypted vault on this device. Signing out removes it.")
         }
         .paRow()
-        .confirmationDialog("Log out?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("Log out", role: .destructive) { model.run { await model.logOut() } }
+        .confirmationDialog("Sign out?", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { model.run { await model.logOut() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(LogoutCopy.message(email: s.email, others: s.accounts.count > 1, pending: model.repo.offlineCount()))
@@ -418,7 +407,7 @@ private struct SecurityPage: View {
         // The servers' longest allowed timeout (policy; the strictest of the signed-in accounts).
         let limit = model.state.timeoutLimit
         Section {
-            Picker("Vault timeout", selection: Binding(get: { s.vaultTimeout }, set: { v in
+            Picker("Lock after", selection: Binding(get: { s.vaultTimeout }, set: { v in
                 update(model) {
                     $0.vaultTimeout = v
                     $0.vaultTimeoutLowered = false
@@ -430,15 +419,15 @@ private struct SecurityPage: View {
             if s.vaultTimeout == .never {
                 Notice(text: "With \"Never\", your vault key is kept on this device without the master password protecting it. Anyone who can unlock this device and open PassAuth can open your vault.", kind: .error)
             }
-            Picker("Timeout action", selection: Binding(get: { s.timeoutAction }, set: { v in update(model) { $0.timeoutAction = v } })) {
+            Picker("When time is up", selection: Binding(get: { s.timeoutAction }, set: { v in update(model) { $0.timeoutAction = v } })) {
                 Text("Lock").tag(TimeoutAction.lock)
-                Text("Log out").tag(TimeoutAction.logout)
+                Text("Sign out").tag(TimeoutAction.logout)
             }
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(s.timeoutAction == .lock
                      ? "Locking keeps your encrypted vault here; unlock with your master password or \(bio.available ? bio.name : "biometrics")."
-                     : "Logging out removes the vault from this device; sign in again (with two-step login) to use it.")
+                     : "Signing out removes the vault from this device; sign in again (with two-step login) to use it.")
                 if limit > 0 {
                     Text(PolicyRules.timeoutLimitNote(limit) + (s.vaultTimeoutLowered ? " " + PolicyRules.timeoutLoweredNote(s.vaultTimeout) : ""))
                         .accessibilityIdentifier("vaultTimeout.limit")
@@ -470,6 +459,10 @@ private struct SecurityPage: View {
                 PageRow(title: "Change master password", help: "Also turns the Secret Key on or off.", symbol: "key")
             }
             .accessibilityIdentifier("settings.changePassword")
+            NavigationLink { EmergencyKitPage() } label: {
+                PageRow(title: "Emergency Kit", help: "See your Secret Key and save the kit again.", symbol: "doc.text")
+            }
+            .accessibilityIdentifier("settings.emergencyKit")
             NavigationLink { TwoStepPage() } label: {
                 PageRow(title: "Two-step login", help: "Authenticator app, email codes, security keys and recovery codes.", symbol: "lock.rotation")
             }
@@ -612,19 +605,19 @@ private struct AutofillPage: View {
         }
         .paRow()
         Section {
-            Picker("Default URI match detection", selection: Binding(get: { s.defaultMatch }, set: { v in update(model) { $0.defaultMatch = v } })) {
-                ForEach(defaultMatches, id: \.0) { Text($0.1).tag($0.0) }
+            Picker(MatchNames.title, selection: Binding(get: { s.defaultMatch }, set: { v in update(model) { $0.defaultMatch = v } })) {
+                ForEach(MatchNames.choices, id: \.self) { Text(MatchNames.label($0)).tag($0) }
             }
         } footer: {
-            Text("\(matchHelp(s.defaultMatch)) Applies to websites set to \"Default\" in an item.")
+            Text("Decides on which pages PassAuth suggests a login. \(MatchNames.help(s.defaultMatch)) Applies to websites set to \"Default\" in an item.")
         }
         .paRow()
         Section {
             Toggle(isOn: Binding(get: { s.autoCopyTotp }, set: { v in update(model) { $0.autoCopyTotp = v } })) {
-                Text("Copy verification code automatically")
+                Text("Copy verification code after filling")
             }
         } footer: {
-            Text("After filling a login that has an authenticator key, the current code is copied so you can paste it.")
+            Text("After filling a login that has a setup key, the current code is copied so you can paste it.")
         }
         .paRow()
         Section {
@@ -748,21 +741,13 @@ private struct AppearancePage: View {
 
 // MARK: About
 
-private enum AboutLinks {
+enum AboutLinks {
     static let website = URL(string: "https://fahed-alhammadi.github.io/PassAuth/")!
+    static let ownServer = URL(string: "https://fahed-alhammadi.github.io/PassAuth/#install")!
     static let help = URL(string: "https://fahed-alhammadi.github.io/PassAuth/support.html")!
     static let feedback = URL(string: "https://github.com/Fahed-Alhammadi/PassAuth/issues")!
     static let source = URL(string: "https://github.com/Fahed-Alhammadi/PassAuth")!
     static let privacy = URL(string: "https://fahed-alhammadi.github.io/PassAuth/privacy.html")!
-}
-
-/// Horizontal margins that centre a list at about 640 pt; nil keeps the list's own margins.
-private struct ReadableWidth: ViewModifier {
-    let margin: CGFloat?
-
-    func body(content: Content) -> some View {
-        if let margin { content.contentMargins(.horizontal, margin, for: .scrollContent) } else { content }
-    }
 }
 
 /// Texts bundled with the app (copied from the repository by project.yml), readable offline.
@@ -818,7 +803,7 @@ private struct AboutPage: View {
             } label: { AboutRow(title: "Third-party licenses", icon: "doc.on.doc", opensBrowser: false) }
             .accessibilityIdentifier("about.thirdParty")
         } header: { Text("Legal") } footer: {
-            Text(verbatim: "© 2026 Fahed Alhammadi")
+            Text(verbatim: "© \(copyrightYear()) Fahed Alhammadi")
                 .font(.footnote)
                 .foregroundStyle(Color.paMuted)
                 .frame(maxWidth: .infinity)

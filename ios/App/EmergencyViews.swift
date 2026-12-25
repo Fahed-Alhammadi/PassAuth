@@ -850,7 +850,7 @@ private struct ReadOnlyItemPage: View {
                 Section("Login credentials") {
                     if !l.username.isEmpty { FieldRow(label: "Username", value: l.username) }
                     if !l.password.isEmpty { FieldRow(label: "Password", value: l.password, mono: true, secret: true) }
-                    if let t = l.totp, !t.isEmpty { FieldRow(label: "Authenticator key", value: t, mono: true, secret: true) }
+                    if let t = l.totp, !t.isEmpty { FieldRow(label: "Setup key", value: t, mono: true, secret: true) }
                 }
                 let urls = l.urls.filter { !$0.url.isEmpty }
                 if !urls.isEmpty {
@@ -905,7 +905,7 @@ private struct ReadOnlyItemPage: View {
             if !files.isEmpty {
                 Section("Attachments (\(files.count))") {
                     ForEach(files) { f in
-                        FileRow(file: f, busy: downloading == f.id, download: { download(f) })
+                        FileRow(file: f, busy: downloading == f.id, view: { open(f, .view) }, share: { open(f, .share) })
                     }
                     ErrorText(text: error)
                 }
@@ -919,14 +919,14 @@ private struct ReadOnlyItemPage: View {
         .paNavBar()
     }
 
-    private func download(_ f: Attachment) {
+    private func open(_ f: Attachment, _ use: AttachmentDownloads.Use) {
         guard downloading == nil else { return }
         downloading = f.id
         error = nil
         let itemId = entry.id
         let path = VaultRepository.emergencyAttachmentPath(grant: grantId, attachment: f.id)
         let repo = model.repo
-        model.downloads.run(repo: repo, { try await repo.downloadAttachment(f, itemId: itemId, path: path) }) { problem in
+        model.downloads.run(use, repo: repo, { try await repo.downloadAttachment(f, itemId: itemId, path: path) }) { problem in
             downloading = nil
             if let problem { error = problem }
         }

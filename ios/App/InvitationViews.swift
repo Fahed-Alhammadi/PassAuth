@@ -265,7 +265,7 @@ private struct InvitationSheet: View {
 
 /// What the vault list's notices open.
 enum VaultNoticeTarget: String, Identifiable {
-    case invitations, twoStep, changePassword, sharedVaults
+    case invitations, twoStep, changePassword, sharedVaults, autofill
     var id: String { rawValue }
 }
 
@@ -275,6 +275,10 @@ enum VaultNoticeTarget: String, Identifiable {
 struct VaultNotices: View {
     @Environment(AppModel.self) private var model
     @Binding var target: VaultNoticeTarget?
+    /// iOS says PassAuth's AutoFill is off (false also while unknown).
+    var autofillOff = false
+    /// Dismissed for good, on this device.
+    @AppStorage("hint.autofill.done") private var autofillHintDone = false
 
     var body: some View {
         let s = model.state
@@ -318,6 +322,17 @@ struct VaultNotices: View {
                     } dismiss: {
                         model.dismissedViolations[s.activeId] = violationsKey
                     }
+                }
+            }
+            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }
+        // A hint, once: it only opens the settings page, where everything is the user's own choice.
+        if autofillOff && !autofillHintDone {
+            Section {
+                NoticeRow(symbol: "key.viewfinder", text: "PassAuth can fill your passwords in Safari and other apps.", action: "AutoFill settings", identifier: "notice.autofill") {
+                    target = .autofill
+                } dismiss: {
+                    autofillHintDone = true
                 }
             }
             .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
@@ -378,6 +393,7 @@ struct VaultNoticeSheet: View {
                 case .twoStep: TwoStepPage()
                 case .changePassword: ChangePasswordPage(onBusy: { busy = $0 })
                 case .sharedVaults: SharedVaultsPage()
+                case .autofill: SettingsPageView(page: .autofill)
                 }
             }
             .toolbar {

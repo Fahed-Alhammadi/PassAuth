@@ -93,6 +93,7 @@ struct RootView: View {
         .task {
             ExportFile.removeTemporaryCopies()
             await model.repo.start()
+            await GeneratorOptions.migrate(model.repo)
         }
         .onChange(of: scenePhase) { _, phase in
             // App switcher snapshot and other apps on top: hide the vault. The cover stays until the
@@ -115,7 +116,7 @@ struct RootView: View {
             // Sign-in requests from new devices: asked again on unlock and when back on screen;
             // locked, signed out or another account: none.
             if state.status == .unlocked && !state.twoStepRequired {
-                if scenePhase == .active { Task { await model.authRequests.refresh() } }
+                if scenePhase == .active { Task { await model.askForSignInRequests() } }
             } else {
                 model.authRequests.clear()
             }
@@ -127,7 +128,11 @@ struct RootView: View {
         // A sign-in request notification was tapped (or arrived on screen): ask for the open
         // requests now; locked, the unlock screen is shown and unlocking asks.
         .onChange(of: model.push.signInRequests) { _, _ in
-            if state.status == .unlocked && !state.twoStepRequired { Task { await model.authRequests.refresh() } }
+            if state.status == .unlocked && !state.twoStepRequired { Task { await model.askForSignInRequests() } }
+        }
+        // Tapped (also the tap that launched the app): other accounts may be meant.
+        .onChange(of: model.push.signInTaps, initial: true) { _, taps in
+            if taps > 0 { model.signInRequestTapped() }
         }
         .onChange(of: state.settings.theme) { _, t in applyTheme(t) }
         .onChange(of: state.settings.vaultTimeout) { _, _ in model.lockManager.settingsChanged() }
@@ -182,6 +187,14 @@ struct MainView: View {
     enum Tab: Hashable { case vault, generator, settings }
     @Environment(AppModel.self) private var model
     @State private var tab: Tab = .vault
+    /// An edit that was open when the vault locked, going on after the unlock.
+    @State private var draft: RestoredDraft?
+    @State private var draftChecked = false
+
+    private struct RestoredDraft: Identifiable {
+        let id = UUID()
+        let draft: EditDraft
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -195,7 +208,7 @@ struct MainView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(Tab.settings)
         }
-        .sheet(item: Binding(get: { model.pendingOtp }, set: { model.pendingOtp = $0 })) { p in
+        .sheet(item: Binding(get: { draftChecked ? model.pendingOtp : nil }, set: { model.pendingOtp = $0 })) { p in
             AddCodeSheet(key: p.key)
         }
         // A new device asks to sign in to this account: one request at a time, frozen while it
@@ -204,6 +217,45 @@ struct MainView: View {
         .sheet(item: Binding(get: { model.authRequests.shown }, set: { _ in })) { shown in
             AuthRequestSheet(initial: shown)
         }
+        .sheet(item: $draft) { d in EditView(draft: d.draft, entry: d.draft.entry(in: model.repo.vault)) }
+        .task(id: model.repo.vault != nil) { restoreDraft() }
         .unsavedSecretSheet()
+        .signInElsewhereAlert()
+        // Hardware keyboards: Command-L locks from every tab.
+        .background {
+            ShortcutButton(title: "Lock PassAuth", key: "l") { model.run { await model.repo.lockActive() } }
+        }
+    }
+
+    private func restoreDraft() {
+        guard model.repo.vault != nil else { return }
+        draftChecked = true
+        switch model.drafts.take(model.state.activeId, open: { try model.repo.openAfterLock($0) }) {
+        case .none: break
+        case .gone: model.notify(DraftKeeper.gone)
+        case .back(let d):
+            // The editor "Add verification code" opened: the draft holds that key.
+            if d.fromLink { model.pendingOtp = nil }
+            tab = .vault
+            draft = RestoredDraft(draft: d)
+            model.notify(DraftKeeper.back)
+        }
+    }
+}
+
+/// A keyboard shortcut for something the page also offers by touch: listed when Command is held,
+/// not seen and not spoken.
+struct ShortcutButton: View {
+    let title: String
+    let key: KeyEquivalent
+    var modifiers: EventModifiers = .command
+    let action: () -> Void
+
+    var body: some View {
+        Button(title, action: action)
+            .keyboardShortcut(key, modifiers: modifiers)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
     }
 }

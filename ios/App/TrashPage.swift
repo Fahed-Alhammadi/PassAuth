@@ -7,17 +7,23 @@ import SwiftUI
 struct TrashPage: View {
     @Environment(AppModel.self) private var model
     @State private var purging: Entry?
+    @State private var confirmEmpty = false
+    /// An item restored on its page can be edited there right away.
+    @State private var editing: EditTarget?
+    /// "Empty trash" is running: how many items it has been through, of how many.
+    @State private var emptying: (done: Int, of: Int)?
 
     var body: some View {
         let v = model.repo.vault
         let trash = (v?.trash ?? []).map(ItemSummary.init)
+        let purgeable = trash.map(\.entry).filter { ItemActions.canPurge(canWrite: v?.canWrite($0) ?? false, pending: $0.pending?.kind) }
         List {
             UnopenableItems(trashed: true)
             Section {
                 ForEach(trash) { s in row(s, v) }
             } footer: {
                 if !trash.isEmpty {
-                    Text("Items in the trash can be restored or deleted forever.")
+                    Text(TrashText.rule(model.repo.trashDays)).accessibilityIdentifier("trash.rule")
                 }
             }
             .paRow()
@@ -32,6 +38,29 @@ struct TrashPage: View {
         .navigationTitle("Trash")
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
+        .sheet(item: $editing) { EditSheet(target: $0) { _ in } }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let e = emptying {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                        Text("\(e.done) of \(e.of)").font(.footnote.monospacedDigit()).foregroundStyle(Color.paMuted)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Emptying the trash, \(e.done) of \(e.of)")
+                } else {
+                    Button("Empty trash", role: .destructive) { confirmEmpty = true }
+                        .disabled(purgeable.isEmpty)
+                        .accessibilityIdentifier("trash.empty")
+                }
+            }
+        }
+        .confirmationDialog("Empty trash?", isPresented: $confirmEmpty, titleVisibility: .visible) {
+            Button(purgeable.count == 1 ? "Delete 1 item" : "Delete \(purgeable.count) items", role: .destructive) { empty(purgeable) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(TrashText.confirm(purgeable.count, skipped: trash.count - purgeable.count))
+        }
         .confirmationDialog("Delete forever?", isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }), titleVisibility: .visible, presenting: purging) { e in
             Button("Delete forever", role: .destructive) {
                 model.run {
@@ -47,8 +76,10 @@ struct TrashPage: View {
 
     private func row(_ s: ItemSummary, _ v: VaultData?) -> some View {
         let canWrite = v?.canWrite(s.entry) ?? false
+        let canRestore = ItemActions.canRestore(canWrite: canWrite, pending: s.entry.pending?.kind)
+        let canPurge = ItemActions.canPurge(canWrite: canWrite, pending: s.entry.pending?.kind)
         return NavigationLink {
-            ItemView(id: s.entry.id) {}
+            ItemView(id: s.entry.id) { editing = .edit(s.entry.id) }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 ItemRow(summary: s)
@@ -59,18 +90,36 @@ struct TrashPage: View {
             .accessibilityElement(children: .combine)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if canWrite {
+            if canPurge {
                 Button { purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Color.paDanger)
-                if s.entry.pending == nil {
-                    Button { restore(s.entry) } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Color.paOk)
-                }
+            }
+            if canRestore {
+                Button { restore(s.entry) } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Color.paOk)
             }
         }
         .contextMenu {
-            if canWrite {
+            if canRestore {
                 Button { restore(s.entry) } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
+            }
+            if canPurge {
                 Button(role: .destructive) { purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }
             }
+        }
+    }
+
+    private func empty(_ entries: [Entry]) {
+        guard emptying == nil else { return }
+        let account = model.state.activeId
+        emptying = (0, entries.count)
+        Task {
+            let result = await TrashEmptier.run(entries, purge: { e in
+                // Locked or another account meanwhile: nothing more is deleted.
+                guard model.state.activeId == account, model.repo.isUnlocked else { throw UserError("PassAuth was locked before it was done.") }
+                try await model.repo.purgeItem(e)
+            }, progress: { emptying = ($0, entries.count) })
+            emptying = nil
+            guard model.state.activeId == account else { return }
+            model.notify(TrashText.done(deleted: result.deleted, failed: result.failed, error: result.error.map(errorMessage)))
         }
     }
 

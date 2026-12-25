@@ -18,9 +18,6 @@ final class LiveSync {
     private let inbox: AuthRequestInbox
     private var target: String?
     private var loop: Task<Void, Never>?
-    /// This socket session's live-sync origin (its `hello`). Not used to skip messages: tabs and
-    /// processes sharing a session share it, so the vault numbers decide instead.
-    private(set) var origin: String?
 
     private let events = SocketEvents()
     private let sockets: URLSession
@@ -105,7 +102,6 @@ final class LiveSync {
                 guard let message = try? await socket.receive() else { break }
                 guard case .string(let text) = message else { continue }
                 let msg = LiveSyncProtocol.parse(text)
-                if case .hello(let o)? = msg { origin = o }
                 switch LiveSyncProtocol.action(msg, have: repo.syncPosition) {
                 case .sync: try? await repo.sync()
                 case .checkSession: await repo.checkSession()
