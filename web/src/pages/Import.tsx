@@ -3,10 +3,12 @@ import { clientName } from "../lib/platform";
 import { Link } from "react-router";
 import { ErrorText, Icon, PasswordField } from "../components/ui";
 import { errorMessage, isOutOfStorage, isQuotaExceeded, usePublicConfig } from "../lib/api";
+import { dismissImport, startImport, useImportRun } from "../lib/import-run";
+import { setLeaveQuestion, type LeaveQuestion } from "../lib/leave-guard";
 import { formatBytes } from "../lib/sizes";
 import { kindOf, type Item, type ItemKind } from "../lib/types";
-import { importFile, importItems, oversizedForImport, useVault, writableVaults } from "../lib/vault";
-import { filterPath } from "./Shell";
+import { getState, importFile, newItemId, oversizedForImport, useVault, writableVaults } from "../lib/vault";
+import { filterPath, ImportRunNotice } from "./Shell";
 import "../styles/tools.css";
 
 type Step =
@@ -14,8 +16,22 @@ type Step =
   | { kind: "reading" }
   | { kind: "password" }
   | { kind: "preview"; format: string; items: Item[]; warnings: string[] }
-  | { kind: "importing"; total: number; done: number }
-  | { kind: "done"; count: number; skipped: number; vaultId: string; vaultName: string };
+  | { kind: "importing" }
+  /** `rest`: the items the server hasn't confirmed, after an import that stopped. */
+  | { kind: "done"; count: number; skipped: number; vaultId: string; vaultName: string; rest: Item[] };
+
+const LEAVE_RUNNING: LeaveQuestion = {
+  title: "Leave this page?",
+  body: "The import goes on, but if it stops you can only continue it from this page. Otherwise you'd have to import the file again and delete the items that are there twice.",
+  action: "Leave the page",
+  cancel: "Stay here",
+};
+const LEAVE_STOPPED: LeaveQuestion = {
+  title: "Leave without the rest?",
+  body: "Some items aren't imported yet. You can only continue from this page. Later you'd have to import the file again and delete the items that are there twice.",
+  action: "Leave the page",
+  cancel: "Stay here",
+};
 
 const FORMAT_LABEL: Record<string, string> = {
   pass_auth_json: "PassAuth export",
@@ -93,6 +109,34 @@ export function ImportPage() {
     bytes.current = null;
   };
 
+  // The id each item is saved under, for one vault: trying again with the same ids can't save an item twice.
+  const ids = useRef<{ vaultId: string; of: Map<Item, string> }>({ vaultId: "", of: new Map() });
+  const idsFor = (vault: string, items: Item[]) => {
+    if (ids.current.vaultId !== vault) ids.current = { vaultId: vault, of: new Map() };
+    const of = ids.current.of;
+    return items.map((it) => {
+      const id = of.get(it) ?? newItemId();
+      of.set(it, id);
+      return id;
+    });
+  };
+
+  // An import started here and left running shows its progress again.
+  const run = useImportRun();
+  const running = run?.state === "running";
+  const unfinished = step.kind === "done" && step.rest.length > 0;
+  useEffect(() => {
+    setLeaveQuestion(step.kind === "importing" ? LEAVE_RUNNING : unfinished ? LEAVE_STOPPED : null);
+    return () => setLeaveQuestion(null);
+  }, [step.kind, unfinished]);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   // Never keep the plaintext export around after leaving the page.
   useEffect(() => clearBytes, []);
 
@@ -122,6 +166,8 @@ export function ImportPage() {
     setPassword("");
     setFileName("");
     setError(null);
+    ids.current = { vaultId: "", of: new Map() };
+    dismissImport();
     setStep({ kind: "choose" });
   }
 
@@ -181,49 +227,57 @@ export function ImportPage() {
   }
 
   async function runImport() {
-    if (step.kind !== "preview") return;
+    if (step.kind !== "preview" || running) return;
     const target = vaults.find((v) => v.id === vaultId);
     if (!target) return setError("Choose a vault to import into.");
-    const { items, format, warnings } = step;
+    const { items } = step;
     const skip = new Set(tooLarge);
     const fitting = skip.size ? items.filter((_, i) => !skip.has(i)) : items;
-    const skipped = items.length - fitting.length;
-    const total = fitting.length;
-    if (total === 0) return;
-    let done = 0;
-    setError(null);
-    setStep({ kind: "importing", total, done: 0 });
-    try {
-      await importItems(target.id, fitting, (n) => {
-        done = n;
-        setStep({ kind: "importing", total, done: n });
-      }, config?.limits);
-      setStep({ kind: "done", count: total, skipped, vaultId: target.id, vaultName: target.name });
-      setFileName("");
-    } catch (e) {
-      if (done >= total) {
-        // Every item was saved; only the follow-up vault refresh failed.
-        setStep({ kind: "done", count: total, skipped, vaultId: target.id, vaultName: target.name });
-        setFileName("");
-        return;
-      }
-      const why = sentence(errorMessage(e));
-      // Trying again doesn't help when the server's storage limit is reached.
-      const full = isQuotaExceeded(e) || isOutOfStorage(e);
-      if (done > 0) {
-        setStep({ kind: "done", count: done, skipped, vaultId: target.id, vaultName: target.name });
-        setError(
-          `The import stopped after ${fmt(done)} of ${fmt(total)} items. ${why} The ${fmt(done)} items already saved are in "${target.name}".` +
-            (full ? "" : " To finish, import the file again; items already saved will appear twice, so delete the duplicates afterwards."),
-        );
-      } else {
-        setStep({ kind: "preview", format, items, warnings });
-        setError(`Nothing was imported. ${why}${full ? "" : " Check your connection and try again."}`);
-      }
-    }
+    if (fitting.length === 0) return;
+    await send(target, fitting, 0, items.length - fitting.length, step);
   }
 
-  const stepNo = step.kind === "choose" || step.kind === "reading" || step.kind === "password" ? 1 : step.kind === "preview" ? 2 : 3;
+  /** Go on after an import that stopped, with the items the server hasn't confirmed. */
+  async function continueImport() {
+    if (step.kind !== "done" || !step.rest.length || running) return;
+    await send({ id: step.vaultId, name: step.vaultName }, step.rest, step.count, step.skipped, step);
+  }
+
+  /** Import `items`; `before` items of the same file are saved already. `back`: the step to show again when nothing was saved. */
+  async function send(target: { id: string; name: string }, items: Item[], before: number, skipped: number, back: Step) {
+    const total = before + items.length;
+    setError(null);
+    setStep({ kind: "importing" });
+    const r = await startImport({ vaultId: target.id, items, ids: idsFor(target.id, items), before, limits: config?.limits });
+    // Left meanwhile: the notice above the item list says how it ended.
+    if (!mounted.current) return;
+    dismissImport();
+    const done = { kind: "done", skipped, vaultId: target.id, vaultName: target.name } as const;
+    if (r.state === "done") {
+      setStep({ ...done, count: total, rest: [] });
+      setFileName("");
+      return;
+    }
+    const why = sentence(errorMessage(r.cause));
+    // Trying again at once doesn't help when the server's storage limit is reached.
+    const full = isQuotaExceeded(r.cause) || isOutOfStorage(r.cause);
+    if (r.done === 0) {
+      setStep(back);
+      setError(`Nothing was imported. ${why}${full ? "" : " Check your connection and try again."}`);
+      return;
+    }
+    const rest = getState().status === "unlocked" ? items.slice(r.done - before) : [];
+    setStep({ ...done, count: r.done, rest });
+    setError(
+      `The import stopped after ${fmt(r.done)} of ${fmt(total)} items. ${why} The ${fmt(r.done)} items already saved are in "${target.name}".` +
+        (rest.length ? ` ${full ? "Once there is room again, continue" : "Continue"} with the rest here: nothing is saved twice.` : ""),
+    );
+  }
+
+  // An import from an earlier visit to this page is still running: its progress comes first.
+  const importing = step.kind === "importing" || (running && step.kind === "choose");
+  const progress = run ?? { done: 0, total: 0 };
+  const stepNo = importing ? 3 : step.kind === "choose" || step.kind === "reading" || step.kind === "password" ? 1 : step.kind === "preview" ? 2 : 3;
 
   return (
     <div className="page">
@@ -243,8 +297,9 @@ export function ImportPage() {
         <section className="card" aria-labelledby="import-step">
           <span className="step-label">Step {stepNo} of 3</span>
 
-          {(step.kind === "choose" || step.kind === "reading") && (
+          {!importing && (step.kind === "choose" || step.kind === "reading") && (
             <>
+              {!running && <ImportRunNotice onImportPage />}
               <h2 id="import-step" ref={heading} tabIndex={-1}>
                 Choose your export file
               </h2>
@@ -327,17 +382,17 @@ export function ImportPage() {
             />
           )}
 
-          {step.kind === "importing" && (
+          {importing && (
             <>
               <h2 id="import-step" ref={heading} tabIndex={-1}>
                 Importing
               </h2>
-              <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={step.total} aria-valuenow={step.done} aria-label="Import progress">
-                <i style={{ width: `${step.total ? (step.done / step.total) * 100 : 100}%` }} />
+              <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done} aria-label="Import progress">
+                <i style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 100}%` }} />
               </div>
               <p role="status" aria-live="polite">
-                {step.done < step.total
-                  ? `Encrypting and uploading ${fmt(step.done)} of ${fmt(step.total)}`
+                {progress.done < progress.total
+                  ? `Encrypting and uploading ${fmt(progress.done)} of ${fmt(progress.total)}`
                   : "All items uploaded. Refreshing your vault."}
               </p>
               <p className="small muted">Keep this tab open until the import finishes.</p>
@@ -363,9 +418,14 @@ export function ImportPage() {
                   for example), or ask the server's admin to raise the limit.
                 </p>
               )}
-              <p className="small muted">You can now delete the export file from your computer; it holds your passwords unencrypted.</p>
-              <div className="row">
-                <Link className="btn btn-primary" to={filterPath(`vault:${step.vaultId}`)}>
+              {!error && <p className="small muted">You can now delete the export file from your computer; it holds your passwords unencrypted.</p>}
+              <div className="row row-wrap">
+                {step.rest.length > 0 && (
+                  <button type="button" className="btn btn-primary" onClick={continueImport}>
+                    Continue with the remaining {fmt(step.rest.length)} {step.rest.length === 1 ? "item" : "items"}
+                  </button>
+                )}
+                <Link className={step.rest.length ? "btn btn-text" : "btn btn-primary"} to={filterPath(`vault:${step.vaultId}`)}>
                   Open {step.vaultName}
                 </Link>
                 <button type="button" className="btn btn-text" onClick={reset}>

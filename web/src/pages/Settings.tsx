@@ -1,7 +1,8 @@
 import { ManifestNotices } from "./Shell";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { setShowIcons, setTheme, useShowIcons, useTheme, type Theme } from "../lib/prefs";
-import { Link, Navigate, useParams } from "react-router";
+import { Link, Navigate, useLocation, useParams } from "react-router";
+import type { VaultSettingsState } from "../lib/routes";
 import QRCode from "qrcode";
 import { About, ABOUT_LINKS } from "../components/About";
 import { SignInRequestsCard } from "../components/DeviceSignIn";
@@ -1624,6 +1625,8 @@ export function EmailCard({
 
 function VaultsTab() {
   const { vaults, items } = useVault();
+  // Opened from "New vault" or "Share" in the vault page (`VaultSettingsState`).
+  const asked = useLocation().state as VaultSettingsState | null;
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1659,7 +1662,7 @@ function VaultsTab() {
         <form className="inline-form" onSubmit={create}>
           <label className="field">
             <span>Vault name</span>
-            <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} />
+            <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} autoFocus={asked?.newVault === true} />
           </label>
           <button type="submit" className="btn btn-primary" disabled={busy || !name.trim()}>
             {busy ? "Creating…" : "Create vault"}
@@ -1669,7 +1672,7 @@ function VaultsTab() {
       </section>
 
       {vaults.map((v) => (
-        <VaultCard key={v.id} vault={v} count={counts.get(v.id) ?? 0} />
+        <VaultCard key={v.id} vault={v} count={counts.get(v.id) ?? 0} startOpen={asked?.manageVault === v.id} />
       ))}
     </>
   );
@@ -2024,8 +2027,12 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
   );
 }
 
-function VaultCard({ vault, count }: { vault: Vault; count: number }) {
-  const [open, setOpen] = useState(false);
+function VaultCard({ vault, count, startOpen }: { vault: Vault; count: number; /** Opened with "Share": in view, with its members. */ startOpen: boolean }) {
+  const [open, setOpen] = useState(startOpen);
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (startOpen) card.current?.scrollIntoView();
+  }, [startOpen]);
   const [leaving, setLeaving] = useState(false);
   const canManage = vault.role === "owner" || vault.role === "admin";
   // Signed sharing: a vault without a member roster yet may be shared from before; its managers are asked to sign it.
@@ -2048,7 +2055,7 @@ function VaultCard({ vault, count }: { vault: Vault; count: number }) {
   }
 
   return (
-    <section className="card" aria-labelledby={`vault-${vault.id}`}>
+    <section ref={card} className="card" aria-labelledby={`vault-${vault.id}`}>
       <div className="card-head">
         <div className="card-title">
           <span className="tile" aria-hidden="true">

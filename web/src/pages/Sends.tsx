@@ -15,6 +15,7 @@ import {
   viewsText,
   type OwnedSend,
 } from "../lib/sends";
+import { sendDraft, setSendDraft } from "../lib/send-draft";
 import { formatBytes } from "../lib/sizes";
 import "../styles/files.css";
 
@@ -30,7 +31,10 @@ export function SendsPage() {
   const limits = sendLimits(config?.limits);
   const [sends, setSends] = useState<OwnedSend[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<OwnedSend | "new" | null>(null);
+  // "Send a copy by link" on an item: its text, for a new Send the user checks first.
+  const [copy, setCopy] = useState(sendDraft);
+  const [editing, setEditing] = useState<OwnedSend | "new" | null>(copy ? "new" : null);
+  useEffect(() => setSendDraft(null), []);
   const [created, setCreated] = useState<{ link: string; name: string; send: OwnedSend } | null>(null);
   const [deleting, setDeleting] = useState<OwnedSend | null>(null);
 
@@ -119,11 +123,16 @@ export function SendsPage() {
       {editing && (
         <SendEditor
           send={editing === "new" ? null : editing}
+          copy={copy}
           maxDays={limits.maxDays}
           maxBytes={limits.maxBytes}
-          onClose={() => setEditing(null)}
+          onClose={() => {
+            setEditing(null);
+            setCopy(null);
+          }}
           onSaved={async (result) => {
             setEditing(null);
+            setCopy(null);
             if (result) setCreated(result);
             else toast("Send saved");
             await load();
@@ -234,12 +243,15 @@ type PasswordMode = "none" | "keep" | "set" | "remove";
 /** New Send, or changes to one (its text is fetched and decrypted when the editor opens). */
 function SendEditor({
   send,
+  copy,
   maxDays,
   maxBytes,
   onClose,
   onSaved,
 }: {
   send: OwnedSend | null;
+  /** What a new Send starts with. */
+  copy: { name: string; text: string } | null;
   maxDays: number;
   maxBytes: number;
   onClose: () => void;
@@ -248,8 +260,8 @@ function SendEditor({
   const isNew = send === null;
   const durations = durationChoices(maxDays);
   const [loaded, setLoaded] = useState<{ name: string; text: string } | null>(isNew ? { name: "", text: "" } : null);
-  const [name, setName] = useState("");
-  const [text, setText] = useState("");
+  const [name, setName] = useState((isNew && copy?.name) || "");
+  const [text, setText] = useState((isNew && copy?.text) || "");
   const [passwordMode, setPasswordMode] = useState<PasswordMode>(send?.hasPassword ? "keep" : "none");
   const [password, setPassword] = useState("");
   const [views, setViews] = useState(send?.maxViews ? String(send.maxViews) : "");

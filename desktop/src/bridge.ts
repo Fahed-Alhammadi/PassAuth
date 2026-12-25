@@ -16,9 +16,13 @@ const lockNow = async () => {
   await clearPersistedKeys();
 };
 
-/** The web vault's router follows popstate, so a native "Settings…" can navigate without a React handle. */
+/**
+ * The web vault's router follows popstate, so a native "Settings…" can navigate without a React handle. The entry has
+ * the router's own shape (`idx` counts entries): only then can the router go back while it asks about unsaved changes.
+ */
 export function navigateTo(path: string) {
-  history.pushState(null, "", path);
+  const idx = (history.state as { idx?: number } | null)?.idx ?? 0;
+  history.pushState({ usr: null, key: crypto.randomUUID().slice(0, 8), idx: idx + 1 }, "", path);
   dispatchEvent(new PopStateEvent("popstate"));
 }
 
