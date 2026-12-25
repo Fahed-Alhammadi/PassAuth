@@ -8,7 +8,7 @@ import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { installCapture } from "../src/content/capture";
 import { installContextField } from "../src/content/context-field";
 import { fillGenerated } from "../src/content/fill";
-import { inlineMenuOff, installInlineMenu } from "../src/content/inline";
+import { inlineMenuOff, installInlineMenu, suppressInlineMenu } from "../src/content/inline";
 import { installedChrome } from "./chrome";
 import { fakeLayout } from "./dom";
 
@@ -106,6 +106,22 @@ test("an ordinary page: a click into a field asks the background once", async ()
   await settle();
   expect(iconTops()).toHaveLength(1);
   expect(sent.filter((m) => m.type === "page:inlineOpen")).toHaveLength(0);
+});
+
+test("right after a fill the page moving the focus shows nothing, the user's own click on the next field does", async () => {
+  document.body.innerHTML = `<form><input id="u" name="username"><input id="p" type="password" autocomplete="new-password"></form>`;
+  const [u, p] = ["u", "p"].map((id) => document.getElementById(id) as HTMLInputElement) as [HTMLInputElement, HTMLInputElement];
+  // The click that opened the menu on the user name comes before the fill: it doesn't count.
+  u.dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })));
+  await settle();
+  suppressInlineMenu();
+  u.focus();
+  await settle();
+  expect(iconTops()).toHaveLength(0);
+  p.dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })));
+  p.focus();
+  await settle();
+  expect(iconTops()).toHaveLength(1);
 });
 
 test("a strong password first, the email after it: the submit is sent with both; one the page changed isn't", async () => {

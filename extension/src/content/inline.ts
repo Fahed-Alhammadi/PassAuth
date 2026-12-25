@@ -66,6 +66,8 @@ let menu: Menu | null = null;
 let closedMenu: Menu | null = null;
 let opening = false;
 let suppressUntil = 0;
+/** When that began: a click or Tab after it is the user's own, whatever PassAuth is still filling. */
+let suppressedAt = 0;
 /** The last trusted pointer or key press in this frame: when, on what element (deepest, shadow roots included), whether it was Tab. */
 let lastInput: LastInput = { at: 0, target: null, tab: false };
 let observer: ResizeObserver | null = null;
@@ -97,9 +99,10 @@ async function getInfo(): Promise<InlineInfo | null> {
   return info.value;
 }
 
-/** Called while PassAuth fills the page, so its own focus changes don't reopen the menu. */
+/** Called while PassAuth fills the page, so its own focus changes don't reopen the menu (the user's own click on another field does). */
 export function suppressInlineMenu(ms = 800) {
-  suppressUntil = Date.now() + ms;
+  suppressedAt = Date.now();
+  suppressUntil = suppressedAt + ms;
   info.at = 0;
   closeInlineMenu();
 }
@@ -348,7 +351,8 @@ function deepElementAt(x: number, y: number): Element | null {
 
 /** A field got the focus: show the icon if PassAuth has something for it, and open the list if the user just put the focus there. */
 async function consider(target: Element | null, byUser: boolean) {
-  if (Date.now() < suppressUntil || target === field || isOurs(target)) return;
+  if (Date.now() < suppressUntil && !(byUser && lastInput.at > suppressedAt)) return;
+  if (target === field || isOurs(target)) return;
   if (!(target instanceof HTMLInputElement)) return;
   const k = fieldKind(target, new Scan());
   // Cards only on https pages (PassAuth never fills one into an http page).
