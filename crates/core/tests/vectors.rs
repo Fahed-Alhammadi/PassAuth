@@ -929,6 +929,26 @@ fn send_v2_vectors() {
     assert!(send::open_field(&link, None, SendField::Data, str_of(s, "data")).is_err());
 }
 
+/// The `deviceUnlock` section: a copy sealed by the generator (key derivation, associated data and
+/// layout pinned) opens to the same keys.
+#[test]
+fn device_unlock_vectors() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/vectors.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let d = &v["deviceUnlock"];
+    let prf = unb64(str_of(d, "prf")).unwrap();
+    let session = unb64(str_of(d, "sessionBytes")).unwrap();
+    let account =
+        passauth_core::keys::open_for_device(str_of(d, "accountId"), &prf, str_of(d, "sealed"))
+            .unwrap();
+    assert_eq!(account.account_key.as_bytes()[..], session[..32]);
+    let secret: [u8; 32] = session[32..].try_into().unwrap();
+    assert_eq!(
+        account.keypair.public_bytes(),
+        KeyPair::from_secret_bytes(secret).public_bytes()
+    );
+}
+
 /// The `vaultManifest` section natively: the keys through the fixture's account wraps, every
 /// term, the sum, the links, every verdict (with what the device remembers and the log),
 /// every write and every start, and the rows no entry point may count.

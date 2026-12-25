@@ -31,6 +31,9 @@ The dependencies are checked for known security problems when they change, and o
 - The `linux/arm64` image is built for every release, but the tests don't start it on ARM hardware
 - The newest iPhone and iPad version runs in the simulator first. Face ID, the camera and AutoFill in Safari on a real device are where to
   look twice
+- **Unlock with fingerprint, face or device PIN** in the browser extension: tested with Chromium's simulated authenticator only, not yet
+  with a real Touch ID, Windows Hello or Google Password Manager, and not in Edge or Brave. Whether it works depends on where the
+  passkey is saved, so PassAuth tests it when you turn it on, and your master password always works
 - PassAuth has had no independent security audit
 
 If something doesn't work for you, a short [report](https://github.com/Fahed-Alhammadi/PassAuth/issues/new/choose) helps.

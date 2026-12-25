@@ -13,6 +13,8 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - A generator for passwords and passphrases in every app, with the EFF word list. The browser extension also lists the ones you
   used lately until it locks
 - A profile picture that is encrypted like your items, so the server can't see it
+- Unlock the browser extension with your computer's fingerprint, face or device PIN check, if you turn it on (Chrome, Edge and Brave;
+  Firefox and Safari don't offer it to extensions, a PIN works there)
 - Several accounts in the extension and the phone apps, up to five, on the same or different servers
 
 ## Filling and saving

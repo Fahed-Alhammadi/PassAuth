@@ -22,9 +22,9 @@
  *   `/api/config` this browser read.
  */
 import type { Bundle, SyncResponse } from "@web/lib/types";
-import { isSafari } from "../shared/browser";
+import { isFirefox, isSafari } from "../shared/browser";
 import { log, logged } from "../shared/log";
-import { AVATAR_OPEN_PREFIX, AVATAR_PREFIX, OFFLINE_CHANGES_PREFIX } from "../shared/storage-keys";
+import { AVATAR_OPEN_PREFIX, AVATAR_PREFIX, DEVICE_UNLOCK_PREFIX, OFFLINE_CHANGES_PREFIX } from "../shared/storage-keys";
 import type { Settings } from "../shared/types";
 import { forgetLastUsed } from "./last-used";
 import type { StoredSync } from "./sync-rules";
@@ -291,6 +291,8 @@ export const local = {
         const { [key]: _rt, ...rememberTokens } = raw.rememberTokens ?? {};
         Object.assign(patch, { secretKeys, rememberTokens });
       }
+      // First: a worker stopped in the middle never leaves the sealed keys of an account that is gone.
+      await chrome.storage.local.remove(deviceUnlockKey(id));
       await chrome.storage.local.set(patch);
       await chrome.storage.local.remove([`${AVATAR_PREFIX}${id}`, `${OFFLINE_CHANGES_PREFIX}${id}`]);
       await chrome.storage.session.remove([`unlocked:${id}`, pinKey(id), `${AVATAR_OPEN_PREFIX}${id}`]);
@@ -426,6 +428,73 @@ export const pinCopies = {
       return next;
     }),
   remove: (ids: string[]): Promise<void> => serial(() => chrome.storage.session.remove(ids.filter(Boolean).map(pinKey))),
+};
+
+/**
+ * One account's keys sealed for quick unlock (device-unlock.ts), in chrome.storage.local: on disk, readable by
+ * PassAuth's own pages and worker only, never synced by the browser or sent anywhere.
+ */
+export interface DeviceUnlock {
+  v: 1;
+  /** The passkey whose secret opens it, base64url. */
+  credentialId: string;
+  /** The core's `sealForDevice`. */
+  sealed: string;
+  /** The bundle's `wrapped_account_key` it was made under: every new master password or Secret Key makes another one. */
+  wrappedAccountKey: string;
+}
+
+/** Nothing locks by itself with "Never", and "Sign out" removes what quick unlock opens. Firefox and Safari have no passkeys for an extension's own id. */
+export const quickUnlockAllowed = (s: Pick<Settings, "vaultTimeout" | "timeoutAction">): boolean => !isFirefox() && !isSafari() && s.vaultTimeout !== "never" && s.timeoutAction !== "logout";
+
+const deviceUnlockKey = (id: string) => `${DEVICE_UNLOCK_PREFIX}${id}`;
+
+const filled = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+/** A stored copy with exactly the known shape; anything else counts as none. */
+const readDeviceUnlock = async (id: string): Promise<DeviceUnlock | null> => {
+  const c = (await chrome.storage.local.get(deviceUnlockKey(id)))[deviceUnlockKey(id)] as Partial<DeviceUnlock> | null | undefined;
+  return c && typeof c === "object" && c.v === 1 && filled(c.credentialId) && filled(c.sealed) && filled(c.wrappedAccountKey)
+    ? { v: 1, credentialId: c.credentialId, sealed: c.sealed, wrappedAccountKey: c.wrappedAccountKey }
+    : null;
+};
+
+/** Every quick unlock copy's key in storage, whatever it holds. */
+async function deviceUnlockKeys(): Promise<string[]> {
+  // Chrome 130 lists the keys alone.
+  const area = chrome.storage.local as typeof chrome.storage.local & { getKeys?: () => Promise<string[]> };
+  const keys = area.getKeys ? await area.getKeys() : Object.keys(await area.get(null));
+  return keys.filter((k) => k.startsWith(DEVICE_UNLOCK_PREFIX));
+}
+
+/** Quick unlock copies per account. Changes go through the storage write queue, like the PIN copies: a removed one can't come back. */
+export const deviceUnlocks = {
+  get: async (id: string): Promise<DeviceUnlock | null> => (id ? readDeviceUnlock(id) : null),
+  /**
+   * Read-modify-write in the queue: `fn` gets the stored copy (or null) and the accounts and settings as they are in
+   * that same step; it returns the new copy, null to delete it, undefined to leave it. Resolves with what is stored afterwards.
+   */
+  update: (id: string, fn: (current: DeviceUnlock | null, now: LocalData) => DeviceUnlock | null | undefined): Promise<DeviceUnlock | null> =>
+    serial(async () => {
+      const current = await readDeviceUnlock(id);
+      const next = fn(current, await read());
+      if (next === undefined) return current;
+      if (next === null) await chrome.storage.local.remove(deviceUnlockKey(id));
+      else await chrome.storage.local.set({ [deviceUnlockKey(id)]: next });
+      return next;
+    }),
+  remove: (ids: string[]): Promise<void> => serial(() => chrome.storage.local.remove(ids.filter(Boolean).map(deviceUnlockKey))),
+  /** For every account (the timeout "Never" or the action "Sign out" was chosen). */
+  removeAll: (): Promise<void> => serial(async () => chrome.storage.local.remove(await deviceUnlockKeys())),
+  /** At worker start (the worker may have stopped halfway): the copies of accounts that are gone or signed out, and all of them with a setting that ends quick unlock. */
+  prune: (): Promise<void> =>
+    serial(async () => {
+      const keys = await deviceUnlockKeys();
+      if (!keys.length) return;
+      const { accounts, settings } = await read();
+      const old = keys.filter((k) => !quickUnlockAllowed(settings) || !accounts[k.slice(DEVICE_UNLOCK_PREFIX.length)]?.tokens);
+      if (old.length) await chrome.storage.local.remove(old);
+    }),
 };
 
 /** Short-lived state that must survive a service-worker restart (extension-private, memory-only). */

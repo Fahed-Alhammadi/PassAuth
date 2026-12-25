@@ -44,7 +44,7 @@ export function onConnect(port: chrome.runtime.Port) {
   port.onMessage.addListener(() => void scratch.set(POPUP_SEEN, Date.now()));
   port.onDisconnect.addListener(async () => {
     popupPorts.delete(port);
-    // A sign-in moving from the toolbar popup into PassAuth's own window: that window connects in a moment.
+    // A sign-in (or quick unlock) moving from the toolbar popup into PassAuth's own window: that window connects in a moment.
     if (!popupPorts.size) await windowOpened();
     if (popupPorts.size) return;
     await scratch.set(POPUP_SEEN, 0);

@@ -2,6 +2,7 @@
  * A sign-in that waits for its two-step code moves from the toolbar popup into PassAuth's own window: the toolbar
  * popup closes as soon as the user looks at their mail or another app. Only the window is opened here; the sign-in
  * itself stays in this worker's memory (vault.ts `pendingSignIn`), and the new window asks for it. Nothing is stored.
+ * Quick unlock's prompts move there for the same reason.
  */
 import { openCentered, POPUP_WINDOW } from "../shared/windows";
 
@@ -16,7 +17,13 @@ export async function moveSignIn(windowId?: number): Promise<void> {
   await openCentered(chrome.runtime.getURL("popup.html?popout=1&step=1"), POPUP_WINDOW, windowId === undefined ? {} : { windowId });
 }
 
-/** The last popup closed: right after `moveSignIn`, wait until its window had the time to connect. */
+/** Quick unlock (background/device-unlock.ts) in PassAuth's own window: the toolbar popup closes at the system's prompt. */
+export async function openQuick(quick: "setup" | "unlock", windowId?: number): Promise<void> {
+  movedAt = Date.now();
+  await openCentered(chrome.runtime.getURL(`popup.html?popout=1&quick=${quick}`), POPUP_WINDOW, windowId === undefined ? {} : { windowId });
+}
+
+/** The last popup closed: right after `moveSignIn` or `openQuick`, wait until its window had the time to connect. */
 export async function windowOpened(): Promise<void> {
   const left = movedAt + CONNECT_MS - Date.now();
   movedAt = 0;

@@ -38,6 +38,12 @@ export const DISMISSED_KEY = "popupDismissed";
 export const PIN_HINT_KEY = "pinHintDone";
 
 /**
+ * chrome.storage.local: an account's keys sealed for quick unlock (`deviceUnlock:<account>`, background/storage.ts
+ * `DeviceUnlock`). On disk: only the passkey's secret opens it. Removed when the session ends (background/device-unlock.ts).
+ */
+export const DEVICE_UNLOCK_PREFIX = "deviceUnlock:";
+
+/**
  * chrome.storage.session: an account's sign-ins on other devices waiting for its approval (`signInRequests:<account>`,
  * written by background/sign-in-requests.ts while it is unlocked); the toolbar badge and an open popup follow it.
  */

@@ -40,6 +40,11 @@ the new device.
   you are on and stays open after filling.
 - Passwords you copied from the generator stay under **Recent** on the Generator page until PassAuth locks.
 - To unlock faster, set a PIN under **Settings → Account security**. It works until you close the browser.
+- In Chrome, Edge and Brave you can also turn on **Unlock with fingerprint, face or device PIN** there. It keeps working after you
+  restart the browser. PassAuth creates a passkey for this and tests it at once; if your computer or the place where you save the
+  passkey can't do it, nothing is turned on. On a Mac, save it in iCloud Keychain or Passwords, not in PassAuth. Your master password
+  always works. Anyone who can pass your computer's check, also with its PIN or password, can open your vault. Firefox and Safari don't
+  offer this to extensions.
 - If PassAuth was locked while you signed in, or the site sent you on to another one, a dot shows on its toolbar icon. Unlock and open
   PassAuth within two minutes to save the login.
 - If a website asks for a passkey while PassAuth is locked, its window asks you to unlock first. You can also use the browser instead.

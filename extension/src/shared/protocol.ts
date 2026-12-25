@@ -17,6 +17,7 @@ import type {
   ConflictView,
   DeviceSignIn,
   DeviceSignInStart,
+  DeviceUnlockResult,
   EditorInfo,
   FileAccess,
   InlineInfo,
@@ -153,6 +154,19 @@ export interface PopupApi {
   "pin:unlock": Rpc<{ pin: string }, PinUnlockResult>;
   /** Turn PIN unlock off (the PIN-wrapped keys are deleted). */
   "pin:remove": Rpc<None, void>;
+  /**
+   * Quick unlock (background/device-unlock.ts; the prompts run in popup/device-unlock.ts). `device:check`: before the
+   * first prompt, checks the master password and answers the passkey's user handle. `device:set`: after both prompts,
+   * checks it again and keeps the account's keys sealed under `prf`. Binary values are base64, `credentialId` base64url.
+   */
+  "device:check": Rpc<{ password: string }, { userHandle: string }>;
+  "device:set": Rpc<{ password: string; credentialId: string; prf: string }, void>;
+  /** `accountId`: this browser's id for the account the passkey was asked for (`DeviceUnlockInfo`). */
+  "device:unlock": Rpc<{ accountId: string; credentialId: string; prf: string }, DeviceUnlockResult>;
+  /** Turn quick unlock off (the sealed copy is deleted). */
+  "device:remove": Rpc<None, void>;
+  /** Set it up, or unlock with it, in PassAuth's own window over browser window `windowId`: the toolbar popup closes at the system's prompt. */
+  "device:window": Rpc<{ quick: "setup" | "unlock"; windowId?: number }, void>;
   /** This account's signing identity fingerprint (signed sharing), computed from the unlocked key. */
   sharingIdentity: Rpc<None, SharingIdentity>;
   /** A pinned person's keys changed: the user compared the new fingerprint (`fingerprint`, the one shown) with them and trusts exactly that key. */

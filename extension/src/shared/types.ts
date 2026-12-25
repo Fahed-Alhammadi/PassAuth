@@ -66,6 +66,8 @@ export interface PopupState {
   hiddenSites: string[];
   /** A PIN-wrapped copy of the active account's keys is in this browser session: the lock screen offers "Unlock with PIN". */
   pinUnlock?: boolean;
+  /** Quick unlock is set up for the active account and can be used (background/device-unlock.ts). */
+  deviceUnlock?: DeviceUnlockInfo;
   /** The server requires two-step login and this account has no method yet (403 `two_step_required`): the popup says so instead of the vault. */
   twoStepRequired?: boolean;
   /** The longest vault timeout the servers' policies allow, in minutes (absent: no limit). */
@@ -120,6 +122,15 @@ export type PopupRouteRequest = { page: "new"; kind: "login" | "card" | "identit
 export interface AfterUnlock {
   filled: boolean;
 }
+
+/** Quick unlock of one account: whose keys (this browser's id for the account) and which passkey (base64url) opens them. */
+export interface DeviceUnlockInfo {
+  accountId: string;
+  credentialId: string;
+}
+
+/** `device:unlock`: unlocked, or the sealed copy is gone (or was removed because it no longer fits): the master password is needed. */
+export type DeviceUnlockResult = { unlocked: boolean };
 
 /** `pin:unlock`: unlocked, or a wrong PIN with the tries left (0: the PIN was removed; the master password is needed). */
 export type PinUnlockResult = { unlocked: true } | { unlocked: false; triesLeft: number };
@@ -589,9 +600,9 @@ export interface PasskeyRequestInfo {
   /**
    * PassAuth is locked: the window asks to unlock first, and nothing else here says anything about the vault (no
    * candidates, no icon, not whether there is a passkey). `pin`: a PIN is set for this browser session; `secretKey`: the
-   * account's Secret Key isn't kept here and is asked for too.
+   * account's Secret Key isn't kept here and is asked for too; `deviceUnlock`: quick unlock is set up.
    */
-  unlock?: { email: string; pin: boolean; secretKey: boolean };
+  unlock?: { email: string; pin: boolean; secretKey: boolean; deviceUnlock?: DeviceUnlockInfo };
   kind: "create" | "get";
   origin: string;
   rpId: string;

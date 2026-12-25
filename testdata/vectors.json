@@ -13968,5 +13968,11 @@
         }
       }
     ]
+  },
+  "deviceUnlock": {
+    "accountId": "0f7a3c52-9d1e-4b86-8a55-3e2c1b0d9f47",
+    "sessionBytes": "yMfGxcTDwsHAv769vLu6ubi3trW0s7KxsK-urayrqqmop6alpKOioaCfnp2cm5qZmJeWlZSTkpGQj46NjIuKiQ",
+    "prf": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "sealed": "AVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUc7UD5THkLz5MU4ZGr0BPkRIm8oPBv_xK8NA3obNma0Bi3RzkIHafqNAeN7w5XHZbWpP5Ne0h2t9gvZUlCrPA1Ap0zcg9G_aMV7W5lFAQ2vS"
   }
 }
