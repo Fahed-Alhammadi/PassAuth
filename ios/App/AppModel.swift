@@ -279,17 +279,23 @@ final class IconLoader {
 @MainActor
 final class LockManager {
     private let repo: VaultRepository
-    private var lastActivity = LockManager.now()
+    /// Continuous clock (keeps counting while the device sleeps), nanoseconds; tests set it.
+    private let now: @MainActor () -> UInt64
+    private var lastActivity: UInt64
     private var lastScheduled: UInt64 = 0
     private var timer: Task<Void, Never>?
 
     /// Every account was signed out because the time was up.
     var onSignOut: (@MainActor () -> Void)?
 
-    init(repo: VaultRepository) { self.repo = repo }
-
-    /// Continuous clock (keeps counting while the device sleeps), nanoseconds.
-    private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
+    init(repo: VaultRepository, now: @escaping @MainActor () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) }) {
+        self.repo = repo
+        self.now = now
+        lastActivity = now()
+        // An unlock with Face ID touches nothing on the screen: without this the time would still be
+        // up from before, and the vault would lock again as the prompt closes.
+        repo.onUserPresent = { [weak self] in self?.touch() }
+    }
 
     private var minutes: Int? {
         guard let m = repo.state.settings.vaultTimeout.minutes, m > 0 else { return nil }
@@ -298,7 +304,7 @@ final class LockManager {
 
     /// Call on user interaction.
     func touch() {
-        lastActivity = Self.now()
+        lastActivity = now()
         // Touches come in bursts: reschedule at most once a second.
         if lastActivity - lastScheduled > 1_000_000_000 { schedule() }
     }
@@ -308,7 +314,7 @@ final class LockManager {
         case .active:
             if expired() { fire() } else { schedule() }
         case .background:
-            if repo.state.settings.vaultTimeout == .immediately { fire() } else { schedule() }
+            if repo.state.settings.vaultTimeout == .immediately { fire(leaving: true) } else { schedule() }
         default:
             break
         }
@@ -316,20 +322,20 @@ final class LockManager {
 
     /// Settings changed: start over with the new timeout.
     func settingsChanged() {
-        lastActivity = Self.now()
+        lastActivity = now()
         schedule()
     }
 
     private func expired() -> Bool {
         guard let m = minutes else { return false }
-        return Self.now() - lastActivity >= UInt64(m) * 60_000_000_000
+        return now() - lastActivity >= UInt64(m) * 60_000_000_000
     }
 
     private func schedule() {
         timer?.cancel()
-        lastScheduled = Self.now()
+        lastScheduled = now()
         guard let m = minutes else { return }
-        let elapsed = Self.now() - lastActivity
+        let elapsed = now() - lastActivity
         let total = UInt64(m) * 60_000_000_000
         let wait = total > elapsed ? total - elapsed : 0
         timer = Task { [weak self] in
@@ -343,10 +349,12 @@ final class LockManager {
         if expired() { fire() } else { schedule() }
     }
 
-    private func fire() {
+    private func fire(leaving: Bool = false) {
         timer?.cancel()
-        // Also a sign-in or an unlock still under way: it ends locked.
-        guard repo.anyUnlocked || repo.isOpening else { return }
+        // Also a sign-in or an unlock still under way: it ends locked. When the time is up, not one
+        // that waits for Face ID: nothing opens before the user is back (and with "Sign out" an
+        // unanswered prompt would sign every account out).
+        guard repo.anyUnlocked || (leaving ? repo.isOpening : repo.opensUnattended) else { return }
         let action = repo.state.settings.timeoutAction
         Task {
             if action == .logout {

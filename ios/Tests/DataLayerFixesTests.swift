@@ -378,6 +378,40 @@ final class DataLayerFixesTests: XCTestCase {
         XCTAssertEqual(logouts(), ["Bearer A"], "the session still ends on the server")
     }
 
+    /// With a second account open whose server doesn't answer, the session of the one signed out of
+    /// still ends at once: its tokens are gone here, so nothing could end it later.
+    func testSigningOutDoesntWaitForTheNextAccountsServer() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try sync(f)]
+        let repo = repo { s in
+            s.file.accounts["acc"] = self.record(f)
+            s.file.activeId = "acc"
+            s.secrets.tokens["acc"] = Tokens(access: "A", refresh: "R")
+            var second = AccountData(server: "https://other.passauth.test", email: "second@example.com")
+            second.bundle = f.created.bundleJson
+            s.file.accounts["second"] = second
+            s.secrets.tokens["second"] = Tokens(access: "B", refresh: "RB")
+        }
+        try await repo.unlock(password: password, secretKey: nil)
+        try await repo.switchAccount("second")
+        try await repo.unlock(password: password, secretKey: nil)
+        try await repo.switchAccount("acc")
+        XCTAssertTrue(repo.isUnlocked)
+        // The sync that follows an open copy is over.
+        try await Task.sleep(for: .milliseconds(500))
+        ScriptedServer.delay = ("/api/sync", 3)
+        let before = logouts().count
+        let start = Date()
+        let out = Task { @MainActor in await repo.logout() }
+        while logouts().count == before, Date().timeIntervalSince(start) < 5 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+        XCTAssertEqual(logouts().last, "Bearer A")
+        XCTAssertNil(repo.store.get().tokens("acc"))
+        await out.value
+        XCTAssertEqual(repo.activeId, "second")
+        XCTAssertEqual(logouts().count, before + 1, "ended once")
+    }
+
     nonisolated(unsafe) private static var refreshing = false
 
     /// The server answers a token refresh slowly; `meanwhile` runs before the answer arrives.

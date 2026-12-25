@@ -98,6 +98,18 @@ extension VaultRepository {
         }
     }
 
+    /// `edit` on the change as stored, only while it still holds what `c` does.
+    private func changeOffline(_ id: String, _ c: OfflineChange, _ edit: (inout OfflineChange) -> Void) throws {
+        try mutateOffline(id) { list in
+            list.map { stored in
+                guard stored.id == c.id, stored.item == c.item, stored.kind == c.kind else { return stored }
+                var n = stored
+                edit(&n)
+                return n
+            }
+        }
+    }
+
     /// The change `c` as stored now (the AutoFill extension may have merged a newer save into it
     /// since `c` was read) gets `body`; false: it isn't in the list any more.
     private func markSent(_ id: String, _ c: OfflineChange, _ body: OfflineSent?) throws -> Bool {
@@ -236,13 +248,22 @@ extension VaultRepository {
                 guard let entry = served?.get(c.itemId), let item = c.decodedItem else { throw UserError(OfflineText.deletedText) }
                 // Never into the trash, where the user wouldn't see it again.
                 if entry.deletedAt != nil { throw UserError(OfflineText.trashedText) }
-                try await updateLocked(entry, AttachmentList.withAttachments(of: entry.item, item.replacing(entry.item, at: now)), targetVaultId: nil)
-            case .keepBoth:
+                let tries = OwnTries(c.tried ?? [])
+                do {
+                    try await updateLocked(entry, AttachmentList.withAttachments(of: entry.item, item.replacing(entry.item, at: now)), targetVaultId: nil, tries: tries)
+                } catch {
+                    // It may be stored all the same: then it is no other device's change.
+                    try? changeOffline(id, c) { $0.addTried(tries.marks) }
+                    throw error
+                }
+            case .keepBoth, .saveAsNew:
                 guard let item = c.decodedItem else { throw UserError(OfflineText.unreadable) }
-                _ = try await createLocked(OfflineQueue.copyItem(item), vaultId: c.vaultId, id: nil)
-            case .saveAsNew:
-                guard let item = c.decodedItem else { throw UserError(OfflineText.unreadable) }
-                _ = try await createLocked(OfflineQueue.newItem(item), vaultId: c.vaultId, id: nil)
+                let copyId: String
+                if let chosen = c.copyId { copyId = chosen } else {
+                    copyId = try await core { try newId() }
+                    try changeOffline(id, c) { $0.copyId = copyId }
+                }
+                _ = try await createLocked(choice == .keepBoth ? OfflineQueue.copyItem(item) : OfflineQueue.newItem(item), vaultId: c.vaultId, id: copyId)
             case .trashAnyway:
                 guard let entry = served?.get(c.itemId) else { break }
                 try await changeState(entry, .trash)
@@ -290,7 +311,7 @@ extension VaultRepository {
             // The AutoFill extension may have added to the list meanwhile.
             loadOfflineChanges(id, session)
             if offlineUnreadable { return }
-            for c in OfflineQueue.sendOrder(offlineChanges) where c.state != .conflict {
+            for c in OfflineQueue.sendOrder(offlineChanges) {
                 let go = await lock.run { await sendOne(c.id, id, session) }
                 if !go { return }
             }
@@ -304,12 +325,19 @@ extension VaultRepository {
         while true {
             guard sessions[id] === session, activeId == id, let v = served, !v.offline, !knownOffline, serverProblem == nil,
                   let snap = copyOf(id) else { return false }
-            guard let c = offlineChanges.first(where: { $0.id == changeId }), c.state != .conflict else { return true }
+            guard let c = offlineChanges.first(where: { $0.id == changeId }) else { return true }
             let raw = snap.items.first { $0.id == c.itemId }
             // The vault the request goes to: the one the server's row is in now (another device
             // may have moved the item), else the change's own.
             let hold = OfflineQueue.holdReason(vaultId: raw?.vaultId ?? c.vaultId, vaults: v.vaults, refused: v.refused)
             let row = raw.map { OfflineServerRow(revision: $0.revision ?? 0, data: $0.data, trashed: $0.deletedAt != nil) }
+            if c.state == .conflict {
+                // Nothing is sent before the user decides; a decision that arrived needs no other.
+                if hold == nil, OfflineQueue.settled(c, row: row, theirs: v.get(c.itemId)?.item, copyThere: c.copyId.map { v.get($0) != nil } ?? false) {
+                    try? finishSent(id, c)
+                }
+                return true
+            }
             var same = false
             if raw != nil, let mine = c.decodedItem, let theirs = v.get(c.itemId)?.item { same = OfflineQueue.holds(mine, theirs) }
             do {

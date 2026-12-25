@@ -18,6 +18,8 @@ struct EditView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var conflict = false
+    /// The other version waits on this device: AutoFill saved it while the editor was open.
+    @State private var savedHere = false
     /// Another device moved the item to the trash meanwhile.
     @State private var trashedElsewhere = false
     @State private var confirmDiscard = false
@@ -168,15 +170,17 @@ struct EditView: View {
             } message: {
                 Text(error ?? "")
             }
-            .alert("This item was changed on another device", isPresented: $conflict) {
+            .alert(savedHere ? "This item was changed on this device meanwhile" : "This item was changed on another device", isPresented: $conflict) {
                 Button("Keep my version") { save(overwrite: true) }
                 Button("Use the other version", role: .destructive) {
-                    model.run { try await model.repo.sync() }
+                    if !savedHere { model.run { try await model.repo.sync() } }
                     discard()
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Saving now would overwrite those changes. Keep your version, or discard your edits and use the version from the other device.")
+                Text(savedHere
+                    ? "AutoFill or another window saved it after you started editing. Keep your version, or discard your edits and use the other one. If you keep yours, a password it replaces stays in the password history."
+                    : "Saving now would overwrite those changes. Keep your version, or discard your edits and use the version from the other device.")
             }
             .alert(OfflineText.trashedElsewhere, isPresented: $trashedElsewhere) {
                 Button(OfflineChoice.saveAsNew.title) { saveAsNew() }
@@ -462,7 +466,7 @@ struct EditView: View {
                 if let entry {
                     if overwrite {
                         // On top of the newer version from the server.
-                        try await model.repo.overwriteItem(entry.id, with: clean)
+                        try await model.repo.overwriteItem(entry.id, with: clean, tries: tries)
                     } else {
                         // The editor never changes the file list: the item as last synced keeps its
                         // files (an overwrite too), as in the web vault.
@@ -478,7 +482,10 @@ struct EditView: View {
                 model.drafts.saved(editorId)
                 dismiss()
             } catch let e as ConflictError {
-                if await model.repo.trashedElsewhere(e.itemId) { trashedElsewhere = true } else { conflict = true }
+                if await model.repo.trashedElsewhere(e.itemId) { trashedElsewhere = true } else {
+                    savedHere = model.repo.changeWaitsHere(e.itemId)
+                    conflict = true
+                }
             } catch is TrashedElsewhereError {
                 trashedElsewhere = true
             } catch {

@@ -478,6 +478,70 @@ final class EmailMoveTests: XCTestCase {
         XCTAssertTrue(repo.anyUnlocked)
     }
 
+    /// The time was up while the phone was away, then Face ID opens the vault: its prompt makes the
+    /// app inactive and active again, before or after the vault is open, and nobody touched the screen.
+    func testTheTimeStartsAgainWithAnUnlock() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f, email: old)]
+        for action in [TimeoutAction.lock, .logout] {
+            for early in [true, false] {
+                let what = "\(action), active again before the vault is open \(early)"
+                let repo = repo(f) {
+                    $0.file.settings.vaultTimeout = .min15
+                    $0.file.settings.timeoutAction = action
+                }
+                try await repo.unlock(password: password, secretKey: nil)
+                await repo.lockActive()
+                repo.store.updateAccount("acc") { $0.biometric = true }
+                let clock = Clock()
+                let locks = LockManager(repo: repo, now: { clock.now })
+                func pass(_ minutes: UInt64) { clock.now += minutes * 60_000_000_000 }
+                let bytes = f.created.account.toSessionBytes()
+                repo.askBiometrics = { _, _, _ in
+                    await MainActor.run {
+                        // The prompt is up: the time has been over for long.
+                        locks.scenePhaseChanged(.inactive)
+                        if early { locks.scenePhaseChanged(.active) }
+                    }
+                    return .ok(bytes)
+                }
+                pass(20)
+                locks.scenePhaseChanged(.active)
+                let opened = try await repo.unlockWithBiometric(reason: "x")
+                XCTAssertTrue(opened, what)
+                locks.scenePhaseChanged(.active)
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertTrue(repo.isUnlocked, what)
+                XCTAssertNotNil(repo.store.get().tokens("acc"), what)
+
+                // The time still counts from there.
+                pass(16)
+                locks.scenePhaseChanged(.active)
+                for _ in 0..<100 where repo.anyUnlocked { try await Task.sleep(for: .milliseconds(20)) }
+                XCTAssertFalse(repo.anyUnlocked, what)
+                if action == .logout { continue }
+
+                // The same for the master password, whose time also was up.
+                try await repo.unlock(password: password, secretKey: nil)
+                locks.scenePhaseChanged(.active)
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertTrue(repo.isUnlocked, what)
+
+                // Left alone for the whole time while an unlock was going on: it ends locked.
+                await repo.lockActive()
+                let running = Task { @MainActor in try await repo.unlock(password: self.password, secretKey: nil) }
+                for _ in 0..<200 where !repo.isOpening { await Task.yield() }
+                pass(16)
+                locks.scenePhaseChanged(.active)
+                _ = try? await running.value
+                for _ in 0..<100 where repo.anyUnlocked { try await Task.sleep(for: .milliseconds(20)) }
+                XCTAssertFalse(repo.anyUnlocked, what)
+            }
+        }
+    }
+
+    @MainActor private final class Clock { var now: UInt64 = 1_000_000_000_000 }
+
     // MARK: Signing out and the Secret Key
 
     func testSignOutKeepsTheSecretKeyUnlessTheUserHasItForgotten() async throws {

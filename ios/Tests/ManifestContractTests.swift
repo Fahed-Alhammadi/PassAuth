@@ -969,6 +969,52 @@ final class ManifestContractTests: XCTestCase {
         XCTAssertEqual(try stored(v, itemId).name, "Theirs")
     }
 
+    /// The answer to a decision gets lost although the server took it: choosing again doesn't make a
+    /// second copy or call the own version another device's, and after a sync nothing asks any more.
+    func testADecisionWhoseAnswerIsLostIsMadeOnce() async throws {
+        for (status, choice) in [(0, OfflineChoice.keepBoth), (524, .keepBoth), (0, .keepMine), (524, .keepMine)] {
+            for again in [true, false] {
+                let what = "\(status) \(choice), chosen again \(again)"
+                let (w, v, repo, itemId) = try await lossy(status, manifest: true)
+                repo.networkAvailable = false
+                let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                var mine = entry.item
+                mine.login?.password = "mine"
+                try await repo.updateItem(entry, mine)
+                var theirs = entry.item
+                theirs.login?.password = "theirs"
+                theirs.passwordHistory = [PasswordChange(password: "pw-1", changedAt: 5)]
+                let enc = try v.key.encryptItem(itemJson: ItemCodec.encode(theirs), id: itemId, vaultId: v.id)
+                v.rows[0]["item_key"] = enc.key
+                v.rows[0]["data"] = enc.data
+                v.rows[0]["revision"] = 90
+                v.manifestSeq += 1
+                v.seq += 1
+                repo.networkAvailable = true
+                try await repo.sync()
+                await settled(repo)
+                let c = try XCTUnwrap(repo.offlineChanges.first)
+                XCTAssertEqual(c.state, .conflict, what)
+                w.loseAnswers = 1
+                let lost: Void? = try? await repo.resolveOffline(c.id, choice)
+                XCTAssertNil(lost, what)
+                if again {
+                    // The history's times differ between the two tries.
+                    try await Task.sleep(for: .milliseconds(1100))
+                    try await repo.resolveOffline(c.id, choice)
+                } else {
+                    try await repo.sync()
+                }
+                try await assertSent(repo, what)
+                XCTAssertEqual(v.rows.count, choice == .keepBoth ? 2 : 1, what)
+                let now = try stored(v, itemId)
+                XCTAssertEqual(now.login?.password, choice == .keepBoth ? "theirs" : "mine", what)
+                if choice == .keepMine { XCTAssertEqual(now.passwordHistory.map(\.password), ["theirs", "pw-1"], what) }
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
     /// An attachment whose item was saved with it, only the answers got lost: it stays, listed once,
     /// and its file is never deleted while the item lists it or may list it.
     func testAnAttachmentWhoseSaveLostItsAnswerStays() async throws {

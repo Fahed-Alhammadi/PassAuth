@@ -62,6 +62,9 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
     /// Earlier tries (`OfflineQueue.mark` of what each sent): one whose answer got lost may be
     /// stored all the same, also after a later one went out. nil: none.
     public var tried: [String]?
+    /// The id of the new item "Keep both" or "Save mine as a new item" makes, once chosen: choosing
+    /// again after an answer got lost finishes that item instead of making a second one.
+    public var copyId: String?
 
     public init(id: String = UUID().uuidString.lowercased(), kind: OfflineKind, vaultId: String, itemId: String, baseRevision: Int64? = nil,
                 item: JSON? = nil, sent: OfflineSent? = nil, createdAt: Int64, state: OfflineState = .waiting, reason: String? = nil,
@@ -81,6 +84,7 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, item, sent, state, reason, tried
+        case copyId = "copy_id"
         case vaultId = "vault_id", itemId = "item_id", baseRevision = "base_revision", createdAt = "created_at"
     }
 
@@ -98,6 +102,7 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         state = (try? c.decode(OfflineState.self, forKey: .state)) ?? .waiting
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         tried = (try? c.decodeIfPresent([String].self, forKey: .tried)) ?? nil
+        copyId = (try? c.decodeIfPresent(String.self, forKey: .copyId)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -113,6 +118,7 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         try c.encode(state, forKey: .state)
         try c.encode(reason, forKey: .reason)
         try c.encodeIfPresent(tried, forKey: .tried)
+        try c.encodeIfPresent(copyId, forKey: .copyId)
     }
 
     /// `body` goes out now: what was sent before is an earlier try.
@@ -406,6 +412,8 @@ public enum OfflineQueue {
         }
         old.state = .waiting
         old.reason = nil
+        // Another content: a copy made of the earlier one isn't this change's.
+        old.copyId = nil
         out[i] = old
         return out
     }
@@ -450,6 +458,20 @@ public enum OfflineQueue {
             if row.revision == c.baseRevision || landed { return .trash(revision: row.revision) }
             return .conflict(.trash)
         }
+    }
+
+    /// The user's decision on a conflict is on the server already, only its answer got lost (or
+    /// another device did the same): nothing is left to ask. `theirs`: the server's item, `copyThere`:
+    /// the item `copyId` names is there.
+    static func settled(_ c: OfflineChange, row: OfflineServerRow?, theirs: Item?, copyThere: Bool) -> Bool {
+        if copyThere { return true }
+        if c.kind == .trash { return row?.trashed ?? true }
+        guard let row, !row.trashed, let theirs, var mine = c.decodedItem else { return false }
+        if holds(mine, theirs) { return true }
+        // "Keep mine" went out with the other version's files, and its password in the history.
+        guard c.sentHere(row.data) else { return false }
+        mine.passwordHistory = theirs.passwordHistory
+        return holds(AttachmentList.withAttachments(of: theirs, mine), theirs)
     }
 
     /// After a failed request (`tries`: requests of this kind so far for the change).

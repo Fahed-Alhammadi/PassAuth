@@ -410,6 +410,8 @@ struct VaultNoticeSheet: View {
                 case .autofill: SettingsPageView(page: .autofill)
                 }
             }
+            // A settings page links to others ("Account security" on the AutoFill page).
+            .navigationDestination(for: SettingsPage.self) { SettingsPageView(page: $0) }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy) }
             }

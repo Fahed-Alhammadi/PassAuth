@@ -830,11 +830,25 @@ public final class VaultRepository {
     /// A sign-in or an unlock isn't done yet: a lock that comes now must still win, although
     /// nothing is open yet (`LockManager`).
     public var isOpening: Bool { openings > 0 }
+    /// Unlocks that wait for Face ID or Touch ID: nothing opens until the user answers.
+    @ObservationIgnored private var asking = 0
+    /// A sign-in or an unlock that goes on without the user (`isOpening`, but not while Face ID
+    /// asks): when the time is up, only this can open a vault nobody is there for.
+    public var opensUnattended: Bool { openings > asking }
+    /// The user asked for a sign-in or an unlock, or Face ID or Touch ID just recognised them: they
+    /// are there, also when nothing on the screen was touched (`LockManager`).
+    @ObservationIgnored public var onUserPresent: (@MainActor () -> Void)?
+    /// The biometric prompt and what it opens (tests answer it themselves).
+    @ObservationIgnored var askBiometrics: @Sendable (_ account: String, _ reason: String, _ cancelTitle: String) async -> Keychain.BiometricResult = { id, reason, cancel in
+        await Task.detached(priority: .userInitiated) { Keychain.readBiometric(id, reason: reason, cancelTitle: cancel) }.value
+    }
 
-    /// A sign-in or an unlock: under the lock, counted from when it was asked for.
-    func opening<T>(_ body: () async throws -> T) async throws -> T {
+    /// A sign-in or an unlock: under the lock, counted from when it was asked for. `biometric`: it
+    /// may have been started by the app itself, so only the answer shows that the user is there.
+    func opening<T>(biometric: Bool = false, _ body: () async throws -> T) async throws -> T {
         openings += 1
         defer { openings -= 1 }
+        if !biometric { onUserPresent?() }
         return try await lock.run(body)
     }
 
@@ -1260,13 +1274,17 @@ public final class VaultRepository {
     /// Unlock with Face ID / Touch ID. Returns false when the user cancelled. `cancelTitle`: the
     /// prompt's own way out, naming what follows.
     public func unlockWithBiometric(reason: String, cancelTitle: String = "Use master password") async throws -> Bool {
-        try await opening {
+        try await opening(biometric: true) {
             let s = store.get()
             let id = s.activeId
             guard let a = s.active else { throw UserError("Sign in first.") }
             guard a.biometric else { throw UserError("Biometric unlock is off.") }
             guard let bundle = a.bundle else { throw UserError("Unlock with your master password.") }
-            let result = await Task.detached(priority: .userInitiated) { Keychain.readBiometric(id, reason: reason, cancelTitle: cancelTitle) }.value
+            asking += 1
+            let result = await askBiometrics(id, reason, cancelTitle)
+            // Counted before anything else can ask whether the time is up.
+            if case .ok = result { onUserPresent?() }
+            asking -= 1
             switch result {
             case .cancelled:
                 return false
@@ -1458,7 +1476,6 @@ public final class VaultRepository {
             let s = store.get()
             let id = s.activeId
             if let only, only != id { return }
-            defer { if remote, let a = s.active, let t = s.tokens(id) { ended = endRemotely([(a.server, t)]) } }
             if forgetRememberToken, let a = s.active {
                 store.update { $0.secrets.rememberTokens[Secrets.accountKey(server: a.server, email: a.email)] = nil }
             }
@@ -1479,13 +1496,15 @@ public final class VaultRepository {
             store.deleteCache(id)
             store.deleteOfflineChanges(id)
             forgetAvatar(id)
+            // Forgotten here: ended there too, before anything waits for the next account's server.
+            store.update { $0.secrets.tokens[id] = nil }
+            if remote, let a = s.active, let t = s.tokens(id) { ended = endRemotely([(a.server, t)]) }
             let listed = s.file.accounts.filter { $0.value.isListed }
             if listed.count > 1 || listed[id] == nil {
                 await removeAccount(id)
             } else {
                 // The last account stays as a signed-out record, so the sign-in screen remembers the server and email.
                 store.update { st in
-                    st.secrets.tokens[id] = nil
                     st.file.accounts[id]?.biometric = false
                     st.file.accounts[id]?.bundle = nil
                     st.file.accounts[id]?.lastSync = 0
@@ -3176,6 +3195,8 @@ public final class VaultRepository {
         let queued: Bool = try await lock.run {
             lastWriteQueued = false
             lastAttempt = nil
+            // AutoFill may have saved next to the app (iPad) or while a sync was still asking.
+            if let session = sessions[activeId] { loadOfflineChanges(activeId, session) }
             let entry = try currentEntry(given, tries)
             let item = tries?.has(entry.enc.data) == true && given.enc.data != entry.enc.data ? overOwnTry(wanted, entry.item) : wanted
             let moving = targetVaultId != nil && targetVaultId != entry.vaultId
@@ -3200,7 +3221,8 @@ public final class VaultRepository {
     /// What an edit of `given` is saved on: the item as it is now, while its content is still the
     /// one editing started from (its vault got a new key, or a change that waited here went out while
     /// the editor was open: neither is a conflict, and a new item is never added a second time), or an
-    /// earlier try of this very save (`tries`).
+    /// earlier try of this very save (`tries`). A change that joined the list meanwhile (AutoFill
+    /// saved a new password, say) is a conflict: saving over it would lose it without a word.
     private func currentEntry(_ given: Entry, _ tries: OwnTries?) throws -> Entry {
         // No ciphertext: a new item that waited when its editor was kept over a lock (`EditDraft`).
         let waited = given.pending != nil || given.enc.data.isEmpty
@@ -3212,6 +3234,7 @@ public final class VaultRepository {
         if now.pending == nil, (now.deletedAt == nil) == (given.deletedAt == nil), tries?.has(now.enc.data) == true { return now }
         // The change that waited is on the server, and the item was changed again since.
         if waited && now.pending == nil { throw ConflictError(itemId: given.id) }
+        if let p = now.pending, p.kind != .trash { throw ConflictError(itemId: given.id) }
         return given
     }
 
@@ -3319,15 +3342,19 @@ public final class VaultRepository {
     }
 
     /// "Keep my version" after a conflict: `item` over the item as the server has it now, with the
-    /// password the other device set in its history and the files the item has now. Throws
-    /// `TrashedElsewhereError` when the item is in the trash there: an edit is never saved into
-    /// the trash, where the user wouldn't see it again.
-    public func overwriteItem(_ id: String, with item: Item) async throws {
-        try await sync()
+    /// password the other device set in its history and the files the item has now. Without a
+    /// connection it goes over the item as this device has it (with a change that waits here) and
+    /// waits like any save. Throws `TrashedElsewhereError` when the item is in the trash there: an
+    /// edit is never saved into the trash, where the user wouldn't see it again.
+    public func overwriteItem(_ id: String, with item: Item, tries: OwnTries? = nil) async throws {
+        try await syncBeforeSave()
         guard let fresh = vault?.get(id) else { throw UserError(OfflineText.deletedText) }
         if fresh.deletedAt != nil { throw TrashedElsewhereError(itemId: id) }
-        try await updateItem(fresh, AttachmentList.withAttachments(of: fresh.item, item.replacing(fresh.item, at: now)))
+        try await updateItem(fresh, AttachmentList.withAttachments(of: fresh.item, item.replacing(fresh.item, at: now)), tries: tries)
     }
+
+    /// A change to item `id` waits on this device: what a `ConflictError` was about, then.
+    public func changeWaitsHere(_ id: String) -> Bool { vault?.get(id)?.pending != nil }
 
     /// "Save mine as a new item": a copy with an id of its own. Files stay with the original.
     public func saveAsNewItem(_ item: Item, vaultId: String, id: String) async throws -> String {
@@ -3342,6 +3369,8 @@ public final class VaultRepository {
     }
 
     public func setFavorite(_ entry: Entry, _ favorite: Bool) async throws {
+        // On top of a change that waits here, whatever the screen still showed.
+        let entry = vault?.get(entry.id).flatMap { $0.pending != nil && $0.deletedAt == nil ? $0 : nil } ?? entry
         var i = entry.item
         i.favorite = favorite
         try await updateItem(entry, i)

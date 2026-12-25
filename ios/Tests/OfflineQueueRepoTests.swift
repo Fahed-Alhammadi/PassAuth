@@ -474,6 +474,84 @@ final class OfflineQueueRepoTests: XCTestCase {
         XCTAssertTrue(trashed)
     }
 
+    /// AutoFill saves a new password for a login that is open in the editor, without a connection
+    /// (`reload`: the app came back to the front in between; else it stayed there, as beside Safari
+    /// on an iPad). The editor's save must ask, and keeping its version keeps the password.
+    func testAPasswordAutoFillSavedMeanwhileIsNotLostToAnOpenEditor() async throws {
+        for (reload, waiting) in [(true, false), (false, false), (true, true), (false, true)] {
+            let what = "reload \(reload), waiting before \(waiting)"
+            ScriptedServer.reset()
+            SecureStore.wipeAll(directory: dir)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let f = try fixture()
+            ScriptedServer.syncBodies = [try syncBody(f)]
+            let repo = try await repo(f)
+            repo.networkAvailable = false
+            if waiting {
+                let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+                var first = e.item
+                first.notes = "first"
+                try await repo.updateItem(e, first)
+            }
+            let editor = try XCTUnwrap(repo.vault?.get(f.itemId))
+            // Nobody answers from here on.
+            ScriptedServer.handler = { r in r.path.hasPrefix("/api/sync") ? (503, Data("{}".utf8)) : nil }
+
+            // The extension: another process with the same files.
+            let store = SecureStore(directory: dir, role: .appExtension)
+            store.load()
+            let fill = VaultRepository(store: store, api: ApiClient(store: store) { $0.protocolClasses = [ScriptedServer.self] }).allowingOlderServers()
+            try await fill.unlock(password: password, secretKey: nil)
+            fill.networkAvailable = false
+            let there = try XCTUnwrap(fill.vault?.get(f.itemId))
+            var changed = there.item
+            changed.login?.password = "from-autofill"
+            try await fill.updateItem(there, changed)
+
+            if reload { await repo.refreshIfStale() }
+            var mine = editor.item
+            mine.login?.username = "bob"
+            do {
+                try await repo.updateItem(editor, mine)
+                XCTFail("expected the question: \(what)")
+            } catch { XCTAssertTrue(error is ConflictError, "\(what): \(error)") }
+            XCTAssertTrue(repo.changeWaitsHere(f.itemId), what)
+            XCTAssertEqual(repo.vault?.get(f.itemId)?.item.login?.password, "from-autofill", what)
+            let gone = await repo.trashedElsewhere(f.itemId)
+            XCTAssertFalse(gone, what)
+
+            // "Keep my version", still without a connection.
+            try await repo.overwriteItem(f.itemId, with: mine)
+            XCTAssertTrue(repo.lastWriteQueued, what)
+            XCTAssertEqual(repo.offlineChanges.count, 1, what)
+            let kept = try XCTUnwrap(repo.vault?.get(f.itemId)?.item)
+            XCTAssertEqual(kept.login?.username, "bob", what)
+            XCTAssertEqual(kept.login?.password, "pw-1", what)
+            XCTAssertEqual(kept.passwordHistory.first?.password, "from-autofill", what)
+            ScriptedServer.handler = nil
+            repo.networkAvailable = true
+            try await repo.sync()
+            try await until("sent") { repo.offlineChanges.isEmpty }
+            XCTAssertEqual(try decrypt(f, try XCTUnwrap(writes("PUT").last)).passwordHistory.first?.password, "from-autofill", what)
+        }
+    }
+
+    /// The star on a screen that didn't show AutoFill's save yet goes on top of it.
+    func testAFavoriteGoesOnTopOfAWaitingChange() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f)]
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let shown = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var item = shown.item
+        item.login?.password = "pw-2"
+        try await repo.updateItem(shown, item)
+        try await repo.setFavorite(shown, true)
+        let now = try XCTUnwrap(repo.vault?.get(f.itemId)?.item)
+        XCTAssertTrue(now.favorite)
+        XCTAssertEqual(now.login?.password, "pw-2")
+    }
+
     /// An editor opened on an item that waited, while its change went out: Save goes on from the row
     /// that landed. No second item for a new one, no question about the user's own change.
     func testAnEditorOpenedOnAWaitingChangeSavesAfterItWasSent() async throws {
