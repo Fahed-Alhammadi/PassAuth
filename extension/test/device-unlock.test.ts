@@ -5,14 +5,14 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { type FakeChrome, FakeEvent, installChrome } from "./chrome";
 import { accountRecord, type FakeServer, fakeServer } from "./fake-server";
-import { expectReject } from "./helpers";
+import { deferred, expectReject } from "./helpers";
 
 vi.mock("../src/wasm/passauth_core", async () => (await import("./fake-core")).module());
 
 const vault = await import("../src/background/vault");
 const { checkDevice, removeDevice, setDevice, unlockWithDevice } = await import("../src/background/device-unlock");
 const { setPin, unlockWithPin } = await import("../src/background/pin");
-const { deviceUnlocks, local } = await import("../src/background/storage");
+const { deviceUnlocks, local, serial } = await import("../src/background/storage");
 const { popupHandlers } = await import("../src/background/handlers/popup");
 const { forgetServerFeatures, setSessionLostHandler } = await import("../src/background/api");
 // As main.ts wires it.
@@ -25,9 +25,6 @@ const secret = (n = 7) => btoa(String.fromCharCode(...new Uint8Array(32).fill(n)
 const PRF = secret();
 const KEY = "deviceUnlock:a1";
 const settle = (ms = 15) => new Promise((r) => setTimeout(r, ms));
-const ticks = async (n: number) => {
-  for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
-};
 const copy = (id = "a1") => fake.local.data.get(`deviceUnlock:${id}`) as Record<string, unknown> | undefined;
 const keysHeld = () => [...fake.session.data.keys()].filter((k) => k.startsWith("unlocked:"));
 const unlock = (prf = PRF, id = "a1", cred = CRED) => unlockWithDevice(id, cred, prf);
@@ -154,7 +151,6 @@ test("a session the server refused removes it, while unlocked and while locked",
     server.handlers["GET /sync/revision"] = () => ({ status: 401, body: { error: "unauthorized" } });
     server.handlers["GET /sync"] = () => ({ status: 401, body: { error: "unauthorized" } });
     server.handlers["POST /auth/refresh"] = () => ({ status: 401, body: { error: "unauthorized" } });
-    if (locked) await fake.chrome.storage.local.remove([]);
     await (locked ? vault.unlock("nope") : vault.sync()).catch(() => {});
     await settle();
     expect(copy(), `locked: ${locked}`).toBeUndefined();
@@ -287,81 +283,105 @@ const ENDS = {
   "turning it off": () => removeDevice(),
 };
 
-test.each(Object.keys(ENDS) as (keyof typeof ENDS)[])(
-  "%s during an unlock, at any moment: no keys are left unless the unlock was through first",
-  async (what) => {
-    let ended = 0;
-    // Before the unlock (it was on its way already) and after it began.
-    for (let n = -8; n < 26; n++) {
-      await on(twoAccounts());
-      // Signing out must also win for the last of several accounts.
-      await vault.lockAll();
-      const at = `${what}, ${n}`;
-      let ending: Promise<unknown>;
-      let result: Promise<string>;
-      const go = () =>
-        unlock().then(
-          (r) => (r.unlocked ? "open" : "no"),
-          (e) => e.code as string,
-        );
-      if (n < 0) {
-        ending = ENDS[what]();
-        await ticks(-n - 1);
-        result = go();
-      } else {
-        result = go();
-        await ticks(n);
-        ending = ENDS[what]();
-      }
-      const r = await result;
-      await ending;
-      await settle(3);
-      // Another way out than "turning it off" ends an unlock that was through, too.
-      if (r !== "open" || (what !== "turning it off" && what !== "a switch")) {
-        // (An unlock that begins after a lock was done is simply an unlock.)
-        if (r === "open" && what === "lock" && n < 0) continue;
-        ended++;
-        expect(vault.owner().id, at).toBe("");
-        expect(keysHeld(), at).toStrictEqual([]);
-        expect(await vault.anyUnlocked(), at).toBe(false);
-      }
-      if (what !== "lock" && what !== "a switch") expect(copy(), at).toBeUndefined();
-    }
-    expect(ended).toBeGreaterThan(3);
-  },
-  60_000,
-);
-
-test("signing out, or a setting that ends quick unlock, while it is being set up leaves no copy", async () => {
-  const set = (patch: object) => popupHandlers.settings.run({ type: "settings", patch } as never) as Promise<unknown>;
-  const ends = { ...ENDS, never: () => set({ vaultTimeout: "never" }), action: () => set({ timeoutAction: "logout" }) };
-  for (const what of ["sign out", "the timeout's sign-out", "a refused session", "never", "action"] as const) {
-    for (let n = 0; n < 22; n++) {
-      await signedIn();
-      const setting = setDevice("pw", CRED, PRF).catch(() => {});
-      await ticks(n);
-      await ends[what]();
-      await setting;
-      await settle(3);
-      expect(copy(), `${what}, ${n}`).toBeUndefined();
+/**
+ * Run `work` and, right when its `k`-th storage access answers (the moment it waits), start `event` and give it time.
+ * Resolves with what came of the work and whether the event was reached.
+ */
+async function interrupted<T>(k: number, work: () => Promise<T>, event: () => Promise<unknown>): Promise<{ result: T | "refused"; reached: boolean }> {
+  let calls = 0;
+  let over = false;
+  let ending: Promise<unknown> | undefined;
+  const areas = [fake.local, fake.session].map((area) => ({ area, was: { get: area.get, set: area.set, remove: area.remove } }));
+  for (const { area, was } of areas) {
+    for (const name of ["get", "set", "remove"] as const) {
+      area[name] = (async (arg: never) => {
+        const answer = await (was[name] as (this: unknown, arg: never) => Promise<unknown>).call(area, arg);
+        if (++calls === k && !over) {
+          for (const a of areas) Object.assign(a.area, a.was);
+          ending = event().catch(() => {});
+          // (Not until it is done: it may wait for the storage queue the work is holding.)
+          await Promise.race([ending, settle(20)]);
+        }
+        return answer;
+      }) as never;
     }
   }
-}, 60_000);
+  const result = await work().catch(() => "refused" as const);
+  over = true;
+  for (const a of areas) Object.assign(a.area, a.was);
+  await ending;
+  await settle(5);
+  return { result, reached: !!ending };
+}
+const nothingOpen = async (at: string) => {
+  expect(vault.owner().id, at).toBe("");
+  expect(keysHeld(), at).toStrictEqual([]);
+  expect(await vault.anyUnlocked(), at).toBe(false);
+};
+const opens = () => unlock().then((r) => (r.unlocked ? ("open" as const) : ("refused" as const)));
 
-test("a PIN unlock notices a sign-out too, although nothing was loaded when it came", async () => {
-  for (let n = 0; n < 16; n++) {
+test.each(Object.keys(ENDS) as (keyof typeof ENDS)[])(
+  "%s at every moment of an unlock: it wins, unless the unlock was through first",
+  async (what) => {
+    let k = 1;
+    for (; ; k++) {
+      await on(twoAccounts());
+      await vault.lockAll();
+      const { result, reached } = await interrupted(k, opens, ENDS[what]);
+      if (!reached) break;
+      // A switch and turning it off leave an account that was open already as it is.
+      if (result !== "open" || (what !== "turning it off" && what !== "a switch")) await nothingOpen(`${what}, ${k}`);
+      if (what !== "lock" && what !== "a switch") expect(copy(), `${what}, ${k}`).toBeUndefined();
+    }
+    expect(k).toBeGreaterThan(8);
+  },
+  30_000,
+);
+
+test("a sign-out that began before the unlock, its removals still waiting in the storage queue: it wins", async () => {
+  for (const what of ["a refused session", "sign out", "the timeout's sign-out"] as const) {
+    await on();
+    await vault.lockAll();
+    const held = deferred();
+    void serial(() => held.promise);
+    // The keys' part of it (the server and the queued writes come around it).
+    const ending = what === "the timeout's sign-out" ? vault.logoutAll() : vault.clearUnlocked("a1");
+    await settle();
+    const opening = opens().catch(() => "refused");
+    await settle();
+    held.resolve();
+    expect(await opening, what).toBe("refused");
+    await ending;
+    await nothingOpen(what);
+  }
+});
+
+test("signing out, or a setting that ends quick unlock, at every moment of its setup leaves no copy", async () => {
+  const set = (patch: object) => popupHandlers.settings.run({ type: "settings", patch } as never) as Promise<unknown>;
+  const ends = { ...ENDS, never: () => set({ vaultTimeout: "never" }), action: () => set({ timeoutAction: "logout" }) };
+  for (const what of ["sign out", "a refused session", "never", "action"] as const) {
+    let k = 1;
+    for (; ; k++) {
+      await signedIn();
+      const { reached } = await interrupted(k, () => setDevice("pw", CRED, PRF), ends[what]);
+      if (!reached) break;
+      expect(copy(), `${what}, ${k}`).toBeUndefined();
+    }
+    expect(k).toBeGreaterThan(5);
+  }
+}, 30_000);
+
+test("a PIN unlock notices a sign-out too, at every moment, although nothing was loaded when it came", async () => {
+  let k = 1;
+  for (; ; k++) {
     await signedIn();
     await setPin("246810", "pw");
     await vault.lockAll();
-    const opening = unlockWithPin("246810").catch(() => {});
-    await ticks(n);
-    await local.set({ tokens: null }, "a1");
-    await vault.clearUnlocked("a1");
-    await opening;
-    await settle(3);
-    expect(vault.owner().id, `${n}`).toBe("");
-    expect(keysHeld(), `${n}`).toStrictEqual([]);
+    const { reached } = await interrupted(k, () => unlockWithPin("246810"), ENDS["a refused session"]);
+    if (!reached) break;
+    await nothingOpen(`${k}`);
   }
+  expect(k).toBeGreaterThan(4);
 }, 30_000);
 
 test("clearUnlocked raises the generation also while nothing is loaded", async () => {
