@@ -180,6 +180,22 @@ final class TestServer {
         throw Failure(description: "no item named \(name)")
     }
 
+    /// Every item the server holds for the account, decrypted; `trashed`: those in the trash.
+    func items(_ s: Session, trashed: Bool = false) async throws -> [[String: Any]] {
+        let sync = try await call("GET", "/sync", session: s)
+        var keys: [String: VaultKey] = [:]
+        for v in sync["vaults"] as? [[String: Any]] ?? [] {
+            let id = v["id"] as! String
+            keys[id] = try s.account.openVaultKey(vaultId: id, wrapped: v["wrapped_key"] as! String, kind: v["key_kind"] as! String,
+                                         keyEpoch: UInt64(v["key_epoch"] as? Int ?? 0), legacyAllowed: true)
+        }
+        return try (sync["items"] as? [[String: Any]] ?? []).compactMap { row in
+            guard (row["deleted_at"] is NSNull || row["deleted_at"] == nil) != trashed, let vaultId = row["vault_id"] as? String, let key = keys[vaultId] else { return nil }
+            let enc = EncryptedItem(id: row["id"] as! String, vaultId: vaultId, key: row["item_key"] as! String, data: row["data"] as! String)
+            return try JSONSerialization.jsonObject(with: Data(try key.decryptItem(encrypted: enc).utf8)) as? [String: Any]
+        }
+    }
+
     /// Create an item (item JSON in the web vault's format) in the account's own vault.
     func createItem(_ s: Session, _ item: [String: Any]) async throws {
         let sync = try await call("GET", "/sync", session: s)

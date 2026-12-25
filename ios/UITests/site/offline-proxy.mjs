@@ -3,12 +3,15 @@
 //     node offline-proxy.mjs 8092 http://127.0.0.1:8091
 //
 // GET /__down closes every connection and refuses new ones, GET /__up lets them through again.
+// GET /__lose/<status>: the server gets the next change to an item, but its answer is dropped: the
+// app sees <status> instead, or for 0 a connection that broke.
 import http from "node:http";
 import net from "node:net";
 
 const port = Number(process.argv[2]);
 const target = new URL(process.argv[3]);
 let down = false;
+let lose = null;
 const open = new Set();
 
 const server = http.createServer((req, res) => {
@@ -18,8 +21,19 @@ const server = http.createServer((req, res) => {
     if (down) for (const s of open) if (s !== req.socket) s.destroy();
     return;
   }
+  if (req.url.startsWith("/__lose/")) {
+    lose = Number(req.url.slice(8));
+    return res.end("ok");
+  }
   if (down) return req.socket.destroy();
+  const lost = lose !== null && req.method !== "GET" && req.url.startsWith("/api/items") ? lose : null;
+  if (lost !== null) lose = null;
   const out = http.request({ host: target.hostname, port: target.port, path: req.url, method: req.method, headers: req.headers }, (answer) => {
+    if (lost !== null) {
+      console.log(`${req.method} ${req.url.split("?")[0]}: ${answer.statusCode}, answered ${lost}`);
+      answer.resume();
+      return answer.on("end", () => (lost ? res.writeHead(lost).end() : req.socket.destroy()));
+    }
     res.writeHead(answer.statusCode, answer.headers);
     answer.pipe(res);
   });
