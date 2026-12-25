@@ -35,7 +35,7 @@ export const MIN_MASTER_PASSWORD = 10;
 export const NEW_KEY_KDF = { memoryMib: 128, iterations: 3 } as const;
 /** The strongest key-derivation minimums the core follows (`createAccountWithKdf` / `rewrapWithKdf` refuse more). */
 export const MAX_KDF = { memoryMib: 1024, iterations: 20 } as const;
-/** The web vault's idle lock, in minutes (the desktop app has its own vault timeout setting). */
+/** The web vault's longest idle lock and its default, in minutes (the desktop app has its own vault timeout setting). */
 export const WEB_LOCK_MINUTES = 15;
 /** The server's ceiling for `max_vault_timeout_minutes` (30 days). */
 const MAX_TIMEOUT_MINUTES = 43_200;
@@ -127,8 +127,15 @@ export function timeoutOptions(options: [VaultTimeout, string][], maxMinutes: nu
   return within.some(([v]) => v === maxMinutes) ? within : [...within, [maxMinutes, minutesLabel(maxMinutes)]];
 }
 
-/** The web vault's idle lock in minutes: its own 15, or the server's longest timeout when that is shorter. */
-export const webLockMinutes = (maxMinutes: number): number => (maxMinutes > 0 ? Math.min(WEB_LOCK_MINUTES, maxMinutes) : WEB_LOCK_MINUTES);
+/** The longest idle lock the web vault allows: its own 15 minutes, or the server's longest timeout when that is shorter. */
+const webLockLimit = (maxMinutes: number): number => (maxMinutes > 0 ? Math.min(WEB_LOCK_MINUTES, maxMinutes) : WEB_LOCK_MINUTES);
+
+/** The web vault's idle lock in minutes: the one chosen in this browser, never above `webLockLimit`. */
+export const webLockMinutes = (maxMinutes: number, chosen = WEB_LOCK_MINUTES): number => Math.min(chosen, webLockLimit(maxMinutes));
+
+/** The idle locks to choose from in the web vault, under the server's longest timeout. */
+export const webLockOptions = (maxMinutes: number): [VaultTimeout, string][] =>
+  timeoutOptions([1, 5, WEB_LOCK_MINUTES].map((m) => [m, minutesLabel(m)]), webLockLimit(maxMinutes));
 
 // --------------------------------------------------------------- violations
 
