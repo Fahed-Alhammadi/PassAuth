@@ -30,7 +30,7 @@ function originOf(url: string | undefined): string | undefined {
   }
 }
 
-/** Note a generated password that was copied or filled on the page at `url`. Nothing is kept while PassAuth is locked. */
+/** Note a generated password that was copied or filled on the page at `url` (callers leave a private window's out). Nothing is kept while PassAuth is locked. */
 export async function noteGenerated(value: string, url?: string): Promise<void> {
   if (!value || !(await vault.ensureUnlocked())) return;
   const owner = vault.owner();

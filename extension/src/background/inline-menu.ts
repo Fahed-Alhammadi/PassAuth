@@ -38,7 +38,7 @@ import { sameSiteAsTab, senderUrl } from "./senders";
 import { baseDomain, parse } from "./site";
 import { hideSite, isHidden, webFrame } from "./sites";
 import { getSettings, local } from "./storage";
-import { type FrameTarget, toTab, toTabQuietly } from "./tabs";
+import { type FrameTarget, isPrivate, toTab, toTabQuietly } from "./tabs";
 import { notifyTab } from "./toast";
 import * as vault from "./vault";
 
@@ -401,7 +401,7 @@ export async function fillStrongPassword(tabId: number, frame: FrameTarget & { u
   const r = await toTab(tabId, { type: "fill:generated", password, origin, ...(field === "context" ? { field } : {}) }, frame).catch(() => null);
   if (!r?.filled) throw new AppError(CANT_FILL, "PassAuth couldn't fill the new password.", true);
   await rememberGenerated(tabId, frame.url, typeof r.username === "string" ? r.username : "", password);
-  await noteGenerated(password, frame.url).catch(logged("Keeping a generated password"));
+  await noteGenerated(password, (await isPrivate(tabId)) ? undefined : frame.url).catch(logged("Keeping a generated password"));
 }
 
 /**

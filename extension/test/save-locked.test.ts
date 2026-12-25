@@ -140,6 +140,55 @@ test("a login whose tab went on to another site: no prompt there, the popup offe
   expect(fake.sentToTabs.filter((s) => s.message.type === "toast")).toHaveLength(0);
 });
 
+test("a login submitted while the one before is still being saved stays, and is offered next", async () => {
+  await vault.unlock("pw");
+  await submit("alex", "first");
+  const offer = (await ask({ type: "saves:offer", tabId: 1 })).data;
+  let go = () => {};
+  const slow = new Promise<void>((r) => (go = r));
+  let sending = false;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST" && String(url).endsWith("/items")) {
+      sending = true;
+      await slow;
+    }
+    return server.fetch(url, init);
+  });
+  const saving = ask({ type: "saves:answer", id: offer.id, accept: "save", target: "new" });
+  await vi.waitFor(() => expect(sending).toBe(true));
+  await submit("sam", "second");
+  fake.sentToTabs.length = 0;
+  go();
+  expect((await saving).data).toStrictEqual({ done: "saved" });
+  expect((await ask({ type: "saves:offer", tabId: 1 })).data).toMatchObject({ username: "sam" });
+  // Only the answered one's own prompt is closed.
+  const next = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  const closed = fake.sentToTabs.filter((s) => s.message.type === "save:close").map((s) => s.message.nonce);
+  expect(closed).toHaveLength(1);
+  expect(closed[0]).toBeTruthy();
+  expect(closed[0]).not.toBe(next);
+});
+
+test("typed in a private window while locked: the dot and the offer only on private tabs, and the other way round", async () => {
+  fake.tabs.set(1, { ...TAB, active: true, incognito: true });
+  fake.tabs.set(2, { ...TAB, id: 2, windowId: 2, active: true });
+  const from = (id: number, incognito: boolean) => ({ ...page(), tab: { id, url: TAB.url, incognito } }) as chrome.runtime.MessageSender;
+  await ask({ type: "page:submitted", username: "hidden", password: "pw-1" }, from(1, true));
+  await vi.waitFor(() => expect(fake.action.badges.get(1)?.text).toBe(" "));
+  expect(fake.action.badges.get(2)?.text).not.toBe(" ");
+  expect(fake.action.title).not.toContain("login you just used");
+  await vault.unlock("pw");
+  expect((await ask({ type: "saves:offer", tabId: 2 })).data).toBe(null);
+  expect((await ask({ type: "saves:offer" })).data).toBe(null);
+  expect((await ask({ type: "saves:offer", tabId: 1 })).data).toMatchObject({ whileLocked: true, username: "hidden" });
+
+  await vault.lockAll();
+  await ask({ type: "page:submitted", username: "open", password: "pw-2" }, from(2, false));
+  await vault.unlock("pw");
+  expect((await ask({ type: "saves:offer", tabId: 2 })).data).toMatchObject({ username: "open" });
+  expect((await ask({ type: "saves:offer", tabId: 1 })).data).toMatchObject({ username: "hidden" });
+});
+
 test("only the popup may ask for these offers", async () => {
   await vault.unlock("pw");
   for (const msg of [{ type: "saves:offer" }, { type: "saves:answer", id: "x", accept: "save" }]) expect(await ask(msg, page())).toMatchObject({ ok: false, code: "not_allowed" });

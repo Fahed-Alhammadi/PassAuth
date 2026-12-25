@@ -35,6 +35,17 @@ test("the newest come first, once each, at most MAX_RECENT, with the site only",
   expect(JSON.stringify([...fake.local.data])).not.toContain("pw-5");
 });
 
+test("the site of a private window isn't kept with a password copied there", async () => {
+  const { copyStrongPassword } = await import("../src/background/commands");
+  fake.tabs.set(8, { id: 8, url: "https://private.example/join", windowId: 1, incognito: true });
+  fake.tabs.set(9, { id: 9, url: "https://shop.example.com/join", windowId: 2 });
+  // The password itself is kept (the fake core always makes the same one).
+  await copyStrongPassword(8);
+  expect((await recentPasswords()).map((r) => r.url)).toStrictEqual([undefined]);
+  await copyStrongPassword(9);
+  expect((await recentPasswords()).map((r) => r.url)).toStrictEqual(["https://shop.example.com"]);
+});
+
 test("a lock and an account switch remove them; while locked nothing is kept", async () => {
   await noteGenerated("pw-a");
   expect(kept()).toStrictEqual(["generated:a1"]);

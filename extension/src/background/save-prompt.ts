@@ -16,7 +16,7 @@
  * - a login typed while PassAuth was locked. Nothing in the page tells (a page must not learn the lock state): it stays
  *   in this worker's memory only, for at most SAVE_MS, bound to the account, and is offered after the unlock. Sign-out,
  *   an account switch or another server drop it; a lock doesn't (it was typed while locked). Whether the vault has it
- *   already is only looked up after the unlock.
+ *   already is only looked up after the unlock. One typed in a private window shows its dot and is offered only there.
  */
 
 import { siteHost } from "@web/lib/types";
@@ -37,7 +37,7 @@ import { sameSiteAsTab, senderUrl } from "./senders";
 import { applyToLogin, baseDomain, chosenTarget, NEW_LOGIN, parse, planSave, type SaveTarget } from "./site";
 import { webFrame } from "./sites";
 import { getSettings, local } from "./storage";
-import { type FrameTarget, TOP_FRAME, toTab, toTabQuietly } from "./tabs";
+import { type FrameTarget, isPrivate, TOP_FRAME, toTab, toTabQuietly } from "./tabs";
 import { notifyTab } from "./toast";
 import * as vault from "./vault";
 
@@ -88,6 +88,8 @@ interface LockedSave extends Expiring {
   url: string;
   username: string;
   password: string;
+  /** Typed in a private window: only private tabs show the dot and offer it. */
+  incognito: boolean;
   plan?: Pick<PendingSave, "target" | "targets" | "addTo">;
 }
 
@@ -125,23 +127,23 @@ function watchLocked() {
 const KEEP_AWAKE_MS = 20_000;
 
 /** Keep what was typed while PassAuth was locked, for the offer after the unlock. */
-function keepLocked(s: Pick<LockedSave, "accountId" | "url" | "username" | "password">) {
+function keepLocked(s: Pick<LockedSave, "accountId" | "url" | "username" | "password" | "incognito">) {
   const site = baseDomain(parse(s.url)?.hostname ?? "");
   // The same user name on the same site again (a wrong password first): only the last one counts.
-  const others = liveLocked().filter((o) => o.accountId !== s.accountId || o.username !== s.username || baseDomain(parse(o.url)?.hostname ?? "") !== site);
+  const others = liveLocked().filter((o) => o.accountId !== s.accountId || o.incognito !== s.incognito || o.username !== s.username || baseDomain(parse(o.url)?.hostname ?? "") !== site);
   lockedSaves = [...others, { ...s, id: crypto.randomUUID(), expires: Date.now() + SAVE_MS }].slice(-MAX_LOCKED);
   savesChanged();
   watchLocked();
 }
 
 /**
- * Whether a login waits for the popup, for the toolbar icon: one typed while locked (whatever the tab), or a pending save
- * of tab `tabId`. Only for the account active now, `accountId`.
+ * Whether a login waits for the popup, for the toolbar icon: one typed while locked (whatever the tab, but a private
+ * window's only for a private `tab`), or a pending save of tab `tab.id`. Only for the account active now, `accountId`.
  */
-export async function saveWaiting(accountId: string, tabId?: number): Promise<boolean> {
+export async function saveWaiting(accountId: string, tab: { id?: number | undefined; incognito?: boolean } = {}): Promise<boolean> {
   if (!accountId) return false;
-  if (liveLocked().some((s) => s.accountId === accountId)) return true;
-  const p = tabId === undefined ? undefined : await saves.get(tabId);
+  if (liveLocked().some((s) => s.accountId === accountId && s.incognito === !!tab.incognito)) return true;
+  const p = tab.id === undefined ? undefined : await saves.get(tab.id);
   if (p?.accountId !== accountId) return false;
   goneAt(p.expires);
   return true;
@@ -273,7 +275,7 @@ export async function onSubmitted(sender: Sender, username: string, password: st
   if (!unlocked) {
     // Signed in but locked: offered in the popup after the unlock. The page gets the answer it gets when there is
     // nothing to offer.
-    if (tokens && activeId) keepLocked({ accountId: activeId, url: page.href, username: user, password });
+    if (tokens && activeId) keepLocked({ accountId: activeId, url: page.href, username: user, password, incognito: sender.tab?.incognito === true });
     return false;
   }
   // Update a login the vault already has for this site instead of saving a second one.
@@ -588,12 +590,14 @@ const inTab = (tabId: number, p: PendingSave): Waiting => ({
   key: p.nonce,
   itemId: p.itemId,
   p,
+  // Saving can take a while: a login submitted in this tab meanwhile has its own record and prompt, which stay.
   async remove() {
-    await saves.remove(tabId);
+    if ((await saves.get(tabId))?.nonce === p.nonce) await saves.remove(tabId);
     forgetNonce(p.nonce);
-    await closePrompt(tabId);
+    await closePrompt(tabId, p.nonce);
   },
   async replan(plan) {
+    if ((await saves.get(tabId))?.nonce !== p.nonce) return;
     const { addTo: _old, ...rest } = p;
     await saves.put(tabId, { ...rest, ...plan });
   },
@@ -618,15 +622,16 @@ export async function answer(sender: Sender, nonce: string, accept: "save" | "ne
 
 const lockedOffer = (s: LockedSave, plan: NonNullable<LockedSave["plan"]>): PopupSave => ({ id: s.id, whileLocked: true, ...offerFields({ ...s, ...plan }) });
 
-/** saves:offer: the login that waits for an answer in the popup (the vault is open): tab `tabId`'s own first, then the newest one typed while locked. */
+/** saves:offer: the login that waits for an answer in the popup (the vault is open): tab `tabId`'s own first, then the newest one typed while locked (in a private window: only there). */
 export async function popupOffer(tabId?: number): Promise<PopupSave | null> {
   const p = await pendingOf(tabId);
   if (p) return { id: p.itemId, ...offerFields(p) };
   // One that ran out while the worker slept goes now, and with it the dot on the toolbar icon.
   await saves.all();
   const { activeId } = await local.get();
+  const incognito = await isPrivate(tabId);
   for (const s of [...liveLocked()].reverse()) {
-    if (s.accountId !== activeId) continue;
+    if (s.accountId !== activeId || s.incognito !== incognito) continue;
     const plan = await planFor(s.url, s.username, s.password);
     if (plan) {
       s.plan = plan;

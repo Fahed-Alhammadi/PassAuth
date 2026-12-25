@@ -444,6 +444,50 @@ test("a page that aborts before the window opened gets no window", async () => {
   expect(w.opened.length).toBe(before);
 });
 
+test("an abort while the worker is still starting counts: the dead request never takes the tab, the page's next one does", async () => {
+  await withPasskey();
+  const open = v.ensureUnlocked;
+  let ready = () => {};
+  const started = new Promise<void>((r) => (ready = r));
+  let asked = 0;
+  v.ensureUnlocked = async () => {
+    asked++;
+    await started;
+    return true;
+  };
+  try {
+    const t = ++tab;
+    const before = w.opened.length;
+    // Aborted at once, and aborted while the vault opens.
+    const first = get(t, { bridgeId: "g1" });
+    cancelPasskey(t, 0, "g1");
+    const second = get(t, { bridgeId: "g2" });
+    await vi.waitFor(() => expect(asked).toBe(2));
+    cancelPasskey(t, 0, "g2");
+    const live = get(t, { bridgeId: "g3" });
+    await vi.waitFor(() => expect(asked).toBe(3));
+    ready();
+    expect(await first).toStrictEqual(CANCELLED);
+    expect(await second).toStrictEqual(CANCELLED);
+    await vi.waitFor(() => expect(w.opened.length).toBe(before + 1));
+    await decide(idOf(w.opened.at(-1)), true);
+    expect("result" in (await live)).toBe(true);
+    expect(w.opened.length).toBe(before + 1);
+  } finally {
+    v.ensureUnlocked = open;
+  }
+});
+
+test("closing the tab while the worker is still starting ends its requests too", async () => {
+  await withPasskey();
+  const t = ++tab;
+  const before = w.opened.length;
+  const reply = get(t);
+  cancelPasskeysInTab(t);
+  expect(await reply).toStrictEqual(CANCELLED);
+  expect(w.opened.length).toBe(before);
+});
+
 // ------------------------------------------------------------------ locked: an unlock step first (ext-bg-6)
 
 /** PassAuth is locked, with an account signed in. */
@@ -615,7 +659,7 @@ test("required and not verified: the window asks for the master password; Cancel
     return { id: idOf(w.opened.at(-1)), done };
   };
   const first = await choose();
-  expect(await pendingRequest(first.id)).toMatchObject({ kind: "get", needsPassword: true, candidates: [{ userName: "alex@example.com" }] });
+  expect(await pendingRequest(first.id)).toMatchObject({ kind: "get", needsPassword: true, fromMenu: true, candidates: [{ userName: "alex@example.com" }] });
   expect(codeOf(await decide(first.id, true).catch((e) => e))).toBe(PASSWORD_REQUIRED);
   await decide(first.id, false);
   await first.done;

@@ -32,3 +32,6 @@ export function toTabQuietly<K extends keyof ContentCommandApi>(tabId: number, c
 }
 
 export const TOP_FRAME: FrameTarget = { frameId: 0 };
+
+/** Whether the tab is in a private window (no tab, or one that is gone: not). */
+export const isPrivate = async (tabId: number | undefined): Promise<boolean> => tabId !== undefined && (await chrome.tabs.get(tabId).catch(() => undefined))?.incognito === true;

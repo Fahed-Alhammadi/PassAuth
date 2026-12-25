@@ -303,9 +303,11 @@ export function PasskeyConfirm({ requestId }: { requestId: string }) {
         <SheetActions
           quiet={
             <>
-              <button type="button" className="btn btn-text" disabled={busy} onClick={() => decide(false, true)}>
-                Use a security key or another device
-              </button>
+              {!info.fromMenu && (
+                <button type="button" className="btn btn-text" disabled={busy} onClick={() => decide(false, true)}>
+                  Use a security key or another device
+                </button>
+              )}
               <button type="button" className="btn btn-text" disabled={busy} onClick={() => decide(false)}>
                 Cancel
               </button>

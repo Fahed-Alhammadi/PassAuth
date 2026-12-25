@@ -104,6 +104,7 @@ export interface FakeTab {
   url: string;
   windowId: number;
   active?: boolean;
+  incognito?: boolean;
 }
 
 export const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";

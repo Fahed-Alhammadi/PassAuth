@@ -91,7 +91,7 @@ export async function copyStrongPassword(tabId?: number) {
   const value = await vault.generate(req.mode, { ...req.options });
   await copy(value);
   const page = tabId === undefined ? undefined : await chrome.tabs.get(tabId).catch(() => undefined);
-  await noteGenerated(value, page?.url).catch(logged("Keeping a generated password"));
+  await noteGenerated(value, page?.incognito ? undefined : page?.url).catch(logged("Keeping a generated password"));
   const { clearClipboard } = await getSettings();
   if (tabId !== undefined) await notifyTab(tabId, copiedText(req.mode === "passphrase" ? "passphrase" : "generated", clearClipboard));
 }

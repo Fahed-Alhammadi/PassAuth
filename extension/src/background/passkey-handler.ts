@@ -134,6 +134,8 @@ interface Pending {
   uv: UserVerification;
   /** The window asks for the master password: the site requires user verification and it wasn't entered recently. */
   needsPassword: boolean;
+  /** Chosen in the inline menu: the browser's own list is still open for the site, so there is nothing to hand over. */
+  fromMenu?: true;
   /** The page had a user gesture when it asked. */
   activated: boolean;
   tabId: number;
@@ -160,6 +162,8 @@ interface Slot {
   over?: true;
 }
 const slots = new Map<number, Slot>();
+/** Requests that arrived but aren't taken up yet (the worker is starting, the vault opening): an abort must find them too. */
+const arriving = new Set<{ tabId: number; slot: Slot }>();
 
 /** One request's window, kept from the unlock step to the confirmation. */
 interface RequestWindow {
@@ -223,20 +227,20 @@ export const passkeysOffered = async (): Promise<boolean> => !!(await local.get(
 
 /**
  * One request per tab: a page can't stack windows or steal focus repeatedly. A request left behind by a page that has
- * gone since (the tab reloaded or navigated) is closed instead of blocking the tab until it times out. Null: the tab is
- * busy with another request of the same page.
+ * gone since (the tab reloaded or navigated) is closed instead of blocking the tab until it times out; one that is over
+ * already doesn't block it either. False: the tab is busy with another request of the same page.
  */
-function takeSlot(r: { tabId: number; frameId: number; bridgeId: string; documentId?: string | undefined }): Slot | null {
-  const busy = slots.get(r.tabId);
-  if (busy) {
-    if (!busy.documentId || !r.documentId || busy.documentId === r.documentId) return null;
+function takeSlot(tabId: number, slot: Slot): boolean {
+  const busy = slots.get(tabId);
+  if (busy && !busy.over) {
+    if (!busy.documentId || !slot.documentId || busy.documentId === slot.documentId) return false;
     busy.over = true;
-    for (const p of [...pending.values()]) if (p.tabId === r.tabId) p.decide({ accept: false, verified: false, why: "gone" });
+    for (const p of [...pending.values()]) if (p.tabId === tabId) p.decide({ accept: false, verified: false, why: "gone" });
   }
-  const slot: Slot = { documentId: r.documentId, frameId: r.frameId, bridgeId: r.bridgeId };
-  slots.set(r.tabId, slot);
-  return slot;
+  slots.set(tabId, slot);
+  return true;
 }
+const slotOf = (r: Pick<PasskeyMessage, "frameId" | "bridgeId"> & { documentId?: string | undefined }): Slot => ({ documentId: r.documentId, frameId: r.frameId, bridgeId: r.bridgeId });
 
 /** The request is through: its window closes, and the tab is free again (unless another request took over: it has the slot by now). */
 function release(tabId: number, slot: Slot, win: RequestWindow) {
@@ -247,6 +251,17 @@ function release(tabId: number, slot: Slot, win: RequestWindow) {
 const BUSY = "Another passkey request is already open in this tab.";
 
 export async function handlePasskey(msg: PasskeyMessage): Promise<Reply> {
+  // Known before anything is awaited: the page may abort it at once.
+  const mine = { tabId: msg.tabId, slot: slotOf(msg) };
+  arriving.add(mine);
+  try {
+    return await takeUp(msg, mine.slot);
+  } finally {
+    arriving.delete(mine);
+  }
+}
+
+async function takeUp(msg: PasskeyMessage, slot: Slot): Promise<Reply> {
   // The user just cancelled in this tab (or the page aborted): no window again without a fresh click or key press.
   if (!msg.activated && backedOff(msg.tabId)) return notAllowed();
   // The server's key page in PassAuth's security-key window (two-step-key.ts; top-level frame, key page origin): the
@@ -260,9 +275,10 @@ export async function handlePasskey(msg: PasskeyMessage): Promise<Reply> {
   const open = await ensureUnlocked().catch(loggedAs(false, "Opening the vault for a passkey"));
   const locked = !open && msg.activated && (await lockStatus().catch(() => null)) === "locked";
   if (!open && !locked) return FALLBACK;
+  // Aborted meanwhile: it never takes the tab, which the page's next request may need.
+  if (slot.over) return notAllowed();
   // Checked and taken in one go: requests that arrive together can't all pass it.
-  const slot = takeSlot(msg);
-  if (!slot) return notAllowed(BUSY);
+  if (!takeSlot(msg.tabId, slot)) return notAllowed(BUSY);
   const win: RequestWindow = { id: crypto.randomUUID() };
   try {
     return await handle(msg, slot, win, locked);
@@ -445,8 +461,8 @@ export async function signInFromMenu(page: MenuPage, credentialId: string): Prom
   if (!w) throw notWaiting();
   const { bridgeId, options } = w;
   const at = { origin: page.origin, tabId: page.tabId, frameId: page.frameId, bridgeId, documentId: page.documentId, activated: true };
-  const slot = takeSlot(at);
-  if (!slot) throw new AppError(CANT_FILL, BUSY);
+  const slot = slotOf(at);
+  if (!takeSlot(page.tabId, slot)) throw new AppError(CANT_FILL, BUSY);
   // Closing the window locks PassAuth with the timeout "Immediately": it stays until the passkey has signed.
   const win: RequestWindow = { id: crypto.randomUUID(), keep: true };
   try {
@@ -458,7 +474,7 @@ export async function signInFromMenu(page: MenuPage, credentialId: string): Prom
     if (uv === "required" && !verified) {
       const rpId = effectiveRpId(options.rpId, page.origin);
       // The site's own timeout doesn't count for a request like this one: the window waits the usual two minutes.
-      const d = await confirm({ ...at, kind: "get", rpId, userName: "", candidates: [candidate(chosen)], uv, needsPassword: true }, DEFAULT_TIMEOUT_MS, slot, win);
+      const d = await confirm({ ...at, kind: "get", rpId, userName: "", candidates: [candidate(chosen)], uv, needsPassword: true, fromMenu: true }, DEFAULT_TIMEOUT_MS, slot, win);
       if (!d.accept) return;
       verified = d.verified;
     }
@@ -689,21 +705,25 @@ export async function decide(id: string, accept: boolean, credentialId?: string,
   p.decide({ accept, credentialId, fallback, verified, ...(accept ? {} : { why: "user" as const }) });
 }
 
+/** The tab's requests: the one it is busy with and those not taken up yet. */
+function slotsIn(tabId: number): Slot[] {
+  const busy = slots.get(tabId);
+  return [...(busy ? [busy] : []), ...[...arriving].filter((a) => a.tabId === tabId).map((a) => a.slot)];
+}
+
 /**
  * The page aborted or timed out its request (`gone`: the page itself went away): close the window without creating
  * or using anything. An abort holds the tab back like a cancel (a page can't open, abort and reopen the window in a
  * loop); a page that went away doesn't.
  */
 export function cancelPasskey(tabId: number, frameId: number, bridgeId: string, gone = false) {
-  const slot = slots.get(tabId);
-  if (slot && slot.frameId === frameId && slot.bridgeId === bridgeId) slot.over = true;
+  for (const slot of slotsIn(tabId)) if (slot.frameId === frameId && slot.bridgeId === bridgeId) slot.over = true;
   for (const p of [...pending.values()]) if (p.tabId === tabId && p.frameId === frameId && p.bridgeId === bridgeId) p.decide({ accept: false, verified: false, why: gone ? "gone" : "page" });
 }
 
 /** The tab closed: its requests' windows close too (nobody is waiting for them), and its hold goes. */
 export function cancelPasskeysInTab(tabId: number) {
-  const slot = slots.get(tabId);
-  if (slot) slot.over = true;
+  for (const slot of slotsIn(tabId)) slot.over = true;
   for (const p of [...pending.values()]) if (p.tabId === tabId) p.decide({ accept: false, verified: false, why: "gone" });
   holds.delete(tabId);
 }

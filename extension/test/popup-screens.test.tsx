@@ -167,6 +167,26 @@ test("the passkey window: unlock first, then the confirmation in the same window
   expect(sent.at(-1)).toStrictEqual({ type: "passkey:decide", requestId: "r2", accept: false, fallback: true });
 });
 
+test("the passkey window for a passkey chosen in the inline menu has nothing to hand over to the browser", async () => {
+  const info = {
+    kind: "get",
+    origin: "https://example.com",
+    rpId: "example.com",
+    userName: "",
+    candidates: [{ credentialId: "c1", userName: "alex", itemName: "Example" }],
+    needsPassword: true,
+    server: "",
+    showIcons: false,
+  };
+  answers["passkey:pending"] = () => info;
+  await draw(<PasskeyConfirm requestId="r1" />);
+  expect(button("Use a security key or another device")).toBeDefined();
+  answers["passkey:pending"] = () => ({ ...info, fromMenu: true });
+  await draw(<PasskeyConfirm key="menu" requestId="r2" />);
+  expect(button("Use a security key or another device")).toBeUndefined();
+  expect(button("Cancel")).toBeDefined();
+});
+
 test("the passkey window asks for the Secret Key when the unlock turns out to need it", async () => {
   answers["passkey:pending"] = () => ({
     ...{ kind: "get", origin: "https://example.com", rpId: "example.com", userName: "", candidates: [], needsPassword: false, server: "", showIcons: false },

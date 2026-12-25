@@ -791,7 +791,9 @@ function Screens({ state, onChange, start, startNote, typedPassword }: { state: 
     async (req: CopyRequest, label: string) => {
       try {
         if ("generated" in req) {
-          const url = (await activeTab().catch(() => undefined))?.url;
+          const tab = await activeTab().catch(() => undefined);
+          // The site of a private tab isn't kept under "Recent".
+          const url = tab?.incognito ? undefined : tab?.url;
           await callPopup("copyGenerated", { text: req.generated, ...(url ? { url } : {}) });
         } else await ("text" in req ? callPopup("copy", { text: req.text }) : callPopup("copyField", req));
         notify(copiedNote(label, state.settings.clearClipboard));

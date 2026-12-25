@@ -602,6 +602,8 @@ export interface PasskeyRequestInfo {
   selected?: string;
   /** The site requires user verification: confirm with the master password. */
   needsPassword: boolean;
+  /** Chosen in the inline menu, beside the browser's own list: no "Use a security key or another device" here. */
+  fromMenu?: true;
   /** For the site icon. */
   server: string;
   /** Website icons from the server: the setting, and the server offers them (api.ts `siteIconsShown`). */
