@@ -32,8 +32,10 @@ class CoreSecurityCrypto(private val account: Account?) : SecurityCrypto {
             override fun finish(serverMessage: String): String = try {
                 opaqueLoginFinish(start.state, master, serverMessage)
             } catch (_: CoreException) {
-                throw UserException("Wrong master password or Secret Key.")
+                throw WrongCredentialsException("Wrong master password or Secret Key.")
             }
+
+            override fun unlock(bundleJson: String): Account = master.unlock(bundleJson)
 
             override fun close() {
                 start.state.fill(0)

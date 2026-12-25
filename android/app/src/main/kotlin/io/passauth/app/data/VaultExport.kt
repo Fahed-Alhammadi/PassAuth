@@ -16,6 +16,33 @@ enum class ExportFormat(val label: String, val mime: String) {
 }
 
 object VaultExport {
+    /**
+     * What the file won't hold, for the page: live items that don't open here or need a newer app (they aren't in the
+     * list the count comes from), and the vaults signed sharing keeps out. Empty: everything is in it.
+     */
+    fun missing(v: VaultData, sharing: SharingStatus): List<String> = buildList {
+        fun items(n: Int) = if (n == 1) "1 item" else "$n items"
+        v.unopenable.count { !it.trashed }.takeIf { it > 0 }?.let { add("${items(it)} that can't be opened on this phone") }
+        v.newer.size.takeIf { it > 0 }?.let { add("${items(it)} saved by a newer version of PassAuth") }
+        (sharing.refused + sharing.checking).forEach { add("The vault \"${it.name}\", which PassAuth doesn't use yet") }
+        sharing.consent.forEach { add("The vault \"${it.name}\", which waits for you to accept it") }
+    }
+
+    /** Changes that wait for the user's decision go in as this phone has them; null: none. */
+    fun conflictNote(v: VaultData): String? = when (val n = v.changes.conflicts) {
+        0 -> null
+        1 -> "1 item was also changed on another device. The file gets this phone's version."
+        else -> "$n items were also changed on another device. The file gets this phone's versions."
+    }
+
+    /** What a CSV file holds of [items], and what it leaves out. */
+    fun csvNote(items: List<Item>): String {
+        val logins = items.count { it.kind == ItemKind.Login }
+        val notes = items.count { it.kind == ItemKind.Note }
+        return "CSV holds your $logins ${if (logins == 1) "login" else "logins"} and $notes secure ${if (notes == 1) "note" else "notes"}. " +
+            "Cards, identities and SSH keys are left out, and so are passkeys, custom fields, tags and password history. Choose JSON for a full export."
+    }
+
     /** The core rejects shorter export passwords. */
     const val MIN_PASSWORD = 10
 

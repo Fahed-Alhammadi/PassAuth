@@ -66,6 +66,8 @@ data class ServerConfig(
     val api: Int? = null,
     /** `/api/config` `limits` as sent (Send and attachment sizes are read from it). */
     val limits: JsonObject? = null,
+    /** The server can send email; null when it doesn't say. */
+    val emailEnabled: Boolean? = null,
 ) {
     /** `limits.max_import_items`: how many items one batch request may name; null when the server doesn't say. */
     val maxImportItems: Int?
@@ -80,6 +82,7 @@ data class ServerConfig(
                 policies = PolicyRules.read(o["policies"]),
                 api = (o["api"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() }?.toInt(),
                 limits = o["limits"] as? JsonObject,
+                emailEnabled = (o["email_enabled"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull,
             )
         }
     }

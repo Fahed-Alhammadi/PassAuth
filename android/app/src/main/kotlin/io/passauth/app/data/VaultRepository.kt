@@ -7,21 +7,20 @@ import io.passauth.core.ApprovedLogin
 import io.passauth.core.CoreException
 import io.passauth.core.EncryptedItem
 import io.passauth.core.LoginRequestKey
-import io.passauth.core.MasterKeys
 import io.passauth.core.VaultKey
 import io.passauth.core.createAccountWithKdf
 import io.passauth.core.deriveMasterKeys
 import io.passauth.core.itemRevCheck
 import io.passauth.core.newId
-import io.passauth.core.opaqueLoginFinish
-import io.passauth.core.opaqueLoginStart
 import io.passauth.core.opaqueRegisterFinish
 import io.passauth.core.opaqueRegisterStart
 import java.util.UUID
 import javax.crypto.Cipher
 import kotlin.io.encoding.Base64
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -242,6 +242,8 @@ data class VaultData(
     val changes: OfflineList = OfflineList(),
     /** Items in the trash that open on this phone, most recently trashed first (restore or delete forever). */
     val trash: List<Entry> = emptyList(),
+    /** Emergency contacts who asked for access and wait for the user's answer ([SyncSnapshot.emergencyWaiting]). */
+    val emergencyWaiting: Int = 0,
 ) {
     /** The waiting change of item [id], if any (its marker, "Discard this change", the conflict sheet). */
     fun change(id: String): OfflineChange? = changes.of(id)
@@ -353,19 +355,11 @@ private class Session(val accountId: String, val account: Account) {
     }
 }
 
-/**
- * One account's sign-out ([VaultRepository.logout]): the account is read once, before [beforeSignOut] waits for its
- * server, so an account switch meanwhile can't make the rest sign out the account switched to.
- */
-internal suspend fun signOutAccount(
-    activeId: suspend () -> String,
-    beforeSignOut: suspend (accountIds: List<String>) -> Unit,
-    signOut: suspend (id: String) -> Unit,
-) {
-    val id = activeId()
-    if (id.isEmpty()) return
-    runCatching { beforeSignOut(listOf(id)) }
-    signOut(id)
+/** A new Secret Key to show until the user says it is saved, with the server and email it belongs to (its Emergency Kit). */
+class UnsavedSecretKey(val key: String, val server: String, val email: String) {
+    override fun equals(other: Any?) = other is UnsavedSecretKey && other.key == key && other.server == server && other.email == email
+    override fun hashCode() = key.hashCode()
+    override fun toString() = "UnsavedSecretKey($email)"
 }
 
 /**
@@ -379,10 +373,26 @@ class VaultRepository(
     private val store: SecureStore,
     private val api: ApiClient,
     private val scope: CoroutineScope,
+    /** The Rust core's sign-in and re-wrapping for an account (null: not unlocked); tests put a fake server's side in. */
+    private val crypto: (Account?) -> SecurityCrypto = ::CoreSecurityCrypto,
 ) : HealthSource {
     private val mutex = Mutex()
     private val sessions = mutableMapOf<String, Session>()
     private val sessionIds = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * Accounts being locked or signed out. Written without [mutex], so locking shows at once: such an account
+     * counts as locked everywhere ([state], [vault], the autofill and passkey services) although a request in
+     * progress still uses its keys. They are freed under [mutex] once that request has ended ([closeNow]).
+     * Counted: a second lock that comes while the first still waits (an unlock may wait between them) keeps its own mark.
+     */
+    private val closing = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    /** Unlocks under way (also one that waits for [mutex]): [unlocking]. */
+    private val unlocks = java.util.concurrent.atomic.AtomicInteger()
+
+    /** An unlock was asked for and isn't done: a lock that comes now must still win, although nothing is unlocked yet ([LockManager]). */
+    val unlocking: Boolean get() = unlocks.get() > 0
     private var vaultKeys = mapOf<String, VaultKey>()
 
     /** The vault headers [vaultKeys] were opened from (a changed header opens the key again). */
@@ -446,7 +456,7 @@ class VaultRepository(
 
     /** The account whose offline list couldn't be read: offline writes are refused (nothing is written over it). */
     private var offlineUnreadable: String? = null
-    private var pendingMaster: MasterKeys? = null
+    private var pendingProof: LoginProof? = null
     private var pendingRemember = ""
 
     /** A device sign-in waiting for two-step login: [verifyTwoFactor] finishes it with this key. */
@@ -490,12 +500,30 @@ class VaultRepository(
     /** Profile pictures kept on this device, decoded, by account record id. */
     private val _avatars = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
 
-    val state: StateFlow<AppState> = combine(store.data, sessionIds, gated, _avatars) { s, open, g, pics -> toState(s, open, g, pics) }
+    val state: StateFlow<AppState> = combine(store.data, sessionIds, closing, gated, _avatars) { s, open, shut, g, pics -> toState(s, open - shut.keys, g, pics) }
         .stateIn(scope, SharingStarted.Eagerly, AppState())
+
+    /**
+     * A new Secret Key of the active, unlocked account that nobody confirmed as saved: right after it was made, after
+     * the next unlock when the app was closed or locked before that, and when the server's answer to the change or the
+     * sign-up got lost ([Stored.unsavedKey]). Shown until [secretKeySaved].
+     */
+    val unsavedSecretKey: StateFlow<UnsavedSecretKey?> = combine(store.data, sessionIds, closing) { s, open, shut ->
+        val a = s.active
+        if (a == null || s.activeId !in open - shut.keys) null else s.unsavedKey(s.activeId)?.let { UnsavedSecretKey(it.key, a.server, a.email) }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** The user has saved the new Secret Key [key]: it isn't shown again. */
+    suspend fun secretKeySaved(key: String) {
+        store.update { it.droppingPendingKey(key) }
+    }
 
     init {
         // Runs later: the request that noticed it may hold the lock.
-        api.onSessionLost = { id -> scope.launch { mutex.withLock { closeSession(id) } } }
+        api.onSessionLost = { id ->
+            // Not the session of a sign-in that came in between.
+            scope.launch { closeNow(setOf(id)) { store.get().accounts[id]?.tokens == null } }
+        }
         // The server requires two-step login first: the app shows only the setup screen for that account.
         api.onTwoStepRequired = { id -> gated.update { it + id } }
         // Pictures kept on this device: read for the listed records; files of records gone are deleted.
@@ -530,7 +558,7 @@ class VaultRepository(
             server = a?.server.orEmpty(),
             email = a?.email.orEmpty(),
             secretKeyRequired = a?.bundle?.let { AppJson.parseToJsonElement(it).jsonObject.bool("secret_key_enabled") } ?: false,
-            secretKeyStored = a != null && s.secretKeys.containsKey(a.email.lowercase()),
+            secretKeyStored = a != null && s.secretKeysToTry(a.server, a.email).isNotEmpty(),
             biometricEnabled = a?.biometric != null,
             settings = s.settings,
             lastSync = a?.lastSync ?: 0,
@@ -641,18 +669,21 @@ class VaultRepository(
      * without the feature is asked for again now. [ServerTooOldException] when the server's own
      * answer lacks it; a config that can't be read now is not a refusal (decided at the next one)
      * while a list is kept from before; with none kept it is "can't connect".
+     * Returns whether the copy is synced by delta: every supported server does that, so only a record
+     * without a server address says no.
      */
-    private suspend fun requireSupportedServer(id: String) {
-        val a = store.get().accounts[id]?.takeIf { it.server.isNotEmpty() } ?: return
+    private suspend fun requireSupportedServer(id: String): Boolean {
+        val a = store.get().accounts[id]?.takeIf { it.server.isNotEmpty() } ?: return false
         val now = System.currentTimeMillis()
         val kept = a.features
         val fresh = kept != null && now >= a.featuresAt && now - a.featuresAt < FEATURES_MAX_AGE_MS
-        if (fresh && ServerSupport.supported(kept.orEmpty())) return
+        if (fresh && ServerSupport.supported(kept.orEmpty())) return true
         // The server can't say now: a list kept from before decides (offline use goes on). With nothing
         // kept, nothing is known about this server, and nothing is asked of it or taken from it: a
         // server could otherwise dodge the check by breaking its own `/api/config`.
         val features = ServerSupport.decide(refreshConfig(id)?.features, kept)
         if (!ServerSupport.supported(features)) throw ServerTooOldException()
+        return true
     }
 
     /**
@@ -680,55 +711,71 @@ class VaultRepository(
         dropPendingDeviceLogin()
         val s = store.get()
         val id = s.activeId
+        val server = s.active?.server.orEmpty()
         val key = email.trim().lowercase()
-        val sk = secretKey?.trim()?.takeIf { it.isNotEmpty() } ?: s.secretKeys[key]
         requireSupportedServerNow(id)
         val pre = api.call(id, "/auth/prelogin", body = buildJsonObject { put("email", email.trim()) }, auth = false).jsonObject
-        val skRequired = pre.bool("secret_key_required")
-        if (skRequired && sk == null) throw UserException(SECRET_KEY_REQUIRED)
-        val master = core {
-            deriveMasterKeys(password, if (skRequired) sk else null, pre.str("account_id"), pre["kdf"].toString(), skRequired)
+        val rememberKey = "$server|$key"
+        val attempt: suspend (String?) -> Pair<LoginProof, JsonObject> = { sk -> prove(id, email.trim(), password, sk, pre, s.rememberTokens[rememberKey]) }
+        val (proof, result) = if (pre.bool("secret_key_required")) {
+            val (answer, sk) = tryingSecretKeys(secretKey, s.secretKeysToTry(server, key)) { attempt(it) }
+            store.update { it.withSecretKey(server, key, sk) }
+            answer
+        } else {
+            attempt(null)
         }
         try {
-            val start = core { opaqueLoginStart(master) }
-            val resp = api.call(
-                id, "/auth/login/start", auth = false,
-                body = buildJsonObject { put("email", email.trim()); put("message", start.message) },
-            ).jsonObject
-            val fin = try {
-                core { opaqueLoginFinish(start.state, master, resp.str("message")) }
-            } catch (_: CoreException) {
-                throw UserException("Wrong email, master password or Secret Key.")
-            }
-            val rememberKey = "${s.active?.server}|$key"
-            val result = api.call(
-                id, "/auth/login/finish", auth = false,
-                body = buildJsonObject {
-                    put("login_id", resp.str("login_id"))
-                    put("message", fin)
-                    put("device", deviceInfo())
-                    s.rememberTokens[rememberKey]?.let { put("remember_token", it) }
-                },
-            ).jsonObject
-            if (sk != null && skRequired) store.update { it.copy(secretKeys = it.secretKeys + (key to sk)) }
             if (result.bool("two_factor_required")) {
-                pendingMaster?.destroy()
-                pendingMaster = master
+                pendingProof?.close()
+                pendingProof = proof
                 pendingRemember = rememberKey
                 return@withLock LoginResult.TwoFactor(
                     result.str("two_factor_token"),
                     result["providers"]?.jsonArray?.map { it.toString().trim('"') }.orEmpty(),
                 )
             }
-            finishLogin(id, master, result)
-            master.destroy()
-        } catch (e: Exception) {
-            if (pendingMaster !== master) master.destroy()
+            finishLogin(id, proof, result)
+        } finally {
+            if (pendingProof !== proof) proof.close()
+        }
+        firstSync(id)
+        LoginResult.Done
+    }
+
+    /** One password sign-in with [secretKey]: the proof (the caller closes it) and the server's answer. Throws [WrongCredentialsException]. */
+    private suspend fun prove(id: String, email: String, password: String, secretKey: String?, pre: JsonObject, remember: String?): Pair<LoginProof, JsonObject> {
+        val proof = core { crypto(null).loginProof(password, secretKey, pre) }
+        try {
+            val resp = api.call(
+                id, "/auth/login/start", auth = false,
+                body = buildJsonObject { put("email", email); put("message", proof.message) },
+            ).jsonObject
+            val fin = try {
+                core { proof.finish(resp.str("message")) }
+            } catch (_: WrongCredentialsException) {
+                throw WrongCredentialsException(WRONG_SIGN_IN)
+            }
+            return proof to api.call(
+                id, "/auth/login/finish", auth = false,
+                body = buildJsonObject {
+                    put("login_id", resp.str("login_id"))
+                    put("message", fin)
+                    put("device", deviceInfo())
+                    remember?.let { put("remember_token", it) }
+                },
+            ).jsonObject
+        } catch (e: Throwable) {
+            proof.close()
             throw e
         }
-        syncOrGate()
-        refreshPoliciesLater(id)
-        LoginResult.Done
+    }
+
+    /**
+     * After an account that requires a confirmed address answered `email_not_verified`, or right after signing up:
+     * ask the active record's server for a new link. The answer is the same for every address.
+     */
+    suspend fun resendVerification(email: String) {
+        api.call(activeId(), "/auth/verify-email/resend", body = buildJsonObject { put("email", email.trim()) }, auth = false)
     }
 
     suspend fun verifyTwoFactor(token: String, provider: String, code: String, remember: Boolean) =
@@ -784,25 +831,24 @@ class VaultRepository(
                 }
                 return@withLock
             }
-            val master = pendingMaster ?: throw UserException("Sign-in expired. Start again.")
-            pendingMaster = null
+            val proof = pendingProof ?: throw UserException("Sign-in expired. Start again.")
+            pendingProof = null
             try {
                 result.strOrNull("remember_token")?.let { t ->
                     store.update { it.copy(rememberTokens = it.rememberTokens + (pendingRemember to t)) }
                 }
-                finishLogin(id, master, result)
+                finishLogin(id, proof, result)
             } finally {
-                master.destroy()
+                proof.close()
             }
-            syncOrGate()
-            refreshPoliciesLater(id)
+            firstSync(id)
         }
     }
 
     /** Two-step login was left ("Back"): the sign-in waiting for it (its keys) leaves memory. */
     suspend fun cancelTwoFactor() = mutex.withLock {
-        pendingMaster?.destroy()
-        pendingMaster = null
+        pendingProof?.close()
+        pendingProof = null
         dropPendingDeviceLogin()
     }
 
@@ -817,9 +863,9 @@ class VaultRepository(
         api.call(activeId(), "/auth/2fa/email", body = buildJsonObject { put("two_factor_token", token) }, auth = false)
     }
 
-    private suspend fun finishLogin(id: String, master: MasterKeys, result: JsonObject) {
+    private suspend fun finishLogin(id: String, proof: LoginProof, result: JsonObject) {
         val bundle = result["bundle"].toString()
-        finishSession(id, result, bundle, core { master.unlock(bundle) })
+        finishSession(id, result, bundle, core { proof.unlock(bundle) })
     }
 
     /** A sign-in's session answer with its account unlocked: kept and opened the same way for every kind of sign-in. */
@@ -829,14 +875,111 @@ class VaultRepository(
         val server = before.accounts[id]?.server
         // Signing in again to an account that is already listed replaces the old record.
         val dupes = before.accounts.filter { (k, v) -> k != id && v.server == server && v.email.equals(email, true) }.keys
-        dupes.forEach { closeSession(it); deleteLocalCopy(it); Keystore.deleteBiometricKey(it) }
-        store.update { s -> s.signedIn(id, email, Tokens(result.str("access_token"), result.str("refresh_token")), bundle, dupes) }
-        Keystore.deleteBiometricKey(id)
-        openSession(id, Session(bundleAccountId(bundle), account))
+        var opened = false
+        try {
+            // Changes waiting on these records: this account's own stay (or move here), another account's can never be sent.
+            val own = keptList(id, account)
+            val others = dupes.associateWith { keptList(it, account) }
+            val copyOwner = readSnapshot(id)?.bundle?.let { Stored.bundleUserId(it.toString()) }
+            // The copy and the list of another account that was signed in on this record.
+            val foreign = own is KeptList.Foreign || (own !is KeptList.Mine && copyOwner != null && copyOwner != bundleAccountId(bundle))
+            val gone = others.filterValues { it is KeptList.Foreign || it is KeptList.Unreadable }.keys + listOfNotNull(id.takeIf { foreign })
+            val lost = gone.sumOf { before.accounts[it]?.pendingChanges ?: 0 }
+            if (lost > 0 && !confirmLoss(lost)) throw UserException(OfflineChanges.SIGN_IN_STOPPED)
+            if (foreign) deleteLocalCopy(id)
+            var changes = (own as? KeptList.Mine)?.list ?: OfflineList()
+            val moved = others.values.filterIsInstance<KeptList.Mine>().flatMap { it.list.changes }
+            if (moved.isNotEmpty()) {
+                val newIds = core { moved.associate { it.itemId to (newId() to newId()) } }
+                changes = OfflineChanges.joined(changes, moved) { newIds.getValue(it.itemId) }
+                val text = AppJson.encodeToString(OfflineList.serializer(), changes)
+                val sealed = core { account.sealOfflineChanges(text) }
+                // Written here before it goes there.
+                if (!withContext(Dispatchers.IO) { store.offlineChanges(id).write { sealed } }) throw UserException(OfflineChanges.UNREADABLE)
+            }
+            dupes.forEach { closeSession(it); deleteLocalCopy(it); Keystore.deleteBiometricKey(it) }
+            store.update { s ->
+                val next = s.signedIn(id, email, Tokens(result.str("access_token"), result.str("refresh_token")), bundle, dupes)
+                next.copy(accounts = next.accounts + (id to next.accounts.getValue(id).let { if (moved.isEmpty()) it else it.copy(pendingChanges = changes.changes.size) }))
+                    .settlingPendingKey(id, System.currentTimeMillis())
+            }
+            Keystore.deleteBiometricKey(id)
+            opened = true
+            openSession(id, Session(bundleAccountId(bundle), account))
+        } finally {
+            if (!opened) {
+                account.destroy()
+                // The session the server just opened won't be used.
+                signOutLater(id, result)
+            }
+        }
     }
 
-    /** Create an account on the active record's server (the web vault's Register). */
-    suspend fun register(email: String, name: String, password: String, withSecretKey: Boolean): Registered = mutex.withLock {
+    /** The offline changes kept under a record, seen from the account signing in. */
+    private sealed interface KeptList {
+        data object None : KeptList
+
+        /** The file can't be read now: left as it is. */
+        data object Unreadable : KeptList
+
+        data class Mine(val list: OfflineList) : KeptList
+
+        /** Sealed with another account's key: this account can never send it. */
+        data object Foreign : KeptList
+    }
+
+    private suspend fun keptList(record: String, account: Account): KeptList = when (val r = withContext(Dispatchers.IO) { store.offlineChanges(record).read() }) {
+        SealedFile.Read.Missing -> KeptList.None
+        SealedFile.Read.Unreadable -> KeptList.Unreadable
+        is SealedFile.Read.Text -> {
+            try {
+                val text = core { account.openOfflineChanges(r.text) }
+                KeptList.Mine(AppJson.decodeFromString(OfflineList.serializer(), text))
+            } catch (_: CoreException.DecryptFailed) {
+                KeptList.Foreign
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Damaged: whose it is can't be said, and it must not stop the sign-in.
+                KeptList.Unreadable
+            }
+        }
+    }
+
+    /** A sign-in would delete [count] changes of another account that wait on this phone: the user decides ([answerLostChanges]). */
+    class LostChanges internal constructor(val count: Int) {
+        internal val answer = CompletableDeferred<Boolean>()
+    }
+
+    private val _lostChanges = MutableStateFlow<LostChanges?>(null)
+
+    /** The question a sign-in waits for (null: none). */
+    val lostChanges: StateFlow<LostChanges?> = _lostChanges.asStateFlow()
+
+    /** [delete]: go on with the sign-in; otherwise it stops and everything on this phone stays. */
+    fun answerLostChanges(question: LostChanges, delete: Boolean) {
+        question.answer.complete(delete)
+    }
+
+    private suspend fun confirmLoss(count: Int): Boolean {
+        val question = LostChanges(count)
+        _lostChanges.value = question
+        return try {
+            withTimeoutOrNull(LOSS_QUESTION_MS) { question.answer.await() } ?: false
+        } finally {
+            _lostChanges.value = null
+        }
+    }
+
+    /**
+     * Create an account on the active record's server (the web vault's Register). It runs in the app's scope: a closed
+     * screen doesn't stop it halfway. A new Secret Key is kept before the server makes the account; it stays pending
+     * until the user saved it ([secretKeySaved]) and is tried at the next sign-in, so a lost answer costs nothing.
+     */
+    suspend fun register(email: String, name: String, password: String, withSecretKey: Boolean): Registered =
+        scope.async { mutex.withLock { registerLocked(email, name, password, withSecretKey) } }.await()
+
+    private suspend fun registerLocked(email: String, name: String, password: String, withSecretKey: Boolean): Registered {
         val id = activeId()
         requireSupportedServerNow(id)
         // The server's minimums for new keys (its policy), asked again now.
@@ -859,18 +1002,32 @@ class VaultRepository(
             } finally {
                 nv.key.destroy()
             }
-            val done = api.call(
-                id, "/auth/register/finish", auth = false,
-                body = buildJsonObject {
-                    put("registration_id", init.str("registration_id"))
-                    put("upload", upload)
-                    put("bundle", AppJson.parseToJsonElement(created.bundleJson))
-                    put("name", name.trim())
-                    put("vault", buildJsonObject { put("id", vaultId); put("meta", meta); put("wrapped_key", nv.wrapped) })
-                },
-            ).jsonObject
-            created.secretKey?.let { sk -> store.update { it.copy(secretKeys = it.secretKeys + (email.trim().lowercase() to sk)) } }
-            Registered(created.secretKey, done.bool("email_verification_required"))
+            val bundle = created.bundleJson
+            val server = store.get().accounts[id]?.server.orEmpty()
+            val secretKey = created.secretKey
+            if (secretKey != null) store.update { it.addingPendingKey(server, email, pendingKey(secretKey, bundle)) }
+            val done = try {
+                api.call(
+                    id, "/auth/register/finish", auth = false,
+                    body = buildJsonObject {
+                        put("registration_id", init.str("registration_id"))
+                        put("upload", upload)
+                        put("bundle", AppJson.parseToJsonElement(bundle))
+                        put("name", name.trim())
+                        put("vault", buildJsonObject { put("id", vaultId); put("meta", meta); put("wrapped_key", nv.wrapped) })
+                    },
+                ).jsonObject
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (NewSecretKeys.signUpRefused(e)) {
+                    if (secretKey != null) store.update { it.droppingPendingKey(secretKey) }
+                    throw e
+                }
+                throw UserException(if (secretKey != null) NewSecretKeys.ACCOUNT_UNCONFIRMED_WITH_KEY else NewSecretKeys.ACCOUNT_UNCONFIRMED)
+            }
+            if (secretKey != null) store.update { it.withSecretKey(server, email, secretKey) }
+            return Registered(secretKey, done.bool("email_verification_required"))
         } finally {
             created.destroy()
         }
@@ -936,8 +1093,8 @@ class VaultRepository(
             }
             is DeviceLoginPoll.TwoFactor -> {
                 mutex.withLock {
-                    pendingMaster?.destroy()
-                    pendingMaster = null
+                    pendingProof?.close()
+                    pendingProof = null
                     if (pendingDeviceLogin !== request) dropPendingDeviceLogin()
                     pendingDeviceLogin = request
                     pendingRemember = "${store.get().accounts[request.record]?.server}|${request.email.lowercase()}"
@@ -1018,14 +1175,13 @@ class VaultRepository(
                         signOutLater(pending.record, pending.session)
                         throw UserException(DeviceLogin.UNVERIFIED)
                     }
-                    store.update { it.copy(secretKeys = DeviceLogin.keepSecretKey(it.secretKeys, secretKey, pending.email, pending.session.str("email"))) }
+                    store.update { DeviceLogin.keepSecretKey(it, it.accounts[pending.record]?.server.orEmpty(), secretKey, pending.email, pending.session.str("email")) }
                     pending.rememberToken?.let { (key, token) -> store.update { it.copy(rememberTokens = it.rememberTokens + (key to token)) } }
                     finishSession(pending.record, pending.session, pending.bundle, account)
                 } finally {
                     pending.close()
                 }
-                syncOrGate()
-                refreshPoliciesLater(pending.record)
+                firstSync(pending.record)
             }
             is CodeCheck.Stopped -> dropDeviceCode(pending)
             is CodeCheck.Wrong, is CodeCheck.NotACode -> Unit
@@ -1057,8 +1213,18 @@ class VaultRepository(
 
     // ------------------------------------------------------------- unlock
 
+    /** [block], an unlock, counted from when it was asked for ([unlocking]). */
+    private suspend fun opening(block: suspend () -> Unit) {
+        unlocks.incrementAndGet()
+        try {
+            mutex.withLock { block() }
+        } finally {
+            unlocks.decrementAndGet()
+        }
+    }
+
     suspend fun unlock(password: String, secretKey: String?) {
-        mutex.withLock {
+        opening {
             val s = store.get()
             val id = s.activeId
             val a = s.active ?: throw UserException("Sign in first.")
@@ -1066,26 +1232,44 @@ class VaultRepository(
             val bundle = a.bundle ?: api.call(id, "/sync").jsonObject["bundle"].toString()
             val b = AppJson.parseToJsonElement(bundle).jsonObject
             val skEnabled = b.bool("secret_key_enabled")
-            val sk = secretKey?.trim()?.takeIf { it.isNotEmpty() } ?: s.secretKeys[a.email.lowercase()]
-            if (skEnabled && sk == null) throw UserException(SECRET_KEY_REQUIRED)
-            val account = core {
-                val master = deriveMasterKeys(password, sk, b.str("account_id"), b["kdf"].toString(), skEnabled)
-                try {
-                    master.unlock(bundle)
-                } catch (_: CoreException) {
-                    throw UserException("Wrong master password or Secret Key.")
-                } finally {
-                    master.destroy()
-                }
-            }
-            if (sk != null && secretKey?.isNotBlank() == true) {
-                store.update { it.copy(secretKeys = it.secretKeys + (a.email.lowercase() to sk)) }
+            val account = if (!skEnabled) {
+                openBundle(password, null, bundle)
+            } else {
+                val (opened, sk) = tryingSecretKeys(secretKey, bundleKeys(s, a, bundle)) { openBundle(password, it, bundle) }
+                if (s.secretKey(a.server, a.email) != sk) store.update { it.withSecretKey(a.server, a.email, sk) }
+                opened
             }
             // A bundle fetched now is kept only once it opened under the master password (its account id authenticated).
-            if (fetched) store.updateAccount(id) { it.copy(bundle = bundle) }
+            if (fetched) keepBundle(id) { it.copy(bundle = bundle) }
             openSession(id, Session(b.str("account_id"), account))
-            syncOrGate(fallbackToCache = true, cacheFirst = true)
-            refreshPoliciesLater(id)
+            firstSync(id, cacheFirst = true)
+        }
+    }
+
+    /** The account opened from its [bundle]; [WrongCredentialsException] when it doesn't open. */
+    private suspend fun openBundle(password: String, secretKey: String?, bundle: String): Account = core {
+        val b = AppJson.parseToJsonElement(bundle).jsonObject
+        val master = deriveMasterKeys(password, secretKey, b.str("account_id"), b["kdf"].toString(), b.bool("secret_key_enabled"))
+        try {
+            master.unlock(bundle)
+        } catch (_: CoreException) {
+            throw WrongCredentialsException("Wrong master password or Secret Key.")
+        } finally {
+            master.destroy()
+        }
+    }
+
+    /** The kept Secret Key to open [bundle] with: the new one it was made with, when that is still on its way, else the one kept. */
+    private fun bundleKeys(s: Stored, a: AccountData, bundle: String): List<String> {
+        val wrapped = Stored.bundleField(bundle, "wrapped_account_key")
+        return listOfNotNull(s.pendingKeys(a.server, a.email).firstOrNull { it.wrapped == wrapped }?.key ?: s.secretKey(a.server, a.email))
+    }
+
+    /** Account [id]'s record changed with a bundle from the server: a new Secret Key it was made with becomes the kept one. */
+    private suspend fun keepBundle(id: String, transform: (AccountData) -> AccountData) {
+        store.update { s ->
+            val a = s.accounts[id] ?: return@update s
+            s.copy(accounts = s.accounts + (id to transform(a))).settlingPendingKey(id, System.currentTimeMillis())
         }
     }
 
@@ -1111,7 +1295,7 @@ class VaultRepository(
     suspend fun biometricBlob(): Pair<String, Sealed>? = store.get().let { s -> s.active?.biometric?.let { s.activeId to it } }
 
     suspend fun unlockWithBiometric(cipher: Cipher) {
-        mutex.withLock {
+        opening {
             val s = store.get()
             val id = s.activeId
             val a = s.active ?: throw UserException("Sign in first.")
@@ -1124,8 +1308,7 @@ class VaultRepository(
                 bytes.fill(0)
             } ?: throw UserException("Unlock with your master password.")
             openSession(id, Session(bundleAccountId(bundle), account))
-            syncOrGate(fallbackToCache = true, cacheFirst = true)
-            refreshPoliciesLater(id)
+            firstSync(id, cacheFirst = true)
         }
     }
 
@@ -1156,10 +1339,7 @@ class VaultRepository(
                 restored = true
             }
         }
-        if (restored && sessions.containsKey(s.activeId)) {
-            syncOrGate(fallbackToCache = true, cacheFirst = true)
-            refreshPoliciesLater(s.activeId)
-        }
+        if (restored && sessions.containsKey(s.activeId)) firstSync(s.activeId, cacheFirst = true)
         restored
     }
 
@@ -1192,6 +1372,9 @@ class VaultRepository(
         if (id == store.get().activeId) unloadVault()
     }
 
+    /** Is account [id] unlocked, and not being locked? */
+    private fun isOpen(id: String) = sessions.containsKey(id) && id !in closing.value
+
     private fun unloadVault() {
         vaultKeys.values.forEach { it.destroy() }
         vaultKeys = emptyMap()
@@ -1216,20 +1399,59 @@ class VaultRepository(
     // ------------------------------------------------------ lock / logout
 
     /** Lock the active account. */
-    suspend fun lock() = mutex.withLock { closeSession(activeId()) }
+    suspend fun lock() = closeNow(setOf(activeId()))
 
     /** Vault timeout: lock every account. */
-    suspend fun lockAll() = mutex.withLock {
-        sessions.keys.toList().forEach { closeSession(it) }
-        unloadVault()
+    suspend fun lockAll() = closeNow(knownIds())
+
+    /** Every account this phone knows, also one whose unlock hasn't finished: it stays locked. */
+    private fun knownIds(): Set<String> = sessionIds.value + state.value.accounts.map { it.id } + state.value.activeId
+
+    /** These accounts count as locked from now on ([closing]), until [closed] is called once for them. */
+    private fun hide(ids: Set<String>) {
+        closing.update { it + ids.associateWith { id -> (it[id] ?: 0) + 1 } }
+        publish()
+        if (_shown.value == null) onVaultClosed?.invoke()
+    }
+
+    /** The keys that one [hide] of [ids] announced are gone. */
+    private fun closed(ids: Set<String>) {
+        closing.update { now -> now.mapValues { (id, n) -> if (id in ids) n - 1 else n }.filterValues { it > 0 } }
     }
 
     /**
-     * Runs before accounts are signed out (every log out path), while their sessions still work:
-     * their servers forget this phone's notification token ([io.passauth.app.push.PushCenter]).
-     * Best effort and short; set once by the app graph.
+     * Lock [ids]: at once for everything that looks at the vault ([hide]); their keys are freed when the request in
+     * progress has ended (a save that gets no answer still reaches the offline list). In the app's scope: a caller
+     * that goes away doesn't leave keys behind. [still]: asked when it is this lock's turn; false leaves them as they are.
      */
-    var beforeSignOut: suspend (accountIds: List<String>) -> Unit = {}
+    private suspend fun closeNow(ids: Set<String>, still: suspend () -> Boolean = { true }) {
+        hide(ids)
+        val done = scope.async {
+            try {
+                mutex.withLock {
+                    if (!still()) return@withLock
+                    ids.filter { sessions.containsKey(it) }.forEach { closeSession(it) }
+                    if (activeId() in ids) unloadVault()
+                }
+            } finally {
+                closed(ids)
+                publish()
+            }
+        }
+        // Keys kept for the timeout "never" don't wait: the app may be ended meanwhile, and its next start would open them.
+        scope.launch {
+            if (store.get().accounts.any { (id, a) -> id in ids && a.persistedKeys != null } && still()) {
+                store.update { s -> s.copy(accounts = s.accounts.mapValues { (id, a) -> if (id in ids) a.copy(persistedKeys = null) else a }) }
+            }
+        }
+        done.await()
+    }
+
+    /**
+     * Told about every account signed out here: its notification registration is forgotten
+     * ([io.passauth.app.push.PushCenter]; the server drops its side with the session). Set once by the app graph.
+     */
+    var onSignedOut: (accountIds: List<String>) -> Unit = {}
 
     /** Accounts signed in on this device (locked or not: notification registration needs the session only). */
     suspend fun signedInAccountIds(): List<String> =
@@ -1245,26 +1467,64 @@ class VaultRepository(
 
     /** Vault timeout with the "log out" action: sign every account out (they stay listed). */
     suspend fun logoutAll() {
-        runCatching { beforeSignOut(signedInAccountIds()) }
-        lockAll()
-        val s = store.get()
-        for ((id, a) in s.accounts) {
-            if (a.tokens == null) continue
-            api.logoutRemote(a.server, a.tokens)
-            store.updateAccount(id) { it.copy(tokens = null, biometric = null) }
-            Keystore.deleteBiometricKey(id)
-            deleteLocalCopy(id)
-            forgetSessionState(id)
-        }
+        val ids = knownIds()
+        hide(ids)
+        scope.async {
+            val left = forgetTokens { true }
+            var late = emptyMap<String, Pair<String, Tokens>>()
+            try {
+                mutex.withLock {
+                    // A sign-in that was still on its way has stored its session since.
+                    late = forgetTokens { true }
+                    sessions.keys.toList().forEach { closeSession(it) }
+                    unloadVault()
+                    (left.keys + late.keys).forEach { id ->
+                        Keystore.deleteBiometricKey(id)
+                        deleteLocalCopy(id)
+                        forgetSessionState(id)
+                    }
+                }
+            } finally {
+                closed(ids)
+                endSessions(left)
+                endSessions(late)
+            }
+        }.await()
     }
 
-    /** Log out of the active account and remove it from this device; the next one becomes active. */
-    suspend fun logout() = signOutAccount(::activeId, beforeSignOut) { id -> mutex.withLock { logoutLocked(id) } }
+    /**
+     * Log out of the active account and remove it from this device; the next one becomes active. This phone's copy goes
+     * first; the server is told after, in the background, so one that doesn't answer holds nothing up.
+     */
+    suspend fun logout() {
+        // Read once: an account switch meanwhile can't sign out the account switched to.
+        val id = activeId()
+        if (id.isEmpty()) return
+        hide(setOf(id))
+        scope.async {
+            val left = forgetTokens { it == id }
+            try {
+                mutex.withLock { signOutLocally(id) }
+            } finally {
+                closed(setOf(id))
+                endSessions(left)
+            }
+        }.await()
+    }
 
-    private suspend fun logoutLocked(id: String) {
-        val a = store.get().accounts[id] ?: return
-        api.logoutRemote(a.server, a.tokens)
-        signOutLocally(id)
+    /** The sessions of the accounts [which] picks leave this phone at once; returned to be ended on their servers. */
+    private suspend fun forgetTokens(which: (String) -> Boolean): Map<String, Pair<String, Tokens>> {
+        var left = emptyMap<String, Pair<String, Tokens>>()
+        store.update { s ->
+            left = s.accounts.filterKeys(which).mapNotNull { (id, a) -> a.tokens?.let { id to (a.server to it) } }.toMap()
+            s.copy(accounts = s.accounts.mapValues { (id, a) -> if (id in left) a.copy(tokens = null, biometric = null, persistedKeys = null) else a })
+        }
+        return left
+    }
+
+    private fun endSessions(left: Map<String, Pair<String, Tokens>>) {
+        onSignedOut(left.keys.toList())
+        left.values.forEach { (server, tokens) -> scope.launch { api.logoutRemote(server, tokens) } }
     }
 
     /**
@@ -1275,8 +1535,8 @@ class VaultRepository(
     private suspend fun signOutLocally(id: String) {
         val s = store.get()
         closeSession(id)
-        pendingMaster?.destroy()
-        pendingMaster = null
+        pendingProof?.close()
+        pendingProof = null
         Keystore.deleteBiometricKey(id)
         deleteLocalCopy(id)
         forgetSessionState(id)
@@ -1296,7 +1556,7 @@ class VaultRepository(
 
     private suspend fun removeAccount(id: String) {
         store.update { it.withoutRecord(id) }
-        if (sessions.containsKey(activeId())) syncLocked(fallbackToCache = true)
+        if (sessions.containsKey(activeId())) syncLocked(fallbackToCache = true, cacheFirst = true)
     }
 
     suspend fun switchAccount(id: String) = mutex.withLock {
@@ -1316,7 +1576,7 @@ class VaultRepository(
     suspend fun addAccount() = mutex.withLock {
         val s = store.get()
         if (s.accounts.values.count(::isListed) >= MAX_ACCOUNTS) {
-            throw UserException("PassAuth supports up to $MAX_ACCOUNTS accounts. Log out of one first.")
+            throw UserException("PassAuth supports up to $MAX_ACCOUNTS accounts. Sign out of one first.")
         }
         unloadVault()
         val id = UUID.randomUUID().toString()
@@ -1334,7 +1594,7 @@ class VaultRepository(
                 store.update { it.copy(accounts = it.accounts - it.activeId, activeId = to) }
             }
         }
-        if (sessions.containsKey(to)) mutex.withLock { syncLocked(fallbackToCache = true) }
+        if (sessions.containsKey(to)) mutex.withLock { syncLocked(fallbackToCache = true, cacheFirst = true) }
     }
 
     // ----------------------------------------------------------- settings
@@ -1363,7 +1623,66 @@ class VaultRepository(
      * Sync the active account (pull to refresh, live sync, the editor's conflict choice). One sync
      * runs at a time and at most one waits: a request made while one is waiting joins it.
      */
-    suspend fun sync() = syncQueue.run { mutex.withLock { syncLocked(upkeep = true) } }
+    suspend fun sync() = syncQueue.run { syncFetched(upkeep = true) }
+
+    /** A sync whose server hasn't answered yet ([syncFetched]): [answered] says whether it did (false: it couldn't be reached). */
+    private class Fetching(val id: String) {
+        private val since = System.nanoTime()
+        val answered = CompletableDeferred<Boolean>()
+
+        /** Whether the server stays silent: known now, or after waiting until [SILENT_MS] after the request was made. */
+        suspend fun silent(): Boolean {
+            val left = SILENT_MS - (System.nanoTime() - since) / 1_000_000
+            val ok = if (answered.isCompleted || left > 0) withTimeoutOrNull(left.coerceAtLeast(1)) { answered.await() } else null
+            return ok != true
+        }
+    }
+
+    @Volatile private var fetching: Fetching? = null
+
+    /**
+     * Sync the active account with the request made outside [mutex]: while the server doesn't answer, saves and
+     * locking go on. The answer is used only for the same unlocked account and only while the copy it was asked for is
+     * still the one shown: a save meanwhile changed it, so the server is asked again (the last time under the lock).
+     * [ifMissing]: nothing to do once a vault is shown.
+     */
+    private suspend fun syncFetched(upkeep: Boolean, ifMissing: Boolean = false) {
+        repeat(FETCH_TRIES) {
+            lateinit var request: Fetching
+            val (id, session, base) = mutex.withLock {
+                val id = activeId()
+                val session = sessions[id]
+                if (session == null || !isOpen(id) || (ifMissing && _vault.value != null)) return
+                request = Fetching(id)
+                fetching = request
+                Triple(id, session, copy?.takeIf { it.first == id }?.second)
+            }
+            try {
+                val answer = fetchAnswer(id, base)
+                request.answered.complete(answer.exceptionOrNull()?.let { OfflineChanges.shouldWait(it) } != true)
+                val used = mutex.withLock {
+                    if (sessions[id] !== session || activeId() != id || id in closing.value) return
+                    if (copy?.takeIf { it.first == id }?.second !== base) return@withLock false
+                    useAnswer(id, session, answer, fallbackToCache = false, upkeep = upkeep)
+                    true
+                }
+                if (used) return
+            } finally {
+                request.answered.complete(false)
+                if (fetching === request) fetching = null
+            }
+        }
+        mutex.withLock { if (isOpen(activeId())) syncLocked(upkeep = upkeep) }
+    }
+
+    /** What the server has for account [id] on top of [base] (the copy shown; null: the one on this phone), or why it couldn't be asked. */
+    private suspend fun fetchAnswer(id: String, base: SyncSnapshot?): Result<SyncSnapshot> = try {
+        Result.success(fetchSnapshot(id, base).also { gated.update { g -> g - id } })
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
     /** Where the open copy is (revision and vault numbers); null while locked. */
     val syncPosition: SyncPosition?
@@ -1378,13 +1697,20 @@ class VaultRepository(
      * the offline copy.
      */
     suspend fun refreshIfStale() {
-        val current = _vault.value ?: return
+        // Unlocked without a vault: its first sync failed, so there is nothing to compare with.
+        val current = _vault.value ?: return syncMissing()
         val have = syncPosition ?: return
         val id = activeId()
         val j = runCatching { api.call(id, "/sync/revision").jsonObject }.getOrNull() ?: return
         gated.update { it - id }
         val r = (j["revision"] as? JsonPrimitive)?.longOrNull ?: return
         if (SyncDecision.isStale(r, DeltaSync.vaultNumbers(j["vaults"]), have) || current.offline) sync()
+    }
+
+    /** The first sync again, for an unlocked account without a vault to show (not while the server wants two-step login first). */
+    private suspend fun syncMissing() {
+        val id = activeId()
+        if (isOpen(id) && id !in gated.value) syncQueue.run { syncFetched(upkeep = true, ifMissing = true) }
     }
 
     /** Ask the server whether this session still exists: an ended one signs the account out (refresh fails). */
@@ -1405,7 +1731,7 @@ class VaultRepository(
             if (a.tokens == null || a.server.isEmpty()) continue
             try {
                 // A background worker never starts manifests or deletes old trash ([manifestUpkeep]).
-                if (id == s.activeId && sessions.containsKey(id)) syncQueue.run { mutex.withLock { syncLocked() } } else refreshCacheLocked(id)
+                if (id == s.activeId && sessions.containsKey(id)) syncQueue.run { syncFetched(upkeep = false) } else refreshCacheLocked(id)
                 outcome = outcome.copy(refreshed = outcome.refreshed + 1)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1433,9 +1759,8 @@ class VaultRepository(
      * ([adoptRefreshed]).
      */
     private suspend fun refreshCacheLocked(id: String) {
-        requireSupportedServer(id)
+        val delta = requireSupportedServer(id)
         val cached = readRefreshed(id) ?: readSnapshot(id)
-        val delta = deltaSyncEnabled(id)
         val result = DeltaSync.refresh(cached, delta, TRASH_SUMMARY) { path -> api.callText(id, path) }
         if (store.get().accounts[id]?.tokens == null) return // signed out meanwhile
         gated.update { it - id }
@@ -1446,6 +1771,8 @@ class VaultRepository(
                 val next = result.snapshot
                 val text = core { next.encode() }
                 mutex.withLock {
+                    // Signed out while this waited: nothing of the account comes back to this phone.
+                    if (store.get().accounts[id]?.tokens == null) return@withLock
                     // Unlocked and shown meanwhile: its own sync writes the copy.
                     if (sessions.containsKey(id) && activeId() == id) return@withLock
                     // Beside the checked copy, never over it.
@@ -1453,7 +1780,7 @@ class VaultRepository(
                     // Locked: a bundle naming another account than the one kept is never stored (round 5 iOS H);
                     // an unlocked (inactive) session checks it is the account's own.
                     val unlocked = sessions[id]?.account
-                    store.updateAccount(id) {
+                    keepBundle(id) {
                         it.copy(
                             lastSync = System.currentTimeMillis(),
                             name = (next.user as? JsonObject)?.strOrNull("name") ?: it.name,
@@ -1486,12 +1813,18 @@ class VaultRepository(
                 return
             }
         }
+        useAnswer(id, session, fetchAnswer(id, copy?.takeIf { it.first == id }?.second), fallbackToCache, upkeep)
+    }
+
+    /** The server's [answer] checked, shown and stored, or what is shown when there is none ([syncLocked]). */
+    private suspend fun useAnswer(id: String, session: Session, answer: Result<SyncSnapshot>, fallbackToCache: Boolean, upkeep: Boolean) {
         // The server couldn't be asked, or its answer couldn't be checked: the copy on this phone, when asked for.
         suspend fun unreached(e: Exception) {
             val cached = if (fallbackToCache) readSnapshot(id) else null
             val problem = (e as? ServerTooOldException)?.message
             if (cached == null) {
-                if (fallbackToCache && e !is ApiException) {
+                // A server that is down behind its proxy, or fails, is as good as one that can't be reached.
+                if (fallbackToCache && (e !is ApiException || e.status >= 500 || e.isRateLimited)) {
                     copy = null
                     manifestStates = emptyMap()
                     _vault.value = VaultData(offline = true, syncProblem = problem)
@@ -1503,13 +1836,9 @@ class VaultRepository(
             adoptRefreshed(id, session, offline = true)
             if (problem != null && sessions[id] === session) _vault.value = _vault.value?.copy(syncProblem = problem)
         }
-        val next = try {
-            fetchSnapshot(id).also { gated.update { g -> g - id } }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
+        val next = answer.getOrElse { e ->
             // An answer that isn't a vault is an error, not "offline".
-            if (e is UserException && e.message == DeltaSync.unreadable().message) throw e
+            if (e !is Exception || (e is UserException && e.message == DeltaSync.unreadable().message)) throw e
             return unreached(e)
         }
         val shown = try {
@@ -1587,23 +1916,23 @@ class VaultRepository(
     }
 
     /** The server sync after a cache-first unlock; an unreachable server leaves the copy marked offline. */
-    private suspend fun backgroundSync(id: String, session: Session) = mutex.withLock {
-        if (sessions[id] !== session || activeId() != id) return@withLock
+    private suspend fun backgroundSync(id: String, session: Session) {
+        if (sessions[id] !== session) return
         try {
-            syncLocked(upkeep = true)
+            sync()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (sessions[id] === session && activeId() == id) _vault.value = _vault.value?.copy(offline = true, syncProblem = (e as? ServerTooOldException)?.message)
+            mutex.withLock {
+                if (sessions[id] === session && activeId() == id) _vault.value = _vault.value?.copy(offline = true, syncProblem = (e as? ServerTooOldException)?.message)
+            }
         }
     }
 
-    /** The account's copy after asking the server: since the copy's cursor when the server does delta sync, else everything. */
-    private suspend fun fetchSnapshot(id: String): SyncSnapshot {
-        requireSupportedServer(id)
-        val base = copy?.takeIf { it.first == id }?.second ?: readSnapshot(id)
-        val delta = deltaSyncEnabled(id)
-        return DeltaSync.fetch(base, delta, TRASH_SUMMARY) { path -> api.callText(id, path) }
+    /** The account's copy after asking the server: since the cursor of [shown] (null: the copy on this phone) when the server does delta sync, else everything. */
+    private suspend fun fetchSnapshot(id: String, shown: SyncSnapshot?): SyncSnapshot {
+        val delta = requireSupportedServer(id)
+        return DeltaSync.fetch(shown ?: readSnapshot(id), delta, TRASH_SUMMARY) { path -> api.callText(id, path) }
     }
 
     /** The account's copy on this device, the one this phone checked (null if missing or unreadable). */
@@ -1624,19 +1953,6 @@ class VaultRepository(
      * couldn't be loaded.
      */
     override suspend fun serverFeatures(): List<String>? = refreshConfig(activeId())?.features
-
-    /**
-     * Whether the account's copy is synced by delta: once its server's `/api/config` `features`
-     * are known (asked at most every 6 hours and kept with the account; every supported server
-     * does delta sync). Unknown → no.
-     */
-    private suspend fun deltaSyncEnabled(id: String): Boolean {
-        val a = store.get().accounts[id]?.takeIf { it.server.isNotEmpty() } ?: return false
-        val now = System.currentTimeMillis()
-        val known = a.features
-        if (known != null && now >= a.featuresAt && now - a.featuresAt < FEATURES_MAX_AGE_MS) return true
-        return refreshConfig(id) != null || known != null
-    }
 
     /** What [show] keeps of a copy besides showing it. */
     private enum class CopyStore {
@@ -1805,7 +2121,7 @@ class VaultRepository(
             // The checked copy; whatever a locked refresh left beside it is older than this and goes.
             withContext(Dispatchers.IO) { store.writeCache(id, text) }
             if (fromServer) {
-                store.updateAccount(id) {
+                keepBundle(id) {
                     it.copy(
                         lastSync = System.currentTimeMillis(),
                         name = (snap.user as? JsonObject)?.strOrNull("name") ?: it.name,
@@ -1846,6 +2162,7 @@ class VaultRepository(
         val unwatched = manifestMemory?.takeIf { it.first == id }?.second.orEmpty().filterValues { it.notChecked && it.mark == null }.keys
         _vault.value = opened.data.copy(
             offline = offline,
+            emergencyWaiting = snap.emergencyWaiting,
             vaults = opened.data.vaults.map {
                 val state = states[it.id] ?: ManifestState.None
                 it.copy(
@@ -2821,21 +3138,31 @@ class VaultRepository(
      * isn't saved twice. Key epoch, the retry after a key change and an id that already exists:
      * see [ItemWrites].
      */
-    suspend fun createItem(item: Item, vaultId: String?, id: String? = null): String = mutex.withLock { createLocked(item, vaultId, id) }
+    suspend fun createItem(item: Item, vaultId: String?, id: String? = null): String = mutex.withLock { createLocked(item, vaultId, id, silent = serverSilent()) }
+
+    /**
+     * A sync of the active account waits for a server that doesn't answer: a save then goes to the offline list
+     * instead of waiting for its own request to fail too. A sync that has only just begun is given a few seconds.
+     */
+    private suspend fun serverSilent(): Boolean {
+        // Known already: nothing to wait for.
+        if (_vault.value?.let(::knownOffline) == true) return true
+        return fetching?.takeIf { it.id == activeId() }?.silent() ?: false
+    }
 
     /**
      * [queued]: the sender of offline changes sends this waiting create (its `sent` is saved before
      * each request; an id the server already holds with other content is an error the sender
      * handles). Otherwise a create made while offline, or one that gets no answer, waits in the list.
      */
-    private suspend fun createLocked(item: Item, vaultId: String?, requested: String?, queued: OfflineChange? = null): String {
+    private suspend fun createLocked(item: Item, vaultId: String?, requested: String?, queued: OfflineChange? = null, silent: Boolean = false): String {
         val t = now()
         val id = requested ?: core { newId() }
         val stamped = item.copy(createdAt = t, updatedAt = t)
         if (queued == null) {
             requireSupported()
             val v = requireVault()
-            if (knownOffline(v) || pendingChange(id) != null) {
+            if (silent || knownOffline(v) || pendingChange(id) != null) {
                 val target = vaultId?.let { want -> v.vaults.firstOrNull { it.id == want } } ?: writableVault(v)
                 if (target.role == Role.Read) throw UserException("You can't add items to ${target.name}.")
                 queue(OfflineChange(core { newId() }, ChangeKind.Create, target.id, id, null, ItemCodec.encodeJson(stamped), null, System.currentTimeMillis()))
@@ -2904,7 +3231,10 @@ class VaultRepository(
      * and the retry after a key change: see [ItemWrites].
      */
     suspend fun updateItem(entry: Entry, item: Item, targetVaultId: String = entry.vaultId, queueable: Boolean = true) {
-        mutex.withLock { updateLocked(entry, item, targetVaultId, queueable = queueable) }
+        mutex.withLock {
+            val waits = queueable && targetVaultId == entry.vaultId
+            updateLocked(entry, item, targetVaultId, queueable = queueable, silent = waits && serverSilent())
+        }
     }
 
     /**
@@ -2923,7 +3253,7 @@ class VaultRepository(
      * waiting change, or one that gets no answer waits in the list. Moves and file changes
      * ([queueable] false) need a connection.
      */
-    private suspend fun updateLocked(start: Entry, item: Item, targetVaultId: String, queued: Boolean = false, queueable: Boolean = true) {
+    private suspend fun updateLocked(start: Entry, item: Item, targetVaultId: String, queued: Boolean = false, queueable: Boolean = true, silent: Boolean = false) {
         val t = now()
         var next = item.copy(updatedAt = t)
         val old = start.item.login?.password
@@ -2940,7 +3270,7 @@ class VaultRepository(
             if (move || !queueable) {
                 if (pending != null) throw UserException(OfflineChanges.HAS_WAITING_CHANGE)
                 if (knownOffline(v)) throw UserException(OfflineChanges.NEEDS_CONNECTION)
-            } else if (pending != null || knownOffline(v)) {
+            } else if (silent || pending != null || knownOffline(v)) {
                 if (!v.canWrite(start)) throw UserException("You can only view items in this vault.")
                 queue(OfflineChange(core { newId() }, ChangeKind.Edit, start.vaultId, start.id, start.revision.takeIf { it >= 0 }, ItemCodec.encodeJson(next), null, System.currentTimeMillis()))
                 return
@@ -3010,7 +3340,7 @@ class VaultRepository(
         mutex.withLock {
             requireSupported()
             val v = requireVault()
-            if (pendingChange(entry.id) != null || knownOffline(v)) {
+            if (serverSilent() || pendingChange(entry.id) != null || knownOffline(v)) {
                 if (!v.canWrite(entry)) throw UserException("You can only view items in this vault.")
                 queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision.takeIf { it >= 0 }, null, null, System.currentTimeMillis()))
                 return@withLock
@@ -3091,7 +3421,9 @@ class VaultRepository(
                 val row = rowForWrite(e.id, e.vaultId)
                 val m = if (row == null) null else manifestEntry(e.vaultId, listOf(row), if (restore) listOf(row.copy(deletedAt = null)) else emptyList())
                 val path = if (restore) "/items/${e.id}/restore" else "/items/${e.id}/permanent"
-                answer = api.call(activeId(), path + Manifests.query(m, row?.revision ?: e.revision), method = if (restore) "POST" else "DELETE")
+                // The revision is always named: the server deletes for good whatever it has, so a row that another
+                // device restored or changed meanwhile must be refused.
+                answer = api.call(activeId(), path + Manifests.placeQuery(m, row?.revision ?: e.revision), method = if (restore) "POST" else "DELETE")
                 manifest = m
             },
             resync = {
@@ -3099,7 +3431,10 @@ class VaultRepository(
                 current = _vault.value?.trashed(entry.id)
             },
         )
-        val done = current ?: return@withLock
+        val done = current ?: run {
+            if (!restore && _vault.value?.get(entry.id) != null) throw UserException(RESTORED_ELSEWHERE)
+            return@withLock
+        }
         val change = if (restore) ItemWrites.revision(answer)?.let { LocalChange.Restore(done.id, it) } else LocalChange.Purge(done.id)
         afterWrite(done.vaultId, answer, change, manifest)
     }
@@ -3118,8 +3453,9 @@ class VaultRepository(
     }
 
     /** The checked vault with the offline changes on top, published as [vault]. */
-    private fun publish() {
-        val b = _vault.value
+    private fun publish(): Unit = synchronized(publishing) {
+        // An account being locked shows nothing any more, whatever a request in progress still brings.
+        val b = _vault.value.takeIf { (copy?.first ?: state.value.activeId) !in closing.value }
         val list = offlineList?.takeIf { it.first == copy?.first }?.second
         _shown.value = when {
             b == null -> null
@@ -3132,6 +3468,8 @@ class VaultRepository(
             )
         }
     }
+
+    private val publishing = Any()
 
     private fun pendingChange(itemId: String): OfflineChange? = offlineList?.takeIf { it.first == copy?.first }?.second?.of(itemId)
 
@@ -3235,13 +3573,13 @@ class VaultRepository(
                 ConflictChoice.Other -> OfflineChanges.remove(list, itemId)
                 ConflictChoice.Mine -> {
                     if (row == null || (c.kind == ChangeKind.Edit && row.trashed)) throw UserException(ItemWrites.DELETED_ELSEWHERE)
-                    OfflineChanges.put(list, OfflineChanges.over(c, row.revision))
+                    OfflineChanges.put(list, OfflineChanges.over(OfflineChanges.withServerFiles(c, _vault.value?.get(itemId)?.item), row.revision))
                 }
                 ConflictChoice.Both -> {
                     if (c.kind == ChangeKind.Trash || c.item == null) throw UserException("Nothing to save.")
                     val deleted = row == null || row.trashed
                     val copyOf = OfflineChanges.asNew(c, core { newId() }, core { newId() }) { o ->
-                        if (deleted) o else JsonObject(o + ("name" to JsonPrimitive(((o["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()) + OfflineChanges.COPY_SUFFIX)))
+                        if (deleted) o else JsonObject(o + ("name" to JsonPrimitive(OfflineChanges.name(o) + OfflineChanges.COPY_SUFFIX)))
                     }
                     OfflineList(list.version, list.changes.map { if (it.itemId == itemId) copyOf else it })
                 }
@@ -3293,9 +3631,9 @@ class VaultRepository(
     /** The connection came back (the OS says so): a sync, which sends what waits. */
     fun connectionBack() {
         scope.launch {
-            val v = _vault.value ?: return@launch
-            if (!v.offline && pendingCount() == 0) return@launch
-            runCatching { sync() }
+            val v = _vault.value
+            if (v != null && !v.offline && pendingCount() == 0) return@launch
+            runCatching { if (v == null) syncMissing() else sync() }
         }
     }
 
@@ -3313,7 +3651,7 @@ class VaultRepository(
         val items = offlineList?.takeIf { it.first == id }?.second?.changes?.map { it.itemId } ?: return
         for (itemId in items) {
             val stop = mutex.withLock {
-                if (sessions[id] !== session || activeId() != id || _vault.value == null) true else sendOne(id, itemId)
+                if (sessions[id] !== session || activeId() != id || id in closing.value || _vault.value == null) true else sendOne(id, itemId)
             }
             if (stop) return
         }
@@ -3361,7 +3699,8 @@ class VaultRepository(
             attempt++
             try {
                 // An attempt that landed: does the change still hold exactly that item (nothing merged since)?
-                val mine = c.item?.let { runCatching { ItemCodec.decodeJson(it) }.getOrNull() }
+                // Files belong to the server's item: its list as it is now, whatever was added or removed there meanwhile.
+                val mine = OfflineChanges.withServerFiles(c, v.get(c.itemId)?.item).item?.let { runCatching { ItemCodec.decodeJson(it) }.getOrNull() }
                 val sentMatches = if (row != null && c.sent != null && row.data == c.sent.data && mine != null) {
                     v.get(c.itemId)?.item?.let { OfflineChanges.sameContent(mine, it) } ?: true
                 } else {
@@ -3440,14 +3779,14 @@ class VaultRepository(
     // --------------------------------------------------------- profile picture
 
     /** Account [id]'s offline copy and profile picture deleted from this device (log out, account removed). */
-    private fun deleteLocalCopy(id: String) {
-        store.deleteCache(id)
+    private suspend fun deleteLocalCopy(id: String) {
+        withContext(Dispatchers.IO) { store.deleteCache(id) }
         if (itemRevs?.first == id) itemRevs = null
         if (manifestMemory?.first == id) manifestMemory = null
         if (trashSeen?.first == id) trashSeen = null
         if (offlineList?.first == id) offlineList = null
         if (offlineUnreadable == id) offlineUnreadable = null
-        scope.launch { store.updateAccount(id) { it.copy(pendingChanges = 0) } }
+        store.updateAccount(id) { it.copy(pendingChanges = 0) }
         _avatars.update { it - id }
     }
 
@@ -3522,17 +3861,25 @@ class VaultRepository(
      * The token is good for one sensitive request within five minutes.
      */
     private suspend fun reauthToken(id: String, password: String, secretKey: String?): String {
-        val s = store.get()
-        val a = s.accounts[id]?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
-        val sk = secretKey?.trim()?.takeIf { it.isNotEmpty() } ?: s.secretKeys[a.email.lowercase()]
-        return withContext(Dispatchers.Default) { security(id).reauth(a.email, password, sk) }
+        val a = store.get().accounts[id]?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
+        return withContext(Dispatchers.Default) { security(id).reauth(a.email, password, typedKey(secretKey)) }
     }
+
+    /** A Secret Key as typed into a form; null: the field was left empty, so the one this phone keeps is used. */
+    private fun typedKey(secretKey: String?): String? = secretKey?.trim()?.takeIf { it.isNotEmpty() }
 
     /** Account security requests of account [id]; [account] (unlocked) is needed only to re-wrap its key. */
     private suspend fun security(id: String, account: Account? = null) = AccountSecurity(
         { path, body, method, auth, headers -> api.call(id, path, body, method, auth, headers) },
-        CoreSecurityCrypto(account),
+        crypto(account),
         deviceInfo(),
+        store.get().let { s -> s.accounts[id]?.let { s.secretKeysToTry(it.server, it.email) } }.orEmpty(),
+        onSecretKey = { key ->
+            store.update { s ->
+                val a = s.accounts[id]
+                if (a == null || s.secretKey(a.server, a.email) == key) s else s.withSecretKey(a.server, a.email, key)
+            }
+        },
     )
 
     private fun requireOnlineFor(what: String) {
@@ -3541,7 +3888,8 @@ class VaultRepository(
 
     /**
      * Change the master password and/or the Secret Key setting of the active account
-     * (the web vault's `changeKeys`). Returns a newly created Secret Key (show it once).
+     * (the web vault's `changeKeys`). Returns a newly created Secret Key; it is shown until the
+     * user saved it ([unsavedSecretKey]).
      *
      * Afterwards this device keeps working with the new password: the stored bundle and
      * Secret Key are replaced at once (see [afterKeyChange]), so the next unlock — here,
@@ -3556,18 +3904,53 @@ class VaultRepository(
         val a = s.active?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
         val session = sessions[id] ?: throw UserException("Unlock your vault first.")
         requireOnlineFor("Changing your master password")
-        val bundle = a.bundle ?: throw UserException("Sync your vault first.")
-        val sk = secretKey?.trim()?.takeIf { it.isNotEmpty() } ?: s.secretKeys[a.email.lowercase()]
+        // A new Secret Key whose answer got lost: the server's bundle says whether the account uses it now.
+        if (s.pendingKeys(a.server, a.email).isNotEmpty()) syncAfterWrite()
+        val bundle = store.get().accounts[id]?.bundle ?: throw UserException("Sync your vault first.")
         // The server's minimums for new keys, asked again now (a stale copy could make keys it refuses).
         val kdf = PolicyRules.kdfMinimums(refreshConfig(id)) ?: a.policies?.let(PolicyRules::kdfMinimums)
         val change = withContext(Dispatchers.Default) {
-            security(id, session.account).changeKeys(a.email, bundle, current, new, choice, sk, kdf)
+            security(id, session.account).changeKeys(
+                a.email, bundle, current, new, choice, typedKey(secretKey), kdf,
+                beforeFinish = { made -> made.secretKey?.let { key -> store.update { it.addingPendingKey(a.server, a.email, pendingKey(key, made.bundleJson)) } } },
+                landed = { made, e -> keysLanded(id, made, e) },
+            )
         }
         // First thing after the server accepted it: the old bundle no longer matches the server.
         store.update { it.afterKeyChange(id, change) }
         persistForNever(id)
         syncAfterWrite()
         change.secretKey
+    }
+
+    private fun pendingKey(key: String, bundleJson: String) =
+        PendingSecretKey(key, Stored.bundleField(bundleJson, "wrapped_account_key").orEmpty(), System.currentTimeMillis())
+
+    /**
+     * The request that replaces account [id]'s keys failed with [e]: does the server have the new ones all the same? The
+     * answer may only have got lost, and even a refusal can be the answer to a request sent a second time, so its bundle
+     * decides. A new Secret Key goes only when the server refused and its bundle is another one; else it stays pending and
+     * the next sync settles it ([Stored.settlingPendingKey]).
+     */
+    private suspend fun keysLanded(id: String, made: KeyChange, e: Exception): Boolean {
+        val wrapped = Stored.bundleField(made.bundleJson, "wrapped_account_key")
+        val served = try {
+            (api.call(id, "/sync") as? JsonObject)?.get("bundle")?.let { Stored.bundleField(it.toString(), "wrapped_account_key") }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            null
+        }
+        if (served != null) {
+            if (served == wrapped) return true
+            made.secretKey?.takeIf { NewSecretKeys.refused(e) }?.let { key -> store.update { it.droppingPendingKey(key) } }
+            return false
+        }
+        if (NewSecretKeys.refused(e)) return false
+        // The next check of the server's revision then syncs, which settles it.
+        markUnreached()
+        if (made.secretKey != null) throw UserException(NewSecretKeys.KEY_UNCONFIRMED)
+        return false
     }
 
     /** Two-step login methods and recovery codes of the active account (GET /account). */
@@ -3583,8 +3966,7 @@ class VaultRepository(
         val s = store.get()
         val id = s.activeId
         val a = s.active?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
-        val sk = secretKey?.trim()?.takeIf { it.isNotEmpty() } ?: s.secretKeys[a.email.lowercase()]
-        withContext(Dispatchers.Default) { security(id).totpEnable(code, a.email, password, sk) }
+        withContext(Dispatchers.Default) { security(id).totpEnable(code, a.email, password, typedKey(secretKey)) }
     }
 
     suspend fun emailTwoFactorSetup() = security(activeId()).emailSetup()
@@ -3594,8 +3976,7 @@ class VaultRepository(
         val s = store.get()
         val id = s.activeId
         val a = s.active?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
-        val sk = secretKey?.trim()?.takeIf { it.isNotEmpty() } ?: s.secretKeys[a.email.lowercase()]
-        withContext(Dispatchers.Default) { security(id).emailEnable(code, a.email, password, sk) }
+        withContext(Dispatchers.Default) { security(id).emailEnable(code, a.email, password, typedKey(secretKey)) }
     }
 
     /** New recovery codes after re-authentication (the current ones stop working). */
@@ -3603,8 +3984,7 @@ class VaultRepository(
         val s = store.get()
         val id = s.activeId
         val a = s.active?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
-        val sk = secretKey?.trim()?.takeIf { it.isNotEmpty() } ?: s.secretKeys[a.email.lowercase()]
-        withContext(Dispatchers.Default) { security(id).regenerateRecoveryCodes(a.email, password, sk) }
+        withContext(Dispatchers.Default) { security(id).regenerateRecoveryCodes(a.email, password, typedKey(secretKey)) }
     }
 
     /** Turn off a two-step method after re-authentication. */
@@ -3613,8 +3993,7 @@ class VaultRepository(
             val s = store.get()
             val id = s.activeId
             val a = s.active?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
-            val sk = secretKey?.trim()?.takeIf { it.isNotEmpty() } ?: s.secretKeys[a.email.lowercase()]
-            withContext(Dispatchers.Default) { security(id).disable(provider, a.email, password, sk) }
+            withContext(Dispatchers.Default) { security(id).disable(provider, a.email, password, typedKey(secretKey)) }
         }
     }
 
@@ -3624,8 +4003,7 @@ class VaultRepository(
             val s = store.get()
             val id = s.activeId
             val a = s.active?.takeIf { it.tokens != null } ?: throw UserException("Sign in first.")
-            val sk = secretKey?.trim()?.takeIf { it.isNotEmpty() } ?: s.secretKeys[a.email.lowercase()]
-            withContext(Dispatchers.Default) { security(id).removeSecurityKey(keyId, a.email, password, sk) }
+            withContext(Dispatchers.Default) { security(id).removeSecurityKey(keyId, a.email, password, typedKey(secretKey)) }
         }
     }
 
@@ -3668,7 +4046,7 @@ class VaultRepository(
         val s = store.get()
         val id = s.activeId
         val a = s.accounts[id]?.takeIf { it.tokens != null } ?: return null
-        if (id !in sessionIds.value) return null
+        if (id !in sessionIds.value - closing.value.keys) return null
         val features = a.features ?: refreshConfig(id)?.features ?: return null
         if (DeviceLogin.FEATURE !in features) return null
         return AuthRequestListing(id, AuthRequestApi(securityTransport(id)).list(now()))
@@ -3687,7 +4065,8 @@ class VaultRepository(
         if (account != s.activeId) throw UserException("This request is for another account. Switch back to it to answer.")
         val prepared = mutex.withLock {
             val session = sessions[account] ?: throw UserException("Unlock your vault first.")
-            val secretKey = s.accounts[account]?.email?.lowercase()?.let { s.secretKeys[it] }
+            if (!isOpen(account)) throw UserException("Unlock your vault first.")
+            val secretKey = s.accounts[account]?.let { s.secretKey(it.server, it.email) }
             core { DeviceApprovals.prepare(request, chosenPhrase, AccountApprovalCrypto(session.account), secretKey) }
         }
         val requests = AuthRequestApi(securityTransport(account))
@@ -3773,16 +4152,25 @@ class VaultRepository(
     // ------------------------------------------------- policies, two-step gate
 
     /**
-     * The first sync after the keys are in memory (sign-in, unlock, restore). A server that
-     * requires two-step login first (403 `two_step_required`) doesn't fail it: the account is
-     * gated (by [ApiClient.onTwoStepRequired]) and the keys stay for [continueAfterTwoStep].
+     * The first sync after the keys are in memory (sign-in, unlock, restore), and the account's policies after it. The
+     * account is unlocked already, so a server that fails now never leaves it without anything to show: the copy on this
+     * phone, else an empty vault marked offline with the reason, which the next check of the server fills
+     * ([refreshIfStale]). Only an ended session is thrown. A server that requires two-step login first (403
+     * `two_step_required`) shows no vault: the account is gated (by [ApiClient.onTwoStepRequired]) and the keys stay for
+     * [continueAfterTwoStep].
      */
-    private suspend fun syncOrGate(fallbackToCache: Boolean = false, cacheFirst: Boolean = false) {
+    private suspend fun firstSync(id: String, cacheFirst: Boolean = false) {
         try {
-            syncLocked(fallbackToCache, cacheFirst, upkeep = true)
-        } catch (e: ApiException) {
-            if (!TwoStepGate.blocks(e)) throw e
+            syncLocked(fallbackToCache = true, cacheFirst = cacheFirst, upkeep = true)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!(e is ApiException && TwoStepGate.blocks(e))) {
+                if (store.get().accounts[id]?.tokens == null) throw e
+                if (_vault.value == null) _vault.value = VaultData(offline = true, syncProblem = sendWords(e))
+            }
         }
+        refreshPoliciesLater(id)
     }
 
     /**
@@ -3844,7 +4232,7 @@ class VaultRepository(
     }
 
     /** The active account's Secret Key kept on this device (for its Emergency Kit), if any. */
-    suspend fun storedSecretKey(): String? = store.get().let { s -> s.active?.let { s.secretKeys[it.email.lowercase()] } }
+    suspend fun storedSecretKey(): String? = store.get().let { s -> s.active?.let { s.secretKey(it.server, it.email) } }
 
     /**
      * Delete the active account on the server (with every vault it owns), after
@@ -3862,19 +4250,15 @@ class VaultRepository(
             // The server has ended every session of this account: no remote logout.
             closeSession(id)
             forgetSessionState(id)
-            pendingMaster?.destroy()
-            pendingMaster = null
+            pendingProof?.close()
+            pendingProof = null
             Keystore.deleteBiometricKey(id)
             deleteLocalCopy(id)
-            val email = a.email.lowercase()
-            val sameEmailElsewhere = s.accounts.any { (k, v) -> k != id && v.email.equals(email, ignoreCase = true) }
             val deletedUser = Stored.bundleUserId(a.bundle)
             store.update { st ->
                 // The account is gone from the server: its roster memory goes too.
-                (if (deletedUser != null) st.forgettingRoster(a.server, deletedUser) else st).copy(
-                    secretKeys = if (sameEmailElsewhere) st.secretKeys else st.secretKeys - email,
-                    rememberTokens = st.rememberTokens - "${a.server}|$email",
-                )
+                (if (deletedUser != null) st.forgettingRoster(a.server, deletedUser) else st).withoutSecretKey(a.server, a.email)
+                    .copy(rememberTokens = st.rememberTokens - "${a.server}|${a.email.lowercase()}")
             }
             val listed = s.accounts.filterValues(::isListed)
             if (listed.size > 1 || !listed.containsKey(id)) {
@@ -3890,30 +4274,22 @@ class VaultRepository(
         }
     }
 
-    /** Check the master password locally against the account bundle (works offline). */
-    suspend fun verifyMasterPassword(password: String) {
+    /** Check the master password locally against the account bundle (works offline); [secretKey]: one typed because the kept one didn't fit. */
+    suspend fun verifyMasterPassword(password: String, secretKey: String? = null) {
         val s = store.get()
         val a = s.active ?: throw UserException("Sign in first.")
         val bundle = a.bundle ?: throw UserException("Sync your vault first.")
         val b = AppJson.parseToJsonElement(bundle).jsonObject
-        val skEnabled = b.bool("secret_key_enabled")
-        val sk = s.secretKeys[a.email.lowercase()]
-        if (skEnabled && sk == null) throw UserException(SECRET_KEY_REQUIRED)
-        core {
-            val master = deriveMasterKeys(password, sk, b.str("account_id"), b["kdf"].toString(), skEnabled)
-            try {
-                master.unlock(bundle).destroy()
-            } catch (_: CoreException) {
-                throw UserException("Wrong master password.")
-            } finally {
-                master.destroy()
-            }
-        }
+        if (!b.bool("secret_key_enabled")) openBundle(password, null, bundle).destroy()
+        else tryingSecretKeys(secretKey, bundleKeys(s, a, bundle)) { openBundle(password, it, bundle).destroy() }
     }
 
-    /** The unlocked vault's items as a JSON array in the item format (input of the core's export functions). */
+    /**
+     * The unlocked vault's items as a JSON array in the item format (input of the core's export functions): as the list
+     * shows them, with the changes that wait on this phone. An item with an open conflict goes in as this phone has it.
+     */
     fun itemsJsonForExport(): String {
-        val v = requireVault()
+        val v = _shown.value ?: throw UserException("Your vault is locked.")
         // Files aren't exported: no file key leaves in an export file.
         return v.entries.joinToString(",", "[", "]") { ItemCodec.encode(Attachments.strip(it.item)) }
     }
@@ -3937,7 +4313,7 @@ class VaultRepository(
     /** The unlocked account of the active record, or a [UserException]. */
     private fun unlockedAccount(): Pair<String, Session> {
         val id = state.value.activeId
-        val session = sessions[id] ?: throw UserException("Your vault is locked.")
+        val session = sessions[id]?.takeIf { isOpen(id) } ?: throw UserException("Your vault is locked.")
         return id to session
     }
 
@@ -3945,7 +4321,7 @@ class VaultRepository(
     fun sends(): SendActions {
         val id = state.value.activeId
         return SendActions(securityTransport(id), sendV2 = { featuresOf(id)?.contains(Sends.FEATURE_V2) == true }) {
-            CoreSendCrypto(sessions[id]?.account ?: throw UserException("Your vault is locked."))
+            CoreSendCrypto(sessions[id]?.takeIf { isOpen(id) }?.account ?: throw UserException("Your vault is locked."))
         }
     }
 
@@ -4019,7 +4395,7 @@ class VaultRepository(
         }
 
         /** [a] is still the active account, unlocked as the same user (the vault, its keys and its notice are the active account's). */
-        private fun current(a: EmergencyAccount) = state.value.activeId == a.record && sessions[a.record]?.accountId == a.userId
+        private fun current(a: EmergencyAccount) = state.value.activeId == a.record && isOpen(a.record) && sessions[a.record]?.accountId == a.userId
 
         override suspend fun call(a: EmergencyAccount, path: String, body: JsonElement?, method: String, headers: Map<String, String>): JsonElement =
             api.call(a.record, path, body, method, headers = headers)
@@ -4032,7 +4408,7 @@ class VaultRepository(
         }
         override fun unlocked(a: EmergencyAccount): Boolean = current(a) && _vault.value != null
         override fun vaults(a: EmergencyAccount): List<VaultInfo> = if (current(a)) _vault.value?.vaults.orEmpty() else emptyList()
-        override suspend fun reauth(a: EmergencyAccount, password: String): String = reauthToken(a.record, password, null)
+        override suspend fun reauth(a: EmergencyAccount, proof: MasterProof): String = reauthToken(a.record, proof.password, proof.secretKey)
         override suspend fun rotateVaultKeys(a: EmergencyAccount, ids: List<String>): RotationReport =
             this@VaultRepository.rotateVaultKeys(ids, a.record to a.userId, personalOnly = true)
         override suspend fun sharedBefore(a: EmergencyAccount, vaultId: String): Boolean {
@@ -4355,6 +4731,23 @@ class VaultRepository(
 
     companion object {
         const val SECRET_KEY_REQUIRED = "secret_key_required"
+
+        /** Under the field offered after [StoredSecretKeyException]. */
+        const val CHANGED_SECRET_KEY = "If you changed your Secret Key, enter the new one. Otherwise leave this empty."
+
+        private const val WRONG_SIGN_IN = "Wrong email, master password or Secret Key."
+
+        /** "Delete forever" found the item out of the trash again. */
+        const val RESTORED_ELSEWHERE = "This item was restored on another device, so it wasn't deleted."
+
+        /** A sync that has waited this long for its server counts as one that can't reach it, for a save made meanwhile. */
+        private const val SILENT_MS = 4_000L
+
+        /** How often an answer is asked for without the lock before a sync takes it. */
+        private const val FETCH_TRIES = 3
+
+        /** How long a sign-in waits for the answer about another account's changes. */
+        private const val LOSS_QUESTION_MS = 5 * 60_000L
 
         /** The app shows the trash (restore, delete forever): `/sync` sends trashed items whole, not as a `trash=summary`. */
         private const val TRASH_SUMMARY = false

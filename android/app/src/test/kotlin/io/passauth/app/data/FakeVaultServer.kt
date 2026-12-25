@@ -1,0 +1,384 @@
+package io.passauth.app.data
+
+import io.passauth.core.Account
+import io.passauth.core.CoreException
+import io.passauth.core.createAccount
+import io.passauth.core.deriveMasterKeys
+import io.passauth.core.newId
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+
+/** One account of [FakeVaultServer]: what a PassAuth server keeps of it. */
+class ServerAccount(val id: String, val email: String, var bundle: JsonObject) {
+    val vaults = mutableListOf<JsonObject>()
+    val items = linkedMapOf<String, JsonObject>()
+    var identity: JsonElement = JsonNull
+    var keyPins: String? = null
+    var keyPinsSeq = 0L
+    var revision = 1L
+    var seq = 1L
+    var emergencyWaiting: Int? = null
+    var access = "access-1"
+    var refresh = "refresh-1"
+    var sessions = 0
+}
+
+class Refusal(val status: Int, val code: String, message: String = code) : IOException(message)
+
+/**
+ * A PassAuth server in memory behind the app's own HTTP client: enough of the API for sign-up, sign-in, sync and item
+ * writes, with real keys and items. The OPAQUE messages are stand-ins ([TestCrypto]): the "server" opens the
+ * account's bundle with what the form sent. [on] looks at each request first and may answer, fail or block it.
+ */
+class FakeVaultServer(val url: String = "https://vault.example.com") : Interceptor {
+    val accounts = mutableListOf<ServerAccount>()
+    val log = CopyOnWriteArrayList<String>()
+
+    /** Before the request is worked on: throw to fail it (the server never saw it). */
+    @Volatile var on: (method: String, path: String) -> Unit = { _, _ -> }
+
+    /** After it was worked on: throw to lose the answer. */
+    @Volatile var after: (method: String, path: String) -> Unit = { _, _ -> }
+    /** The server's refusal of a request, before it did anything ([refuse]) or although it did ([refuseAfter]). */
+    @Volatile var refuse: (path: String) -> Refusal? = { null }
+    @Volatile var refuseAfter: (path: String) -> Refusal? = { null }
+    private var registering: Pair<String, String>? = null
+    private var twoStep: ServerAccount? = null
+    var requireTwoStep = false
+
+    fun count(line: String) = log.count { it == line }
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val req = chain.request()
+        val path = req.url.encodedPath.removePrefix("/api") + (req.url.encodedQuery?.let { "?$it" } ?: "")
+        log += "${req.method} $path"
+        on(req.method, path)
+        val (status, body) = try {
+            refuse(path)?.let { throw it }
+            200 to synchronized(this) { answer(req, path) }.also { refuseAfter(path)?.let { r -> throw r } }
+        } catch (r: Refusal) {
+            r.status to buildJsonObject { put("error", r.code); put("message", r.message) }
+        }
+        after(req.method, path)
+        return Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("x")
+            .body(body.toString().toResponseBody("application/json".toMediaType())).build()
+    }
+
+    private fun session(req: Request): ServerAccount {
+        val token = req.header("Authorization")?.removePrefix("Bearer ")
+        return accounts.firstOrNull { it.access == token && it.sessions > 0 } ?: throw Refusal(401, "unauthorized")
+    }
+
+    private fun answer(req: Request, path: String): JsonElement {
+        val body = req.body?.let { b -> Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty().let { if (it.isEmpty()) JsonObject(emptyMap()) else AppJson.parseToJsonElement(it).jsonObject }
+        val route = path.substringBefore('?')
+        val query = (0 until req.url.querySize).associate { req.url.queryParameterName(it) to req.url.queryParameterValue(it) }
+        return when ("${req.method} $route") {
+            "GET /config" -> AppJson.parseToJsonElement(
+                """{"name":"PassAuth","api":2,"signups_allowed":true,"email_enabled":false,"features":["signed_sharing","delta_sync","key_epoch"],"policies":{},"limits":{}}""",
+            )
+            "POST /auth/register/init" -> {
+                val id = newId()
+                registering = id to body.str("email")
+                buildJsonObject { put("account_id", id); put("registration_id", "reg-1") }
+            }
+            // An OPAQUE answer the core takes: two valid elements (the group's base point) as evaluation and server key.
+            "POST /auth/register/start", "POST /account/keys/start" -> buildJsonObject {
+                val element = java.util.HexFormat.of().parseHex("e2f2ae0a6abc4e71a884a961c500515f58e30b6aa582dd8db6a65945e08d2d76")
+                put("message", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(element + element))
+            }
+            "POST /auth/register/finish" -> {
+                val (id, email) = registering ?: throw Refusal(400, "expired")
+                registering = null
+                val made = ServerAccount(id, email, body.getValue("bundle").jsonObject)
+                val v = body.getValue("vault").jsonObject
+                made.vaults += vault(v.str("id"), v.str("meta"), v.str("wrapped_key"))
+                accounts += made
+                buildJsonObject { put("user_id", id); put("email_verification_required", false) }
+            }
+            "POST /auth/prelogin" -> (accounts.firstOrNull { it.email.equals(body.str("email"), true) } ?: throw Refusal(400, "invalid_credentials")).let { a ->
+                buildJsonObject {
+                    put("account_id", a.id)
+                    put("kdf", a.bundle.getValue("kdf"))
+                    put("secret_key_required", a.bundle.bool("secret_key_enabled"))
+                }
+            }
+            "POST /auth/login/start" -> {
+                val a = accounts.first { it.email.equals(body.str("email"), true) }
+                val typed = AppJson.parseToJsonElement(body.str("message")).jsonObject
+                val fits = opens(a.bundle, typed.str("password"), typed.strOrNull("key"))
+                buildJsonObject { put("login_id", a.id); put("message", if (fits) "ok" else "wrong") }
+            }
+            "POST /auth/login/finish" -> {
+                val a = accounts.first { it.id == body.str("login_id") }
+                when {
+                    body.str("purpose") == "reauth" -> buildJsonObject { put("reauth_token", "RT") }
+                    requireTwoStep -> {
+                        twoStep = a
+                        AppJson.parseToJsonElement("""{"two_factor_required":true,"two_factor_token":"TT","providers":["totp"]}""")
+                    }
+                    else -> signIn(a)
+                }
+            }
+            "POST /auth/2fa/verify" -> signIn(twoStep!!)
+            "POST /auth/refresh" -> {
+                val a = accounts.firstOrNull { it.refresh == body.str("refresh_token") && it.sessions > 0 } ?: throw Refusal(401, "unauthorized")
+                newTokens(a)
+                buildJsonObject { put("access_token", a.access); put("refresh_token", a.refresh) }
+            }
+            "POST /auth/logout" -> {
+                session(req).sessions = 0
+                JsonObject(emptyMap())
+            }
+            "POST /auth/verify-email/resend" -> buildJsonObject { put("ok", true) }
+            "GET /sync/revision" -> session(req).let { a ->
+                buildJsonObject { put("revision", a.revision); put("vaults", JsonObject(a.vaults.associate { it.str("id") to JsonPrimitive(a.seq) })) }
+            }
+            "GET /sync" -> sync(session(req))
+            "GET /account" -> session(req).let { buildJsonObject { put("email", it.email) } }
+            "PUT /account/identity" -> session(req).let { a ->
+                a.identity = body
+                buildJsonObject { put("created", true) }
+            }
+            "GET /account/key-pins" -> session(req).let { a -> buildJsonObject { put("key_pins", a.keyPins?.let(::JsonPrimitive) ?: JsonNull); put("seq", a.keyPinsSeq) } }
+            "PUT /account/key-pins" -> session(req).let { a ->
+                a.keyPins = body.str("key_pins")
+                a.keyPinsSeq = body.long("seq")
+                buildJsonObject { put("seq", a.keyPinsSeq) }
+            }
+            "POST /account/keys/finish" -> session(req).let { a ->
+                a.bundle = body.getValue("bundle").jsonObject
+                a.revision++
+                buildJsonObject { put("ok", true) }
+            }
+            "GET /emergency-access" -> buildJsonObject { put("as_grantor", JsonArray(emptyList())); put("as_grantee", JsonArray(emptyList())) }
+            "POST /items" -> session(req).let { a ->
+                val id = body.str("id")
+                if (id in a.items) throw Refusal(409, "item_exists")
+                put(a, id, body)
+            }
+            else -> item(req, route, query, body)
+        }
+    }
+
+    private fun item(req: Request, route: String, query: Map<String, String?>, body: JsonObject): JsonElement {
+        if (!route.startsWith("/items/")) throw Refusal(404, "not_found")
+        val a = session(req)
+        val parts = route.removePrefix("/items/").split('/')
+        val row = a.items[parts[0]] ?: throw Refusal(404, "not_found")
+        val named = query["revision"]?.toLong() ?: body.strOrNull("revision")?.toLong()
+        if (named != null && named != row.long("revision")) throw Refusal(409, "revision_conflict")
+        return when {
+            req.method == "PUT" -> put(a, parts[0], body)
+            req.method == "POST" -> place(a, row, null)
+            parts.size == 1 -> place(a, row, 1_700_000_000)
+            else -> {
+                a.items.remove(parts[0])
+                written(a, row.long("revision"))
+            }
+        }
+    }
+
+    private fun put(a: ServerAccount, id: String, body: JsonObject): JsonElement {
+        val revision = (a.items[id]?.long("revision") ?: 0) + 1
+        a.items[id] = buildJsonObject {
+            put("id", id); put("vault_id", body.str("vault_id")); put("item_key", body.str("key")); put("data", body.str("data"))
+            put("revision", revision); put("deleted_at", JsonNull)
+        }
+        return written(a, revision)
+    }
+
+    private fun place(a: ServerAccount, row: JsonObject, at: Long?): JsonElement {
+        val revision = row.long("revision") + 1
+        a.items[row.str("id")] = JsonObject(row + mapOf("revision" to JsonPrimitive(revision), "deleted_at" to (at?.let(::JsonPrimitive) ?: JsonNull)))
+        return written(a, revision)
+    }
+
+    private fun written(a: ServerAccount, revision: Long): JsonElement {
+        a.revision++
+        a.seq++
+        return buildJsonObject { put("revision", revision); put("vault_seq", a.seq) }
+    }
+
+    /** Another device puts [item] in place of the row [id] (or adds it), or moves it in or out of the trash. */
+    fun elsewhere(a: ServerAccount, account: Account, id: String, item: Item? = null, trashed: Boolean = false) = synchronized(this) {
+        val v = a.vaults.first()
+        if (item != null) {
+            val key = account.openVaultKey(v.str("id"), v.str("wrapped_key"), "account", 0u, true)
+            val enc = key.encryptItem(ItemCodec.encode(item), id, v.str("id"))
+            key.destroy()
+            put(a, id, buildJsonObject { put("vault_id", v.str("id")); put("key", enc.key); put("data", enc.data) })
+        } else {
+            place(a, a.items.getValue(id), if (trashed) 1_700_000_000 else null)
+        }
+    }
+
+    fun item(a: ServerAccount, account: Account, id: String): Item? = synchronized(this) {
+        val row = a.items[id] ?: return null
+        val v = a.vaults.first()
+        val key = account.openVaultKey(v.str("id"), v.str("wrapped_key"), "account", 0u, true)
+        try {
+            ItemCodec.decode(key.decryptItem(io.passauth.core.EncryptedItem(id, v.str("id"), row.str("item_key"), row.str("data"))))
+        } finally {
+            key.destroy()
+        }
+    }
+
+    private fun newTokens(a: ServerAccount) {
+        val n = a.access.substringAfter('-').toInt() + 1
+        a.access = "access-$n"
+        a.refresh = "refresh-$n"
+    }
+
+    /** The access token ran out (the refresh token still works). */
+    fun expireAccess(a: ServerAccount) {
+        a.access = "expired-" + a.access.substringAfter('-')
+    }
+
+    /** The session was ended (the keys changed on another device). */
+    fun endSession(a: ServerAccount) {
+        a.sessions = 0
+    }
+
+    private fun signIn(a: ServerAccount): JsonElement {
+        a.sessions = 1
+        newTokens(a)
+        return buildJsonObject { put("access_token", a.access); put("refresh_token", a.refresh); put("email", a.email); put("bundle", a.bundle) }
+    }
+
+    private fun vault(id: String, meta: String, wrapped: String) = buildJsonObject {
+        put("id", id); put("meta", meta); put("role", "owner"); put("wrapped_key", wrapped); put("key_kind", "account"); put("key_epoch", 0)
+    }
+
+    private fun sync(a: ServerAccount) = buildJsonObject {
+        put("revision", a.revision)
+        put("cursor", "c${a.revision}")
+        put("user", buildJsonObject { put("id", a.id); put("email", a.email); put("name", "Alex"); put("identity", a.identity); put("key_pins_seq", a.keyPinsSeq) })
+        put("bundle", a.bundle)
+        put("vaults", JsonArray(a.vaults.map { JsonObject(it + ("seq" to JsonPrimitive(a.seq))) }))
+        put("items", JsonArray(a.items.values.toList()))
+        put("invitations", JsonArray(emptyList()))
+        a.emergencyWaiting?.let { put("emergency_waiting", it) }
+    }
+
+    /** An account made on another device; its keys as that device holds them. */
+    fun addAccount(email: String, password: String, secretKey: Boolean = false): Triple<ServerAccount, Account, String?> {
+        val id = newId()
+        val made = createAccount(id, password, secretKey)
+        val a = ServerAccount(id, email, AppJson.parseToJsonElement(made.bundleJson).jsonObject)
+        val vid = newId()
+        val nv = made.account.newVaultKey(vid)
+        a.vaults += vault(vid, nv.key.encryptMeta(vid, """{"name":"Personal"}"""), nv.wrapped)
+        accounts += a
+        return Triple(a, made.account, made.secretKey)
+    }
+
+    companion object {
+        fun opens(bundle: JsonObject, password: String, key: String?): Boolean = try {
+            open(bundle.toString(), password, key).destroy()
+            true
+        } catch (_: CoreException) {
+            false
+        }
+
+        fun open(bundle: String, password: String, key: String?): Account {
+            val b = AppJson.parseToJsonElement(bundle).jsonObject
+            val on = b.bool("secret_key_enabled")
+            val master = deriveMasterKeys(password, key.takeIf { on }, b.str("account_id"), b.getValue("kdf").toString(), on)
+            return try {
+                master.unlock(bundle)
+            } finally {
+                master.destroy()
+            }
+        }
+    }
+}
+
+/** The core's re-wrapping, with a stand-in for OPAQUE sign-ins that [FakeVaultServer] understands. */
+private class TestCrypto(account: Account?) : SecurityCrypto {
+    private val core = CoreSecurityCrypto(account)
+
+    override fun loginProof(password: String, secretKey: String?, prelogin: JsonObject) = object : LoginProof {
+        override val message = buildJsonObject { put("password", password); if (secretKey != null) put("key", secretKey) }.toString()
+        override fun finish(serverMessage: String): String =
+            if (serverMessage == "ok") "proof" else throw WrongCredentialsException("Wrong master password or Secret Key.")
+        override fun unlock(bundleJson: String): Account = FakeVaultServer.open(bundleJson, password, secretKey)
+        override fun close() = Unit
+    }
+
+    override fun rewrap(bundleJson: String, newPassword: String, withSecretKey: Boolean, existingSecretKey: String?, kdf: KdfMinimums?): Rewrapped =
+        core.rewrap(bundleJson, newPassword, withSecretKey, existingSecretKey, kdf)
+}
+
+/** The app's data layer on a phone of its own ([dir]), talking to one or more [servers]; everything runs on one thread, like the app's main thread. */
+class TestPhone(vararg servers: FakeVaultServer, val dir: File = Files.createTempDirectory("passauth-test").toFile()) {
+    private val executor = Executors.newSingleThreadExecutor()
+    val main = executor.asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + main)
+    private val byHost = servers.associateBy { okhttp3.HttpUrl.Builder().scheme("https").host(it.url.removePrefix("https://")).build().host }
+    val store = SecureStore(File(dir, "files"), File(dir, "nobackup"), scope, seal = { it.copyOf() }, open = { it.copyOf() })
+    val api = ApiClient(
+        store, scope,
+        OkHttpClient.Builder().addInterceptor { c -> (byHost[c.request().url.host] ?: throw IOException("unknown host")).intercept(c) }.build(),
+    )
+    val repo = VaultRepository(store, api, scope, ::TestCrypto)
+
+    /** Runs [block] on the phone's main thread, a minute at most. */
+    fun <T> run(block: suspend TestPhone.() -> T): T = runBlocking { withContext(main) { withTimeout(60_000) { block() } } }
+
+    suspend fun signIn(server: FakeVaultServer, email: String, password: String, secretKey: String? = null): LoginResult {
+        repo.setServer(server.url)
+        return repo.login(email, password, secretKey)
+    }
+
+    suspend fun until(what: String, done: suspend () -> Boolean) {
+        repeat(1_000) {
+            if (done()) return
+            delay(10)
+        }
+        throw AssertionError("never happened: $what")
+    }
+
+    /** The app's process ends; a new [TestPhone] on the same [dir] is its next start. */
+    fun stop() {
+        scope.cancel()
+        runBlocking { delay(50) }
+        executor.shutdownNow()
+    }
+
+    fun restarted(vararg servers: FakeVaultServer): TestPhone {
+        stop()
+        return TestPhone(*servers, dir = dir)
+    }
+}
+
+fun login(name: String, password: String = "pw") = Item(name = name, login = Login(username = "alex", password = password))

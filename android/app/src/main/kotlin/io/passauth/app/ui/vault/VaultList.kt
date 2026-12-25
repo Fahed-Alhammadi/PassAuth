@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContactEmergency
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -46,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -213,7 +215,12 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                         }
                     }
                 }
-                if (v?.offline == true) {
+                // Nothing to show yet: the first sync runs, or it failed and there is no copy on this phone.
+                if (v == null || (v.offline && v.vaults.isEmpty() && v.changes.changes.isEmpty())) {
+                    item(key = "no-vault") { NoVaultYet(ctx, v?.let { it.syncProblem ?: io.passauth.app.data.UNREACHABLE }) }
+                    return@LazyColumn
+                }
+                if (v.offline) {
                     // A server this app can't use (it doesn't sign shares): said as it is; the copy on this phone stays readable.
                     val problem = v.syncProblem
                     item {
@@ -222,7 +229,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // Offline changes: how many wait, or wait for the user's decision (which opens the first such item).
-                v?.changes?.let { io.passauth.app.data.OfflineChanges.status(it) }?.let { text ->
+                v.changes.let { io.passauth.app.data.OfflineChanges.status(it) }?.let { text ->
                     val decide = v.changes.changes.firstOrNull { it.state == io.passauth.app.data.ChangeState.Conflict }
                     item(key = "offline-changes") {
                         Surface(
@@ -240,22 +247,22 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // Vaults whose items aren't what the vault's record of changes says (vault manifests): shown, not changed.
-                v?.unresolved.orEmpty().forEach { u ->
-                    item(key = "manifest:${u.id}") { ManifestWarning(ctx, u, named = (v?.vaults?.size ?: 0) > 1) }
+                v.unresolved.forEach { u ->
+                    item(key = "manifest:${u.id}") { ManifestWarning(ctx, u, named = (v.vaults?.size ?: 0) > 1) }
                 }
                 // Vaults nothing is checked for since the user accepted "no record": one quiet line until a record exists again.
-                v?.notChecked.orEmpty().forEach { u ->
-                    item(key = "not-checked:${u.id}") { QuietCard(u.name.takeIf { (v?.vaults?.size ?: 0) > 1 }, io.passauth.app.data.Manifests.NOT_CHECKED) }
+                v.notChecked.forEach { u ->
+                    item(key = "not-checked:${u.id}") { QuietCard(u.name.takeIf { (v.vaults?.size ?: 0) > 1 }, io.passauth.app.data.Manifests.NOT_CHECKED) }
                 }
                 // Vaults that hold an item this phone can't open: a notice (nothing is held for it), the items listed below.
-                v?.withUnopenable.orEmpty().forEach { u ->
+                v.withUnopenable.forEach { u ->
                     item(key = "unopenable:${u.id}") {
-                        WarningCard(ctx, u.name.takeIf { (v?.vaults?.size ?: 0) > 1 }, io.passauth.app.data.Manifests.UNOPENABLE)
+                        WarningCard(ctx, u.name.takeIf { (v.vaults?.size ?: 0) > 1 }, io.passauth.app.data.Manifests.UNOPENABLE)
                     }
                 }
                 // Items that don't open: nothing to show of them, but someone who can edit the vault can delete them for good.
-                v?.unopenable.orEmpty().forEach { row ->
-                    val vault = v?.vaults?.firstOrNull { it.id == row.vaultId } ?: return@forEach
+                v.unopenable.orEmpty().forEach { row ->
+                    val vault = v.vaults?.firstOrNull { it.id == row.vaultId } ?: return@forEach
                     item(key = "unopenable-item:${row.id}") {
                         val M = io.passauth.app.data.Manifests
                         // A vault whose record doesn't match is reviewed first ("Use the server's copy"); view-only members can't delete.
@@ -271,13 +278,13 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // Items a newer app saved that this one can't read: listed; an owner or admin of the vault can delete them for good.
-                v?.newer.orEmpty().forEach { row ->
-                    val vault = v?.vaults?.firstOrNull { it.id == row.vaultId } ?: return@forEach
+                v.newer.orEmpty().forEach { row ->
+                    val vault = v.vaults?.firstOrNull { it.id == row.vaultId } ?: return@forEach
                     item(key = "newer-item:${row.id}") {
                         val O = io.passauth.app.data.ItemOpening
                         val M = io.passauth.app.data.Manifests
                         QuietCard(
-                            O.NEWER_ITEM, O.NEWER_NOTE, second = vault.name.takeIf { (v?.vaults?.size ?: 0) > 1 },
+                            O.NEWER_ITEM, O.NEWER_NOTE, second = vault.name.takeIf { (v.vaults?.size ?: 0) > 1 },
                             ctx = ctx, action = M.DELETE_FOR_GOOD.takeIf { M.mayDeleteNewer(vault.role, vault.manifest) },
                             confirmTitle = "${M.DELETE_FOR_GOOD}?", confirmSubtitle = vault.name, confirmBody = M.DELETE_NEWER_CONFIRM,
                         ) {
@@ -287,7 +294,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // This phone's own record of the vaults can't be read, again and again: said, with the way out.
-                if (v?.memoryUnreadable == true) {
+                if (v.memoryUnreadable == true) {
                     item(key = "memory-unreadable") {
                         val M = io.passauth.app.data.Manifests
                         WarningCard(
@@ -297,11 +304,11 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                     }
                 }
                 // The server sent older versions of items than this phone saw (item edit counters).
-                v?.rollbackNotice?.let { notice ->
+                v.rollbackNotice?.let { notice ->
                     item { Alert(notice, AlertKind.Error, modifier = Modifier.padding(top = 8.dp)) }
                 }
                 // Vaults shared with the account, waiting for an answer: one quiet line (dismissed until a new one arrives).
-                val invitations = v?.invitations.orEmpty()
+                val invitations = v.invitations.orEmpty()
                 val inviteKey = "inv:" + InvitationText.noticeKey(invitations)
                 val inviteText = InvitationText.notice(invitations)
                 if (inviteText != null && inviteKey !in dismissed) {
@@ -336,6 +343,12 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                         )
                     }
                 }
+                // A contact asked for emergency access: said until the user answers, never dismissed (the waiting period runs).
+                io.passauth.app.data.Emergency.waitingNotice(v.emergencyWaiting)?.let { text ->
+                    item(key = "notice:emergency-request") {
+                        NoticeCard(Icons.Outlined.ContactEmergency, listOf(NoticeLine(text, "Review") { ctx.go(Route.Settings("emergency")) }), onDismiss = null)
+                    }
+                }
                 // The emergency contact list from the server can't be trusted (older than one seen here, or unreadable).
                 emergencyNotice?.let { text ->
                     val key = "emg:$text"
@@ -367,7 +380,6 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, setFilter: (ListFilter) -> U
                         )
                     }
                 }
-                if (v == null) return@LazyColumn
                 if (filter.active) {
                     val q = filter.query.trim().lowercase()
                     val filtered = all.filter { s ->
@@ -625,12 +637,49 @@ private fun WarningCard(
     }
 }
 
+/** Unlocked without a vault to show: loading, or why it couldn't be ([problem]) with "Try again" (PassAuth also tries by itself). */
+@Composable
+private fun NoVaultYet(ctx: UiCtx, problem: String?) {
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(10_000)
+        slow = true
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = Space.xl), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Space.m),
+    ) {
+        if (busy || problem == null) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp))
+        Text(if (busy || problem == null) "Loading your vault…" else "Your vault couldn't be loaded.", style = MaterialTheme.typography.bodyLarge)
+        (error ?: problem)?.takeIf { !busy }?.let { Alert(it, AlertKind.Error) }
+        if (!busy && (problem != null || slow)) {
+            Button(onClick = {
+                busy = true
+                error = null
+                ctx.scope.launch {
+                    try {
+                        ctx.repo.sync()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = errorMessage(e)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text("Try again") }
+        }
+    }
+}
+
 /** One line of a [NoticeCard], with the action that deals with it (none: [action] null). */
 private class NoticeLine(val text: String, val action: String?, val onAction: () -> Unit)
 
-/** A quiet, dismissible notice above the items: icon, its lines with their actions, and a close mark. */
+/** A quiet notice above the items: icon, its lines with their actions, and a close mark unless it stays until it is dealt with ([onDismiss] null). */
 @Composable
-private fun NoticeCard(icon: androidx.compose.ui.graphics.vector.ImageVector, lines: List<NoticeLine>, onDismiss: () -> Unit) {
+private fun NoticeCard(icon: androidx.compose.ui.graphics.vector.ImageVector, lines: List<NoticeLine>, onDismiss: (() -> Unit)?) {
     Surface(
         shape = RoundedCornerShape(Radius.card),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -649,7 +698,7 @@ private fun NoticeCard(icon: androidx.compose.ui.graphics.vector.ImageVector, li
                     }
                 }
             }
-            IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = PassAuthTheme.colors.muted) }
+            if (onDismiss != null) IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = PassAuthTheme.colors.muted) }
         }
     }
 }

@@ -125,7 +125,7 @@ fun GlobeGlyph(size: Dp) = Icon(Icons.Filled.Public, null, tint = PassAuthTheme.
 /** Site icon from the server, the item's first letter, or a globe for logins when icons are off ([siteTileContent]). */
 @Composable
 fun SiteIcon(host: String, name: String, server: String, enabled: Boolean, icons: IconLoader, size: Dp = 36.dp, login: Boolean = true) {
-    val bitmap by produceState<ImageBitmap?>(icons.cached(server, host)?.getOrNull(), host, server, enabled) {
+    val bitmap by produceState<ImageBitmap?>(icons.cached(server, host), host, server, enabled) {
         if (enabled && host.isNotEmpty() && server.isNotEmpty()) value = icons.load(server, host)
     }
     val shape = RoundedCornerShape(8.dp)

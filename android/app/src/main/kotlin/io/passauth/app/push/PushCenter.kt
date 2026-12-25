@@ -75,7 +75,7 @@ class PushCenter(private val app: Application, private val repo: VaultRepository
         refreshPermission()
         if (!_available.value) return
         createChannel()
-        repo.beforeSignOut = { ids -> unregister(ids) }
+        repo.onSignedOut = { ids -> ids.forEach(registrar::forget) }
         // The switch turned on, a sign-in or a log out: register with the servers that still need it.
         scope.launch {
             repo.state.filter { it.loaded }
@@ -153,11 +153,7 @@ class PushCenter(private val app: Application, private val repo: VaultRepository
     suspend fun disable() {
         if (!_available.value) return
         runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = false }
-        unregister(repo.signedInAccountIds())
-    }
-
-    /** Before signing accounts out: their servers forget this phone's token (best effort, 3 s at most). */
-    suspend fun unregister(ids: List<String>) {
+        val ids = repo.signedInAccountIds()
         if (token == null) ids.forEach(registrar::forget) else registrar.unregister(ids)
     }
 

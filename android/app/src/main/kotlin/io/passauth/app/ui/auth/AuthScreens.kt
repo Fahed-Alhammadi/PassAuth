@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -64,13 +65,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.passauth.app.data.AccountSummary
+import io.passauth.app.data.ApiException
 import io.passauth.app.data.CodeCheck
 import io.passauth.app.data.DeviceCodeRequest
 import io.passauth.app.data.DeviceLogin
 import io.passauth.app.data.Keystore
 import io.passauth.app.data.LoginResult
+import io.passauth.app.data.OfflineChanges
 import io.passauth.app.data.PolicyRules
+import io.passauth.app.data.ServerErrors
 import io.passauth.app.data.Status
 import io.passauth.app.data.UrlMatcher
 import io.passauth.app.data.VaultRepository
@@ -147,7 +152,7 @@ internal suspend fun connectServer(url: String, set: suspend (String) -> Unit, o
 }
 
 @Composable
-fun SetupScreen(ctx: UiCtx, initial: String = "", onCancel: (() -> Unit)? = null, onConnected: (() -> Unit)? = null) {
+fun SetupScreen(ctx: UiCtx, initial: String = "", warning: String? = null, onCancel: (() -> Unit)? = null, onConnected: (() -> Unit)? = null) {
     var url by rememberSaveable { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -170,6 +175,7 @@ fun SetupScreen(ctx: UiCtx, initial: String = "", onCancel: (() -> Unit)? = null
             "Use an https:// address. For a test server on this computer, the emulator reaches it at http://10.0.2.2.",
             style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted,
         )
+        warning?.let { io.passauth.app.ui.components.WarningNote(it) }
         ErrorText(error)
         PrimaryButton(if (busy) "Checking…" else "Connect", ::submit, enabled = url.isNotBlank(), busy = busy)
         if (onCancel != null) QuietActions { QuietButton("Cancel", onCancel) }
@@ -188,8 +194,10 @@ fun LoginScreen(ctx: UiCtx) {
     var email by rememberSaveable { mutableStateOf(state.email) }
     var password by remember { mutableStateOf("") }
     var secretKey by remember { mutableStateOf("") }
-    var needKey by rememberSaveable { mutableStateOf(false) }
-    var challenge by remember { mutableStateOf<LoginResult.TwoFactor?>(null) }
+    var askKey by rememberSaveable { mutableStateOf(SecretKeyAsk.No) }
+    // The account waits for its address to be confirmed: a new link can be asked for.
+    var unconfirmed by rememberSaveable { mutableStateOf(false) }
+    val vm = viewModel(key = "sign-in:${state.activeId}") { SignInViewModel(ctx.repo) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // "Sign in with another device" only where the server has it.
@@ -211,28 +219,33 @@ fun LoginScreen(ctx: UiCtx) {
         return DeviceCodeScreen(
             ctx, pending,
             onStopped = { message ->
-                challenge = null
+                vm.challenge = null
                 withDevice = false
                 error = message
             },
             onCancel = {
-                challenge = null
+                vm.challenge = null
                 withDevice = false
             },
         )
     }
     if (changingServer) {
-        return SetupScreen(ctx, initial = state.server, onCancel = { changingServer = false }, onConnected = { changingServer = false })
+        // The list still belongs to the account: signing in to it again (the server only moved) keeps it.
+        val warning = OfflineChanges.lostWarning(state.pendingChanges)?.let { "$it ${OfflineChanges.SAME_ACCOUNT_KEEPS}" }
+        return SetupScreen(ctx, initial = state.server, warning = warning, onCancel = { changingServer = false }, onConnected = { changingServer = false })
     }
-    if (creating) {
-        return RegisterScreen(ctx, onSignIn = { e, p, sk ->
+    if (creating || vm.made != null) {
+        return RegisterScreen(ctx, vm, onSignIn = { e, p, sk ->
             creating = false
+            vm.clear()
             email = e
             if (p != null) {
                 busy = true
                 ctx.scope.launch {
                     try {
-                        ctx.repo.login(e, p, sk)
+                        (ctx.repo.login(e, p, sk) as? LoginResult.TwoFactor)?.let { vm.challenge = it }
+                    } catch (ex: CancellationException) {
+                        throw ex
                     } catch (ex: Exception) {
                         error = errorMessage(ex)
                     }
@@ -241,9 +254,9 @@ fun LoginScreen(ctx: UiCtx) {
             }
         }, onBack = { creating = false })
     }
-    challenge?.let { c ->
+    vm.challenge?.let { c ->
         return TwoStepScreen(ctx, c, email) {
-            challenge = null
+            vm.challenge = null
             ctx.scope.launch { ctx.repo.cancelTwoFactor() }
         }
     }
@@ -254,7 +267,7 @@ fun LoginScreen(ctx: UiCtx) {
             onTwoFactor = { r, e ->
                 email = e
                 withDevice = false
-                challenge = r
+                vm.challenge = r
             },
         )
     }
@@ -266,11 +279,14 @@ fun LoginScreen(ctx: UiCtx) {
         ctx.scope.launch {
             try {
                 when (val r = ctx.repo.login(email, password, secretKey.ifBlank { null })) {
-                    is LoginResult.TwoFactor -> challenge = r
+                    is LoginResult.TwoFactor -> vm.challenge = r
                     LoginResult.Done, LoginResult.CodeNeeded -> Unit
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (e.message == VaultRepository.SECRET_KEY_REQUIRED) needKey = true
+                askKey = SecretKeyAsk.after(e, askKey)
+                unconfirmed = (e as? ApiException)?.hasCode("email_not_verified") == true
                 error = errorMessage(e)
             }
             busy = false
@@ -281,12 +297,11 @@ fun LoginScreen(ctx: UiCtx) {
         TextInput(email, { email = it }, "Email", keyboardType = KeyboardType.Email)
         PasswordField(
             password, { password = it }, "Master password",
-            imeAction = if (needKey) ImeAction.Next else ImeAction.Done, onImeAction = { if (!needKey) submit() },
+            imeAction = if (askKey != SecretKeyAsk.No) ImeAction.Next else ImeAction.Done, onImeAction = { if (askKey == SecretKeyAsk.No) submit() },
         )
-        if (needKey) {
-            TextInput(secretKey, { secretKey = it }, "Secret Key", mono = true, placeholder = "PA1-XXXXXX-…", imeAction = ImeAction.Done, onImeAction = ::submit)
-        }
+        SecretKeyField(askKey, secretKey, { secretKey = it }, ::submit)
         ErrorText(error)
+        if (unconfirmed) NewLinkButton(ctx, email)
         PrimaryButton(if (busy) "Signing in…" else "Sign in", ::submit, enabled = email.isNotBlank() && password.isNotEmpty(), busy = busy)
         if (deviceLoginOffered) {
             OutlinedButton(onClick = { error = null; withDevice = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
@@ -571,16 +586,15 @@ private fun TwoStepScreen(ctx: UiCtx, challenge: LoginResult.TwoFactor, email: S
 
 /** Create an account (the web vault's Register). `onSignIn(email, password?, secretKey?)`. */
 @Composable
-private fun RegisterScreen(ctx: UiCtx, onSignIn: (String, String?, String?) -> Unit, onBack: () -> Unit) {
+private fun RegisterScreen(ctx: UiCtx, vm: SignInViewModel, onSignIn: (String, String?, String?) -> Unit, onBack: () -> Unit) {
     var email by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf(false) }
     var withSecretKey by rememberSaveable { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var done by remember { mutableStateOf<io.passauth.app.data.Registered?>(null) }
+    val busy = vm.creating
+    val error = vm.createError
     var saved by remember { mutableStateOf(false) }
     var closed by remember { mutableStateOf(false) }
     // The server's policies: master password length, and whether a Secret Key is required.
@@ -594,20 +608,22 @@ private fun RegisterScreen(ctx: UiCtx, onSignIn: (String, String?, String?) -> U
     val minLength = PolicyRules.minPasswordLength(policies)
 
     val saveKit = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        val sk = done?.secretKey ?: return@rememberLauncherForActivityResult
+        val made = vm.made ?: return@rememberLauncherForActivityResult
+        val sk = made.account.secretKey ?: return@rememberLauncherForActivityResult
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
-            ctx.activity.contentResolver.openOutputStream(uri)!!.use { it.write(emergencyKit(ctx.state.server, email, sk).toByteArray()) }
+            ctx.activity.contentResolver.openOutputStream(uri)!!.use { it.write(emergencyKit(ctx.state.server, made.email, sk).toByteArray()) }
         }.onSuccess { ctx.notify("Emergency Kit saved.") }.onFailure { ctx.notify("Couldn't save the Emergency Kit.") }
     }
 
-    done?.let { d ->
+    vm.made?.let { made ->
+        val d = made.account
         if (d.secretKey != null) SecureWindow()
         return AuthFrame("Your vault is ready") {
             if (d.secretKey != null) {
                 Text(
                     "This is your Secret Key. You need it, together with your master password, to sign in on a new device. " +
-                        "Save it now: it is shown only once and PassAuth cannot recover it.",
+                        "Save it now: PassAuth cannot recover it.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Surface(
@@ -626,33 +642,31 @@ private fun RegisterScreen(ctx: UiCtx, onSignIn: (String, String?, String?) -> U
                 }
                 CheckRow("I saved my Secret Key somewhere safe", saved, { saved = it })
             }
-            if (d.emailVerificationRequired) Alert("We sent a verification link to $email. Open it, then sign in.", AlertKind.Ok)
-            ErrorText(error)
+            if (d.emailVerificationRequired) {
+                Alert("We sent a verification link to ${made.email}. Open it, then sign in.", AlertKind.Ok)
+                NewLinkButton(ctx, made.email)
+            }
             PrimaryButton(
                 if (d.emailVerificationRequired) "Go to sign in" else "Open my vault",
-                { onSignIn(email, if (d.emailVerificationRequired) null else password, d.secretKey) },
+                {
+                    // Confirmed as saved: it isn't shown again after the sign-in. In the app's scope, since this page closes.
+                    d.secretKey?.let { sk -> ctx.graph.scope.launch { ctx.repo.secretKeySaved(sk) } }
+                    onSignIn(made.email, if (d.emailVerificationRequired) null else made.password, d.secretKey)
+                },
                 enabled = d.secretKey == null || saved,
             )
         }
     }
 
     fun submit() {
-        error = null
-        if (password.length < minLength) return run { error = "Use at least $minLength characters for your master password." }
-        if (password != confirm) return run { error = "The two passwords don't match." }
+        vm.createError = null
+        if (password.length < minLength) return run { vm.createError = "Use at least $minLength characters for your master password." }
+        if (password != confirm) return run { vm.createError = "The two passwords don't match." }
         if (estimateBits(password) < 50 && !hint) {
             hint = true
-            return run { error = "This password is easy to guess. Choose a longer one, or select Create account again to use it anyway." }
+            return run { vm.createError = "This password is easy to guess. Choose a longer one, or select Create account again to use it anyway." }
         }
-        busy = true
-        ctx.scope.launch {
-            try {
-                done = ctx.repo.register(email, name, password, withSecretKey || policies.requireSecretKey)
-            } catch (e: Exception) {
-                error = errorMessage(e)
-            }
-            busy = false
-        }
+        vm.create(email, name, password, withSecretKey || policies.requireSecretKey)
     }
 
     AuthFrame("Create your PassAuth account", "Everything is encrypted on this device before it reaches the server.") {
@@ -675,8 +689,65 @@ private fun RegisterScreen(ctx: UiCtx, onSignIn: (String, String?, String?) -> U
         PrimaryButton(if (busy) "Creating account…" else "Create account", ::submit, enabled = email.isNotBlank() && password.isNotEmpty(), busy = busy)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Already have an account?", style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
-            TextButton(onClick = onBack) { Text("Sign in") }
+            TextButton(onClick = { vm.createError = null; onBack() }) { Text("Sign in") }
         }
+    }
+}
+
+/** "Send a new link" for an account whose address isn't confirmed yet; quiet for a while after each one (the server allows 5 an hour). */
+@Composable
+private fun NewLinkButton(ctx: UiCtx, email: String) {
+    var busy by remember { mutableStateOf(false) }
+    var sent by rememberSaveable { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(sent) {
+        if (sent) {
+            delay(60_000)
+            sent = false
+        }
+    }
+    if (sent) Alert(ServerErrors.NEW_LINK_SENT, AlertKind.Ok)
+    ErrorText(error)
+    OutlinedButton(
+        onClick = {
+            busy = true
+            error = null
+            ctx.scope.launch {
+                try {
+                    ctx.repo.resendVerification(email)
+                    sent = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = errorMessage(e)
+                } finally {
+                    busy = false
+                }
+            }
+        },
+        enabled = !busy && !sent && email.isNotBlank(),
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(if (busy) "Sending…" else "Send a new link") }
+}
+
+/** A sign-in that would delete changes of another account waiting on this phone asks first ([VaultRepository.lostChanges]). */
+@Composable
+fun LostChangesSheet(ctx: UiCtx) {
+    val asked by ctx.repo.lostChanges.collectAsState()
+    val q = asked ?: return
+    val stop = { ctx.repo.answerLostChanges(q, delete = false) }
+    DecisionSheet(
+        onDismiss = stop,
+        title = "Delete the waiting changes?",
+        subtitle = ctx.state.email,
+        tile = { Tile(icon = Icons.Outlined.Warning, danger = true) },
+        actions = {
+            PrimaryButton("Delete and sign in", { ctx.repo.answerLostChanges(q, delete = true) }, danger = true)
+            QuietActions { QuietButton("Cancel", stop) }
+        },
+    ) {
+        OfflineChanges.lostWarning(q.count)?.let { io.passauth.app.ui.components.WarningNote(it) }
+        PromptText("They belong to another account that was signed in on this phone. To send them, sign in to that account instead.")
     }
 }
 
@@ -746,8 +817,9 @@ class UnlockUi internal constructor(ctx: UiCtx) {
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    private var askedKey by mutableStateOf(SecretKeyAsk.No)
     private val state get() = ctx.state
-    val needKey: Boolean get() = state.secretKeyRequired && !state.secretKeyStored
+    val askKey: SecretKeyAsk get() = if (state.secretKeyRequired && !state.secretKeyStored) SecretKeyAsk.Needed else askedKey
     val canBio: Boolean get() = state.biometricEnabled && biometricsAvailable(ctx.activity)
 
     fun submit() {
@@ -757,8 +829,13 @@ class UnlockUi internal constructor(ctx: UiCtx) {
         ctx.scope.launch {
             try {
                 ctx.repo.unlock(password, secretKey.ifBlank { null })
+                password = ""
+                secretKey = ""
             } catch (e: Exception) {
+                askedKey = SecretKeyAsk.after(e, askedKey)
                 error = errorMessage(e)
+            } finally {
+                // Also after an unlock that a lock overtook: the form stays and must work again.
                 busy = false
             }
         }
@@ -782,10 +859,13 @@ class UnlockUi internal constructor(ctx: UiCtx) {
                 }
                 val ok = ctx.activity.authenticate(cipher, "Unlock PassAuth", state.email) ?: return@launch
                 busy = true
-                ctx.repo.unlockWithBiometric(ok)
+                try {
+                    ctx.repo.unlockWithBiometric(ok)
+                } finally {
+                    busy = false
+                }
             } catch (e: Exception) {
                 error = errorMessage(e)
-                busy = false
             }
         }
     }
@@ -800,14 +880,14 @@ fun rememberUnlockUi(ctx: UiCtx): UnlockUi {
     return ui
 }
 
-/** The fields of the unlock form: master password and, on a device without it, the Secret Key. */
+/** The fields of the unlock form: master password and, on a device without it or with one that doesn't fit, the Secret Key. */
 @Composable
 fun UnlockFields(ui: UnlockUi, modifier: Modifier = Modifier) {
     PasswordField(
         ui.password, { ui.password = it }, "Master password", modifier = modifier,
-        imeAction = if (ui.needKey) ImeAction.Next else ImeAction.Done, onImeAction = { if (!ui.needKey) ui.submit() },
+        imeAction = if (ui.askKey != SecretKeyAsk.No) ImeAction.Next else ImeAction.Done, onImeAction = { if (ui.askKey == SecretKeyAsk.No) ui.submit() },
     )
-    if (ui.needKey) TextInput(ui.secretKey, { ui.secretKey = it }, "Secret Key", mono = true, imeAction = ImeAction.Done, onImeAction = ui::submit)
+    SecretKeyField(ui.askKey, ui.secretKey, { ui.secretKey = it }, ui::submit)
 }
 
 @Composable

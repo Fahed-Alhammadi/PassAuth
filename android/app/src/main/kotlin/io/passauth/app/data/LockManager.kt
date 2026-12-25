@@ -120,12 +120,16 @@ class LockManager(private val repo: VaultRepository, private val scope: Coroutin
 
     private fun fire() {
         timer?.cancel()
-        scope.launch { lockNow() }
+        scope.launch { lockNow(duringUnlock = true) }
     }
 
-    private suspend fun lockNow() {
+    /**
+     * [duringUnlock]: an unlock that hasn't finished is caught too, since it would open the vault after the app left the
+     * screen. Not for [enforce], which looks back: an unlock under way is newer than the time that ran out.
+     */
+    private suspend fun lockNow(duringUnlock: Boolean = false) {
         val s = repo.state.value
-        if (s.accounts.none { it.status == Status.Unlocked } && s.status != Status.Unlocked) return
+        if (s.accounts.none { it.status == Status.Unlocked } && s.status != Status.Unlocked && !(duringUnlock && repo.unlocking)) return
         runCatching {
             if (s.settings.timeoutAction == TimeoutAction.Logout) repo.logoutAll() else repo.lockAll()
         }

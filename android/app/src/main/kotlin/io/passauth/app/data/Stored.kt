@@ -134,6 +134,19 @@ data class AccountData(
 data class RosterMemory(val seen: Long = 0, val trusted: String? = null)
 
 /**
+ * A new Secret Key on its way (ARCHITECTURE "New Secret Keys"): kept from before the server is asked to use it
+ * until the user says it is saved, so a lost answer never leaves an account whose key nobody has.
+ */
+@Serializable
+data class PendingSecretKey(
+    val key: String,
+    /** `wrapped_account_key` of the bundle made with it: an account whose bundle has this uses the key. */
+    val wrapped: String,
+    /** When it was made (epoch ms). */
+    val at: Long,
+)
+
+/**
  * First-launch "Set up PassAuth" (permissions) screen, shared by all accounts.
  * [cameraAsked] tells "not asked yet" from "denied for good" (Android reports
  * neither as needing a rationale). [offerBiometric]: the user chose fingerprint /
@@ -158,8 +171,14 @@ data class Stored(
     val accounts: Map<String, AccountData> = emptyMap(),
     /** Two-step "remember this device" tokens, keyed `server|email`. */
     val rememberTokens: Map<String, String> = emptyMap(),
-    /** Secret Keys typed at sign-in, keyed by `email`. */
+    /**
+     * Secret Keys kept for unlocking and signing in, keyed [secretKeyName] (server and email). Versions up to
+     * 0.17.1 keyed them by email alone: [migrated] moves those to the records with that email; one that fits
+     * no record stays and is tried at a later sign-in.
+     */
     val secretKeys: Map<String, String> = emptyMap(),
+    /** New Secret Keys not confirmed as saved, newest first, keyed like [secretKeys]. */
+    val pendingSecretKeys: Map<String, List<PendingSecretKey>> = emptyMap(),
     val settings: Settings = Settings(),
     val onboarding: Onboarding = Onboarding(),
     /**
@@ -207,11 +226,77 @@ data class Stored(
         return copy(signing = signing - rawKey(server, userId) + (rosterKey(server, userId) to transform(signingMemory(server, userId))))
     }
 
+    /** The Secret Key kept for [email] on [server]; one kept by email alone (from before) when nothing else is. */
+    fun secretKey(server: String, email: String): String? = secretKeys[secretKeyName(server, email)] ?: secretKeys[mail(email)]
+
+    /** [key] kept for [email] on [server]. */
+    fun withSecretKey(server: String, email: String, key: String): Stored {
+        val old = mail(email)
+        return copy(secretKeys = (if (secretKeys[old] == key) secretKeys - old else secretKeys) + (secretKeyName(server, email) to key))
+    }
+
+    /** No Secret Key kept for [email] on [server] any more, nor one on its way (turned off, or the account deleted). */
+    fun withoutSecretKey(server: String, email: String): Stored =
+        secretKeyName(server, email).let { copy(secretKeys = secretKeys - it, pendingSecretKeys = pendingSecretKeys - it) }
+
+    fun pendingKeys(server: String, email: String): List<PendingSecretKey> = pendingSecretKeys[secretKeyName(server, email)].orEmpty()
+
+    /** The Secret Keys to try when none was typed: new ones on their way first (made later than the one kept). */
+    fun secretKeysToTry(server: String, email: String): List<String> =
+        (pendingKeys(server, email).map { it.key } + listOfNotNull(secretKey(server, email))).distinct()
+
+    /** [p] kept before the server is asked to use it. */
+    fun addingPendingKey(server: String, email: String, p: PendingSecretKey): Stored =
+        copy(pendingSecretKeys = pendingSecretKeys + (secretKeyName(server, email) to (listOf(p) + pendingKeys(server, email)).take(MAX_PENDING_KEYS)))
+
+    /** The user saved [key], or the server refused it. */
+    fun droppingPendingKey(key: String): Stored =
+        copy(pendingSecretKeys = pendingSecretKeys.mapValues { (_, l) -> l.filter { it.key != key } }.filterValues { it.isNotEmpty() })
+
+    /** The new Secret Key the bundle of record [id] was made with and nobody confirmed as saved; null: none. */
+    fun unsavedKey(id: String): PendingSecretKey? {
+        val a = accounts[id] ?: return null
+        val list = pendingKeys(a.server, a.email).ifEmpty { return null }
+        val wrapped = bundleField(a.bundle, "wrapped_account_key") ?: return null
+        return list.firstOrNull { it.wrapped == wrapped }
+    }
+
+    /**
+     * After record [id] got a bundle from the server: a pending key it was made with becomes the kept one (and stays
+     * pending until the user saved it). The others go only once they are too old to be on their way still ([now]: epoch ms).
+     */
+    fun settlingPendingKey(id: String, now: Long): Stored {
+        val a = accounts[id] ?: return this
+        val list = pendingKeys(a.server, a.email).ifEmpty { return this }
+        if (a.bundle == null) return this
+        val used = unsavedKey(id)
+        val left = list.filter { it === used || kotlin.math.abs(now - it.at) < PENDING_KEY_GRACE_MS }
+        val name = secretKeyName(a.server, a.email)
+        val next = copy(pendingSecretKeys = if (left.isEmpty()) pendingSecretKeys - name else pendingSecretKeys + (name to left))
+        return if (used == null) next else next.withSecretKey(a.server, a.email, used.key)
+    }
+
+    /** What earlier versions kept in another place, moved once (roster memory, Secret Keys kept by email alone). */
+    fun migrated(): Stored = migratedRosters().migratedSecretKeys()
+
+    /** Each Secret Key kept by email alone goes to every record with that email; one that fits no record stays. */
+    private fun migratedSecretKeys(): Stored {
+        val old = secretKeys.filterKeys { "://" !in it }
+        if (old.isEmpty()) return this
+        var out = secretKeys
+        for ((email, key) in old) {
+            val records = accounts.values.filter { it.server.isNotEmpty() && mail(it.email) == email }.ifEmpty { continue }
+            out = out - email
+            for (a in records) secretKeyName(a.server, a.email).let { if (it !in out) out = out + (it to key) }
+        }
+        return copy(secretKeys = out)
+    }
+
     /**
      * Roster memory still kept in account records (before [rosters]) moved out once: to the user id
      * of the record's current account (its bundle's `account_id`), or dropped when that's unknown.
      */
-    fun migrated(): Stored {
+    private fun migratedRosters(): Stored {
         if (accounts.values.none { it.rosterSeen != 0L || it.rosterTrusted != null }) return this
         var out = rosters
         val records = accounts.mapValues { (_, a) ->
@@ -272,8 +357,22 @@ data class Stored(
             runCatching { VaultRepository.normalizeServer(server) }.getOrNull() ?: server.trim().trimEnd('/')
 
         /** The user id (`account_id`) of an account bundle; null when there's none or it can't be read. */
-        fun bundleUserId(bundle: String?): String? = bundle?.let {
-            runCatching { ((AppJson.parseToJsonElement(it) as? JsonObject)?.get("account_id") as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.getOrNull()
+        fun bundleUserId(bundle: String?): String? = bundleField(bundle, "account_id")
+
+        /** A text field of an account bundle; null when it isn't there or the bundle can't be read. */
+        fun bundleField(bundle: String?, name: String): String? = bundle?.let {
+            runCatching { ((AppJson.parseToJsonElement(it) as? JsonObject)?.get(name) as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.getOrNull()
         }?.takeIf { it.isNotEmpty() }
+
+        private fun mail(email: String) = email.trim().lowercase()
+
+        /** Secret Keys are kept per server and email: the same address on another server is another account. */
+        fun secretKeyName(server: String, email: String) = "${serverKey(server)}|${mail(email)}"
+
+        /** A pending key the server's bundle doesn't use is dropped only after this long: until then the request may still land. */
+        const val PENDING_KEY_GRACE_MS = 10 * 60_000L
+
+        /** More lost answers in a row than this for one account: the oldest goes. */
+        private const val MAX_PENDING_KEYS = 5
     }
 }

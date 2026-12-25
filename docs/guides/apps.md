@@ -110,6 +110,12 @@ move it to the Trash, download the new one once from the link above and sign in 
 Install PassAuth from [Google Play](https://play.google.com/store/apps/details?id=io.passauth.app&hl=en), sign in, then open
 **Settings → Autofill** in the app. It takes you to the system setting where you choose PassAuth. Updates come through Google Play.
 
+- **Without a connection** you can add, change and delete items. They wait on the phone and go out when the server answers. Signing in
+  to another account on the same phone asks before it deletes changes that still wait.
+- **If you changed your Secret Key** on another device, sign in or unlock with your master password. When the key on the phone no
+  longer fits, a field for the new one appears.
+- **Emergency access:** when a contact asks for access, a notice stays above your items until you answer it.
+
 ## iPhone and iPad
 
 The app isn't in the App Store yet. To use it now, [join the beta on TestFlight](https://testflight.apple.com/join/MGBhGbhp); updates

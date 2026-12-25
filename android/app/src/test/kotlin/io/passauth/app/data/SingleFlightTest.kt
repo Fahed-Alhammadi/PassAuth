@@ -3,6 +3,7 @@ package io.passauth.app.data
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -14,10 +15,7 @@ import org.junit.Test
 /** The refresh single-flight in [ApiClient]: one server call per account, shared by every caller waiting.
  * Single-threaded runBlocking: each `yield()` lets the waiters reach their wait before the gate opens. */
 class SingleFlightTest {
-    private fun flight() = SingleFlight<String, RefreshResult>(
-        onCancel = RefreshResult.Unavailable,
-        onError = RefreshResult.Unavailable,
-    )
+    private fun CoroutineScope.flight() = SingleFlight<String, RefreshResult>(this, onError = RefreshResult.Unavailable)
 
     @Test
     fun concurrentCallersShareOneRun() = runBlocking {
@@ -67,17 +65,22 @@ class SingleFlightTest {
     }
 
     @Test
-    fun aCancelledRunSignsNoOneOut() = runBlocking {
+    fun aCancelledCallerDoesNotStopTheRun() = runBlocking {
         val f = flight()
         val started = CompletableDeferred<Unit>()
-        val first = async { f.run("a") { started.complete(Unit); CompletableDeferred<RefreshResult>().await() } }
+        val gate = CompletableDeferred<Unit>()
+        var stored = false
+        val first = async { f.run("a") { started.complete(Unit); gate.await(); stored = true; RefreshResult.Refreshed } }
         started.await()
         val waiter = async { f.run("a") { RefreshResult.Rejected } }
         repeat(20) { yield() }
         first.cancel()
-        assertEquals(RefreshResult.Unavailable, waiter.await())
         assertTrue(runCatching { first.await() }.exceptionOrNull() is CancellationException)
+        gate.complete(Unit)
+        // The server has replaced the token: the run goes on to store it, and the others get its result.
+        assertEquals(RefreshResult.Refreshed, waiter.await())
+        assertTrue(stored)
         // Nothing is left behind: the next call runs.
-        assertEquals(RefreshResult.Refreshed, f.run("a") { RefreshResult.Refreshed })
+        assertEquals(RefreshResult.Rejected, f.run("a") { RefreshResult.Rejected })
     }
 }

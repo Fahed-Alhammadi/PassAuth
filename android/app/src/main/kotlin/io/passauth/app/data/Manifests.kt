@@ -480,6 +480,10 @@ object Manifests {
         return "?" + parts.joinToString("&")
     }
 
+    /** [query] for a write that must never meet a newer item: the revision is named in a vault without a manifest too. */
+    fun placeQuery(entry: ManifestEntry?, revision: Long?): String =
+        if (entry != null) query(entry, revision) else revision?.let { "?revision=$it" }.orEmpty()
+
     /** `manifest_seq` of a write's answer: the vault's manifest version after it (null: an older server). */
     fun answered(answer: JsonElement?): Long? =
         ((answer as? JsonObject)?.get("manifest_seq") as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull

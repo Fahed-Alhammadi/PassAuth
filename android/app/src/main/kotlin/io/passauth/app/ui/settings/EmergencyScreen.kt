@@ -59,6 +59,9 @@ import io.passauth.app.data.ServerRoster
 import io.passauth.app.data.Tone
 import io.passauth.app.ui.Route
 import io.passauth.app.ui.UiCtx
+import io.passauth.app.data.MasterProof
+import io.passauth.app.ui.auth.SecretKeyAsk
+import io.passauth.app.ui.auth.SecretKeyField
 import io.passauth.app.ui.components.Alert
 import io.passauth.app.ui.components.AlertKind
 import io.passauth.app.ui.components.CardSection
@@ -124,10 +127,14 @@ fun EmergencyScreen(ctx: UiCtx) {
     var roster by remember { mutableStateOf<RosterState?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    // False: this server sends no email, so the owner learns about a request only in PassAuth.
+    var emails by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(Unit) { emails = ctx.repo.publicConfig()?.emailEnabled }
     var asking by remember { mutableStateOf<Asking?>(null) }
     val vault by ctx.repo.vault.collectAsStateWithLifecycle()
 
-    LaunchedEffect(reload) {
+    // Also when the number of waiting requests changes while the page is open.
+    LaunchedEffect(reload, vault?.emergencyWaiting) {
         try {
             val f = ctx.repo.features()
             features = f
@@ -175,7 +182,7 @@ fun EmergencyScreen(ctx: UiCtx) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                "Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You're told at once and have the " +
+                "Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. PassAuth tells you when they ask, and you have the " +
                     "waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.",
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -277,15 +284,15 @@ fun EmergencyScreen(ctx: UiCtx) {
 
     when (val a = asking) {
         null -> Unit
-        Asking.Add -> AddContactSheet(ctx, close = { asking = null }) { name -> done("$name was asked to be your emergency contact.") }
-        is Asking.Confirm -> ConfirmContactSheet(ctx, a.g, again = false, close = { asking = null }) { done("${Emergency.personName(a.g.grantee)} is your emergency contact now.") }
-        is Asking.Again -> ConfirmContactSheet(ctx, a.g, again = true, close = { asking = null }) { done("${Emergency.personName(a.g.grantee)} is back on your list of emergency contacts.") }
+        Asking.Add -> AddContactSheet(ctx, noEmail = emails == false, close = { asking = null }) { name -> done("$name was asked to be your emergency contact.") }
+        is Asking.Confirm -> ConfirmContactSheet(ctx, a.g, again = false, noEmail = emails == false, close = { asking = null }) { done("${Emergency.personName(a.g.grantee)} is your emergency contact now.") }
+        is Asking.Again -> ConfirmContactSheet(ctx, a.g, again = true, noEmail = emails == false, close = { asking = null }) { done("${Emergency.personName(a.g.grantee)} is back on your list of emergency contacts.") }
         is Asking.Approve -> {
             val who = Emergency.personName(a.g.grantee)
             ActionSheet(
                 ctx, "Give $who access now?", a.g.grantee.email, "Approve access", "Approving…", needsPassword = true, danger = true,
                 close = { asking = null },
-                run = { pw -> client.approveGrant(a.g.id, pw!!); done("$who can view your vaults now.") },
+                run = { proof -> client.approveGrant(a.g.id, proof!!); done("$who can view your vaults now.") },
             ) { PromptText("$who can view your personal vaults at once, without waiting. They keep what they see, even if you end their access later.") }
         }
         is Asking.End -> {
@@ -325,10 +332,10 @@ fun EmergencyScreen(ctx: UiCtx) {
             ActionSheet(
                 ctx, "Ask for access to $who's vaults?", a.g.grantor.email, "Ask for access", "Asking…",
                 close = { asking = null },
-                run = { client.requestAccess(a.g.id); done("$who was told about your request.") },
+                run = { done(Emergency.requestedText(client.requestAccess(a.g.id))) },
             ) {
                 PromptText(
-                    "$who is emailed at once. Unless they reject it, you can view their own vaults in ${Emergency.daysText(a.g.waitDays)}. " +
+                    "$who sees your request in PassAuth. Unless they reject it, you can view their own vaults in ${Emergency.daysText(a.g.waitDays)}. " +
                         "Ask only if they really can't reach their vaults themselves.",
                 )
             }
@@ -350,7 +357,7 @@ fun EmergencyScreen(ctx: UiCtx) {
         Asking.StartNewList -> ActionSheet(
             ctx, "Start a new list of emergency contacts?", null, "Start a new list", "Saving…", needsPassword = true,
             close = { asking = null },
-            run = { pw -> client.startNewRoster(pw!!); done("New list of emergency contacts started. Confirm your contacts again.") },
+            run = { proof -> client.startNewRoster(proof!!); done("New list of emergency contacts started. Confirm your contacts again.") },
         ) {
             PromptText(
                 "Your server's list can't be opened with your account's key, so PassAuth can't tell which contacts you trust. A new list starts empty: " +
@@ -510,12 +517,13 @@ private fun ActionSheet(
     danger: Boolean = false,
     enabled: Boolean = true,
     close: () -> Unit,
-    run: suspend (String?) -> Unit,
+    run: suspend (MasterProof?) -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var password by remember { mutableStateOf("") }
+    val key = rememberProofKey(ctx)
     fun go() {
         if (busy) return
         if (needsPassword && password.isEmpty()) return run { error = "Enter your master password." }
@@ -523,10 +531,11 @@ private fun ActionSheet(
         error = null
         ctx.scope.launch {
             try {
-                run(if (needsPassword) password else null)
+                run(if (needsPassword) key.proof(password) else null)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                key.failed(e)
                 error = errorMessage(e)
             } finally {
                 busy = false
@@ -546,12 +555,32 @@ private fun ActionSheet(
         },
     ) {
         content()
-        if (needsPassword) PasswordField(password, { password = it; error = null }, "Master password", onImeAction = ::go)
+        if (needsPassword) {
+            PasswordField(password, { password = it; error = null }, "Master password", onImeAction = ::go)
+            SecretKeyField(key.ask, key.value, { key.value = it }, ::go)
+        }
     }
 }
 
+/** The Secret Key part of confirming with the master password: asked when this phone doesn't keep it, or the one it keeps didn't fit. */
+private class ProofKey(first: SecretKeyAsk) {
+    var ask by mutableStateOf(first)
+        private set
+    var value by mutableStateOf("")
+
+    fun failed(e: Exception) {
+        ask = SecretKeyAsk.after(e, ask)
+    }
+
+    fun proof(password: String) = MasterProof(password, value.ifBlank { null })
+}
+
 @Composable
-private fun AddContactSheet(ctx: UiCtx, close: () -> Unit, added: (String) -> Unit) {
+private fun rememberProofKey(ctx: UiCtx) =
+    remember { ProofKey(if (ctx.state.secretKeyRequired && !ctx.state.secretKeyStored) SecretKeyAsk.Needed else SecretKeyAsk.No) }
+
+@Composable
+private fun AddContactSheet(ctx: UiCtx, noEmail: Boolean, close: () -> Unit, added: (String) -> Unit) {
     var email by remember { mutableStateOf("") }
     var days by remember { mutableStateOf(Emergency.DEFAULT_WAIT_DAYS.toString()) }
     ActionSheet(
@@ -570,13 +599,14 @@ private fun AddContactSheet(ctx: UiCtx, close: () -> Unit, added: (String) -> Un
         TextInput(email, { email = it }, "Their email address", keyboardType = KeyboardType.Email)
         TextInput(days, { v -> days = v.filter(Char::isDigit).take(2) }, "Waiting period (days)", keyboardType = KeyboardType.Number)
         PromptText("They need an account on this server. They accept, then you confirm them by checking their fingerprint together.")
+        if (noEmail) WarningNote(Emergency.NO_EMAIL)
         Muted(Emergency.confirmMeaning("your contact"))
     }
 }
 
 /** "Check and confirm" or "Confirm again": the contact's fingerprint to compare, and what confirming gives. */
 @Composable
-private fun ConfirmContactSheet(ctx: UiCtx, g: Grant, again: Boolean, close: () -> Unit, confirmed: () -> Unit) {
+private fun ConfirmContactSheet(ctx: UiCtx, g: Grant, again: Boolean, noEmail: Boolean, close: () -> Unit, confirmed: () -> Unit) {
     val who = Emergency.personName(g.grantee)
     val fp = remember(g.grantee.publicKey) { fingerprintOf(g.grantee.publicKey) }
     ActionSheet(
@@ -599,11 +629,12 @@ private fun ConfirmContactSheet(ctx: UiCtx, g: Grant, again: Boolean, close: () 
             PromptText("Confirming lets $who ask for access later: a key to your personal vaults is locked so that only their account can open it. First make sure it's really their account.")
             WarningNote(Emergency.confirmMeaning(who, g.v1Exposed))
         }
+        if (noEmail) WarningNote(Emergency.NO_EMAIL)
         if (fp != null) {
             HorizontalDivider(color = PassAuthTheme.colors.sheetLine)
             Text("$who's key fingerprint", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SelectionContainer { Text(fp, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge) }
-            PromptText("Ask $who to read you their fingerprint, in person or on a call. In PassAuth it's on the Emergency access page, or in Settings, then Account. Confirm only if it matches exactly.")
+            PromptText("Ask $who to read you their fingerprint, in person or on a call. In PassAuth it's on the Emergency access page, under Your key fingerprint. Confirm only if it matches exactly.")
         } else {
             Alert(
                 "PassAuth can't show $who's fingerprint, so their account can't be checked${if (again) "" else " and they can't be confirmed"}. Remove them, then add them again.",
@@ -618,6 +649,7 @@ private fun WaitSheet(ctx: UiCtx, g: Grant, close: () -> Unit, saved: () -> Unit
     val who = Emergency.personName(g.grantee)
     var days by remember { mutableStateOf(g.waitDays.toString()) }
     var password by remember { mutableStateOf("") }
+    val key = rememberProofKey(ctx)
     val wanted = days.trim().toDoubleOrNull()
     // A shorter period lets the contact in sooner: it needs the master password, as approving does.
     val shorter = wanted != null && Emergency.validWait(wanted) && wanted < g.waitDays
@@ -629,7 +661,12 @@ private fun WaitSheet(ctx: UiCtx, g: Grant, close: () -> Unit, saved: () -> Unit
                 throw io.passauth.app.data.UserException("Choose a waiting period from ${Emergency.MIN_WAIT_DAYS} to ${Emergency.MAX_WAIT_DAYS} days.")
             }
             if (shorter && password.isEmpty()) throw io.passauth.app.data.UserException("Enter your master password to shorten the waiting period.")
-            ctx.repo.emergency.changeWait(g.id, wanted.toLong(), if (shorter) password else null)
+            try {
+                ctx.repo.emergency.changeWait(g.id, wanted.toLong(), if (shorter) key.proof(password) else null)
+            } catch (e: Exception) {
+                key.failed(e)
+                throw e
+            }
             saved()
         },
     ) {
@@ -640,6 +677,7 @@ private fun WaitSheet(ctx: UiCtx, g: Grant, close: () -> Unit, saved: () -> Unit
         )
         if (shorter) {
             PasswordField(password, { password = it }, "Master password")
+            SecretKeyField(key.ask, key.value, { key.value = it }) {}
             Muted("A shorter waiting period lets $who in sooner, so it needs your master password.")
         }
     }
@@ -669,10 +707,10 @@ private fun UseServerListSheet(ctx: UiCtx, close: () -> Unit, done: () -> Unit) 
         ctx, "Use your server's list of emergency contacts?", null, "Use the server's list", "Saving…", needsPassword = true, danger = true,
         enabled = list != null,
         close = close,
-        run = { pw ->
+        run = { proof ->
             val l = list ?: throw io.passauth.app.data.UserException("Wait for the list to load, then try again.")
             try {
-                ctx.repo.emergency.useServerRoster(l, pw!!)
+                ctx.repo.emergency.useServerRoster(l, proof!!)
             } catch (e: RosterChangedError) {
                 // Changed since it was shown: read it again and show it again, never written unseen.
                 load++
