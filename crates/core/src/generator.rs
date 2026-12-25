@@ -164,8 +164,14 @@ mod tests {
     #[test]
     fn passphrase_shape() {
         assert_eq!(WORDLIST.lines().count(), 7776);
-        let p = passphrase(&PassphraseOptions::default()).unwrap();
-        assert_eq!(p.split('-').count(), 5);
+        // Some words hold a hyphen, the default separator; none holds a space.
+        assert!(!WORDLIST.lines().any(|w| w.contains(' ')));
+        let p = passphrase(&PassphraseOptions {
+            separator: " ".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(p.split(' ').count(), 5);
         assert!(p.chars().any(|c| c.is_ascii_digit()));
     }
 }
