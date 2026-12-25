@@ -272,7 +272,7 @@ class CredentialActivity : ServiceActivity() {
             if (unlockedHere) {
                 request.callingAppInfo?.let { Origins.callerKey(this, it) }?.let { graph.unlockGrant.remember(graph.repo.state.value.activeId, it) }
                 // Android shows its list again; "Immediately" must not lock before an entry is picked.
-                graph.lock.expectSystemScreen(UnlockGrant.VALID_MS)
+                graph.lock.expectEntryPick(UnlockGrant.VALID_MS)
             }
             val r = Intent()
             PendingIntentHandler.setBeginGetCredentialResponse(r, response)

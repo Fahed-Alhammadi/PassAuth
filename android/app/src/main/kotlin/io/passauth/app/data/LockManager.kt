@@ -70,10 +70,18 @@ class LockManager(private val repo: VaultRepository, private val scope: Coroutin
     /**
      * The app is about to open a system screen it comes back from (e.g. the file
      * picker for an export), so leaving the screen shouldn't trigger "Immediately".
-     * If the user doesn't come back within [graceMs] (two minutes), the vault locks anyway.
+     * If the user doesn't come back within two minutes, the vault locks anyway.
      */
-    fun expectSystemScreen(graceMs: Long = SYSTEM_SCREEN_GRACE_MS) {
-        systemScreenUntil = SystemClock.elapsedRealtime() + graceMs
+    fun expectSystemScreen() {
+        systemScreenUntil = SystemClock.elapsedRealtime() + SYSTEM_SCREEN_GRACE_MS
+    }
+
+    /**
+     * PassAuth was unlocked for Android's sign-in list, which opens it again when an entry is
+     * picked: "Immediately" waits [graceMs] for that. Every other timeout runs as usual.
+     */
+    fun expectEntryPick(graceMs: Long) {
+        if (timeout() == VaultTimeout.Immediately) systemScreenUntil = SystemClock.elapsedRealtime() + graceMs
     }
 
     override fun onStart(owner: LifecycleOwner) {
