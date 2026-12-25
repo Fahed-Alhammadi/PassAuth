@@ -475,9 +475,10 @@ private struct Stat: View {
             Text(value).font(.title2.weight(.semibold)).monospacedDigit().foregroundStyle(tone?.color ?? Color.paInk)
             Text(label).font(.caption).foregroundStyle(Color.paMuted).fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, PA.Space.m)
         .padding(.vertical, PA.Space.s)
+        // As tall as the one beside it, whose label may take two lines.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.paSurface2, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(value == "–" ? label : "\(label): \(value)")

@@ -457,13 +457,10 @@ final class AutoFillUITests: XCTestCase {
         newPasswordField.tap()
         newPasswordField.typeText("Changed-Pass_456")
         // iOS shows its "New Strong Password" pill again, over the top of the next field, and
-        // taps on the page don't move the focus while it is up: close it (its x), then tap
-        // the field's lower half until it has the focus.
+        // taps on the page don't move the focus while it is up: Safari's own "Next" above the keyboard does.
         wait(confirmField)
-        let pill = first(safari.descendants(matching: .any), "label == 'New Strong Password'")
-        if pill.exists { pill.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap(); sleep(1) }
         for _ in 0..<5 {
-            confirmField.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+            safari.buttons["Next"].firstMatch.tap()
             usleep(600_000)
             if (confirmField.value(forKey: "hasKeyboardFocus") as? Bool) == true { break }
         }

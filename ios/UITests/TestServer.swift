@@ -63,8 +63,18 @@ final class TestServer {
 
     /// A new account without a Secret Key, with its "Personal" vault.
     func register(email: String, password: String, name: String) async throws {
+        _ = try await create(email: email, password: password, name: name, secretKey: false)
+    }
+
+    /// The same with a Secret Key, which it returns.
+    func registerWithSecretKey(email: String, password: String, name: String) async throws -> String {
+        guard let key = try await create(email: email, password: password, name: name, secretKey: true) else { throw Failure(description: "no Secret Key") }
+        return key
+    }
+
+    private func create(email: String, password: String, name: String, secretKey: Bool) async throws -> String? {
         let initRes = try await call("POST", "/auth/register/init", ["email": email])
-        let created = try createAccount(accountId: initRes["account_id"] as! String, password: password, withSecretKey: false)
+        let created = try createAccount(accountId: initRes["account_id"] as! String, password: password, withSecretKey: secretKey)
         let start = try opaqueRegisterStart(master: created.master)
         let resp = try await call("POST", "/auth/register/start", ["registration_id": initRes["registration_id"]!, "message": start.message])
         let upload = try opaqueRegisterFinish(state: start.state, master: created.master, response: resp["message"] as! String)
@@ -77,6 +87,7 @@ final class TestServer {
             "name": name,
             "vault": ["id": vaultId, "meta": try nv.key.encryptMeta(vaultId: vaultId, metaJson: #"{"name":"Personal"}"#), "wrapped_key": nv.wrapped],
         ])
+        return created.secretKey
     }
 
     /// Sign in (with the authenticator code when two-step login is on).

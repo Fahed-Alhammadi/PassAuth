@@ -19,6 +19,12 @@ final class StoreScreenshotUITests: UITestBase {
         }
     }
 
+    /// The simulator counts as an iPad with a keyboard and draws a ring around the row last tapped:
+    /// Escape takes it away.
+    private func hideFocusRing() {
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     func testStoreScreenshots() async throws {
         try XCTSkipUnless(env["PA_STORE"] == "1", "PA_STORE isn't set")
         continueAfterFailure = false
@@ -62,22 +68,33 @@ final class StoreScreenshotUITests: UITestBase {
         wait(app.navigationBars["Vault"], 60)
         dismissSavePassword()
         wait(app.staticTexts["Copperleaf"].firstMatch, 30)
+        // The hint about AutoFill, shown once on a new device.
+        let hint = app.buttons["Dismiss"].firstMatch
+        if hint.waitForExistence(timeout: 5) { hint.tap() }
+        // The iPad has the list and the item side by side: an item is open in every picture of the vault.
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        if isPad {
+            app.staticTexts["Fernhill Bank"].firstMatch.tap()
+            wait(app.navigationBars["View login"], 20)
+            hideFocusRing()
+        }
         sleep(1)
         shot("01-vault")
 
         app.staticTexts["Copperleaf"].firstMatch.tap()
         wait(app.navigationBars["View login"], 20)
+        if isPad { hideFocusRing() }
         sleep(1)
         shot("02-login")
         button("Edit").tap()
         wait(app.textFields["edit.name"])
-        let eye = app.buttons["Show password"].firstMatch
-        if eye.waitForExistence(timeout: 3) { eye.tap() }
+        // Hidden fields are left out of screenshots by iOS and would look empty.
+        for eye in [app.buttons["Show password"].firstMatch, app.buttons["Show setup key"].firstMatch] where eye.waitForExistence(timeout: 3) { eye.tap() }
         sleep(1)
         shot("03-edit")
         button("Cancel").tap()
         wait(app.navigationBars["View login"], 20)
-        back()
+        if !isPad { back() }
 
         show("Generator")
         wait(app.buttons["Passphrase"].firstMatch).tap()
@@ -92,10 +109,24 @@ final class StoreScreenshotUITests: UITestBase {
         wait(app.buttons["health.check"], 20)
         sleep(1)
         shot("06-password-health")
-        XCUIDevice.shared.appearance = .dark
         defer { XCUIDevice.shared.appearance = .light }
+        if !isPad {
+            // Not for the store: the About page, in light and dark.
+            back()
+            let about = app.buttons["settings.about"]
+            for _ in 0..<4 where !about.exists || !about.isHittable { app.swipeUp(velocity: .slow) }
+            wait(about).tap()
+            wait(app.navigationBars["About PassAuth"])
+            sleep(1)
+            shot("about-light")
+            XCUIDevice.shared.appearance = .dark
+            sleep(2)
+            shot("about-dark")
+        }
+        XCUIDevice.shared.appearance = .dark
         show("Vault")
         wait(app.navigationBars["Vault"], 20)
+        if isPad { hideFocusRing() }
         sleep(2)
         shot("07-vault-dark")
     }

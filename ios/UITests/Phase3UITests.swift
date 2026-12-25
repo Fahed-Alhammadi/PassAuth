@@ -99,6 +99,8 @@ final class Phase3UITests: UITestBase {
         }
         XCTAssertTrue(added.exists, "key read from the QR image")
         shot("p3-04-edit-totp")
+        // iOS's "Save Password?" for the sign-in can come up only after the picker closed; it would take the tap.
+        declineSystemPasswordSave()
         app.buttons["edit.save"].tap()
         wait(app.navigationBars["View login"], 30)
         // The editor sheet is still sliding away over the bar's Edit button.

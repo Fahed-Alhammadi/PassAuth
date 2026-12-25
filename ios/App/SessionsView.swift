@@ -134,7 +134,8 @@ private struct SessionRow: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color.paOk)
                     .padding(.horizontal, 10).padding(.vertical, 3)
-                    .background(Color.paOk.opacity(0.14), in: Capsule())
+                    // A pill on one line; with large text its corners stay clear of the second line.
+                    .background(Color.paOk.opacity(0.14), in: RoundedRectangle(cornerRadius: PA.Radius.card, style: .continuous))
             } else {
                 Button("Sign out", role: .destructive, action: signOut)
                     .buttonStyle(.borderless)

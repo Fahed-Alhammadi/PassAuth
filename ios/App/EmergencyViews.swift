@@ -82,18 +82,12 @@ struct EmergencyPage: View {
 
     var body: some View {
         List {
-            Section {
-                Text("Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You then have the waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.")
-                    .foregroundStyle(Color.paInk)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("The waiting period is a rule of your server, not of the encryption. Once someone has had access, they keep what they saw. If you stop trusting them, remove them: PassAuth then changes the keys of your personal vaults, so they can't read anything you add afterwards, unless your server is later compromised. Change the passwords that matter too.")
-                    .font(.footnote).foregroundStyle(Color.paMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .paRow()
+            // A request that waits for an answer comes first: that is what the vault's notice opens.
+            if let lists, waiting(lists) { grantorSection(lists) }
+            about
             notices
             if let lists {
-                grantorSection(lists)
+                if !waiting(lists) { grantorSection(lists) }
                 granteeSection(lists)
             } else if let loadError {
                 Section {
@@ -143,6 +137,20 @@ struct EmergencyPage: View {
                 rotate([r.id], reviewed: [r.id: digest])
             }
         }
+    }
+
+    private func waiting(_ lists: GrantLists) -> Bool { Emergency.requestsWaiting(lists.asGrantor) > 0 }
+
+    private var about: some View {
+        Section {
+            Text("Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You then have the waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.")
+                .foregroundStyle(Color.paInk)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("The waiting period is a rule of your server, not of the encryption. Once someone has had access, they keep what they saw. If you stop trusting them, remove them: PassAuth then changes the keys of your personal vaults, so they can't read anything you add afterwards, unless your server is later compromised. Change the passwords that matter too.")
+                .font(.footnote).foregroundStyle(Color.paMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .paRow()
     }
 
     // MARK: Notices
@@ -215,7 +223,7 @@ struct EmergencyPage: View {
             if lists.asGrantor.isEmpty {
                 Text("You haven't named anyone yet.").foregroundStyle(Color.paMuted)
             }
-            ForEach(lists.asGrantor) { g in grantorRow(g) }
+            ForEach(lists.asGrantor.filter { $0.status == .requested } + lists.asGrantor.filter { $0.status != .requested }) { g in grantorRow(g) }
             // Always shown; off while the server can't do it (the notice at the top says why).
             Button { ask = .add } label: { Label("Add a trusted contact", systemImage: "person.badge.plus").fadedWhenOff() }
                 .disabled(!(enabled && config?.keys == true))
@@ -385,7 +393,8 @@ private struct GrantHeader: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(toneColor(tone))
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(toneColor(tone).opacity(0.14), in: Capsule())
+                    // A pill on one line; with large text its corners stay clear of the second line.
+                    .background(toneColor(tone).opacity(0.14), in: RoundedRectangle(cornerRadius: PA.Radius.card, style: .continuous))
             }
             Text(text).font(.subheadline).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
         }
