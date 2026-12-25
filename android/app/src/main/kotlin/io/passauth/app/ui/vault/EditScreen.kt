@@ -255,7 +255,7 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
     Scaffold(
         topBar = {
             PageBar(if (entry != null) "Edit $label" else "New $label", onBack = askLeave) {
-                TextButton(onClick = { save() }, enabled = !busy) { Text("Save", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
+                TextButton(onClick = { save() }, enabled = !busy) { Text("Save", fontWeight = FontWeight.SemiBold) }
             }
         },
     ) { padding ->

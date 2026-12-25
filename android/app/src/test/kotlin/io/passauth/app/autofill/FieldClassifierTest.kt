@@ -175,6 +175,9 @@ class FieldClassifierTest {
         assertEquals(6, FieldClassifier.parse((1..6).map { box("d$it", "name" to "d$it") }).codeIds.size)
         val apps = FieldClassifier.parse((1..6).map { FieldInfo("n$it", inputType = number, maxLength = 1) })
         assertEquals(6, apps.codeValues("123456").size)
+        // Android's hints for one position each say so without a length limit.
+        val hinted = FieldClassifier.parse((1..6).map { native("h$it", number, listOf("smsOTPCode$it")) })
+        assertEquals("123456".mapIndexed { i, c -> "h${i + 1}" to "$c" }, hinted.codeValues("123456"))
         // Too few to be a code.
         assertTrue(FieldClassifier.parse((1..3).map { box("d$it", "name" to "d$it") }).isEmpty)
         // An ordinary field is still filled whole.

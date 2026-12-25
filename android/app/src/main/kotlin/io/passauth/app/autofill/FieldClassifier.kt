@@ -118,6 +118,8 @@ object FieldClassifier {
     // tokens, lower-cased with separators removed.
     private val PASSWORD_HINTS = setOf("password", "currentpassword", "newpassword")
     private val USERNAME_HINTS = setOf("username", "newusername", "emailaddress", "email", "webauthn")
+    /** Android's hint for one box of a texted code (`smsOTPCode1` …): a single digit, also without a length limit. */
+    private val ONE_DIGIT_HINT = Regex("smsotpcode[1-8]")
     private val OTP_HINTS = setOf("smsotpcode", "onetimecode", "2faappotpcode", "otp", "smsotp", "emailotpcode")
     /** Phone numbers are used as usernames by some apps: a candidate next to a password field. */
     private val PHONE_HINTS = setOf("phone", "phonenumber", "tel", "phonenational", "telnational")
@@ -300,7 +302,7 @@ object FieldClassifier {
      * eight in a row (the extension's `boxGroup`). Empty when the first code field is an ordinary one.
      */
     private fun codeBoxes(fields: List<FieldInfo<*>>, kinds: List<FieldKind>): List<Int> {
-        fun isBox(i: Int) = fields[i].maxLength == 1 && (kinds[i] == FieldKind.Otp || (kinds[i] == FieldKind.Other && takesDigits(fields[i])))
+        fun isBox(i: Int) = hints(fields[i]).any(ONE_DIGIT_HINT::matches) || fields[i].maxLength == 1 && (kinds[i] == FieldKind.Otp || (kinds[i] == FieldKind.Other && takesDigits(fields[i])))
         var i = 0
         while (i < fields.size) {
             if (!isBox(i)) {
