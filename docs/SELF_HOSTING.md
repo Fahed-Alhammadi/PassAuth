@@ -68,7 +68,7 @@ Open your `DOMAIN` (or `http://localhost:8080`) and create your account.
 
 Open `/admin` on your server (e.g. `https://vault.example.com/admin`) and sign in with `PASSAUTH_ADMIN_USERNAME` and `PASSAUTH_ADMIN_PASSWORD`. This sign-in is only for the admin page: it is not a vault account and can't open anyone's vault. There you can:
 
-- manage users (search, or show only accounts without two-step login, disabled ones or ones with an unconfirmed address) and send invitations. Every open invitation has a link to copy, also when the email didn't go out. For someone the confirmation email never reaches, send a new link or, if you know them, mark their address as confirmed: others can then find the account by it and share vaults with it,
+- manage users (search, or show only accounts without two-step login, disabled ones or ones with an unconfirmed address) and send invitations. Every open invitation has a link to copy, also when the email didn't go out. For someone the confirmation email never reaches, send a new link or, if you know them, mark their address as confirmed: others can then find the account by it and share vaults with it. When someone changes their email address, the old one stays reserved for their account and still signs them in; **Manage** lists it under Former addresses, and **Release** gives it up so that someone else can use it,
 - open or close sign-ups, or limit them to email domains,
 - set up email delivery and send a test email,
 - choose whether accounts must confirm their email address before they can sign in (this also holds existing accounts that never confirmed theirs; it rests while email is off), whether the server fetches website icons, and how much it logs,

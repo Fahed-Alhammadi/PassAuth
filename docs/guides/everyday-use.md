@@ -108,6 +108,17 @@ codes of your two-step login.
 When you turn on a Secret Key, PassAuth keeps showing the new key until you confirm that you saved it, also if the connection dropped
 in the middle or the vault locked first.
 
+## Change your email address
+
+In the web vault or the desktop app: **Settings → Account → Change email address**. Enter the new address and your master password, then
+the code PassAuth sends to the new address. If your server can't send email there is no code, so check the spelling twice.
+
+- You sign in with the new address from then on. The old one keeps working too, also in apps you haven't updated yet.
+- Security alerts and sign-in codes go to the new address. The old one gets a last email that says it was changed.
+- Your saved Emergency Kit still shows the old address. Make a new one when PassAuth offers it.
+- People you share vaults with keep seeing the address they know, with "now uses" and the new one below it. In older apps it says "listed
+  by your server as" instead. Your keys and fingerprint stay the same.
+
 ## Emergency access
 
 You can let someone you trust, with an account on the same server, ask for view-only access to your personal vaults. You choose how
