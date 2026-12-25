@@ -434,12 +434,14 @@ test("H4: epochs and key ids: an older key, a retired key or an old key relabell
   const second = aliceKey("secondKeyV2");
   const pins = core.pinsRecordRotation(null, VID, "sealed", second.epochPin(VID, 1), null, null);
   expect(why(await check(w, signedRow(w), { pins }))).toBe("older");
-  // The first key relabelled as epoch 2 (signed by Alice at epoch 2, a roster chain v1 → v2 at epoch 2): its key id is retired.
-  const v2 = w.roster(w.v1, 2);
-  const raised = core.pinsRecordRotation(w.accepted(), VID, "sealed", second.epochPin(VID, 1), 2, core.rosterHash(v2));
-  expect(why(await check(w, signedRow(w, "write", { epoch: 2, roster: v2 }), { pins: raised, fetchRosters: async () => [w.v1, v2] }))).toBe("older");
+  // The first key relabelled as epoch 2 (signed by Alice, after the second key's list at epoch 1): its key id is retired.
+  const v2 = w.roster(w.v1, 1, "write", second);
+  const v3 = w.roster(v2, 2);
+  const raised = core.pinsRecordRotation(w.accepted(), VID, "sealed", second.epochPin(VID, 1), 3, core.rosterHash(v3));
+  const row = signedRow(w, "write", { epoch: 2, roster: v3 });
+  expect(why(await check(w, row, { pins: raised, fetchRosters: async () => [w.v1, v2, v3] }))).toBe("older");
   // The same key at a higher epoch than pinned (never replaced): conflict.
-  expect(why(await check(w, signedRow(w, "write", { epoch: 2, roster: v2 }), { fetchRosters: async () => [w.v1, v2] }))).toBe("conflict");
+  expect(why(await check(w, row, { fetchRosters: async () => [w.v1, v2, v3] }))).toBe("conflict");
   // No key epoch at all.
   const s = w.share("write");
   expect(why(await check(w, sealedRow(s.sealed_key, "write", undefined, { signature: s.signature, signer: w.signerSnap, signer_deleted: false }, w.v1)))).toBe("missing_epoch");

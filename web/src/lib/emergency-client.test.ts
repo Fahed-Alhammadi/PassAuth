@@ -45,6 +45,10 @@ const h = vi.hoisted(() => {
     roster: null as string | null,
     rosterSeq: 0,
     fills: [] as string[],
+    /** The vaults of the last wraps sent. */
+    wrapped: [] as string[],
+    /** What removing a contact asks new keys for. */
+    rotate: [] as string[],
     confirms: 0,
     ownerEmailed: undefined as boolean | undefined,
     confirmHook: null as null | ((id: string) => void),
@@ -69,6 +73,7 @@ const h = vi.hoisted(() => {
       server.confirms++;
       const id = decodeURIComponent(m[1]);
       server.confirmHook?.(id);
+      server.wrapped = (opts.body?.vault_keys as { vault_id: string }[]).map((k) => k.vault_id);
       Object.assign(grantAt(id), { status: "confirmed", grantor_key: opts.body?.grantor_key, missing_vaults: [] });
       return grantAt(id);
     }
@@ -76,12 +81,13 @@ const h = vi.hoisted(() => {
     if (m) {
       const id = decodeURIComponent(m[1]);
       server.fills.push(id);
+      server.wrapped = (opts.body?.vault_keys as { vault_id: string }[]).map((k) => k.vault_id);
       Object.assign(grantAt(id), { missing_vaults: [] });
       return grantAt(id);
     }
     m = /^\/emergency-access\/([^/]+)\/request$/.exec(path);
     if (m) return { ...grantAt(decodeURIComponent(m[1])), ...(server.ownerEmailed === undefined ? {} : { owner_emailed: server.ownerEmailed }) };
-    if (/^\/vaults\/v1\/members$/.test(path)) return { members: [{ user_id: "me", email: "me@example.com", name: "Me", role: "owner", public_key: "pk-me" }] };
+    if (method === "DELETE" && grantAt(decodeURIComponent(path.split("/")[2]))) return { ok: true, rotation_pending: server.rotate };
     throw new ApiError(404, "not_found", `no fake for ${method} ${path}`);
   }
   const features = { features: ["emergency_access", "signed_sharing"] };
@@ -93,7 +99,14 @@ const h = vi.hoisted(() => {
     api,
     config: features as { features: string[] } | null,
     features,
-    state: { userId: "me", status: "unlocked", vaults: [{ id: "v1", role: "owner", kind: "account", key: {}, epoch: 0 }] },
+    state: { userId: "me", status: "unlocked", vaults: [] as { id: string; name: string; role: string; kind: string; key: object; epoch: number }[] },
+    /** What the sharing checks say per vault (default "mine"), and vaults the server can't be asked about. */
+    verdicts: new Map<string, string>(),
+    offline: new Set<string>(),
+    notice: null as string | null,
+    doubts: [] as string[],
+    synced: null as null | (() => void),
+    rotate: vi.fn(async (ids: string[], _members?: ReadonlyMap<string, readonly string[]>) => ids),
     reauth: vi.fn(async (password: string) => {
       if (password !== "right") throw new Error("That master password is wrong.");
       return "reauth-token";
@@ -118,9 +131,17 @@ vi.mock("./vault", () => ({
   getState: () => h.state,
   onVaultKeysChange: () => {},
   reauth: h.reauth,
-  rotateVaultKeys: async () => {},
-  setEmergencyNotice: () => {},
-  sync: async () => {},
+  rotateVaultKeys: h.rotate,
+  setEmergencyNotice: (text: string | null) => void (h.notice = text),
+  askForNewKey: (id: string) => void h.doubts.push(id),
+  sync: async () => h.synced?.(),
+}));
+vi.mock("./signed-sharing", () => ({
+  fetchKeyEvidence: async (id: string) => {
+    if (h.offline.has(id)) throw new h.UnreachableError("no connection");
+    return { roster: null, epoch: 0, members: null, chain: null };
+  },
+  judgeKey: (id: string) => h.verdicts.get(id) ?? "mine",
 }));
 
 const { confirmAgain, confirmContact, fillEmergencyKeys, loadServerRoster, removeContact, requestAccess, rosterState, startNewRoster, useServerRoster } = await import(
@@ -162,7 +183,109 @@ beforeEach(() => {
     setItem: (k: string, v: string) => void store.set(k, v),
     removeItem: (k: string) => void store.delete(k),
   });
-  Object.assign(h.server, { grants: [], roster: null, rosterSeq: 0, fills: [], confirms: 0, confirmHook: null });
+  Object.assign(h.server, { grants: [], roster: null, rosterSeq: 0, fills: [], wrapped: [], rotate: [], confirms: 0, confirmHook: null });
+  h.state.vaults = ["v1", "v2"].map((id) => ({ id, name: `Vault ${id}`, role: "owner", kind: "account", key: {}, epoch: 0 }));
+  h.verdicts.clear();
+  h.offline.clear();
+  Object.assign(h, { notice: null, doubts: [], synced: null });
+  h.rotate.mockReset().mockImplementation(async (ids: string[]) => ids);
+});
+
+describe("which vaults a contact gets", () => {
+  const accepted = () => grantJson("g1", { status: "accepted", grantor_key: null, missing_vaults: ["v1", "v2"] });
+  const confirm = () => {
+    h.server.grants = [accepted()];
+    return confirmContact(readGrant(accepted())!);
+  };
+
+  it("confirms with every vault that is the account's alone", async () => {
+    await confirm();
+    expect(h.server.wrapped).toEqual(["v1", "v2"]);
+  });
+
+  it("stops on a vault whose key someone may know, names it, and has Settings offer a new key", async () => {
+    h.verdicts.set("v2", "given");
+    await expect(confirm()).rejects.toThrow(/^"Vault v2" can't be given to an emergency contact yet: .* Replace its vault key/);
+    expect([h.server.confirms, h.doubts]).toEqual([0, ["v2"]]);
+    for (const why of ["unknown", "others"]) {
+      h.verdicts.set("v1", why);
+      await expect(confirm()).rejects.toThrow("couldn't check that every vault");
+    }
+    h.verdicts.clear();
+    h.state.vaults[0].kind = "sealed";
+    await expect(confirm()).rejects.toThrow("couldn't check that every vault");
+    expect(h.server.confirms).toBe(0);
+  });
+
+  it("syncs and tries once more when a vault changed meanwhile, then says so", async () => {
+    h.verdicts.set("v1", "moved");
+    h.synced = () => h.verdicts.clear();
+    await confirm();
+    expect([h.server.confirms, h.server.wrapped]).toEqual([1, ["v1", "v2"]]);
+    h.verdicts.set("v1", "moved");
+    h.synced = null;
+    await expect(confirm()).rejects.toThrow("Your vaults changed");
+    expect(h.server.confirms).toBe(1);
+  });
+
+  it("a lost connection stops confirming with the connection error", async () => {
+    h.offline.add("v1");
+    await expect(confirm()).rejects.toThrow("no connection");
+    h.offline.clear();
+    await confirm();
+    expect(h.server.confirms).toBe(1);
+  });
+
+  it("a fill leaves out only the vault that can't be given, and a notice names it until it can", async () => {
+    const setUp = async () => {
+      h.server.grants = [grantJson("g1", { missing_vaults: ["v1", "v2"] })];
+      h.server.roster = sealRoster({ version: 1, accesses: [await entry("g1", "Name g1")] });
+      h.server.rosterSeq = 1;
+      h.server.wrapped = [];
+    };
+    for (const [why, text] of [["given", /don't get "Vault v1" yet: someone who was in it/], ["unknown", /couldn't check that "Vault v1" is yours alone/]] as const) {
+      await setUp();
+      h.verdicts.set("v1", why);
+      await fillEmergencyKeys();
+      expect(h.server.wrapped).toEqual(["v2"]);
+      expect(h.notice).toMatch(text);
+    }
+    expect(h.doubts).toEqual(["v1"]);
+    // Just shared, just changed or not reachable: the next run looks again, without a notice.
+    for (const why of ["moved", "others"]) {
+      await setUp();
+      h.verdicts.set("v1", why);
+      await fillEmergencyKeys();
+      expect([h.server.wrapped, h.notice]).toEqual([["v2"], null]);
+    }
+    await setUp();
+    h.verdicts.clear();
+    h.offline.add("v1");
+    await fillEmergencyKeys();
+    expect([h.server.wrapped, h.notice]).toEqual([["v2"], null]);
+    h.offline.clear();
+    await setUp();
+    await fillEmergencyKeys();
+    expect([h.server.wrapped, h.notice]).toEqual([["v1", "v2"], null]);
+  });
+
+  it("removing a contact replaces the key of every vault owned alone, whatever the strict check says, and names the rest", async () => {
+    h.state.vaults.push({ id: "v3", name: "Vault v3", role: "owner", kind: "sealed", key: {}, epoch: 0 });
+    h.server.grants = [grantJson("g1")];
+    h.server.rotate = ["v1", "v2", "v3", "v9"];
+    h.verdicts.set("v1", "given").set("v2", "unknown");
+    h.offline.add("v1");
+    h.rotate.mockImplementation(async (ids: string[]) => {
+      if (ids[0] === "v1") throw new Error("Some people are no longer in this vault.");
+      return ids;
+    });
+    expect(await removeContact(readGrant(grantJson("g1"))!)).toEqual({ rotated: 1, left: ["Vault v1", "Vault v3", ""] });
+    // Only for this account alone: anyone else in the vault stops the replacement.
+    expect(h.rotate.mock.calls.map(([ids, members]) => [ids, members?.get(ids[0])])).toEqual([
+      [["v1"], ["me"]],
+      [["v2"], ["me"]],
+    ]);
+  });
 });
 
 describe("asking for access", () => {

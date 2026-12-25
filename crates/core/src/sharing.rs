@@ -710,6 +710,11 @@ impl SigningIdentity {
     /// a member's legacy listing where `previous` has one (only the owner or the member
     /// replaces it); owners and admins need a signing identity; the change must follow
     /// the hierarchy ([`verify_roster_chain`], else [`Error::RosterUnauthorized`]).
+    ///
+    /// A list naming one member says "this key is mine alone" ([`sole_owner_key`] relies on
+    /// it), so it is only signed for a key nobody else had: never as version 1, nor at the
+    /// epoch of a list that names anyone else ([`Error::NewKeyNeeded`]: replace the vault's
+    /// key instead). And a new key epoch always brings a new key.
     pub fn sign_roster(
         &self,
         vault_key: &SymmetricKey,
@@ -730,6 +735,18 @@ impl SigningIdentity {
         let entries = roster_entries(previous, &me, members)?;
         if !same(&member_list_digest(vault_id, previous, &entries)?, reviewed) {
             return Err(Error::ReviewMismatch);
+        }
+        let had_others = |p: &SignedRoster| {
+            p.key_epoch == key_epoch && p.members.iter().any(|m| m.user_id != self.user_id)
+        };
+        if entries.len() == 1 && previous.is_none_or(had_others) {
+            return Err(Error::NewKeyNeeded);
+        }
+        if let Some(p) = previous
+            && p.key_epoch != key_epoch
+            && p.commits_to(vault_id, vault_key)?
+        {
+            return Err(Error::Malformed("a new key epoch needs a new vault key"));
         }
         let version = previous.map_or(1, |p| p.version.saturating_add(1));
         let roster = self.sign_entries(vault_key, vault_id, version, key_epoch, entries)?;
@@ -1344,6 +1361,49 @@ pub fn verify_roster_chain(
         Ordering::Equal if end != latest => Err(Error::RosterForked),
         Ordering::Equal => Ok(end.clone()),
     }
+}
+
+/// Whether `vault_key` is a key `me` made for themselves alone, by the vault's whole
+/// signed history: `chain` is every member roster from version 1, ending exactly at
+/// `latest` (the roster this device trusts). For emergency access: a vault that was
+/// shared before is personal again only when this is true.
+///
+/// True when `latest` lists only `me`, as owner with exactly their full identity, and
+/// commits to `vault_key`; the first roster at its key epoch isn't version 1 (so that key
+/// came from a key replacement) and it and every later one list only `me` too; and no
+/// earlier roster commits to the same key. An owner-only list is signed by its owner, and
+/// [`SigningIdentity::sign_roster`] signs none for a key others had.
+///
+/// `me` must be the identity opened on this device, never one the server sent. A chain
+/// that doesn't verify ([`verify_roster_chain`]) is an error: treat it as "no".
+pub fn sole_owner_key(
+    vault_key: &SymmetricKey,
+    vault_id: &str,
+    chain: &[SignedRoster],
+    latest: &SignedRoster,
+    me: &PublicIdentity,
+) -> Result<bool> {
+    let latest = verify_roster_chain(vault_id, None, chain, latest)?;
+    let me = me.verify()?;
+    let mine_alone = |r: &SignedRoster| r.members.len() == 1 && r.is_owner(&me);
+    if !mine_alone(&latest) || !latest.commits_to(vault_id, vault_key)? {
+        return Ok(false);
+    }
+    // Epochs never go down in a verified chain, so everything from here on has this one.
+    let first = chain
+        .iter()
+        .position(|r| r.key_epoch == latest.key_epoch)
+        .ok_or(Error::Malformed("no member roster"))?;
+    let (before, since) = chain.split_at(first);
+    if before.is_empty() || !since.iter().all(mine_alone) {
+        return Ok(false);
+    }
+    for r in before {
+        if r.commits_to(vault_id, vault_key)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// What a device does with the roster the server lists for a vault, given the one it
@@ -3896,8 +3956,10 @@ mod tests {
         let (_, alice, a) = signer("alice", 1);
         let key = SymmetricKey::from_bytes([7; 32]);
         let key2 = SymmetricKey::from_bytes([8; 32]);
-        let v1 = next(&alice, &key, None, 0, &[(&a, "owner")]).unwrap();
-        let v2 = next(&alice, &key, Some(&v1), 0, &[(&a, "owner")]).unwrap();
+        let (_, _, b) = signer("bob", 2);
+        let both = [(&a, "owner"), (&b, "read")];
+        let v1 = next(&alice, &key, None, 0, &both).unwrap();
+        let v2 = next(&alice, &key, Some(&v1), 0, &both).unwrap();
         let v2b = next(&alice, &key2, Some(&v1), 1, &[(&a, "owner")]).unwrap();
         let head = |r: Option<&SignedRoster>, l: Option<&SignedRoster>| roster_head(VAULT, r, l);
         assert_eq!(head(None, None).unwrap(), RosterHead::Unsigned);
@@ -3924,6 +3986,132 @@ mod tests {
             serde_json::to_value(RosterHead::Fetch { after: 4 }).unwrap(),
             serde_json::json!({"status": "fetch", "after": 4})
         );
+    }
+
+    /// Emergency access: a vault that was shared is the owner's alone again only with a key
+    /// they made for themselves.
+    #[test]
+    fn a_sole_owner_key_was_made_for_the_owner_alone() {
+        let (alice_acct, alice, a) = signer("alice", 1);
+        let (_, bob, b) = signer("bob", 2);
+        let (_, _, c) = signer("carol", 3);
+        let k = |n: u8| SymmetricKey::from_bytes([n; 32]);
+        let own = [(&a, "owner")];
+        let both = [(&a, "owner"), (&b, "write")];
+        let sole = |key: &SymmetricKey, chain: &[SignedRoster]| {
+            sole_owner_key(key, VAULT, chain, chain.last().unwrap(), &a)
+        };
+
+        // Shared, then removed with a new key; and once more replaced.
+        let v1 = next(&alice, &k(1), None, 0, &both).unwrap();
+        let v2 = next(&alice, &k(2), Some(&v1), 1, &own).unwrap();
+        let v3 = next(&alice, &k(3), Some(&v2), 2, &own).unwrap();
+        assert!(sole(&k(2), &[v1.clone(), v2.clone()]).unwrap());
+        let whole = [v1.clone(), v2.clone(), v3.clone()];
+        assert!(sole(&k(3), &whole).unwrap());
+        // Signed again at the same key, still alone.
+        let again = next(&alice, &k(2), Some(&v2), 1, &own).unwrap();
+        assert!(sole(&k(2), &[v1.clone(), v2.clone(), again]).unwrap());
+        // Another key than the list's.
+        assert!(!sole(&k(1), &whole).unwrap());
+        assert!(!sole(&k(2), &whole).unwrap());
+
+        // Left without a new key: the newest list still names them, an invitee too.
+        assert!(!sole(&k(1), std::slice::from_ref(&v1)).unwrap());
+        // Shared again after being alone; then alone at the same key (an older app's list).
+        let shared = next(&alice, &k(2), Some(&v2), 1, &[(&a, "owner"), (&c, "read")]).unwrap();
+        let trap = raw(&alice, &k(2), 4, 1, &own);
+        assert!(!sole(&k(2), &[v1.clone(), v2.clone(), shared.clone()]).unwrap());
+        assert!(!sole(&k(2), &[v1.clone(), v2.clone(), shared, trap]).unwrap());
+        // The same list right after sharing at the first key; a new key settles it.
+        let trap = raw(&alice, &k(1), 2, 0, &own);
+        assert!(!sole(&k(1), &[v1.clone(), trap.clone()]).unwrap());
+        let after = next(&alice, &k(4), Some(&trap), 1, &own).unwrap();
+        assert!(sole(&k(4), &[v1.clone(), trap, after]).unwrap());
+        // Signed for the first time when alone (an older app): who had the key isn't known.
+        let first = raw(&alice, &k(5), 1, 0, &own);
+        assert!(!sole(&k(5), std::slice::from_ref(&first)).unwrap());
+        let after = next(&alice, &k(6), Some(&first), 1, &own).unwrap();
+        assert!(sole(&k(6), &[first, after]).unwrap());
+        // The same key again under a higher epoch.
+        let relabelled = raw(&alice, &k(1), 2, 1, &own);
+        assert!(!sole(&k(1), &[v1.clone(), relabelled]).unwrap());
+
+        // Someone else's vault, me with my legacy identity, or with another one.
+        let theirs = next(
+            &bob,
+            &k(1),
+            None,
+            0,
+            &both.map(|(p, r)| (p, if r == "owner" { "read" } else { "owner" })),
+        );
+        let theirs = theirs.unwrap();
+        let alone = next(&bob, &k(2), Some(&theirs), 1, &[(&b, "owner")]).unwrap();
+        assert!(!sole(&k(2), &[theirs, alone]).unwrap());
+        for me in [
+            alice_acct.legacy_identity(),
+            account("alice", 1)
+                .new_signing_identity()
+                .unwrap()
+                .identity
+                .public(),
+            b.clone(),
+        ] {
+            assert!(!sole_owner_key(&k(3), VAULT, &whole, &v3, &me).unwrap());
+        }
+
+        // Chains that don't verify: cut at either end, forked, another vault's, too long.
+        assert!(sole(&k(3), &whole[1..]).is_err());
+        assert!(sole_owner_key(&k(3), VAULT, &whole[..2], &v3, &a).is_err());
+        assert!(sole_owner_key(&k(2), VAULT, &whole, &v2, &a).is_err());
+        assert!(sole_owner_key(&k(3), VAULT, &[], &v3, &a).is_err());
+        assert!(sole_owner_key(&k(3), "vault-2", &whole, &v3, &a).is_err());
+        let fork = next(&alice, &k(7), Some(&v2), 2, &own).unwrap();
+        assert!(matches!(
+            sole_owner_key(&k(3), VAULT, &whole, &fork, &a),
+            Err(Error::RosterForked)
+        ));
+        let long = vec![v1; MAX_ROSTER_CHAIN + 1];
+        assert!(matches!(sole(&k(1), &long), Err(Error::TooLarge)));
+        // A member who was removed as admin can't sign the next list.
+        let admin = next(&alice, &k(1), None, 0, &[(&a, "owner"), (&b, "admin")]).unwrap();
+        let out = next(&alice, &k(2), Some(&admin), 1, &own).unwrap();
+        let rogue = raw(&bob, &k(8), 3, 2, &[(&a, "owner"), (&b, "admin")]);
+        assert!(matches!(
+            sole(&k(8), &[admin, out, rogue]),
+            Err(Error::RosterUnauthorized)
+        ));
+    }
+
+    /// A known limit: rosters don't name the one before, so with an owner-only list an
+    /// older app signed at a key others had, a server can invent the versions before it.
+    /// No app can sign such a list any more.
+    #[test]
+    fn owner_only_lists_need_a_new_key() {
+        let (_, alice, a) = signer("alice", 1);
+        let (_, mallory, m) = signer("mallory", 9);
+        let (_, _, b) = signer("bob", 2);
+        let k = |n: u8| SymmetricKey::from_bytes([n; 32]);
+        let own = [(&a, "owner")];
+        let both = [(&a, "owner"), (&b, "write")];
+        let trap = raw(&alice, &k(1), 2, 1, &own);
+        let invented = raw(&mallory, &k(9), 1, 0, &[(&a, "owner"), (&m, "admin")]);
+        assert!(sole_owner_key(&k(1), VAULT, &[invented, trap.clone()], &trap, &a).unwrap());
+
+        let v1 = next(&alice, &k(1), None, 1, &both).unwrap();
+        for refused in [
+            next(&alice, &k(1), Some(&v1), 1, &own),
+            next(&alice, &k(1), None, 0, &own),
+        ] {
+            assert!(matches!(refused, Err(Error::NewKeyNeeded)));
+        }
+        // A new epoch with the old key, for anyone.
+        for members in [&own[..], &both[..]] {
+            assert!(next(&alice, &k(1), Some(&v1), 2, members).is_err());
+        }
+        // Removing someone with a new key, and signing again when alone already.
+        let v2 = next(&alice, &k(2), Some(&v1), 2, &own).unwrap();
+        next(&alice, &k(2), Some(&v2), 2, &own).unwrap();
     }
 
     #[test]
@@ -4944,8 +5132,9 @@ mod tests {
     fn the_highest_roster_is_remembered_with_its_hash() {
         let (_, alice, a) = signer("alice", 1);
         let (_, _, b) = signer("bob", 2);
+        let (_, _, c) = signer("carol", 3);
         let key = SymmetricKey::from_bytes([9; 32]);
-        let v1 = next(&alice, &key, None, 0, &[(&a, "owner")]).unwrap();
+        let v1 = next(&alice, &key, None, 0, &[(&a, "owner"), (&c, "read")]).unwrap();
         let v2 = next(&alice, &key, Some(&v1), 0, &[(&a, "owner"), (&b, "read")]).unwrap();
         let forked = next(&alice, &key, Some(&v1), 0, &[(&a, "owner"), (&b, "write")]).unwrap();
         let (h1, h2, hf) = (

@@ -69,6 +69,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 - "Mark as verified" no longer hangs, and "Verify…" no longer warns about changed keys for someone you see for the first time.
 - When removing someone from a vault fails, PassAuth always says so.
 - A slow save no longer closes the item you opened meanwhile.
+- Emergency access works again for a vault you shared before. Once everyone is removed and the vault has a new key, you can confirm a contact, and contacts you confirmed earlier get the vault back. If someone who was in it may still know its key, PassAuth names the vault and asks you to replace its key first.
+- After you remove an emergency contact, PassAuth names every vault that didn't get a new key.
 - The fingerprint to compare with an emergency contact is the right one now. The text pointed to a different one before.
 - Send links have a Try again button after a connection problem.
 - The web vault catches up as soon as the connection is back.

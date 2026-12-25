@@ -68,6 +68,10 @@ pub enum Error {
     /// server's answer changed in between).
     #[error("the member list changed since it was reviewed")]
     ReviewMismatch,
+    /// Signed sharing: a member list naming only the owner, for a key others may know.
+    /// Replace the vault's key instead.
+    #[error("the vault needs a new key before its member list can name only its owner")]
+    NewKeyNeeded,
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -93,6 +97,7 @@ impl Error {
             Self::RosterUnauthorized => "roster_unauthorized",
             Self::TooLarge => "too_large",
             Self::ReviewMismatch => "review_mismatch",
+            Self::NewKeyNeeded => "new_key_needed",
             _ => return None,
         })
     }

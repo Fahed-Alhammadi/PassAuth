@@ -283,26 +283,37 @@ export interface OwnVault {
 }
 
 /**
- * Whether this app's own data says a vault is personal, the only kind whose key an emergency contact may get: the
- * account owns it with its own key (`role` owner, `kind` account), its members (`GET /vaults/{id}/members`, invitees
- * included) are this account (`me`) alone, and (signed sharing) nothing this device trusts says it is or was shared
- * (`shared`: a trusted member roster listing anyone else, the vault seen signed, its key pin marked signed). Unknown
- * vaults and members lists aren't.
+ * Whether the account owns a vault with its own key (`role` owner, `kind` account): the first condition for giving its
+ * key to an emergency contact (the rest: `judgeKey` in `signed-sharing.ts`), and the only kind of vault whose key is
+ * replaced after a contact was removed.
  */
-export function isPersonal(vault: OwnVault | undefined, members: readonly { user_id: string }[] | null | undefined, me: string, shared = false): boolean {
-  if (shared || !vault || vault.role !== "owner" || vault.kind !== "account" || !me || !members) return false;
-  return members.length === 1 && members[0].user_id === me;
+export const isOwn = (vault: OwnVault | undefined): boolean => vault?.role === "owner" && vault.kind === "account";
+
+const quoted = (names: readonly string[]) => names.map((n) => `"${n}"`).join(", ");
+
+/** Confirming a contact stopped on these vaults (`names`): someone else may know their keys. */
+export const needsNewKeyText = (names: readonly string[]): string =>
+  names.length === 1
+    ? `${quoted(names)} can't be given to an emergency contact yet: someone who was in it may still know its key. Replace its vault key in Settings, under Vaults, then try again.`
+    : `${quoted(names)} can't be given to an emergency contact yet: someone who was in them may still know their keys. Replace their vault keys in Settings, under Vaults, then try again.`;
+
+/** The vault notice: these vaults aren't open to the contacts who were confirmed already (null: all fine). */
+export function leftOutText(given: readonly string[], unknown: readonly string[]): string | null {
+  const parts: string[] = [];
+  if (given.length)
+    parts.push(
+      `Your emergency contacts don't get ${quoted(given)} yet: someone who was in ${given.length === 1 ? "it may still know its key. Replace its vault key" : "them may still know their keys. Replace their vault keys"} in Settings, under Vaults.`,
+    );
+  if (unknown.length)
+    parts.push(`PassAuth couldn't check that ${quoted(unknown)} ${unknown.length === 1 ? "is" : "are"} yours alone, so your emergency contacts don't get ${unknown.length === 1 ? "it" : "them"} yet.`);
+  return parts.length ? parts.join(" ") : null;
 }
 
-/**
- * Which of the vaults the server asks to wrap (`wanted`) this app wraps: only those its own data says are personal
- * (`personal`). `refused`: the others, never wrapped (confirming stops on them; adding wraps leaves them out).
- */
-export function vaultsToWrap(wanted: readonly string[], personal: (vaultId: string) => boolean): { wrap: string[]; refused: string[] } {
-  const wrap: string[] = [];
-  const refused: string[] = [];
-  for (const id of new Set(wanted)) (personal(id) ? wrap : refused).push(id);
-  return { wrap, refused };
+/** After removing `who`: which vaults still have the key they held (`left`, "" for one without a name here). */
+export function notRekeyedText(who: string, left: readonly string[]): string {
+  const names = left.filter(Boolean);
+  const what = names.length === left.length ? quoted(names) : names.length ? `${quoted(names)} and other vaults` : "your personal vaults";
+  return `${who} was removed, but ${what} didn't get a new key yet. Finish it in Settings, under Vaults.`;
 }
 
 /** The accesses whose wraps this account should add now: holding keys, with this account's `grantor_key`, vaults missing. */
@@ -313,12 +324,6 @@ export function accessesToFill(grants: readonly Grant[]): Grant[] {
 /** The vault ids of an answer that asks for new keys (`rotation_pending` of `DELETE /emergency-access/{id}`). */
 export const vaultsToRotate = (answer: unknown): string[] =>
   answer && typeof answer === "object" ? strings((answer as Record<string, unknown>).rotation_pending) : [];
-
-/**
- * The vaults whose keys the grantor's app replaces after removing a contact: those the server names that this app's
- * own data says are personal (`personal`). A server can't make it replace the keys of a shared vault this way.
- */
-export const vaultsToReKey = (answer: unknown, personal: (vaultId: string) => boolean): string[] => vaultsToWrap(vaultsToRotate(answer), personal).wrap;
 
 // ------------------------------------------------------------- the roster
 

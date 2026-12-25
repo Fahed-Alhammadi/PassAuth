@@ -9,6 +9,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import * as core from "../wasm/passauth_core";
 import { ROLLBACK_KEPT, ROLLBACK_SHOWN } from "./item-revs";
 import { FakeRekeys } from "./test-rekeys";
+import { readGrant } from "./emergency";
+import { confirmContact, fillEmergencyKeys } from "./emergency-client";
 import { loadCore, signedVectors, unb64, vectorAccounts, type SignedVectors } from "./test-core";
 
 type Opts = { method?: string; body?: unknown };
@@ -456,6 +458,19 @@ const vid = () => v.vault.id;
 /** The invitation's trust as its Accept dialog captured it. */
 const shownInvitation = () => getState().invitations.find((i) => i.vaultId === vid())?.trust;
 
+const encryptMeta = core.VaultKey.prototype.encryptMeta;
+/** A server that replaces keys in parts, and a vault above the size sent in one request. */
+function large(size = STAGE_ABOVE) {
+  h.config = { features: [...(h.config?.features ?? []), "staged_rekey"] };
+  const key = accounts.get("alice")!.account.openVaultKey(v.vault.id, v.vault.wrappedKey, "account", 0, true);
+  for (let i = 0; i < 3; i++) {
+    const id = `large-${i}`;
+    const item = key.encryptItem({ ...emptyItem("note"), name: id, notes: "n".repeat(size / 4), created_at: 1, updated_at: 1 }, id, vid()) as { key: string; data: string };
+    w.vault.items.set(id, { id, vault_id: vid(), item_key: item.key, data: item.data, revision: 1, deleted_at: null, created_at: 1, updated_at: 1 });
+  }
+  key.free();
+}
+
 describe("signed sharing in the vault", () => {
   it("shares a vault for the first time only after the version-1 review; the invitee sees it signed and accepts it", async () => {
     await signIn("alice");
@@ -693,18 +708,6 @@ describe("signed sharing in the vault", () => {
     expect(getState().pendingRotations).toEqual([]);
   });
 
-  const encryptMeta = core.VaultKey.prototype.encryptMeta;
-  /** A server that replaces keys in parts, and a vault above the size sent in one request. */
-  function large(size = STAGE_ABOVE) {
-    h.config = { features: [...(h.config?.features ?? []), "staged_rekey"] };
-    const key = accounts.get("alice")!.account.openVaultKey(v.vault.id, v.vault.wrappedKey, "account", 0, true);
-    for (let i = 0; i < 3; i++) {
-      const id = `large-${i}`;
-      const item = key.encryptItem({ ...emptyItem("note"), name: id, notes: "n".repeat(size / 4), created_at: 1, updated_at: 1 }, id, vid()) as { key: string; data: string };
-      w.vault.items.set(id, { id, vault_id: vid(), item_key: item.key, data: item.data, revision: 1, deleted_at: null, created_at: 1, updated_at: 1 });
-    }
-    key.free();
-  }
   const oneRequest = () => w.calls.filter((c) => c.path.endsWith("/rotate") || c.path.endsWith("/remove")).length;
 
   it("a large vault: a member leaves with a key replacement in parts, signed as ever", async () => {
@@ -1250,6 +1253,180 @@ describe("round 5 (web)", () => {
     await signIn("bob");
     await declineInvitation(vid());
     expect(savedPins("bob")?.left?.[vid()]).toBeUndefined();
+  });
+});
+
+describe("emergency access after sharing (web, real core)", () => {
+  const GRANT = "grant-1";
+  let access: { status: string; grantor_key: string | null; sealed: string | null; wraps: Map<string, { wrapped_key: string; key_epoch: number }>; roster: string | null; seq: number };
+  /** The server's side of one access: alice names bob. It lists the vault as personal when only alice is in it. */
+  function routes() {
+    access = { status: "accepted", grantor_key: null, sealed: null, wraps: new Map(), roster: null, seq: 0 };
+    const person = (n: string) => ({ id: id(n), email: EMAIL[n], name: n, public_key: pub(n).public_key });
+    const alone = () => w.vault.members.size === 1;
+    const grant = () => ({
+      id: GRANT, status: access.status, wait_days: 7, created_at: 1, updated_at: 1, requested_at: null, approved_at: null, auto_approve_at: null,
+      grantor: person("alice"), grantee: person("bob"), key_version: 2, grantor_key: access.grantor_key, reconfirm: false, v1_exposed: false,
+      missing_vaults: alone() && access.wraps.get(vid())?.key_epoch !== w.vault.epoch ? [vid()] : [],
+    });
+    const take = (keys: { vault_id: string; wrapped_key: string; key_epoch: number }[]) => {
+      if (keys.some((k) => k.key_epoch !== w.vault.epoch)) throw err(409, "vault_key_changed");
+      if (keys.length && !alone()) throw err(409, "emergency_vaults_changed");
+      for (const k of keys) access.wraps.set(k.vault_id, k);
+    };
+    h.config = { features: ["vault_invitations", "signed_sharing", "emergency_access"] };
+    h.handler = async (path, opts) => {
+      if (!path.startsWith("/emergency-access")) return handle(path, opts);
+      const b = opts.body as { roster: string; seq: number; sealed_key: string; grantor_key: string; vault_keys: { vault_id: string; wrapped_key: string; key_epoch: number }[] };
+      if (path === "/emergency-access") return { as_grantor: [grant()], as_grantee: [], roster: access.roster, roster_seq: access.seq };
+      if (path === "/emergency-access/roster") return void Object.assign(access, { roster: b.roster, seq: b.seq });
+      if (path.endsWith("/confirm")) {
+        take(b.vault_keys);
+        Object.assign(access, { status: "confirmed", sealed: b.sealed_key, grantor_key: b.grantor_key });
+      } else if (path.endsWith("/vault-keys")) take(b.vault_keys);
+      return grant();
+    };
+    return readGrant(grant())!;
+  }
+  /** What bob reads with the key he was given: the name of the vault's item. */
+  function bobReads(): string {
+    const key = accounts.get("bob")!.account.openSealedEmergencyKey(id("alice"), GRANT, access.sealed!);
+    const vaultKey = key.openVaultKey(vid(), access.wraps.get(vid())!.wrapped_key);
+    const it = [...w.vault.items.values()][0];
+    try {
+      return (vaultKey.decryptItem({ id: it.id, vault_id: it.vault_id, key: it.item_key, data: it.data } as never) as { name: string }).name;
+    } finally {
+      vaultKey.free();
+      key.free();
+    }
+  }
+  const share = (name: string) => confirming((c) => shareVault(vid(), found(name), "read", { confirmed: c }));
+
+  it("shared, everyone removed, then a contact is confirmed and reads the vault; on a new device too", async () => {
+    for (const device of ["same", "new"]) {
+      newWorld([]);
+      const g = routes();
+      await signIn("alice");
+      await share("carol");
+      await removeMember(vid(), id("carol"));
+      if (device === "new") {
+        storage.clear();
+        await signIn("alice");
+      }
+      await confirmContact(g);
+      expect(access.status).toBe("confirmed");
+      expect(bobReads()).toBe("Mail");
+    }
+  });
+
+  it("someone left without a new key: refused by name, and the new key settles it", async () => {
+    const g = routes();
+    await signIn("alice");
+    await share("carol");
+    w.vault.members.delete(id("carol"));
+    w.revision++;
+    await syncNow();
+    await expect(confirmContact(g)).rejects.toThrow('"Team" can\'t be given to an emergency contact yet');
+    expect(access.wraps.size).toBe(0);
+    // The server doesn't ask for a new key; Settings offers it all the same, until it is done.
+    expect(getState().pendingRotations).toEqual([vid()]);
+    await syncNow();
+    expect(getState().pendingRotations).toEqual([vid()]);
+    await confirming((c) => rotateVaultKey(vid(), { confirmed: c }));
+    expect(getState().pendingRotations).toEqual([]);
+    await confirmContact(g);
+    expect(bobReads()).toBe("Mail");
+  });
+
+  it("a share whose answer says it failed: the key isn't given to a contact, whatever the server lists", async () => {
+    const g = routes();
+    await signIn("alice");
+    const answer = h.handler!;
+    h.handler = async (path, opts) => {
+      if (path === `/vaults/${vid()}/members` && opts.body) throw err(500, "internal");
+      return answer(path, opts);
+    };
+    await expect(share("carol")).rejects.toThrow();
+    h.handler = answer;
+    await signIn("alice");
+    await expect(confirmContact(g)).rejects.toThrow("someone who was in it may still know its key");
+    await rotateVaultKey(vid());
+    await confirmContact(g);
+    expect(bobReads()).toBe("Mail");
+  });
+
+  it("shared, or given a new key, while the check runs: nothing is wrapped with what was there before", async () => {
+    for (const route of [`/vaults/${vid()}/rosters`, `/vaults/${vid()}/members`]) {
+      newWorld([]);
+      const g = routes();
+      await signIn("alice");
+      await share("carol");
+      await removeMember(vid(), id("carol"));
+      const answer = h.handler!;
+      let once = true;
+      h.handler = async (path, opts) => {
+        const out = await answer(path, opts);
+        if (once && path.startsWith(route) && !opts.body) {
+          once = false;
+          await share("carol");
+        }
+        return out;
+      };
+      await confirmContact(g).catch(() => {});
+      expect([once, access.wraps.size]).toEqual([false, 0]);
+    }
+  });
+
+  it("a contact confirmed before gets the vault again at the next fill", async () => {
+    const g = routes();
+    await signIn("alice");
+    await confirmContact(g);
+    await share("carol");
+    await removeMember(vid(), id("carol"));
+    await fillEmergencyKeys();
+    expect(access.wraps.get(vid())?.key_epoch).toBe(w.vault.epoch);
+    expect(bobReads()).toBe("Mail");
+    expect(getState().emergencyNotice).toBeNull();
+  });
+
+  it("signing a vault that only names the owner any more is refused: it needs a new key", async () => {
+    routes();
+    await signIn("alice");
+    await share("carol");
+    w.vault.members.delete(id("carol"));
+    w.revision++;
+    await syncNow();
+    await expect(confirming((c) => resignVault(vid(), { confirmed: c }))).rejects.toThrow(/Replace the vault key instead/);
+    expect([w.vault.rosters.length, getState().pendingRotations]).toEqual([1, [vid()]]);
+  });
+
+  it("a refused commit sealed the key to someone who then left: the contact's proof stands on another key", async () => {
+    const g = routes();
+    large();
+    await signIn("alice");
+    await share("carol");
+    const made: string[] = [];
+    const spy = vi.spyOn(core.VaultKey.prototype, "encryptMeta").mockImplementation(function (this: core.VaultKey, ...a) {
+      made.push(this.keyId(vid()));
+      return encryptMeta.apply(this, a);
+    });
+    const answer = h.handler!;
+    let left = false;
+    h.handler = async (path, opts) => {
+      if (!left && path.endsWith("/commit")) {
+        left = true;
+        w.vault.members.delete(id("carol"));
+        w.revision++;
+        throw err(409, "revision_conflict");
+      }
+      return answer(path, opts);
+    };
+    // Going on without her needs the user's OK, and then it is a key she never got.
+    await confirming((c) => rotateVaultKey(vid(), { confirmed: c }));
+    spy.mockRestore();
+    expect(new Set(made).size).toBe(2);
+    await confirmContact(g);
+    expect(access.status).toBe("confirmed");
   });
 });
 

@@ -397,30 +397,6 @@ export function readLoginFinish(value: unknown): LoginFinishResponse | null {
   return session ? answer : null;
 }
 
-/**
- * A vault's members (`GET /vaults/{id}/members`): every row needs its user id, email, name, role and public key as
- * strings. Null when any row doesn't (a key replacement must never skip a member, nor seal to garbage).
- */
-export function readMembers(value: unknown): MemberRow[] | null {
-  const list = isRecord(value) ? value.members : null;
-  if (!Array.isArray(list)) return null;
-  const out: MemberRow[] = [];
-  for (const m of list) {
-    if (!isRecord(m) || !filled(m.user_id) || !isStr(m.email) || !isStr(m.name) || !filled(m.role) || !filled(m.public_key)) return null;
-    out.push({
-      user_id: m.user_id,
-      email: m.email,
-      name: m.name,
-      role: m.role as Role,
-      public_key: m.public_key,
-      ...(m.status === "active" || m.status === "invited" ? { status: m.status } : {}),
-      ...(isStr(m.invited_by) || m.invited_by === null ? { invited_by: m.invited_by } : {}),
-      ...(typeof m.invited_at === "number" && Number.isFinite(m.invited_at) ? { invited_at: m.invited_at } : {}),
-    });
-  }
-  return out;
-}
-
 /** The `recovery_codes` of a two-step answer (shown once): the codes when they are strings, else null (none made). */
 export function readRecoveryCodes(value: unknown): string[] | null {
   const codes = isRecord(value) ? value.recovery_codes : null;

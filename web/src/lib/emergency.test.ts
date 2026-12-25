@@ -25,14 +25,16 @@ import {
   sealedLength,
   sha256b64,
   v1Warning,
-  vaultsToReKey,
   daysText,
   grantorActions,
   grantorStatus,
   granteeActions,
   granteeStatus,
   hasKeys,
-  isPersonal,
+  isOwn,
+  leftOutText,
+  needsNewKeyText,
+  notRekeyedText,
   needsAnswer,
   personName,
   readGrant,
@@ -42,7 +44,6 @@ import {
   removalText,
   validWait,
   vaultsToRotate,
-  vaultsToWrap,
   type Grant,
   type GrantStatus,
   type Roster,
@@ -187,25 +188,27 @@ describe("what is said about the keys", () => {
 
 describe("which vaults get the contact's key", () => {
   const own = { id: "v1", role: "owner" as const, kind: "account" as const };
-  const me = "user-sam";
-  const alone = [{ user_id: me }];
 
-  it("takes only vaults this app sees as personal: owned with the own key, nobody else in them", () => {
-    expect(isPersonal(own, alone, me)).toBe(true);
-    expect(isPersonal(own, [...alone, { user_id: "user-alex" }], me)).toBe(false);
-    expect(isPersonal(own, [{ user_id: "user-alex" }], me)).toBe(false);
-    expect(isPersonal(own, [], me)).toBe(false);
-    expect(isPersonal(own, null, me)).toBe(false);
-    expect(isPersonal(undefined, alone, me)).toBe(false);
-    expect(isPersonal({ ...own, role: "admin" }, alone, me)).toBe(false);
-    expect(isPersonal({ ...own, kind: "sealed" }, alone, me)).toBe(false);
-    expect(isPersonal(own, alone, "")).toBe(false);
+  it("starts from vaults the account owns with its own key", () => {
+    expect(isOwn(own)).toBe(true);
+    expect(isOwn(undefined)).toBe(false);
+    expect(isOwn({ ...own, role: "admin" })).toBe(false);
+    expect(isOwn({ ...own, kind: "sealed" })).toBe(false);
   });
 
-  it("never wraps a vault the server lists but this app sees as shared", () => {
-    const personal = new Set(["v1", "v2"]);
-    expect(vaultsToWrap(["v1", "v3", "v2", "v1"], (id) => personal.has(id))).toEqual({ wrap: ["v1", "v2"], refused: ["v3"] });
-    expect(vaultsToWrap([], () => true)).toEqual({ wrap: [], refused: [] });
+  it("names the vaults that need a new key first, and says what wasn't checked", () => {
+    expect(needsNewKeyText(["Home"])).toBe(
+      '"Home" can\'t be given to an emergency contact yet: someone who was in it may still know its key. Replace its vault key in Settings, under Vaults, then try again.',
+    );
+    expect(needsNewKeyText(["Home", "Work"])).toContain('"Home", "Work" can\'t be given');
+    expect(leftOutText([], [])).toBeNull();
+    expect(leftOutText(["Home"], [])).toBe(
+      'Your emergency contacts don\'t get "Home" yet: someone who was in it may still know its key. Replace its vault key in Settings, under Vaults.',
+    );
+    expect(leftOutText([], ["Work"])).toBe('PassAuth couldn\'t check that "Work" is yours alone, so your emergency contacts don\'t get it yet.');
+    expect(notRekeyedText("Sam", ["Home"])).toBe('Sam was removed, but "Home" didn\'t get a new key yet. Finish it in Settings, under Vaults.');
+    expect(notRekeyedText("Sam", ["Home", ""])).toContain('"Home" and other vaults');
+    expect(notRekeyedText("Sam", [""])).toContain("your personal vaults");
   });
 
   it("adds wraps only for accesses that hold keys, have this account's key and miss vaults", () => {
@@ -448,16 +451,6 @@ describe("which accesses get more vault keys", () => {
     // Still only accesses that hold keys and miss vaults.
     expect(fillableAccesses([listed("g1", { missing_vaults: [] })], roster, hashes)).toEqual([]);
     expect(fillableAccesses([listed("g1", { status: "accepted" })], roster, hashes)).toEqual([]);
-  });
-});
-
-describe("which vault keys a removal replaces", () => {
-  it("only the vaults the server names that this app sees as personal", () => {
-    const personal = new Set(["v1", "v3"]);
-    const answer = { ok: true, rotation_pending: ["v1", "v2", "v3", "v4"] };
-    expect(vaultsToReKey(answer, (id) => personal.has(id))).toEqual(["v1", "v3"]);
-    expect(vaultsToReKey({ ok: true }, () => true)).toEqual([]);
-    expect(vaultsToReKey(answer, () => false)).toEqual([]);
   });
 });
 

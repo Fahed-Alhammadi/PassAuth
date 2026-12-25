@@ -253,6 +253,29 @@ impl VaultKey {
     pub fn matches_roster(&self, vault_id: String, roster_json: String) -> R<bool> {
         Ok(roster(&roster_json)?.commits_to(&vault_id, &self.0)?)
     }
+
+    /// Emergency access: whether this account made this key for itself alone, by the
+    /// vault's whole signed history. `chain`: every roster's JSON text from version 1,
+    /// ending exactly at `latest` (the one this device trusts); `me_json`: the public
+    /// identity opened on this device, never one the server sent. A chain that doesn't
+    /// verify is an error: treat it as "no".
+    pub fn sole_owner_key(
+        &self,
+        vault_id: String,
+        chain: Vec<String>,
+        latest: String,
+        me_json: String,
+    ) -> R<bool> {
+        if chain.len() > core::MAX_ROSTER_CHAIN {
+            return Err(CoreError::TooLarge);
+        }
+        let me: PublicIdentity = json_in(&me_json)?;
+        let latest = roster(&latest)?;
+        let chain = chain.iter().map(|r| roster(r)).collect::<R<Vec<_>>>()?;
+        Ok(core::sole_owner_key(
+            &self.0, &vault_id, &chain, &latest, &me,
+        )?)
+    }
 }
 
 /// Check a public identity (JSON): `{user_id, signing, hash, legacy_hash, fingerprint}`.
@@ -804,6 +827,35 @@ mod tests {
                 .matches_roster(new_id().unwrap(), roster_json.clone())
                 .unwrap()
         );
+        // Emergency access: shared, so not the owner's alone; a new key for them alone is.
+        let sole = |k: &VaultKey, chain: Vec<String>| {
+            let latest = chain.last().unwrap().clone();
+            k.sole_owner_key(vault.clone(), chain, latest, owner_pub.clone())
+        };
+        assert!(!sole(&key, vec![roster_json.clone()]).unwrap());
+        let alone = serde_json::json!([member(&owner_pub, "owner")]).to_string();
+        let sign_alone = |k: Arc<VaultKey>, epoch: u64| {
+            let r = roster_review(
+                vault.clone(),
+                Some(roster_json.clone()),
+                owner_pub.clone(),
+                alone.clone(),
+                None,
+            );
+            let digest = json(&r.unwrap())["digest"].as_str().unwrap().to_owned();
+            let prev = Some(roster_json.clone());
+            mine.identity
+                .sign_roster(k, vault.clone(), prev, epoch, alone.clone(), digest)
+        };
+        assert!(matches!(
+            sign_alone(key.clone(), 1),
+            Err(CoreError::Invalid(m)) if m == "new_key_needed"
+        ));
+        let fresh = owner.new_vault_key(vault.clone()).unwrap().key;
+        let v2 = sign_alone(fresh.clone(), 2).unwrap();
+        assert!(sole(&fresh, vec![roster_json.clone(), v2.clone()]).unwrap());
+        assert!(!sole(&key, vec![roster_json.clone(), v2.clone()]).unwrap());
+        assert!(sole(&fresh, vec![v2]).is_err());
         assert_eq!(
             roster_member_role(roster_json.clone(), bob_pub.clone())
                 .unwrap()

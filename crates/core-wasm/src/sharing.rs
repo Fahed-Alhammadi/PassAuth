@@ -198,7 +198,8 @@ impl SigningIdentity {
     /// `previous.version + 1` (`previous` = the roster this device trusts, JSON text, or
     /// null for version 1). `reviewed` = `rosterReview(…).digest` of the list the user
     /// saw: another list throws `review_mismatch`. Returns the roster's JSON text, sent as
-    /// `roster`. Throws `roster_unauthorized` for a change this identity may not make.
+    /// `roster`. Throws `roster_unauthorized` for a change this identity may not make, and
+    /// `new_key_needed` for a list naming only the owner at a key others may know.
     #[wasm_bindgen(js_name = signRoster)]
     pub fn sign_roster(
         &self,
@@ -366,6 +367,30 @@ impl VaultKey {
         roster(&roster_json)?
             .commits_to(&vault_id, &self.0)
             .map_err(js_err)
+    }
+
+    /// Emergency access: whether this account made this key for itself alone, by the
+    /// vault's whole signed history. `chain`: every roster's JSON text from version 1
+    /// (`GET /vaults/{id}/rosters?after=0`), ending exactly at `latest` (the one this
+    /// device trusts); `me`: `SigningIdentity.publicIdentity()`, never one the server sent.
+    /// Throws like `verifyRosterChain` when the chain doesn't verify: treat it as "no".
+    #[wasm_bindgen(js_name = soleOwnerKey)]
+    pub fn sole_owner_key(
+        &self,
+        #[wasm_bindgen(js_name = "vaultId", unchecked_param_type = "string")] vault_id: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string[]")] chain: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] latest: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "PublicIdentity")] me: JsValue,
+    ) -> R<bool> {
+        let (vault_id, latest) = (string(vault_id)?, string(latest)?);
+        let chain: Vec<String> = from_js(chain)?;
+        if chain.len() > core::MAX_ROSTER_CHAIN {
+            return Err(js_err(passauth_core::Error::TooLarge));
+        }
+        let me: PublicIdentity = from_js(me)?;
+        let latest = roster(&latest)?;
+        let chain = chain.iter().map(|r| roster(r)).collect::<R<Vec<_>>>()?;
+        core::sole_owner_key(&self.0, &vault_id, &chain, &latest, &me).map_err(js_err)
     }
 }
 

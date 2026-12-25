@@ -109,6 +109,8 @@ impl From<Error> for CoreError {
             Error::RosterUnauthorized => Self::RosterUnauthorized,
             Error::TooLarge => Self::TooLarge,
             Error::ReviewMismatch => Self::ReviewMismatch,
+            // Without a variant of its own: phones sign member lists only with a new key.
+            Error::NewKeyNeeded => Self::Invalid("new_key_needed".into()),
             other => Self::Invalid(other.to_string()),
         }
     }

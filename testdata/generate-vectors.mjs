@@ -962,7 +962,8 @@ function signedSharingVectors(core) {
     // [name, signer, previous, version, key epoch, members, rogue]
     ["v1", "alice", null, 1, 0, [["alice", "owner"], ["bob", "write"], ["carol", "read", true]]],
     ["v2", "alice", "v1", 2, 0, [["alice", "owner"], ["bob", "admin"], ["carol", "read", true]]],
-    ["v3", "bob", "v2", 3, 1, [["alice", "owner"], ["bob", "admin"]]],
+    // The same vault key under the next epoch: read as ever, but the core signs none (a new epoch needs a new key).
+    ["v3", "bob", "v2", 3, 1, [["alice", "owner"], ["bob", "admin"]], true],
     // Bob (an admin) adds Dave; Carol's app has a signing key now, but Bob keeps her legacy listing.
     ["v3-dave", "bob", "v2", 3, 0, [["alice", "owner"], ["bob", "admin"], ["carol", "read", false, true], ["dave", "write"]]],
     // The owner replaces it with her full identity.

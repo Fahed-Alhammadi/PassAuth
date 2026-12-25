@@ -111,8 +111,6 @@ The full design, with the limits it accepts on purpose, is in [Architecture](ARC
 - **Changing your email address** works in the web vault and the desktop app; the phone apps and the extension follow the change. Your old
   address keeps signing you in, and your server keeps it for your account until its admin releases it or the account is deleted. Letters
   outside the basic Latin alphabet aren't possible in the new address.
-- **Emergency access after sharing:** a vault you shared once still counts as shared after you removed everyone. While your account owns such a
-  vault, a new emergency contact can't be confirmed.
 - **English only.** The apps and the web vault aren't translated yet.
 - **After an email change on a phone:** signing in there once more with the old address asks for the Secret Key, if you use one.
 - **Desktop app:** it needs your server to open the vault; the extension and the phone apps also work without it. "On system lock" is

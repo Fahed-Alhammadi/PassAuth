@@ -229,16 +229,6 @@ export function rosterNumbers(json: string): { version: number; keyEpoch: number
   }
 }
 
-/** The user ids a verified roster lists (for "does it list anyone else"). */
-export function rosterUserIds(json: string): string[] {
-  try {
-    const r = JSON.parse(json) as { members?: unknown };
-    return Array.isArray(r.members) ? r.members.map((m) => (isRecord(m) && typeof m.user_id === "string" ? m.user_id : "")).filter(Boolean) : [];
-  } catch {
-    return [];
-  }
-}
-
 // ------------------------------------------------------------ device memory
 
 /**
@@ -250,6 +240,11 @@ export function rosterUserIds(json: string): string[] {
 export interface VaultMemory {
   roster?: string;
   signed?: boolean;
+  /**
+   * Ids of the keys this device sealed to someone else, or tried to (newest last, at most 16): written before the
+   * request, so a share whose answer says it failed is remembered too. Emergency access never gives such a key out.
+   */
+  given?: string[];
 }
 
 export interface DeviceMemory {
@@ -331,6 +326,8 @@ function memoryState(store: KeyValueStore, scope: string): DeviceMemory | null {
       const m: VaultMemory = {};
       if (filled(v.roster) && rosterNumbers(v.roster)) m.roster = v.roster;
       if (v.signed === true) m.signed = true;
+      const given = strings(v.given);
+      if (given.length) m.given = given;
       out.vaults[id] = m;
     }
   }
@@ -358,6 +355,9 @@ function newerRoster(a: string | undefined, b: string | undefined): string | und
   if (!b) return a;
   return (rosterNumbers(b)?.version ?? -1) > (rosterNumbers(a)?.version ?? -1) ? b : a;
 }
+
+/** Of a vault's keys only the one in use matters: the oldest ids drop. */
+const GIVEN_MAX = 16;
 
 export interface MemoryPatch {
   on?: boolean;
@@ -387,7 +387,8 @@ export function updateMemory(store: KeyValueStore, scope: string, patch: MemoryP
   for (const [id, v] of Object.entries(patch.vaults ?? {})) {
     const have = m.vaults[id] ?? {};
     const roster = newerRoster(have.roster, v.roster);
-    m.vaults[id] = { ...(roster ? { roster } : {}), ...(have.signed || v.signed ? { signed: true } : {}) };
+    const given = [...new Set([...(have.given ?? []), ...(v.given ?? [])])].slice(-GIVEN_MAX);
+    m.vaults[id] = { ...(roster ? { roster } : {}), ...(have.signed || v.signed ? { signed: true } : {}), ...(given.length ? { given } : {}) };
   }
   if (patch.generated && !m.generated.includes(patch.generated)) m.generated = [...m.generated, patch.generated].slice(-GENERATED_MAX);
   if (patch.earlier !== undefined && m.earlier === undefined) m.earlier = patch.earlier === null ? null : [...new Set(patch.earlier.filter(filled))].slice(0, SEEN_MAX);
