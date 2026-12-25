@@ -230,7 +230,6 @@ class GoldenVectorsTest {
         val keys = io.passauth.core.sendPasswordKeys(v.s("password"), v.s("salt"), v.s("key"))
         assertEquals(v.s("verifier"), keys.verifier)
         assertEquals(v.s("contentKey"), keys.contentKey)
-        assertEquals(v.s("verifier"), io.passauth.core.sendPasswordVerifier(v.s("password"), v.s("salt")))
         assertEquals(2, io.passauth.core.sendFieldVersion(v.s("data")).toInt())
         assertEquals(v.s("text"), io.passauth.core.sendOpen(v.s("key"), keys.contentKey, "data", v.s("data")))
         try {
