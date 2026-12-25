@@ -181,6 +181,14 @@ public final class OwnTries {
     func has(_ data: String) -> Bool { !data.isEmpty && marks.contains(OfflineQueue.mark(data)) }
 }
 
+/// A save the user was told had failed, which may be stored all the same (`VaultRepository.unanswered`).
+struct OwnTry {
+    /// `OfflineQueue.mark` of what was sent.
+    var mark: String
+    /// The item it was made from, and as it was sent. nil: a new item's.
+    var change: (from: Item, to: Item)?
+}
+
 /// A write's request that may have reached the server (`VaultRepository.lastAttempt`).
 public struct OfflineAttempt: Equatable, Sendable {
     public var itemId: String
@@ -544,6 +552,43 @@ public enum OfflineQueue {
         x.updatedAt = 0
         y.updatedAt = 0
         return sameContent(x, y)
+    }
+
+    /// The marks of `tries` a later change may be saved over without a question: it started from the item
+    /// `start` and saves `next` (nil: moves it to the trash). A new item's tries always; an edit's only when
+    /// - it was made from what `start` shows, or from such a try: else it holds another device's change that
+    ///   the later one never saw;
+    /// - `next` takes nothing of it back without knowing it: a star set on the item as it was before must not
+    ///   bring its old password back.
+    static func covered(_ tries: [OwnTry], start: Item, next: Item?) -> [String] {
+        var known = [start]
+        var out: [String] = []
+        for t in tries {
+            if let c = t.change {
+                guard known.contains(where: { sameContent($0, c.from) }) else { continue }
+                known.append(c.to)
+                if let next, undoes(start: start, tried: c.to, next: next) { continue }
+            }
+            out.append(t.mark)
+        }
+        return out
+    }
+
+    /// Something `tried` changed in `start` is in `next` as it was in `start`.
+    static func undoes(start: Item, tried: Item, next: Item) -> Bool {
+        func lost(_ s: JSON, _ t: JSON, _ n: JSON) -> Bool {
+            if t == s || n == t { return false }
+            guard case .object(let so) = s, case .object(let to) = t, case .object(let no) = n else { return n == s }
+            return Set(so.keys).union(to.keys).contains { lost(so[$0] ?? .null, to[$0] ?? .null, no[$0] ?? .null) }
+        }
+        func content(_ i: Item) -> JSON? {
+            guard case .object(var o)? = try? JSON.parse(ItemCodec.encode(i)) else { return nil }
+            // Set by saving; replaced passwords are joined when the save goes over the other (`Item.replacing`).
+            for k in ["rev", "format", "created_at", "updated_at", "password_history"] { o[k] = nil }
+            return .object(o)
+        }
+        guard let s = content(start), let t = content(tried), let n = content(next) else { return true }
+        return lost(s, t, n)
     }
 
     /// Names what a request sent (`tried`, `OwnTries`) without keeping it.

@@ -4,6 +4,8 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -311,6 +313,46 @@ object OfflineChanges {
         id = newChangeId, kind = ChangeKind.Create, itemId = newItemId, baseRevision = null,
         item = c.item?.let { JsonObject(rename(it) - "attachments") }, sent = null, earlier = emptySet(), state = ChangeState.Waiting, reason = null,
     )
+
+    /**
+     * A write this phone was told had failed, which may be stored all the same: [hash] of what was sent, the item it was
+     * made from and the item it saved ([from] null: a new item's).
+     */
+    class OwnTry(val hash: String, val from: Item?, val to: Item)
+
+    /**
+     * The hashes of [tries] a later change may be saved over without a question: it started from the item [start] and
+     * saves [next] (null: moves it to the trash). A new item's tries always; an edit's only when
+     * - it was made from what [start] shows, or from such a try: else it holds another device's change that the later one
+     *   never saw;
+     * - [next] takes nothing of it back without knowing it: a star set on the item as it was before must not bring its old
+     *   password back.
+     */
+    fun covered(tries: List<OwnTry>, start: Item, next: Item?): Set<String> {
+        val known = mutableListOf(start)
+        val out = mutableSetOf<String>()
+        for (t in tries) {
+            if (t.from != null) {
+                if (known.none { sameContent(it, t.from) }) continue
+                known += t.to
+                if (next != null && undoes(start, t.to, next)) continue
+            }
+            out += t.hash
+        }
+        return out
+    }
+
+    /** Something [tried] changed in [start] is in [next] as it was in [start]. */
+    private fun undoes(start: Item, tried: Item, next: Item): Boolean {
+        fun lost(s: JsonElement, t: JsonElement, n: JsonElement): Boolean {
+            if (t == s || n == t) return false
+            if (s !is JsonObject || t !is JsonObject || n !is JsonObject) return n == s
+            return (s.keys + t.keys).any { lost(s[it] ?: JsonNull, t[it] ?: JsonNull, n[it] ?: JsonNull) }
+        }
+        // Set by saving; replaced passwords and the file list are joined when the save goes over the other.
+        fun content(i: Item) = JsonObject(ItemCodec.encodeJson(i) - setOf("rev", "format", "created_at", "updated_at", "password_history", "attachments"))
+        return lost(content(start), content(tried), content(next))
+    }
 
     /** [c] about to be sent as [body]; the attempts before it stay known (the newest [MAX_ATTEMPTS_KNOWN]). */
     fun sending(c: OfflineChange, body: SentBody): OfflineChange =

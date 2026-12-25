@@ -496,19 +496,22 @@ class VaultRepository(
     private var itemWrites = 0
 
     /**
-     * The data of writes of this unlock that may have reached the server although the caller was told they failed, by item
-     * id ([SentBody.hash]): found on the server, it is this phone's own, not another device's change.
+     * The writes of this unlock that may have reached the server although the caller was told they failed, by item id:
+     * found on the server, one is this phone's own, not another device's change.
      */
-    private val unanswered = mutableMapOf<String, Set<String>>()
+    private val unanswered = mutableMapOf<String, List<OfflineChanges.OwnTry>>()
 
-    /** [body] of a write of [itemId] that failed with [e], kept in [unanswered] unless the server refused it. */
-    private fun rememberUnanswered(itemId: String, body: SentBody?, e: Throwable) {
+    /** [body] of a write of [itemId] ([from] to [to]) that failed with [e], kept in [unanswered] unless the server refused it. */
+    private fun rememberUnanswered(itemId: String, body: SentBody?, from: Item?, to: Item, e: Throwable) {
         if (body == null || !(e is UnreachableException || (e is ApiException && e.status >= 500))) return
-        unanswered[itemId] = unanswered[itemId].orEmpty() + body.hash
+        unanswered[itemId] = (unanswered[itemId].orEmpty() + OfflineChanges.OwnTry(body.hash, from, to)).takeLast(16)
     }
 
-    /** Whether the server's [row] of an item is a write of this unlock that was thought to have failed. */
-    private fun isOwnTry(itemId: String, data: String): Boolean = unanswered[itemId]?.contains(SentBody.hashOf(data)) == true
+    /** The writes thought to have failed that a change of [start] to [next] (null: to the trash) may be saved over ([OfflineChanges.covered]). */
+    private fun ownTries(start: Entry, next: Item?): Set<String> = OfflineChanges.covered(unanswered[start.id].orEmpty(), start.item, next)
+
+    /** The same for a new item with the id [itemId]. */
+    private fun ownNew(itemId: String): Set<String> = unanswered[itemId].orEmpty().map { it.hash }.toSet()
 
     /** The account whose vault didn't fit in the memory at its last sync, and the server's revision then (null: not known yet); null: it fit. */
     private var tooLarge: Pair<String, Long?>? = null
@@ -3356,7 +3359,7 @@ class VaultRepository(
             if (silent || knownOffline(v) || pendingChange(id) != null) {
                 val target = vaultId?.let { want -> v.vaults.firstOrNull { it.id == want } } ?: writableVault(v)
                 if (target.role == Role.Read) throw UserException("You can't add items to ${target.name}.")
-                queue(OfflineChange(core { newId() }, ChangeKind.Create, target.id, id, null, ItemCodec.encodeJson(stamped), null, System.currentTimeMillis(), earlier = unanswered[id].orEmpty()))
+                queue(OfflineChange(core { newId() }, ChangeKind.Create, target.id, id, null, ItemCodec.encodeJson(stamped), null, System.currentTimeMillis(), earlier = ownNew(id)))
                 return id
             }
         }
@@ -3403,11 +3406,11 @@ class VaultRepository(
         } catch (e: Exception) {
             if (queued != null) throw e
             if (!OfflineChanges.shouldWait(e)) {
-                rememberUnanswered(id, attempt, e)
+                rememberUnanswered(id, attempt, null, stamped, e)
                 throw e
             }
             markUnreached()
-            queue(OfflineChange(core { newId() }, ChangeKind.Create, targetId.ifEmpty { vaultId ?: writableVault(requireVault()).id }, id, null, ItemCodec.encodeJson(stamped), attempt, System.currentTimeMillis(), earlier = unanswered[id].orEmpty()))
+            queue(OfflineChange(core { newId() }, ChangeKind.Create, targetId.ifEmpty { vaultId ?: writableVault(requireVault()).id }, id, null, ItemCodec.encodeJson(stamped), attempt, System.currentTimeMillis(), earlier = ownNew(id)))
             return id
         }
         if (created == ItemWrites.Created.New) {
@@ -3470,7 +3473,7 @@ class VaultRepository(
                 if (knownOffline(v)) throw UserException(OfflineChanges.NEEDS_CONNECTION)
             } else if (silent || pending != null || knownOffline(v)) {
                 if (!v.canWrite(start)) throw UserException("You can only view items in this vault.")
-                queue(OfflineChange(core { newId() }, ChangeKind.Edit, start.vaultId, start.id, start.revision.takeIf { it >= 0 }, ItemCodec.encodeJson(next), null, System.currentTimeMillis(), earlier = unanswered[start.id].orEmpty()))
+                queue(OfflineChange(core { newId() }, ChangeKind.Edit, start.vaultId, start.id, start.revision.takeIf { it >= 0 }, ItemCodec.encodeJson(next), null, System.currentTimeMillis(), earlier = ownTries(start, next)))
                 return
             }
             // An entry shown from a change that was sent meanwhile: the item as the server has it now.
@@ -3480,7 +3483,7 @@ class VaultRepository(
                 // The same for an edit sent while the item was open, or a new vault key: other revision, same content. No conflict.
                 // Not for a kept copy of an item the server rolled back: its content isn't what the server has.
                 v.get(start.id)?.takeIf { it.id !in v.rolledBack && it.revision != start.revision && it.vaultId == start.vaultId }?.let {
-                    if (queueable && isOwnTry(it.id, it.enc.data)) {
+                    if (queueable && SentBody.hashOf(it.enc.data) in ownTries(start, item)) {
                         // This form's own save, which it was told had failed: saved on top of it.
                         base = it
                         next = over(it.item)
@@ -3533,7 +3536,7 @@ class VaultRepository(
                 put()
             } catch (e: ConflictException) {
                 // Changed on another device, or by this phone itself: a request that reached the server twice, or a save that was told to have failed.
-                val now = if (queued) null else ownTryAfterSync(base, attempt, queueable)
+                val now = if (queued) null else ownTryAfterSync(base, attempt, if (queueable) ownTries(start, item) else emptySet())
                 if (now == null) throw e
                 if (now.enc.data == attempt?.data) return
                 base = now
@@ -3545,11 +3548,11 @@ class VaultRepository(
         } catch (e: Exception) {
             if (queued) throw e
             if (!queueable || targetVaultId != base.vaultId || !OfflineChanges.shouldWait(e)) {
-                rememberUnanswered(base.id, attempt, e)
+                rememberUnanswered(base.id, attempt, base.item, next, e)
                 throw e
             }
             markUnreached()
-            queue(OfflineChange(core { newId() }, ChangeKind.Edit, base.vaultId, base.id, base.revision, ItemCodec.encodeJson(next), attempt, System.currentTimeMillis(), earlier = unanswered[base.id].orEmpty()))
+            queue(OfflineChange(core { newId() }, ChangeKind.Edit, base.vaultId, base.id, base.revision, ItemCodec.encodeJson(next), attempt, System.currentTimeMillis(), earlier = ownTries(start, item)))
             return
         }
         // A move also changed the vault it left (its number isn't in the answer): sync.
@@ -3558,8 +3561,8 @@ class VaultRepository(
         afterWrite(targetVaultId, answer, change, if (moved) null else manifest)
     }
 
-    /** After a conflict over [base]: the item as the server has it now, when that is what this phone sent ([attempt], or with [earlier] a try before it); else null. */
-    private suspend fun ownTryAfterSync(base: Entry, attempt: SentBody?, earlier: Boolean): Entry? {
+    /** After a conflict over [base]: the item as the server has it now, when that is what this phone sent ([attempt], or one of [earlier], the tries before it); else null. */
+    private suspend fun ownTryAfterSync(base: Entry, attempt: SentBody?, earlier: Set<String>): Entry? {
         try {
             syncLocked()
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -3567,7 +3570,7 @@ class VaultRepository(
         } catch (_: Exception) {
             return null
         }
-        return _vault.value?.get(base.id)?.takeIf { it.enc.data == attempt?.data || (earlier && isOwnTry(it.id, it.enc.data)) }
+        return _vault.value?.get(base.id)?.takeIf { it.enc.data == attempt?.data || SentBody.hashOf(it.enc.data) in earlier }
     }
 
     /** Move an item to another vault the user can write to. */
@@ -3584,7 +3587,7 @@ class VaultRepository(
             val v = requireVault()
             if (serverSilent() || pendingChange(entry.id) != null || knownOffline(v)) {
                 if (!v.canWrite(entry)) throw UserException("You can only view items in this vault.")
-                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision.takeIf { it >= 0 }, null, null, System.currentTimeMillis(), earlier = unanswered[entry.id].orEmpty()))
+                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision.takeIf { it >= 0 }, null, null, System.currentTimeMillis(), earlier = ownTries(entry, null)))
                 return@withLock
             }
             try {
@@ -3594,7 +3597,7 @@ class VaultRepository(
             } catch (e: Exception) {
                 if (!OfflineChanges.shouldWait(e)) throw e
                 markUnreached()
-                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision, null, null, System.currentTimeMillis(), earlier = unanswered[entry.id].orEmpty()))
+                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision, null, null, System.currentTimeMillis(), earlier = ownTries(entry, null)))
             }
         }
     }

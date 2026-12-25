@@ -187,7 +187,7 @@ extension VaultRepository {
         let attempt = lastAttempt.flatMap { $0.itemId == entry.id ? $0.sent : nil }
         let kind: OfflineKind = entry.pending?.kind == .create ? .create : .edit
         try addOffline(OfflineChange(kind: kind, vaultId: entry.vaultId, itemId: entry.id, baseRevision: kind == .create ? nil : entry.revision,
-                                     item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs, tried: knownTries(entry.id, tries)))
+                                     item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs, tried: knownTries(entry, item, tries)))
     }
 
     /// Moving `entry` (as shown) to the trash, into the list.
@@ -199,7 +199,7 @@ extension VaultRepository {
         }
         try addOffline(OfflineChange(kind: .trash, vaultId: entry.vaultId, itemId: entry.id,
                                      baseRevision: entry.pending?.kind == .create ? nil : entry.revision, createdAt: nowMs,
-                                     tried: knownTries(entry.id)))
+                                     tried: knownTries(entry, nil)))
     }
 
     /// AutoFill saves: sync first, but a server that can't be reached leaves the copy on the
@@ -439,8 +439,13 @@ extension VaultRepository {
         guard let entry = served?.get(c.itemId) else { throw UserError(OfflineText.deletedText) }
         let vid = entry.vaultId
         let p = try sendParts(c, vault: vid)
-        // Over an earlier try that is stored: the password that one had stays in the history.
-        let json = ItemCodec.encode(c.sentHere(entry.enc.data) ? p.item.replacing(entry.item, at: now) : p.item)
+        // Over an earlier try that is stored: the password that one had stays in the history, and the files it
+        // lists stay listed ("Keep mine" goes out with the other version's, which the change may not know).
+        var item = p.item
+        if c.sentHere(entry.enc.data) {
+            item = AttachmentList.set(item.replacing(entry.item, at: now), AttachmentList.merge(entry.item.attachments, item.attachments))
+        }
+        let json = ItemCodec.encode(item)
         let key = p.key, base = entry.enc
         let enc = try await core { try key.updateItem(encrypted: base, itemJson: json) }
         let before = copyRows([entry.id], in: vid)
