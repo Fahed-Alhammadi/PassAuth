@@ -651,14 +651,17 @@ class VaultRepository(
     /** Connect the active account record (created if needed) to a server. */
     suspend fun setServer(url: String) {
         val origin = normalizeServer(url)
-        val res = try {
-            api.get("$origin/api/config")
+        // Read off the main thread: the body may come later than the headers, and Android refuses to wait for it there.
+        val text = try {
+            val res = api.get("$origin/api/config")
+            withContext(Dispatchers.IO) { res.use { r -> if (r.isSuccessful) r.body.string() else null } }
+        } catch (e: java.io.IOException) {
+            throw UserException(Unreachable.of(e).setupText(networkAvailable()))
         } catch (e: UserException) {
             throw UserException((e as? UnreachableException)?.reason.setupText(networkAvailable()))
         }
-        val config = res.use { r ->
-            if (!r.isSuccessful) return@use null
-            runCatching { AppJson.parseToJsonElement(r.body.string()).jsonObject.takeIf { it.str("name") == "PassAuth" } }.getOrNull()
+        val config = text?.let { t ->
+            runCatching { AppJson.parseToJsonElement(t).jsonObject.takeIf { it.str("name") == "PassAuth" } }.getOrNull()
         }?.let { ServerConfig.parse(it) } ?: throw UserException("No PassAuth server answered at that address.")
         // A server that doesn't sign shares is never connected to ([ServerSupport]).
         if (!ServerSupport.supported(config.features)) throw ServerTooOldException()

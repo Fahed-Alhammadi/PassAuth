@@ -446,6 +446,23 @@ class RepositoryTest {
         }
     }
 
+    /** Android refuses to wait for the network on the main thread: a body that comes later than its headers would fail there. */
+    @Test
+    fun noAnswerIsReadOnTheMainThread() = phone().run {
+        server.addAccount(EMAIL, PASSWORD)
+        val here = Thread.currentThread()
+        val wrong = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.cut = { m, p -> if (Thread.currentThread() === here) wrong += "$m $p"; false }
+        signIn(server, EMAIL, PASSWORD)
+        repo.sync()
+        val id = repo.createItem(login("Mail"), null)
+        repo.updateItem(repo.vault.value!!.get(id)!!, login("Mail", "new"))
+        repo.lock()
+        repo.unlock(PASSWORD, null)
+        repo.logout()
+        assertEquals(emptyList<String>(), wrong)
+    }
+
     /** An edit that joins a change held back earlier goes out while the server answers; a refusal that needs a sync doesn't send for ever. */
     @Test
     fun anEditOfAHeldChangeIsSentAtOnceAndAHeldOneDoesNotGoRound() = phone().run {
