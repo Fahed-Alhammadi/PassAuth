@@ -56,9 +56,11 @@ const OPTIONS: [VaultTimeout, string][] = [
   ["never", "Never"],
 ];
 
-const MINUTES_HELP = "Counted from your last keyboard or mouse activity in this window, also while it's hidden in the tray.";
+/** Where the app stays while its window is closed. */
+const TRAY = navigator.platform.startsWith("Mac") ? "menu bar" : "tray";
+const MINUTES_HELP = `Counted from your last keyboard or mouse activity in this window, also while it's hidden in the ${TRAY}.`;
 const HELP: VaultTimeoutHook["help"] = {
-  immediately: "Locks as soon as the window is closed to the tray or minimised.",
+  immediately: `Locks as soon as the window is closed to the ${TRAY} or minimised.`,
   "system-lock": "Locks when you lock the screen, the computer goes to sleep or you switch to another user.",
   restart: "Stays unlocked until you quit the app.",
   minutes: MINUTES_HELP,
