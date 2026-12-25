@@ -3094,7 +3094,11 @@ class VaultRepository(
      * A sync of the active account waits for a server that doesn't answer: a save then goes to the offline list
      * instead of waiting for its own request to fail too. A sync that has only just begun is given a few seconds.
      */
-    private suspend fun serverSilent(): Boolean = fetching?.takeIf { it.id == activeId() }?.silent() ?: false
+    private suspend fun serverSilent(): Boolean {
+        // Known already: nothing to wait for.
+        if (_vault.value?.let(::knownOffline) == true) return true
+        return fetching?.takeIf { it.id == activeId() }?.silent() ?: false
+    }
 
     /**
      * [queued]: the sender of offline changes sends this waiting create (its `sent` is saved before

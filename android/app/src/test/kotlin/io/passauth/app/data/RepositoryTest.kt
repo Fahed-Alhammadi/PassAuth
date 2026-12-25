@@ -245,6 +245,22 @@ class RepositoryTest {
     }
 
     @Test
+    fun lockingAlsoStopsAnUnlockThatIsNotDoneYet() = phone().run {
+        server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        repo.lock()
+        coroutineScope {
+            launch { repo.unlock(PASSWORD, null) }
+            delay(5)
+            repo.lockAll()
+        }
+        assertEquals(Status.Locked, repo.state.value.status)
+        assertNull(repo.vault.value)
+        repo.unlock(PASSWORD, null)
+        assertNotNull(repo.vault.value)
+    }
+
+    @Test
     fun aSyncWithoutAnAnswerHoldsNeitherTheLockNorTheUnlockUp() = phone().run {
         server.addAccount(EMAIL, PASSWORD)
         signIn(server, EMAIL, PASSWORD)
@@ -299,6 +315,7 @@ class RepositoryTest {
         }
         until("nothing waits") { repo.vault.value!!.changes.changes.isEmpty() }
         assertEquals("new", repo.vault.value!!.get(there)!!.item.login!!.password)
+        assertTrue("the older answer was never taken", repo.vault.value!!.rolledBack.isEmpty())
         assertEquals("new", server.item(a, account, there)!!.login!!.password)
     }
 
