@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
@@ -1714,6 +1715,32 @@ class VaultRepository(
     private suspend fun syncMissing() {
         val id = activeId()
         if (isOpen(id) && id !in gated.value) syncQueue.run { syncFetched(upkeep = true, ifMissing = true) }
+    }
+
+    /**
+     * Asks again, further and further apart ([pause] gets the number of the try), as long as the vault shown is
+     * marked offline. For the time the live-sync socket is open: a request that got no answer (or a 5xx) marks the
+     * vault offline and leaves a change waiting although nothing else would tell that the server answers again.
+     * Runs until it is cancelled.
+     */
+    suspend fun retryWhileOffline(pause: suspend (Int) -> Unit) {
+        var attempt = 0
+        while (true) {
+            vault.first { it?.offline == true }
+            pause(attempt)
+            if (vault.value?.offline != true) {
+                attempt = 0
+                continue
+            }
+            attempt++
+            try {
+                refreshIfStale()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Tried again after the next pause.
+            }
+        }
     }
 
     /** Ask the server whether this session still exists: an ended one signs the account out (refresh fails). */

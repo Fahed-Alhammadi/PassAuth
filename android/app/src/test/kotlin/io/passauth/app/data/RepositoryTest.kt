@@ -369,6 +369,33 @@ class RepositoryTest {
         until("the change is sent") { server.item(a, account, id)?.name == "Shop" }
     }
 
+    /** The live-sync socket stays open while the server refuses one write for a while: nothing else would send it later. */
+    @Test
+    fun aChangeRefusedForAWhileIsSentWithoutAnythingElseHappening() = phone().run {
+        val (a, _, _) = server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        until("the vault") { repo.vault.value?.offline == false }
+        server.refuse = { p -> if (p.startsWith("/items")) Refusal(503, "unavailable") else null }
+        repo.createItem(login("Mail"), null)
+        until("offline") { repo.vault.value?.offline == true }
+        assertTrue(a.items.isEmpty())
+
+        val tries = mutableListOf<Int>()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext())
+        val retry = scope.launch {
+            repo.retryWhileOffline { n ->
+                tries += n
+                if (tries.size == 3) server.refuse = { null }
+                delay(20)
+            }
+        }
+        until("sent") { a.items.size == 1 }
+        until("online") { repo.vault.value?.offline == false }
+        // The tries move apart although a sync in between got through.
+        assertEquals(listOf(0, 1, 2), tries.take(3))
+        retry.cancel()
+    }
+
     @Test
     fun aSaveDuringASyncIsNotUndoneByItsAnswer() = phone().run {
         val (a, account, _) = server.addAccount(EMAIL, PASSWORD)

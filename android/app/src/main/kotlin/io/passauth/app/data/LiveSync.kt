@@ -2,12 +2,14 @@ package io.passauth.app.data
 
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -150,7 +152,16 @@ class LiveSync(private val repo: VaultRepository, private val store: SecureStore
     private suspend fun connectLoop(id: String) {
         var attempt = 0
         while (currentCoroutineContext().isActive) {
-            when (session(id)) {
+            // An open socket doesn't mean that every request gets through: one that failed is tried again meanwhile.
+            val end = coroutineScope {
+                val retry = launch { repo.retryWhileOffline { n -> delay(LiveSyncProtocol.backoffMillis(n + 2, Math.random())) } }
+                try {
+                    session(id)
+                } finally {
+                    retry.cancel()
+                }
+            }
+            when (end) {
                 End.Opened -> attempt = 0
                 End.Failed -> Unit
                 // The two-step gate is up for the account ([run] stops this loop with it): no reconnecting.
