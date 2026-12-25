@@ -31,6 +31,7 @@ use tower_http::compression::{CompressionLayer, CompressionLevel};
 
 use crate::auth::AuthUser;
 use crate::db::{is_postgres, now};
+use crate::email_change::statement_json;
 use crate::error::{ApiError, ApiResult};
 use crate::settings::Num;
 use crate::state::AppState;
@@ -97,7 +98,11 @@ pub(super) struct SyncResponse {
 #[derive(Serialize)]
 struct SyncUser {
     id: String,
+    /// The account's address. A desktop app from before the email change gets the one its
+    /// session knows ([`crate::auth::handles_email_change`]).
     email: String,
+    /// The account's own signed address change (`email_change.rs`), or null.
+    email_statement: Value,
     name: String,
     email_verified: bool,
     /// Signed sharing: the account's signing identity `{signing_key,
@@ -363,6 +368,8 @@ pub(super) async fn sync(
         Option<String>,
         i64,
         i64,
+        String,
+        Option<String>,
     );
     let (
         revision,
@@ -375,14 +382,26 @@ pub(super) async fn sync(
         wrapped,
         pins_seq,
         avatar_seq,
+        current_email,
+        statement,
     ): UserRow = sqlx::query_as(
         "SELECT revision, name, email_verified, bundle, signing_key, identity_signature,
-                    x25519_signature, wrapped_signing_key, key_pins_seq, avatar_seq
+                    x25519_signature, wrapped_signing_key, key_pins_seq, avatar_seq,
+                    email, email_statement
              FROM users WHERE id = $1",
     )
     .bind(&user.user_id)
     .fetch_one(&mut *tx)
     .await?;
+    let known_email: Option<String> = if crate::auth::handles_email_change(user.client.as_deref()) {
+        None
+    } else {
+        sqlx::query_scalar("SELECT email FROM sessions WHERE id = $1")
+            .bind(&user.session_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten()
+    };
     let clients: Vec<(Option<String>,)> = sqlx::query_as(
         "SELECT client FROM sessions WHERE user_id = $1 AND (refresh_expires > $2 OR access_expires > $2)",
     )
@@ -449,7 +468,8 @@ pub(super) async fn sync(
         cursor: cursor.encode(),
         user: SyncUser {
             id: user.user_id,
-            email: user.email,
+            email: known_email.unwrap_or(current_email),
+            email_statement: statement_json(statement.as_deref()),
             name,
             email_verified: verified != 0,
             identity,
@@ -490,6 +510,7 @@ async fn invitations(conn: &mut AnyConnection, user_id: &str) -> ApiResult<Vec<I
         by_signing_key: Option<String>,
         by_identity_signature: Option<String>,
         by_x25519_signature: Option<String>,
+        by_statement: Option<String>,
         share_signer_identity: Option<String>,
         signer_gone: i64,
     }
@@ -498,7 +519,8 @@ async fn invitations(conn: &mut AnyConnection, user_id: &str) -> ApiResult<Vec<I
                 v.member_roster, v.member_roster_seq, m.share_signature,
                 b.id AS by_id, b.email AS by_email, b.name AS by_name, b.public_key AS by_public_key,
                 b.signing_key AS by_signing_key, b.identity_signature AS by_identity_signature,
-                b.x25519_signature AS by_x25519_signature, m.share_signer_identity,
+                b.x25519_signature AS by_x25519_signature,
+                b.email_statement AS by_statement, m.share_signer_identity,
                 CASE WHEN s.id IS NULL THEN 1 ELSE 0 END AS signer_gone
          FROM vault_members m JOIN vaults v ON v.id = m.vault_id
          LEFT JOIN users b ON b.id = m.invited_by
@@ -525,6 +547,7 @@ async fn invitations(conn: &mut AnyConnection, user_id: &str) -> ApiResult<Vec<I
                     "signing_key": r.by_signing_key,
                     "identity_signature": r.by_identity_signature,
                     "x25519_signature": r.by_x25519_signature,
+                    "email_statement": statement_json(r.by_statement.as_deref()),
                 })
             }),
             invited_at: r.invited_at,

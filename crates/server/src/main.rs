@@ -6,6 +6,7 @@ mod auth_requests;
 mod config;
 mod db;
 mod disk;
+mod email_change;
 mod emergency;
 mod error;
 mod events;
@@ -201,6 +202,10 @@ async fn sweeper(state: AppState) {
             (
                 "removing expired email codes",
                 "DELETE FROM email_tokens WHERE expires_at < $1",
+            ),
+            (
+                "removing expired email changes",
+                "DELETE FROM email_changes WHERE expires_at < $1",
             ),
         ] {
             sweep_step(what, sqlx::query(sql).bind(cutoff).execute(&state.db)).await;
@@ -613,8 +618,8 @@ const API_VERSION: u32 = 2;
 /// personal vaults, not the account key; `account_wraps_v2`: `/sync` `user` says
 /// whether every app signed in to the account reads epoch-bound account wraps;
 /// `send_v2`: Sends keep `owner_content_key`, so apps may encrypt a Send with its
-/// password; `vault_manifest`: vaults may carry a manifest, see `vault/manifest.rs`),
-/// plus
+/// password; `vault_manifest`: vaults may carry a manifest, see `vault/manifest.rs`;
+/// `email_change`: an account can change its email address, see `email_change.rs`), plus
 /// `breach_check` while the admin allows it, `item_history` while the admin
 /// keeps item versions (`item_versions_kept` above 0), `sends` while Send is on,
 /// `attachments` while attachments are on and have a folder, `emergency_access`
@@ -638,6 +643,7 @@ const FEATURES: &[&str] = &[
     "account_wraps_v2",
     "send_v2",
     "vault_manifest",
+    "email_change",
 ];
 
 async fn public_config(State(state): State<AppState>) -> Json<Value> {

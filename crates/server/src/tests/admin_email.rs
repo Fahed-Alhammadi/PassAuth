@@ -30,7 +30,7 @@ pub(super) fn email_on(state: &AppState, port: u16) {
 }
 
 /// A mail server that keeps what it is sent, or refuses every recipient.
-async fn mail_server(refuse: bool) -> (u16, Arc<Mutex<Vec<String>>>) {
+pub(super) async fn mail_server(refuse: bool) -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let inbox = Arc::new(Mutex::new(Vec::new()));

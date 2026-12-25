@@ -20,6 +20,7 @@ use crate::state::{App, AppState};
 mod admin_email;
 mod attachments;
 mod device_login;
+mod email_change;
 mod emergency;
 mod hardening;
 mod manifest;
@@ -29,10 +30,17 @@ mod sign_in;
 mod signing;
 mod vault_limits;
 
-/// Undoes migrations 20 (refresh retries), 19 (first sign-in), 18 (push tokens), 17 (vault
+/// Undoes migrations 21 (email change), 20 (refresh retries), 19 (first sign-in), 18 (push tokens), 17 (vault
 /// manifests), 16 (Send v2), 15 (profile pictures) and 14 (signed sharing), for tests that
 /// go back to an older schema.
 const UNDO_MIGRATION_14: &[&str] = &[
+    "DROP TABLE email_changes",
+    "DROP TABLE former_emails",
+    "ALTER TABLE auth_requests DROP COLUMN sign_in_email",
+    "ALTER TABLE sessions DROP COLUMN email",
+    "ALTER TABLE users DROP COLUMN email_statement",
+    "ALTER TABLE users DROP COLUMN email_seq",
+    "DELETE FROM schema_version WHERE version = 21",
     "DROP TABLE spent_refresh_tokens",
     "ALTER TABLE sessions DROP COLUMN refreshed_at",
     "ALTER TABLE sessions DROP COLUMN refresh_retries",
@@ -2819,6 +2827,7 @@ async fn config_lists_the_api_version_and_features() {
             "account_wraps_v2",
             "send_v2",
             "vault_manifest",
+            "email_change",
             "breach_check",
             "item_history",
             "sends",
@@ -4799,6 +4808,7 @@ async fn a_full_sync_keeps_its_shape_for_older_apps() {
             "account_wraps_v2",
             "avatar_seq",
             "email",
+            "email_statement",
             "email_verified",
             "id",
             "identity",
@@ -5986,7 +5996,7 @@ async fn an_invited_vault_stays_out_of_sync_until_accepted() {
         json!({
             "id": a, "email": "inv-a@example.com", "name": "Test",
             "public_key": found["public_key"], "signing_key": null, "identity_signature": null,
-            "x25519_signature": null,
+            "x25519_signature": null, "email_statement": null,
         })
     );
     assert!(inv["invited_at"].is_i64());
