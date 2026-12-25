@@ -262,3 +262,68 @@ test("another timeout: the popup closing locks nothing, and the vault opens in t
   await touchKey();
   expect((await vault.state()).status).toBe("unlocked");
 });
+
+/** Run `event` right when the `k`-th storage access after the key's touch answers; false when there were fewer. */
+async function duringFinish(k: number, event: () => Promise<unknown>): Promise<boolean> {
+  let calls = 0;
+  let ending: Promise<unknown> | undefined;
+  const areas = [fake.local, fake.session].map((area) => ({ area, was: { get: area.get, set: area.set, remove: area.remove } }));
+  const restore = () => {
+    for (const { area, was } of areas) Object.assign(area, was);
+  };
+  for (const { area, was } of areas) {
+    for (const name of ["get", "set", "remove"] as const) {
+      area[name] = (async (arg: never) => {
+        const answer = await (was[name] as (this: unknown, arg: never) => Promise<unknown>).call(area, arg);
+        if (++calls === k && !ending) {
+          restore();
+          ending = event().catch(() => {});
+          await Promise.race([ending, settle(20)]);
+        }
+        return answer;
+      }) as never;
+    }
+  }
+  await touchKey();
+  restore();
+  await ending;
+  await settle(20);
+  return !!ending;
+}
+
+const DURING: Record<string, (close: () => Promise<void>) => Promise<unknown>> = {
+  "the popup closing": (close) => close(),
+  Lock: () => vault.lock(),
+  "a sign-out": () => vault.logoutAll(),
+  "a switch": () => vault.switchAccount("a2"),
+};
+test.each(Object.keys(DURING))(
+  "%s at every moment while the key's answer is being finished: no vault stays open",
+  async (what) => {
+    let k = 1;
+    for (; ; k++) {
+      const { close, start } = await begin();
+      await start();
+      await close();
+      const closeAgain = popup();
+      const reached = await duringFinish(k, () => DURING[what]!(closeAgain));
+      if (!reached) {
+        // The last round ran through: the vault is open, and closing the popup locks it.
+        expect(await vault.anyUnlocked()).toBe(true);
+        await closeAgain();
+        await nothingOpen();
+        break;
+      }
+      // After a switch the new session is in no record that is open, and the popup closing ends the rest.
+      if (what === "a switch") await closeAgain();
+      expect(keysHeld(), `${what}, ${k}`).toStrictEqual([]);
+      expect(await vault.anyUnlocked(), `${what}, ${k}`).toBe(false);
+      if (what === "a sign-out") expect(tokens(), `${what}, ${k}`).toBeNull();
+      if (what !== "a switch") await closeAgain();
+      await vault.lockAll();
+      await keys.resetKeySignIn();
+    }
+    expect(k).toBeGreaterThan(8);
+  },
+  120_000,
+);
