@@ -415,6 +415,16 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
+/// One keychain call at a time on Windows: its Credential Manager can lose one of several changes made at the same
+/// moment, also to different entries, and still report success (a deleted Secret Key stayed there).
+fn in_turn<T>(call: impl FnOnce() -> T) -> T {
+    #[cfg(windows)]
+    static TURN: Mutex<()> = Mutex::new(());
+    #[cfg(windows)]
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    call()
+}
+
 /// Keychain entries are filed under the bundle identifier (`io.passauth.desktop`), so a build with another
 /// identifier (a test build) never touches the real app's secrets.
 fn entry(app: &AppHandle, name: &str) -> Result<keyring::Entry, String> {
@@ -423,30 +433,32 @@ fn entry(app: &AppHandle, name: &str) -> Result<keyring::Entry, String> {
 
 #[tauri::command]
 async fn secret_get(app: AppHandle, name: String) -> Result<Option<String>, String> {
-    blocking(move || match entry(&app, &name)?.get_password() {
-        Ok(value) => Ok(Some(value)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(keychain_error(e)),
-    })
+    blocking(
+        move || match in_turn(|| entry(&app, &name).map(|e| e.get_password()))? {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(keychain_error(e)),
+        },
+    )
     .await
 }
 
 #[tauri::command]
 async fn secret_set(app: AppHandle, name: String, value: String) -> Result<(), String> {
     blocking(move || {
-        entry(&app, &name)?
-            .set_password(&value)
-            .map_err(keychain_error)
+        in_turn(|| entry(&app, &name).map(|e| e.set_password(&value)))?.map_err(keychain_error)
     })
     .await
 }
 
 #[tauri::command]
 async fn secret_delete(app: AppHandle, name: String) -> Result<(), String> {
-    blocking(move || match entry(&app, &name)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(keychain_error(e)),
-    })
+    blocking(
+        move || match in_turn(|| entry(&app, &name).map(|e| e.delete_credential()))? {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(keychain_error(e)),
+        },
+    )
     .await
 }
 
@@ -1288,6 +1300,42 @@ pub(crate) mod tests {
         *copied.lock().unwrap() = Some((3, "third".to_string()));
         assert_eq!(take_copied(&copied, None).as_deref(), Some("third"));
         assert_eq!(take_copied(&copied, Some(3)), None, "its timer after that");
+    }
+
+    /// Change server and signing out delete several entries at once.
+    #[cfg(windows)]
+    #[test]
+    fn deletes_at_the_same_moment_all_reach_the_credential_manager() {
+        let service = format!("io.passauth.desktop.test-{}", std::process::id());
+        let entries: Vec<_> = ["session", "email", "sk", "remember"]
+            .iter()
+            .map(|name| std::sync::Arc::new(keyring::Entry::new(&service, name).unwrap()))
+            .collect();
+        for _ in 0..200 {
+            for entry in &entries {
+                match entry.set_password("made up") {
+                    Ok(()) => {}
+                    // A session without a Credential Manager (SSH).
+                    Err(keyring::Error::NoStorageAccess(_)) => return,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            let deletes: Vec<_> = entries
+                .iter()
+                .cloned()
+                .map(|e| std::thread::spawn(move || in_turn(|| e.delete_credential())))
+                .collect();
+            for delete in deletes {
+                delete.join().unwrap().unwrap();
+            }
+            for entry in &entries {
+                let left = entry.get_password();
+                if left.is_ok() {
+                    let _ = entry.delete_credential();
+                }
+                assert!(matches!(left, Err(keyring::Error::NoEntry)), "{left:?}");
+            }
+        }
     }
 
     #[test]
