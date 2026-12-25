@@ -2076,7 +2076,7 @@ async fn passkey_challenge(app: &Router, email: &str, pw: &str) -> (StatusCode, 
 
 #[tokio::test]
 async fn passkey_two_factor() {
-    let app = app().await;
+    let (app, state) = app_with_state().await;
     let (email, pw) = ("gail@example.com", "pw-gail-12");
     register(&app, email, pw).await;
     let t = token(&app, email, pw).await;
@@ -2160,8 +2160,29 @@ async fn passkey_two_factor() {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{o}");
-    let (s, ok) = call(&app, Method::POST, "/api/auth/2fa/passkey/finish", None,
-        json!({ "two_factor_token": tf, "credential": key.assert(&o["options"], true), "remember": true })).await;
+    // No try is free just now: 429, and the same challenge is good afterwards.
+    let id = user_id(&app, &t).await;
+    while crate::twofactor::reserve_attempt(&state.db, &id, 10)
+        .await
+        .unwrap()
+        .is_none()
+    {}
+    let good = json!({ "two_factor_token": tf, "credential": key.assert(&o["options"], true), "remember": true });
+    let finish = || {
+        call(
+            &app,
+            Method::POST,
+            "/api/auth/2fa/passkey/finish",
+            None,
+            good.clone(),
+        )
+    };
+    let (s, v) = finish().await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    crate::twofactor::release_attempt(&state.db, &id)
+        .await
+        .unwrap();
+    let (s, ok) = finish().await;
     assert_eq!(s, StatusCode::OK, "{ok}");
     assert!(ok["access_token"].is_string());
     assert!(ok["remember_token"].is_string());

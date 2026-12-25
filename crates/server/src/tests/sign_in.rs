@@ -204,6 +204,30 @@ async fn two_step_guesses_at_once_share_the_hourly_limit() {
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
 }
 
+/// No try is free (all being checked, or the admin lowered the limit): 429, and the same
+/// sign-in goes on afterwards, without the master password again.
+#[tokio::test]
+async fn a_sign_in_without_a_free_try_goes_on_later() {
+    let (app, state) = app_with_state().await;
+    let (email, pw) = ("full@example.com", "pw-full-1234");
+    register(&app, email, pw).await;
+    let t = token(&app, email, pw).await;
+    let id = user_id(&app, &t).await;
+    let recovery = enable_totp(&app, email, pw, &t).await;
+    let waiting = waiting(&state, email, 1).await.remove(0);
+    for _ in 0..10 {
+        let left = twofactor::reserve_attempt(&state.db, &id, 10)
+            .await
+            .unwrap();
+        assert_eq!(left, None);
+    }
+    let (s, v) = verify(&app, &waiting, "recovery", &recovery[0]).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    twofactor::release_attempt(&state.db, &id).await.unwrap();
+    let (s, v) = verify(&app, &waiting, "recovery", &recovery[0]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
 /// The last try allowed may still be the right one: no pause, no alert, and the count
 /// starts again. A request that checks nothing isn't counted.
 #[tokio::test]

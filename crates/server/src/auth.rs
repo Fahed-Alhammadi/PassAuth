@@ -1031,7 +1031,11 @@ async fn two_factor_verify(
         .two_factor
         .take(&b.two_factor_token)
         .ok_or(ApiError::expired("sign-in expired, start again"))?;
-    reserve_two_factor(&state, &pending.user_id).await?;
+    if let Err(e) = reserve_two_factor(&state, &pending.user_id).await {
+        // Nothing was checked: the sign-in goes on once a try is free again.
+        state.two_factor.put_back(b.two_factor_token, pending, exp);
+        return Err(e);
+    }
     match twofactor::verify(&state.db, &pending.user_id, &b.provider, &b.code).await {
         Ok(true) => {}
         Ok(false) => {
@@ -1252,7 +1256,12 @@ async fn two_factor_passkey_finish(
         return Err(ApiError::bad("ask for security key options first"));
     };
     let webauthn = passkeys::relying_party(&state)?;
-    reserve_two_factor(&state, &pending.user_id).await?;
+    if let Err(e) = reserve_two_factor(&state, &pending.user_id).await {
+        // Nothing was checked: the same challenge can still be answered.
+        pending.passkey = Some(auth_state);
+        state.two_factor.put_back(b.two_factor_token, pending, exp);
+        return Err(e);
+    }
     let result = match webauthn.finish_securitykey_authentication(&b.credential, &auth_state) {
         Ok(r) => r,
         Err(e) => {
