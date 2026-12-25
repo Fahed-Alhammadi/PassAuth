@@ -14,6 +14,7 @@ Waits up to 40 minutes for App Store Connect to list the build after the upload,
 Needs only Python and openssl: nothing is downloaded next to the key.
 """
 import base64
+import http.client
 import json
 import os
 import subprocess
@@ -86,8 +87,8 @@ def call(method: str, path: str, body: dict | None = None) -> dict:
             problem = f"HTTP {e.code} {e.read().decode(errors='replace')[:500]}"
             if e.code < 500 and e.code != 429:
                 left = 0
-        except OSError as e:  # no connection, or no answer in time
-            problem = str(e)
+        except (OSError, http.client.HTTPException) as e:  # no connection, no answer in time, or half of one
+            problem = str(e) or type(e).__name__
         if not left:
             sys.exit(f"{method} {path} failed: {problem}")
         print(f"{method} {path}: {problem}; trying again", file=sys.stderr)

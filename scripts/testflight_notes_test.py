@@ -1,5 +1,6 @@
 """Tests of testflight-notes.py without App Store Connect: python3 scripts/testflight_notes_test.py (needs openssl)."""
 import base64
+import http.client
 import importlib.util
 import io
 import json
@@ -73,7 +74,7 @@ class Call(unittest.TestCase):
         return r
 
     def test_a_short_outage_does_not_end_the_wait(self):
-        self.assertEqual(self.ask("GET", 503, TimeoutError("slow"), 429, self.ok()), ({"data": 1}, 4))
+        self.assertEqual(self.ask("GET", 503, TimeoutError("slow"), http.client.IncompleteRead(b""), 429, self.ok()), ({"data": 1}, 5))
 
     def test_it_gives_up_in_the_end(self):
         answer, asked = self.ask("GET", *[500] * notes.TRIES)
