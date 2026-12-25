@@ -193,6 +193,9 @@ function ago(ts: number) {
 
 // ------------------------------------------------------------------- page
 
+/** The sections listed: Activity once the server's settings are known (or when it is open), the others always. */
+export const shownTabs = (activityLog: boolean, current: string | null) => TABS.filter((t) => t.key !== "activity" || activityLog || current === t.key);
+
 export function SettingsPage() {
   const { tab } = useParams();
   const [account, setAccount] = useState<AccountInfo | null>(null);
@@ -248,7 +251,7 @@ export function SettingsPage() {
       </>
     );
 
-  const shown = TABS.filter((t) => t.key !== "activity" || activityLog || current === t.key);
+  const shown = shownTabs(activityLog, current);
   /** What the rail says next to a section, at a glance. */
   const status = (key: TabKey): ReactNode => {
     if (key === "two-step" && account) {

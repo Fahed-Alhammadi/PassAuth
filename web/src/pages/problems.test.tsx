@@ -11,6 +11,7 @@ import { UNEXPECTED_RESPONSE, emptyItem, kindOf, type ItemKind } from "../lib/ty
 import { WRONG_CREDENTIALS, WRONG_UNLOCK } from "../lib/vault";
 import { exportedItems, leftOutText, unopenedText } from "./Export";
 import { wrongEntry } from "./Login";
+import { shownTabs } from "./Settings";
 import { openProblem, problem } from "./SendView";
 import { unlockProblem } from "./Unlock";
 
@@ -84,5 +85,13 @@ describe("what an export leaves out", () => {
     expect(exportedItems(all, "csv").map(kindOf)).toEqual(["login", "note"]);
     expect(exportedItems(all, "json")).toHaveLength(5);
     expect(exportedItems(all, "encrypted")).toHaveLength(5);
+  });
+});
+
+describe("the sections of Settings", () => {
+  it("list Emergency access whatever the server offers: with it off, contacts are still removed there", () => {
+    expect(shownTabs(false, null).map((t) => t.key)).toContain("emergency");
+    expect(shownTabs(false, null).map((t) => t.key)).not.toContain("activity");
+    expect(shownTabs(true, null).map((t) => t.key)).toContain("activity");
   });
 });

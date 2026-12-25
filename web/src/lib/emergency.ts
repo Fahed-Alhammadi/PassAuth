@@ -233,13 +233,13 @@ export function granteeStatus(g: Grant, when: (seconds: number) => string): { la
 export type GrantorAction = "confirm" | "approve" | "reject" | "end" | "wait" | "remove";
 export type GranteeAction = "accept" | "decline" | "request" | "view" | "remove";
 
-/** What the grantor can do now, most important first. */
-export function grantorActions(g: Grant): GrantorAction[] {
+/** What the grantor can do now, most important first. `enabled` false: the server's admin has emergency access off, and only approving is refused then. */
+export function grantorActions(g: Grant, enabled = true): GrantorAction[] {
   switch (g.status) {
     case "accepted":
       return ["confirm", "wait", "remove"];
     case "requested":
-      return ["approve", "reject", "wait", "remove"];
+      return enabled ? ["approve", "reject", "wait", "remove"] : ["reject", "wait", "remove"];
     case "approved":
       return ["end", "wait", "remove"];
     default:
