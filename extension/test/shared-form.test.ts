@@ -121,9 +121,9 @@ test("a browser copy promises no clearing; what couldn't be cleared is tried aga
   };
   vi.stubGlobal("navigator", { clipboard, permissions: { query: async () => ({ state }) } });
   show(createElement(ToastHost));
-  const settle = async () => {
-    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
-  };
+  // The hash is made on another thread: that takes real time, not a number of turns.
+  const realTimeout = globalThis.setTimeout;
+  const settle = () => new Promise((r) => realTimeout(r, 100));
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await act(async () => {
     await copySecret("s3cret", "password copied");
