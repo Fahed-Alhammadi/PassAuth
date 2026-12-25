@@ -34,6 +34,13 @@ class AddSiteTest {
         assertFalse(AddSite.allowed(FillTarget.App("com.evil", page = FillTarget.Web("https", "accounts.google.com"))))
     }
 
+    /** "Choose a login" on the screen lock page would make the PIN that login's password at the next save. */
+    @Test
+    fun neverForAndroidsOwnScreens() {
+        assertFalse(AddSite.allowed(FillTarget.App("com.android.settings")))
+        assertFalse(AddSite.allowed(FillTarget.App("com.android.systemui")))
+    }
+
     @Test
     fun targetsExcludeMatchingAndReadOnlyLogins() {
         val logins = listOf(

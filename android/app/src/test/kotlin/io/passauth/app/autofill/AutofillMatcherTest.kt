@@ -66,6 +66,10 @@ class AutofillMatcherTest {
         assertFalse(AutofillMatcher.mayCreate(FillTarget.App("com.android.settings")))
         assertFalse(AutofillMatcher.mayCreate(FillTarget.App("com.android.systemui")))
         assertTrue(AutofillMatcher.mayCreate(FillTarget.App("com.example.app")))
+        // Nor put into a login that already names the screen (the engine's savingOn).
+        assertTrue(AutofillMatcher.systemScreen(FillTarget.App("com.android.settings")))
+        assertFalse(AutofillMatcher.systemScreen(FillTarget.App("com.example.app")))
+        assertFalse(AutofillMatcher.systemScreen(FillTarget.Web("https", "example.com")))
     }
 
     @Test

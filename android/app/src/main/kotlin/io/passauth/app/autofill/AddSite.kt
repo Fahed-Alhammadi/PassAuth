@@ -39,10 +39,11 @@ object AddSite {
      * May the place be added to a login at all? A website target is trusted by construction
      * ([FillTarget.resolve]). An app showing a page ([FillTarget.App.page]) is an app's WebView
      * that its domain's asset links don't list: what it shows proves nothing, so nothing is offered.
+     * Nor on Android's own screens: the phone's PIN would be saved into the login afterwards.
      */
     fun allowed(target: FillTarget): Boolean = when (target) {
         is FillTarget.Web -> true
-        is FillTarget.App -> target.page == null
+        is FillTarget.App -> target.page == null && !AutofillMatcher.systemScreen(target)
     }
 
     /** The fill entry that opens the picker: apps rarely have a login saved for them yet, so "Choose a login…". */

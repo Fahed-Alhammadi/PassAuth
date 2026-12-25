@@ -91,10 +91,10 @@ class AutofillEngine(private val context: Context, private val graph: AppGraph) 
     fun matches(vault: VaultData, target: FillTarget): List<Entry> =
         AutofillMatcher.candidates(target, vault, settings().defaultMatch)
 
-    /** Is saving on for this target? ("Ask to save" on and not on the never-save list.) */
+    /** Is saving on for this target? ("Ask to save" on, not on the never-save list and not Android's own screen.) */
     fun savingOn(target: FillTarget): Boolean {
         val s = settings()
-        return s.askToSave && AutofillMatcher.neverSaveKey(target) !in s.neverSave
+        return s.askToSave && !AutofillMatcher.systemScreen(target) && AutofillMatcher.neverSaveKey(target) !in s.neverSave
     }
 
     /**
