@@ -26,6 +26,8 @@ final class SecurityServer: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var rateLimited: Set<String> = []
     /// Reauth tokens the fake server takes (as if issued by `login/finish` with `purpose: "reauth"`).
     nonisolated(unsafe) static var reauthTokens: Set<String> = []
+    /// Runs when a request to this path has arrived, before it is answered.
+    nonisolated(unsafe) static var arrived: (path: String, run: @MainActor @Sendable () -> Void)?
     /// `/api/config` (the server's policies); a bare PassAuth answer when nil.
     nonisolated(unsafe) static var config: [String: Any]?
     private static let lock = NSLock()
@@ -33,6 +35,7 @@ final class SecurityServer: URLProtocol, @unchecked Sendable {
     static func reset() {
         lock.lock()
         requests = []
+        arrived = nil
         rateLimited = []
         lost = []
         reauthTokens = []
@@ -111,7 +114,9 @@ final class SecurityServer: URLProtocol, @unchecked Sendable {
             }
         }
         let lost = Self.lost.contains(path)
+        let arrived = Self.arrived
         Self.lock.unlock()
+        if let arrived, arrived.path == path { DispatchQueue.main.sync { MainActor.assumeIsolated { arrived.run() } } }
         if lost {
             client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
             return
@@ -301,6 +306,29 @@ final class AccountSecurityRepoTests: XCTestCase {
         SecurityServer.rateLimited = ["/api/account/keys/finish"]
         _ = try? await repo.changeKeys(reauthToken: "t", newPassword: oldPassword, secretKeyChange: .turnOn)
         XCTAssertNil(store.get().secrets.pendingSecretKeys)
+    }
+
+    /// AutoFill's own sync adopts a changed email address while this device's key change is on its way:
+    /// the new Secret Key, and what a refusal takes back, follow the address the record has by then.
+    func testAKeyChangeFollowsAnAddressThatMovesMeanwhile() async throws {
+        let (repo, store, _) = try await unlockedRepo()
+        let new = "b@new.example"
+        SecurityServer.reset()
+        SecurityServer.arrived = ("/api/account/keys/finish", { store.update { $0.adoptEmail("acc", new) } })
+        SecurityServer.rateLimited = ["/api/account/keys/finish"]
+        _ = try? await repo.changeKeys(reauthToken: "t", newPassword: oldPassword, secretKeyChange: .turnOn)
+        XCTAssertEqual(store.get().file.accounts["acc"]?.email, new)
+        XCTAssertNil(store.get().secrets.pendingSecretKeys, "refused: nothing left under either address")
+
+        store.update { $0.file.accounts["acc"]?.email = self.email }
+        SecurityServer.rateLimited = []
+        let made = try await repo.changeKeys(reauthToken: "t", newPassword: newPassword, secretKeyChange: .turnOn)
+        let key = try XCTUnwrap(made)
+        XCTAssertEqual(store.get().secrets.secretKeys, ["\(server)|\(new)": key])
+        XCTAssertEqual(store.get().secrets.pendingSecretKeys?.keys.sorted(), ["\(server)|\(new)"], "until it is confirmed as saved")
+        await repo.lockActive()
+        try await repo.unlock(password: newPassword, secretKey: nil)
+        XCTAssertTrue(repo.isUnlocked)
     }
 
     /// Log out confirmed for one account does nothing once another one is active.

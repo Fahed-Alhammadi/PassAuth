@@ -7,6 +7,7 @@ import SwiftUI
 struct SignOutQuestion: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var forget = false
 
     var body: some View {
@@ -50,7 +51,13 @@ struct SignOutQuestion: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
-        // The choice and its help line fit without scrolling at the usual text sizes.
-        .presentationDetents(key == .none ? [.medium, .large] : [.fraction(0.68), .large])
+        .presentationDetents(Self.heights(asksAboutKey: key != .none, textSize))
+    }
+
+    /// The choice and its help line fit without scrolling at the usual text sizes. With larger text the
+    /// sheet opens at full height, so that as much as possible of it shows above "Sign out".
+    static func heights(asksAboutKey: Bool, _ size: DynamicTypeSize) -> Set<PresentationDetent> {
+        if size >= .xxLarge { return [.large] }
+        return asksAboutKey ? [.fraction(0.68), .large] : [.medium, .large]
     }
 }

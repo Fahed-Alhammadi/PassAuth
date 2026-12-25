@@ -4065,14 +4065,7 @@ public final class VaultRepository {
             store.deleteCache(id)
             store.deleteOfflineChanges(id)
             forgetAvatar(id)
-            store.update { st in
-                // The address it has now.
-                let email = (st.file.accounts[id]?.email ?? a.email).lowercased()
-                let sameEmailElsewhere = st.file.accounts.contains { $0.key != id && $0.value.email.lowercased() == email }
-                st.secrets.forgetSecretKey(server: a.server, email: email, alone: !sameEmailElsewhere)
-                st.secrets.rememberTokens["\(a.server)|\(email)"] = nil
-                st.secrets.setPending(nil, server: a.server, email: email)
-            }
+            store.update { $0.forgetSecretsOfDeleted(id) }
             let listed = s.file.accounts.filter { $0.value.isListed }
             if listed.count > 1 || listed[id] == nil {
                 await removeAccount(id)

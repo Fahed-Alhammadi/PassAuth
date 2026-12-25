@@ -1,6 +1,7 @@
 import PassAuthCore
 @testable import PassAuthKit
 import UIKit
+import SwiftUI
 import XCTest
 @testable import PassAuth
 
@@ -62,6 +63,16 @@ final class AppScreensTests: XCTestCase {
         XCTAssertEqual(LogoutCopy.forgetKeyHelp, "You'll need your Emergency Kit to sign in here again.")
         XCTAssertTrue(LogoutCopy.unsavedKey("phone").contains("it stays on this phone"))
         XCTAssertEqual(AccountText.changeEmail, "To change your email address, use the web vault.")
+    }
+
+    /// The choice about the Secret Key must not hide below the sheet's button.
+    func testSignOutQuestionOpensAtFullHeightWithLargeText() {
+        XCTAssertEqual(SignOutQuestion.heights(asksAboutKey: true, .large), [.fraction(0.68), .large])
+        XCTAssertEqual(SignOutQuestion.heights(asksAboutKey: false, .large), [.medium, .large])
+        for size in [DynamicTypeSize.xxLarge, .accessibility1, .accessibility5] {
+            XCTAssertEqual(SignOutQuestion.heights(asksAboutKey: true, size), [.large])
+            XCTAssertEqual(SignOutQuestion.heights(asksAboutKey: false, size), [.large])
+        }
     }
 
     // MARK: Vault list

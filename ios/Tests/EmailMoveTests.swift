@@ -116,6 +116,25 @@ final class EmailMoveTests: XCTestCase {
         XCTAssertEqual(s.secrets.secretKey(server: other, email: old), "legacy")
     }
 
+    /// The account was deleted after its address had moved: nothing of it stays, and the same email
+    /// on another server keeps what is its own.
+    func testDeletingTheAccountForgetsWhatIsUnderItsPresentAddress() {
+        var s = stored(["acc": (server, old), "second": (other, "c@example.com")])
+        fill(&s, server, old, "mine")
+        s.adoptEmail("acc", new)
+        s.file.accounts["second"]?.email = new
+        fill(&s, other, new, "theirs")
+        s.secrets.secretKeys[new] = "from before"
+        s.forgetSecretsOfDeleted("acc")
+        assertHas(s, server, new, nil)
+        assertHas(s, server, old, nil)
+        assertHas(s, other, new, "theirs")
+        XCTAssertEqual(s.secrets.secretKeys[new], "from before", "the other account may need it")
+        s.file.accounts["second"] = nil
+        s.forgetSecretsOfDeleted("acc")
+        XCTAssertNil(s.secrets.secretKeys[new])
+    }
+
     // MARK: Through the repository
 
     private struct Fixture {

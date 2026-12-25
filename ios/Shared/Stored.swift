@@ -384,6 +384,17 @@ public struct Stored: Equatable, Sendable {
         file.accounts[id]?.email = next
     }
 
+    /// Account `id` was deleted on its server: what is kept under the address it has now goes
+    /// (Secret Key, "remember this device" token, pending Secret Key).
+    mutating func forgetSecretsOfDeleted(_ id: String) {
+        guard let a = file.accounts[id] else { return }
+        let email = a.email.lowercased()
+        let sameEmailElsewhere = file.accounts.contains { $0.key != id && $0.value.email.lowercased() == email }
+        secrets.forgetSecretKey(server: a.server, email: email, alone: !sameEmailElsewhere)
+        secrets.rememberTokens[Secrets.accountKey(server: a.server, email: email)] = nil
+        secrets.setPending(nil, server: a.server, email: email)
+    }
+
     /// The longest vault timeout the servers of the signed-in accounts allow (the strictest
     /// policy; the timeout locks every account), in minutes; 0 = no limit.
     public var timeoutLimit: Int {

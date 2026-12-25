@@ -263,7 +263,7 @@ public struct Invitation: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Invitation wording, as the web vault's Settings → Vaults & sharing (pure, unit-tested).
+/// Invitation wording, as the web vault's Settings → Vaults (pure, unit-tested).
 public enum InvitationText {
     public static let pageTitle = "Vault invitations"
     public static let intro = "A vault shared with you appears in your apps only after you accept it."
