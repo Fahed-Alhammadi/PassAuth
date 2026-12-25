@@ -4,6 +4,7 @@
  * account, or sign every account out. main.ts registers these listeners.
  */
 import { AUTOLOCK_ALARM } from "./activity";
+import { windowOpened } from "./sign-in-window";
 import { getSettings, local, scratch } from "./storage";
 import * as vault from "./vault";
 
@@ -43,6 +44,8 @@ export function onConnect(port: chrome.runtime.Port) {
   port.onMessage.addListener(() => void scratch.set(POPUP_SEEN, Date.now()));
   port.onDisconnect.addListener(async () => {
     popupPorts.delete(port);
+    // A sign-in moving from the toolbar popup into PassAuth's own window: that window connects in a moment.
+    if (!popupPorts.size) await windowOpened();
     if (popupPorts.size) return;
     await scratch.set(POPUP_SEEN, 0);
     if ((await getSettings()).vaultTimeout === "immediately") await timeout();

@@ -10,7 +10,8 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - Move, restore or delete several items at once, and rename folders, in the web vault and the desktop app
 - File attachments, encrypted on your device before they are uploaded (up to 100 MB each, unless the admin changes it)
 - Item history: earlier versions of an item, 10 by default, to look back at an old password and restore it in the web vault
-- A generator for passwords and passphrases in every app, with the EFF word list
+- A generator for passwords and passphrases in every app, with the EFF word list. The browser extension also lists the ones you
+  used lately until it locks
 - A profile picture that is encrypted like your items, so the server can't see it
 - Several accounts in the extension and the phone apps, up to five, on the same or different servers
 
@@ -22,8 +23,8 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - Verification codes copied after filling
 - Offers to save new logins, update changed passwords, or add a site to a login you already have
 - Rules for which addresses a login belongs to: base domain, host, starts with, exact or regular expression
-- Logins fill only on the site they were saved for. Cards and identities fill in the browser only after its own dialog asks you to
-  confirm
+- Logins fill only on the site they were saved for. From the menu inside a page, cards and identities fill only after your
+  browser's own dialog asks you to confirm; from the extension's popup they fill at once
 
 ## Sharing
 

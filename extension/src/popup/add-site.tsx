@@ -12,7 +12,8 @@ import { ConfirmDialog, Icon } from "@web/components/ui";
 import { useEffect, useRef, useState } from "react";
 import { callPopup } from "../shared/protocol";
 import type { ItemSummary } from "../shared/types";
-import { activeTab, type Ctx, hostOf, msg } from "./ctx";
+import { activeTab, type Ctx, hostOf, msg, sameOrigin } from "./ctx";
+import { fillInto, type WebPage, webPage } from "./page";
 import { searchItems } from "./search";
 import { Page } from "./shell";
 import { ItemAvatar } from "./vault";
@@ -23,7 +24,7 @@ export function AddSitePage({ url, ctx }: { url: string; ctx: Ctx }) {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<ItemSummary | null>(null);
-  const [tabId, setTabId] = useState<number | undefined>();
+  const [page, setPage] = useState<WebPage | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const back = () => ctx.go({ tab: "vault", page: "list" });
 
@@ -31,7 +32,10 @@ export function AddSitePage({ url, ctx }: { url: string; ctx: Ctx }) {
     callPopup("addSite:targets", { url }).then(setTargets, (e) => setError(msg(e)));
     // The tab to fill once the site is added: only while it still shows this site (the worker checks the frame again).
     activeTab().then(
-      (tab) => tab?.id !== undefined && tab.url && sameOrigin(tab.url, url) && setTabId(tab.id),
+      (tab) => {
+        const now = webPage(tab);
+        if (now && sameOrigin(now.url, url)) setPage(now);
+      },
       () => {},
     );
   }, [url]);
@@ -94,26 +98,18 @@ export function AddSitePage({ url, ctx }: { url: string; ctx: Ctx }) {
           )}
         </section>
       )}
-      {picked && <AddSiteConfirm item={picked} url={url} tabId={tabId} ctx={ctx} onClose={() => setPicked(null)} onDone={back} />}
+      {picked && <AddSiteConfirm item={picked} url={url} page={page} ctx={ctx} onClose={() => setPicked(null)} onDone={back} />}
     </Page>
   );
 }
 
-const sameOrigin = (a: string, b: string) => {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
-};
-
 /**
- * "Add <site> to <login>?": adds the page's address to the login, then fills it on the page (`tabId`, when the
+ * "Add <site> to <login>?": adds the page's address to the login, then fills it on the page (`page`, when the
  * login has something to fill). `onDone` runs when the popup stays open (nothing filled, or the fill failed).
  */
-export function AddSiteConfirm({ item, url, tabId, ctx, onClose, onDone }: { item: ItemSummary; url: string; tabId: number | undefined; ctx: Ctx; onClose: () => void; onDone: () => void }) {
+export function AddSiteConfirm({ item, url, page, ctx, onClose, onDone }: { item: ItemSummary; url: string; page: WebPage | null; ctx: Ctx; onClose: () => void; onDone: () => void }) {
   const host = hostOf(url).replace(/^www\./, "");
-  const fills = tabId !== undefined && (item.hasPassword || !!item.username);
+  const fills = !!page && (item.hasPassword || !!item.username);
   return (
     <ConfirmDialog
       title={`Add ${host} to ${item.name}?`}
@@ -127,14 +123,14 @@ export function AddSiteConfirm({ item, url, tabId, ctx, onClose, onDone }: { ite
         const added = await callPopup("addSite", { id: item.id, url });
         if (fills) {
           try {
-            await callPopup("fill", { id: item.id, tabId });
-            window.close();
-            return;
-          } catch (e) {
-            ctx.notify(`${host} was added to ${item.name}, but it couldn't be filled: ${msg(e)}`);
+            await fillInto(ctx, item.id, page, `${host} added to ${item.name} and filled.`);
+            // PassAuth's own window stays open.
             onDone();
-            return;
+          } catch (e) {
+            onDone();
+            ctx.notify(`${host} was added to ${item.name}, but it couldn't be filled: ${msg(e)}`, "error");
           }
+          return;
         }
         ctx.notify(added ? `${host} added to ${item.name}.` : `${item.name} is already saved for ${host}.`);
         onDone();

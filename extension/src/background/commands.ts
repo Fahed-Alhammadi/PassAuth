@@ -19,6 +19,7 @@ import { copy } from "./clipboard";
 import { initCore } from "./core";
 import { fill, fillItem } from "./fill";
 import { noteFillProblem } from "./fill-problems";
+import { noteGenerated } from "./generated";
 import { byLastUsed, lastUsedMap } from "./last-used";
 import { matching } from "./matching";
 import { baseDomain, parse } from "./site";
@@ -84,11 +85,13 @@ export function failureText(e: unknown, fallback: PageSafeText): PageSafeText {
 
 // --------------------------------------------------------------------- generator
 
-/** Generate with the saved options, copy it (cleared after the user's delay) and say so in the tab's page. */
+/** Generate with the saved options, copy it (cleared after the user's delay), keep it under "Recent" while unlocked, and say so in the tab's page. */
 export async function copyStrongPassword(tabId?: number) {
   const req = generatorRequest(await readGeneratorSettings());
   const value = await vault.generate(req.mode, { ...req.options });
   await copy(value);
+  const page = tabId === undefined ? undefined : await chrome.tabs.get(tabId).catch(() => undefined);
+  await noteGenerated(value, page?.url).catch(logged("Keeping a generated password"));
   const { clearClipboard } = await getSettings();
   if (tabId !== undefined) await notifyTab(tabId, copiedText(req.mode === "passphrase" ? "passphrase" : "generated", clearClipboard));
 }

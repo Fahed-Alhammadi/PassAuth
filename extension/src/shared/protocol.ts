@@ -29,9 +29,11 @@ import type {
   LoginResult,
   OfflineChangeList,
   PasskeyRequestInfo,
+  PendingSignIn,
   PinUnlockResult,
   PolicyNotices,
   PopupState,
+  RecentPassword,
   SaveAnswer,
   SaveDetails,
   SaveEdits,
@@ -73,6 +75,12 @@ export interface PopupApi {
   login: Rpc<{ email: string; password: string; secretKey?: string }, LoginResult>;
   verify2fa: Rpc<{ token: string; provider: string; code: string; remember: boolean }, void>;
   email2fa: Rpc<{ token: string }, void>;
+  /** The sign-in waiting for its two-step code, if the worker still has it (the popup was closed meanwhile); null: start again. */
+  "signIn:pending": Rpc<None, PendingSignIn | null>;
+  /** Go on with it in PassAuth's own window, over browser window `windowId`: the toolbar popup closes when the user looks elsewhere. */
+  "signIn:window": Rpc<{ windowId?: number }, void>;
+  /** "Back to sign-in": forget it (its derived keys, and an open security key window). */
+  "signIn:cancel": Rpc<None, void>;
   /** "Use security key": opens the server's key page in a PassAuth window; the sign-in finishes in the background. */
   "twoStepKey:start": Rpc<{ email: string; challenge: TwoFactorChallenge; remember: boolean }, void>;
   /** Where that sign-in stands (null: nothing to show). */
@@ -103,7 +111,10 @@ export interface PopupApi {
   settings: Rpc<{ patch: Partial<Settings> }, Settings>;
   "neverSave:remove": Rpc<{ domain: string }, void>;
   copy: Rpc<{ text: string }, void>;
-  copyField: Rpc<{ id: string; field: "username" | "password" | "totp" }, void>;
+  copyField: Rpc<{ id: string; field: "username" | "password" | "totp" | "cardNumber" | "cardCode" }, void>;
+  /** Copy a generated password and keep it under "Recent" on the Generator page; `url`: the page the user is on. */
+  copyGenerated: Rpc<{ text: string; url?: string }, void>;
+  "generated:list": Rpc<None, RecentPassword[]>;
   "account:add": Rpc<None, void>;
   "account:switch": Rpc<{ id: string }, void>;
   "account:cancelAdd": Rpc<None, void>;

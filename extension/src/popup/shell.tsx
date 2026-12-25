@@ -6,6 +6,7 @@ import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "re
 import { callPopup } from "../shared/protocol";
 import type { PopupState, Status } from "../shared/types";
 import { openCentered, POPUP_WINDOW } from "../shared/windows";
+import { isPopOut } from "./ctx";
 
 export function Page({
   title,
@@ -153,22 +154,22 @@ export function MenuItem({ icon, children, onClick, danger }: { icon?: Parameter
   );
 }
 
-/** Whether this page is the pop-out window (not the toolbar popup). */
-export const isPopOut = () => new URLSearchParams(location.search).has("popout");
-
-/** Open PassAuth in its own window, where the popup was (its view is restored), and close this popup. */
-export async function openPopOut() {
+/**
+ * Open PassAuth in its own window, where the popup was (its view is restored), and close this popup. `query`: what a
+ * sign-in form had (never a password or key).
+ */
+export async function openPopOut(query: Record<string, string> = {}) {
   // Over the browser window this popup belongs to, not in a corner of the screen.
   const browser = await chrome.windows?.getCurrent().catch(() => null);
-  await openCentered(chrome.runtime.getURL("popup.html?popout=1"), POPUP_WINDOW, { windowId: browser?.id });
+  await openCentered(chrome.runtime.getURL(`popup.html?${new URLSearchParams({ popout: "1", ...query })}`), POPUP_WINDOW, { windowId: browser?.id });
   window.close();
 }
 
 /** Open the popup in its own window so it stays open while you work in a page. */
-export function PopOut() {
+export function PopOut({ onOpen = () => void openPopOut() }: { onOpen?: () => void }) {
   if (isPopOut()) return null;
   return (
-    <button type="button" className="btn btn-icon" aria-label="Open in a window" title="Open in a window" onClick={openPopOut}>
+    <button type="button" className="btn btn-icon" aria-label="Open in a window" title="Open in a window" onClick={onOpen}>
       <Icon name="external" />
     </button>
   );

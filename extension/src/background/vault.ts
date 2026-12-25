@@ -19,7 +19,7 @@ import { WEAK_BITS } from "@web/lib/health";
 import type { Bundle, EncryptedItem, Item, LoginFinishResponse, PreloginResponse, Role, SyncItemRow, SyncResponse, SyncVaultRow } from "@web/lib/types";
 import { isSyncResponse, kindOf, siteHost } from "@web/lib/types";
 import { browserName } from "../shared/browser";
-import { AppError, codeOf, EXPIRED, FAILED, lockedError, messageOf, NOT_FOUND, SECRET_KEY_REQUIRED, SIGNED_OUT, TWO_STEP_REQUIRED } from "../shared/errors";
+import { AppError, codeOf, EXPIRED, FAILED, lockedError, messageOf, NOT_FOUND, SECRET_KEY_REQUIRED, SIGNED_OUT, STORED_SECRET_KEY_REJECTED, TWO_STEP_REQUIRED } from "../shared/errors";
 import { log, logged, loggedAs } from "../shared/log";
 import { POPUP_VIEW_KEY } from "../shared/storage-keys";
 import { totpExpiry } from "../shared/totp";
@@ -33,6 +33,7 @@ import type {
   OfflineChangeList,
   OfflineMark,
   OtherItem,
+  PendingSignIn,
   PopupState,
   SecurityKey,
   SecurityKeys,
@@ -407,6 +408,28 @@ let pendingMaster: core.MasterKeys | null = null;
 let pendingLogin: { server: string; email: string; secretKey?: string } | null = null;
 /** The two-step token of that sign-in: a finish with any other token is refused (a stale popup or key window). */
 let pendingToken: string | null = null;
+/** What the popup shows for that sign-in, so it can go on after the popup closed. Memory only, like the derived keys it needs. */
+let pendingStep: (PendingSignIn & { at: number }) | null = null;
+/** The server keeps a two-step sign-in for 5 minutes. */
+const TWO_STEP_MS = 5 * 60_000;
+
+/** Forget the sign-in waiting for its two-step code (its derived keys are freed). */
+export function dropPendingSignIn() {
+  pendingMaster?.free();
+  pendingMaster = null;
+  pendingLogin = null;
+  pendingToken = null;
+  pendingStep = null;
+}
+
+/** The sign-in waiting for its two-step code; null when there is none, it is too old, or this worker restarted since. */
+export function pendingSignIn(): PendingSignIn | null {
+  if (!pendingStep || !pendingMaster || pendingStep.challenge.token !== pendingToken) return null;
+  const age = Date.now() - pendingStep.at;
+  if (age < 0 || age >= TWO_STEP_MS) return null;
+  const { email, challenge, emailed } = pendingStep;
+  return { email, challenge, emailed };
+}
 
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -480,6 +503,7 @@ export async function state(): Promise<PopupState> {
   }
   const avatar = status === "unlocked" ? pictures[l.activeId] : undefined;
   const waiting = l.activeId ? ((await offlineChanges.get(l.activeId).catch(() => null))?.count ?? 0) : 0;
+  const info = status === "unlocked" || status === "logged-out" ? await serverInfo(l.server) : null;
   const offlineText = status === "unlocked" && account && currentId === l.activeId && offlineGen === generation ? offlineStatus(offline).text : null;
   return {
     status,
@@ -489,7 +513,7 @@ export async function state(): Promise<PopupState> {
     accounts,
     name: l.name,
     ...(avatar ? { avatar } : {}),
-    ...(status === "unlocked" && (await serverInfo(l.server))?.features.has(AVATAR_FEATURE) ? { avatarEditable: true } : {}),
+    ...(status === "unlocked" && info ? { avatarEditable: info.features.has(AVATAR_FEATURE), iconsOffered: info.features.has("icons") } : {}),
     server: l.server,
     email: l.email,
     secretKeyRequired: await secretKeyRequired(l, s),
@@ -502,7 +526,7 @@ export async function state(): Promise<PopupState> {
     pinUnlock: !!l.tokens && !never && !!(await pinCopies.get(l.activeId)),
     ...(l.tokens ? await policyState(l.activeId) : {}),
     iconsShown: await iconsShown(l.server, l.settings.showIcons),
-    ...(status === "logged-out" && (await serverInfo(l.server))?.features.has("login_with_device") ? { deviceSignIn: true } : {}),
+    ...(status === "logged-out" && info ? { deviceSignIn: info.features.has("login_with_device"), ...(info.signUps === undefined ? {} : { signUps: info.signUps }) } : {}),
   };
 }
 
@@ -518,25 +542,45 @@ export async function lockStatus(): Promise<"signed-out" | "locked" | "unlocked"
   return "locked";
 }
 
-export async function setServer(url: string) {
+/** What was typed as the server address, as an address. */
+function typedAddress(url: string): URL {
   const clean = url.trim().replace(/\/+$/, "");
-  const u = new URL(clean.includes("://") ? clean : `https://${clean}`);
+  try {
+    return new URL(clean.includes("://") ? clean : `https://${clean}`);
+  } catch {
+    throw new Error("That isn't a web address. Example: https://vault.example.com");
+  }
+}
+
+/**
+ * The PassAuth server at the typed address: with its path first (a server under a sub-path), then the site alone (an
+ * address copied from the web vault, like https://vault.example.com/vault/all).
+ */
+async function findServer(u: URL): Promise<string> {
+  const typed = u.origin + u.pathname.replace(/\/+$/, "");
+  const silent: string[] = [];
+  for (const address of new Set([typed, u.origin])) {
+    const cfg = await serverConfig(address);
+    if (cfg?.name === "PassAuth") return address;
+    if (!cfg) silent.push(address);
+  }
+  for (const address of silent) if (await serverRedirects(address)) throw new Error(REDIRECT_TEXT);
+  throw new Error("No PassAuth server answered at that address.");
+}
+
+export async function setServer(url: string) {
+  const u = typedAddress(url);
   if (u.protocol !== "https:" && u.hostname !== "localhost" && u.hostname !== "127.0.0.1") {
     throw new Error("Use an https:// address. Plain http is only allowed for localhost.");
   }
-  const origin = u.origin + u.pathname.replace(/\/+$/, "");
-  const cfg = await serverConfig(origin);
-  if (cfg?.name !== "PassAuth") {
-    if (!cfg && (await serverRedirects(origin))) throw new Error(REDIRECT_TEXT);
-    throw new Error("No PassAuth server answered at that address.");
-  }
+  const origin = await findServer(u);
   forgetServerFeatures(origin);
   // A server from before signed sharing (or one that doesn't list it) is refused before any sign-in (asked again: an upgraded server passes).
   await refuseOutdated(origin);
   await clearUnlocked();
-  // Change server: the account's offline changes that weren't sent are deleted (the popup warned first).
-  const active = await activeId();
-  if (active) await offlineChanges.clear(active);
+  // Change server: the account's offline changes that weren't sent are deleted (the popup warned first). The same server again keeps them.
+  const { id: active, data } = await local.account();
+  if (active && data?.server !== origin) await offlineChanges.clear(active);
   await local.set({ server: origin, tokens: null });
 }
 
@@ -598,7 +642,10 @@ export async function login(email: string, password: string, secretKey?: string)
     fin = core.opaqueLoginFinish(start.state, master, resp.message);
   } catch {
     master.free();
-    throw new Error("Wrong email, master password or Secret Key.");
+    const text = "Wrong email, master password or Secret Key.";
+    // The key kept here may be an old one: the popup offers a field for the current one.
+    if (pre.secret_key_required && !typed) throw new AppError(STORED_SECRET_KEY_REJECTED, text);
+    throw new Error(text);
   }
   const result = await api<LoginFinishResponse>("/auth/login/finish", {
     auth: false,
@@ -614,7 +661,10 @@ export async function login(email: string, password: string, secretKey?: string)
     const providers = result.providers ?? [];
     // A security key works here through the server's key page (two-step-key.ts), on servers that offer it.
     const keyPage = providers.includes("passkey") && (await keyPageOffered().catch(() => false));
-    return { twoFactor: { token: result.two_factor_token ?? "", providers, keyPage } };
+    const challenge = { token: result.two_factor_token ?? "", providers, keyPage };
+    // Still this sign-in (nothing dropped or replaced it meanwhile).
+    if (pendingMaster === master) pendingStep = { email, challenge, emailed: false, at: Date.now() };
+    return { twoFactor: challenge };
   }
   await finishLogin(master, result, remember);
   return { done: true };
@@ -643,9 +693,9 @@ async function finishTwoStep(result: LoginFinishResponse, remember: boolean) {
   if (!pendingMaster || !pendingLogin) throw new Error("Sign-in expired. Start again.");
   const master = pendingMaster;
   const who = pendingLogin;
+  // Not freed here: finishLogin uses it and frees it.
   pendingMaster = null;
-  pendingLogin = null;
-  pendingToken = null;
+  dropPendingSignIn();
   // A token this browser had didn't spare the code (expired or revoked): it goes, unless a new one was asked for.
   await local.setRememberToken(who.server, who.email, remember && typeof result.remember_token === "string" ? result.remember_token : null);
   await finishLogin(master, result, who);
@@ -653,6 +703,7 @@ async function finishTwoStep(result: LoginFinishResponse, remember: boolean) {
 
 export async function sendTwoFactorEmail(token: string) {
   await api("/auth/2fa/email", { body: { two_factor_token: token }, auth: false });
+  if (pendingStep?.challenge.token === token) pendingStep.emailed = true;
 }
 
 async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse, who: { server: string; email: string; secretKey?: string }) {
@@ -754,18 +805,29 @@ export async function unlock(password: string, secretKey?: string) {
   }
   const typed = secretKey?.trim();
   const sk = typed || l.secretKeys[accountKey(l.server, l.email)];
+  const open = (from: Bundle) => {
+    try {
+      return openBundle(from, password, sk);
+    } catch (e) {
+      // Wrong with the Secret Key kept here, which may be an old one: the popup offers a field for the current one.
+      if (from.secret_key_enabled && sk && !typed && !(e instanceof AppError)) throw new AppError(STORED_SECRET_KEY_REJECTED, messageOf(e));
+      throw e;
+    }
+  };
   let acct: core.Account;
   try {
-    acct = openBundle(b, password, sk);
+    acct = open(b);
   } catch (e) {
     if (fresh) throw e;
     fresh = await fetchFull(id).catch((err: unknown) => {
+      // The session ended (new keys made elsewhere sign every device out): the sign-in screen is the way on.
+      if (codeOf(err) === SIGNED_OUT) throw err;
       log.debug("Fetching a newer bundle failed:", err);
       return null;
     });
     if (!fresh || JSON.stringify(fresh.bundle) === JSON.stringify(b)) throw e;
     b = fresh.bundle;
-    acct = openBundle(b, password, sk);
+    acct = open(b);
   }
   install(acct, b, id);
   noteSecretKey(id, b);
@@ -1268,10 +1330,7 @@ function unload() {
   account = null;
   currentId = "";
   bundle = null;
-  pendingMaster?.free();
-  pendingMaster = null;
-  pendingLogin = null;
-  pendingToken = null;
+  dropPendingSignIn();
 }
 
 export async function switchAccount(id: string) {
@@ -3694,6 +3753,9 @@ export function summarize(e: Entry): ItemSummary {
     favorite: i.favorite,
     hasPassword: !!i.login?.password,
     hasTotp: !!i.login?.totp,
+    ...(i.card?.number ? { hasCardNumber: true } : {}),
+    ...(i.card?.code ? { hasCardCode: true } : {}),
+    canWrite: canWrite(e),
     passkeys: i.login?.passkeys.length ?? 0,
     vaultName: vaultName(e.vaultId),
     vaultId: e.vaultId,

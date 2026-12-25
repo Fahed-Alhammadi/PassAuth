@@ -170,3 +170,13 @@ test("a stale revision is reported as revision_conflict and the vault is synced"
   // Synced: the next try starts from the other device's version.
   expect(vault.getEntry(id)?.item.notes).toBe("elsewhere");
 });
+
+test("a list row says whether the user may change the item (a view-only vault: no)", async () => {
+  await signedIn();
+  const id = await vault.createItem(login("Example"));
+  expect(vault.summarize(vault.getEntry(id)!).canWrite).toBe(true);
+  server.vaults[0]!.role = "read";
+  server.revision++;
+  await vault.sync();
+  expect(vault.summarize(vault.getEntry(id)!).canWrite).toBe(false);
+});

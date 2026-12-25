@@ -17,7 +17,7 @@ import type { Card, Identity } from "@web/lib/types";
 import { AppError, CANT_FILL, EXPIRED, lockedError, notAllowed } from "../shared/errors";
 import { readGeneratorSettings } from "../shared/generator-settings";
 import { logged, loggedAs } from "../shared/log";
-import { pageText } from "../shared/page-text";
+import { hostText, pageText } from "../shared/page-text";
 import type { InlineOpen } from "../shared/protocol";
 import { POPUP_ROUTE_KEY } from "../shared/storage-keys";
 import type { InlineInfo, InlineItems, InlineKind, ItemSummary, PopupRouteRequest } from "../shared/types";
@@ -26,6 +26,7 @@ import { iconsShown } from "./api";
 import { openPopup } from "./commands";
 import { cardBrand, fill } from "./fill";
 import { noteFillProblem } from "./fill-problems";
+import { noteGenerated } from "./generated";
 import { byLastUsed, lastUsedMap } from "./last-used";
 import { countMatching, matching } from "./matching";
 import { forgetNonce, ownsNonce, thisFrame } from "./nonces";
@@ -288,8 +289,9 @@ export async function newItem(sender: Sender, nonce: string) {
 export async function hide(sender: Sender, nonce: string) {
   const m = await menuFor(nonce, sender, true);
   await closeMenu(m);
-  await hideSite(parse(sender.tab?.url ?? "")?.hostname ?? "");
+  const site = await hideSite(parse(sender.tab?.url ?? "")?.hostname ?? "");
   await toTabQuietly(m.tabId, { type: "inline:off" });
+  if (site) await notifyTab(m.tabId, pageText`PassAuth is hidden on ${hostText(site)}. You can change this in PassAuth's settings.`);
 }
 
 /** A password field's length limits, as the page side read them (`minlength` / `maxlength`). */
@@ -337,6 +339,7 @@ export async function fillStrongPassword(tabId: number, frame: FrameTarget & { u
   const r = await toTab(tabId, { type: "fill:generated", password, origin, ...(field === "context" ? { field } : {}) }, frame).catch(() => null);
   if (!r?.filled) throw new AppError(CANT_FILL, "PassAuth couldn't fill the new password.", true);
   await rememberGenerated(tabId, frame.url, typeof r.username === "string" ? r.username : "", password);
+  await noteGenerated(password, frame.url).catch(logged("Keeping a generated password"));
 }
 
 /**

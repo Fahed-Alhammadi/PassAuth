@@ -15,6 +15,7 @@ import { activeTab, type CopyRequest, type Ctx, formatDate, hostOf, msg, splitCo
 import { Files } from "./files";
 import { identityRows } from "./identity";
 import { OfflineBox } from "./offline";
+import { fillPage, fillsOn, useTabChanges, type WebPage, webPage } from "./page";
 import { Page, PopOut, Ring } from "./shell";
 import { GLYPH } from "./vault";
 
@@ -40,7 +41,7 @@ function CopyBtn({ ctx, req, label }: { ctx: Ctx; req: CopyRequest; label: strin
 }
 
 /** A hidden value: reveal (digits and symbols marked), large type for passwords, copy. */
-function Secret({ ctx, label, value, copy, large }: { ctx: Ctx; label: string; value: string; copy?: CopyRequest; large?: string }) {
+export function Secret({ ctx, label, value, copy, large, more }: { ctx: Ctx; label: string; value: string; copy?: CopyRequest; large?: string; more?: ReactNode }) {
   const [show, setShow] = useState(false);
   const [big, setBig] = useState(false);
   return (
@@ -57,6 +58,7 @@ function Secret({ ctx, label, value, copy, large }: { ctx: Ctx; label: string; v
             </button>
           )}
           <CopyBtn ctx={ctx} req={copy ?? { text: value }} label={label} />
+          {more}
         </>
       }
     >
@@ -131,8 +133,8 @@ function useItem(id: string, ctx: Ctx) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: loads once per item (ctx changes with every state reload)
   useEffect(() => {
     callPopup("item", { id }).then(setData, (e) => {
-      ctx.notify(msg(e));
       ctx.go({ tab: "vault", page: "list" });
+      ctx.notify(msg(e), "error");
     });
   }, [id]);
   return [data, setData] as const;
@@ -155,20 +157,37 @@ function SignerLine({ signer }: { signer: VaultSigner }) {
 
 export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
   const [data, setData] = useItem(id, ctx);
-  const [tabId, setTabId] = useState<number | null>(null);
+  const [page, setPage] = useState<WebPage | null>(null);
+  /** The login is saved for the page. */
+  const [suggested, setSuggested] = useState(false);
+  const tabChanges = useTabChanges();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const back = () => ctx.go({ tab: "vault", page: "list" });
 
   useEffect(() => {
+    void tabChanges;
+    let alive = true;
+    const show = (p: WebPage | null, saved: boolean) => {
+      if (!alive) return;
+      setPage(p);
+      setSuggested(saved);
+    };
     activeTab()
       .then(async (tab) => {
-        if (!tab?.id || !tab.url?.startsWith("http")) return;
-        const r = await callPopup("items", { url: tab.url });
-        if (r.suggested.some((s) => s.id === id)) setTabId(tab.id);
+        const now = webPage(tab);
+        if (!now) return show(null, false);
+        const r = await callPopup("items", { url: now.url });
+        show(
+          now,
+          r.suggested.some((s) => s.id === id),
+        );
       })
       // No page to fill on, or locked meanwhile: the item shows without a Fill button.
-      .catch(() => {});
-  }, [id]);
+      .catch(() => show(null, false));
+    return () => {
+      alive = false;
+    };
+  }, [id, tabChanges]);
   const code = useTotp(id, !!data?.item.login?.totp);
 
   const i = data?.item;
@@ -183,12 +202,12 @@ export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
       setData((d) => (d ? { ...d, item: next } : d));
       ctx.notify(next.favorite ? "Added to favorites." : "Removed from favorites.");
     } catch (e) {
-      ctx.notify(msg(e));
+      ctx.notify(msg(e), "error");
     }
   }
 
-  const canFill = tabId !== null && !!(l?.password || l?.username);
-  // One filled button per page: "Fill on this page" when the item matches the site, else Edit.
+  const canFill = !!i && fillsOn({ kind, hasPassword: !!l?.password, username: l?.username ?? "" }, page, suggested);
+  // One filled button per page: "Fill on this page" when the item can be filled there, else Edit.
   const footer = data?.canWrite ? (
     <>
       <button type="button" className={canFill ? "btn" : "btn btn-primary"} onClick={() => ctx.go({ tab: "vault", page: "edit", id })}>
@@ -201,6 +220,7 @@ export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
     </>
   ) : undefined;
 
+  const expiry = i?.card ? [i.card.exp_month, i.card.exp_year].filter(Boolean).join("/") : "";
   const [first, second] = code ? splitCode(code.code) : ["", ""];
 
   return (
@@ -263,17 +283,8 @@ export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
             {data.offline && <OfflineBox itemId={id} name={i.name} mark={data.offline} ctx={ctx} onDiscarded={back} />}
             {/* L6: a deleted signer's vault keeps its fingerprint line (the label alone shows no fingerprint). */}
             {data.signer && <SignerLine signer={data.signer} />}
-            {canFill && (
-              <button
-                type="button"
-                className="btn btn-accent btn-block"
-                onClick={() =>
-                  callPopup("fill", { id, tabId: tabId! }).then(
-                    () => window.close(),
-                    (e) => ctx.notify(msg(e)),
-                  )
-                }
-              >
+            {canFill && page && (
+              <button type="button" className="btn btn-accent btn-block" onClick={() => void fillPage(ctx, id, page)}>
                 Fill on this page
               </button>
             )}
@@ -335,11 +346,15 @@ export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
 
           {i.card && (
             <Card title="Card details">
-              {i.card.cardholder_name && <Field label="Cardholder name">{i.card.cardholder_name}</Field>}
+              {i.card.cardholder_name && (
+                <Field label="Cardholder name" actions={<CopyBtn ctx={ctx} req={{ text: i.card.cardholder_name }} label="Cardholder name" />}>
+                  {i.card.cardholder_name}
+                </Field>
+              )}
               {i.card.number && <Secret ctx={ctx} label="Number" value={i.card.number} />}
               {(i.card.exp_month || i.card.exp_year) && (
-                <Field label="Expires">
-                  {i.card.exp_month}/{i.card.exp_year}
+                <Field label="Expires" actions={<CopyBtn ctx={ctx} req={{ text: expiry }} label="Expiry date" />}>
+                  {expiry}
                 </Field>
               )}
               {i.card.code && <Secret ctx={ctx} label="Security code" value={i.card.code} />}

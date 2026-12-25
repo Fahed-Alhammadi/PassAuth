@@ -283,8 +283,17 @@ test("Log out and Change server delete the list; removing the account deletes it
   // Change server (the sign-in screen's "Change server").
   await fake.local.set({ "offlineChanges:a1": { sealed: "x", count: 1 } });
   up();
+  const accounts = fake.local.data.get("accounts") as Record<string, object>;
+  await fake.local.set({ accounts: { ...accounts, a1: { ...accounts.a1, server: "https://old.test" } } });
   await vault.setServer("https://vault.test");
   expect(await stored()).toBeUndefined();
+});
+
+test("Change server with the address the account already has keeps the changes that wait", async () => {
+  await signedIn();
+  await fake.local.set({ "offlineChanges:a1": { sealed: "x", count: 1 } });
+  await vault.setServer("vault.test/");
+  expect(await stored()).toStrictEqual({ sealed: "x", count: 1 });
 });
 
 test("with a vault manifest, an offline change is sent with the vault's next manifest", async () => {

@@ -1,20 +1,22 @@
 /**
  * Vault tab: the item list. It stays mounted while an item is open (Main hides it), so the search, the filters and
  * the scroll position are still there on the way back; the data is reloaded then. Keyboard: ↓ from the search field
- * enters the list, ↑/↓ move between rows (one tab stop for the list), Enter fills on the page (or opens the item),
- * → opens it, Ctrl/⌘+C copies the password, with Shift the user name, with Alt the verification code.
+ * enters the list (Enter there acts on the first result), ↑/↓ move between rows (one tab stop for the list), Enter
+ * fills on the page (or opens the item), → opens it, Ctrl/⌘+C copies the password, with Shift the user name, with
+ * Alt the verification code.
  */
 
 import { Icon, type IconName, SiteIcon } from "@web/components/ui";
 import { type ItemKind, KIND_LABEL } from "@web/lib/types";
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { needsSiteAccess, SITE_ACCESS_TEXT } from "../shared/browser";
 import { callPopup } from "../shared/protocol";
 import type { ItemList, ItemSummary, OtherItem } from "../shared/types";
 import { AddSiteConfirm } from "./add-site";
-import { activeTab, type Ctx, hostOf, msg } from "./ctx";
+import { activeTab, type CopyField, type Ctx, hostOf, msg } from "./ctx";
 import { Notices } from "./notices";
 import { OfflineBadge } from "./offline";
+import { fillPage, fillsOn, useTabChanges, type WebPage, webPage } from "./page";
 import { searchItems } from "./search";
 import { Account, Menu, MenuItem, Page, PopOut } from "./shell";
 import { type ListFilter, NO_FILTER } from "./view-state";
@@ -24,16 +26,32 @@ const PLURAL: Record<ItemKind, string> = { login: "Logins", card: "Cards", ident
 /** Non-logins show what they are instead of a site icon. */
 export const GLYPH: Record<ItemKind, IconName> = { login: "globe", note: "note", card: "card", identity: "person", ssh_key: "terminal" };
 
-type Field = "username" | "password" | "totp";
-const FIELD_LABEL: Record<Field, string> = { username: "Username", password: "Password", totp: "Verification code" };
+const FIELD_LABEL: Record<CopyField, string> = { username: "Username", password: "Password", totp: "Verification code", cardNumber: "Card number", cardCode: "Security code" };
 
-/** The fields of a login row that can be copied. */
-const copyable = (i: ItemSummary): Field[] => (i.kind !== "login" ? [] : ([i.username ? "username" : null, i.hasPassword ? "password" : null, i.hasTotp ? "totp" : null].filter(Boolean) as Field[]));
+/** The fields of a row that can be copied: a login's, or a card's number and security code. */
+function copyable(i: ItemSummary): CopyField[] {
+  const has: [CopyField, unknown][] =
+    i.kind === "login"
+      ? [
+          ["username", i.username],
+          ["password", i.hasPassword],
+          ["totp", i.hasTotp],
+        ]
+      : i.kind === "card"
+        ? [
+            ["cardNumber", i.hasCardNumber],
+            ["cardCode", i.hasCardCode],
+          ]
+        : [];
+  return has.filter(([, there]) => there).map(([field]) => field);
+}
 
 /** "GitHub (alex)": rows of the same site differ by user name in every label. */
 const rowName = (i: ItemSummary) => (i.username ? `${i.name} (${i.username})` : i.name);
 
-export const filtering = (f: ListFilter) => !!f.query.trim() || !!f.kind || f.folder !== null || f.favorite || f.vault !== null;
+/** How many filters are set (the search text aside). */
+export const filterCount = (f: ListFilter) => [!!f.kind, f.folder !== null, f.favorite, f.vault !== null].filter(Boolean).length;
+export const filtering = (f: ListFilter) => !!f.query.trim() || filterCount(f) > 0;
 
 interface Row {
   key: string;
@@ -64,17 +82,20 @@ export function VaultList({
   onScroll: (top: number) => void;
 }) {
   const [data, setData] = useState<ItemList | null>(null);
-  const [tabId, setTabId] = useState<number | undefined>();
-  const [host, setHost] = useState("");
-  const [pageUrl, setPageUrl] = useState("");
+  /** The website the user is on (null: none, e.g. a browser page). PassAuth's own window follows the user's tab. */
+  const [page, setPage] = useState<WebPage | null>(null);
+  const tabChanges = useTabChanges();
+  const host = page ? hostOf(page.url) : "";
+  const pageUrl = page?.url ?? "";
   const [error, setError] = useState<string | null>(null);
   const [siteAccess, setSiteAccess] = useState(false);
-  const [showFilter, setShowFilter] = useState(!!(filter.kind || filter.folder !== null || filter.favorite || filter.vault !== null));
+  const [showFilter, setShowFilter] = useState(filterCount(filter) > 0);
   const [favOpen, setFavOpen] = useState<boolean | null>(null);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   /** Logins the page's site can be added to (`addSite:targets`), loaded when a search starts on a web page. */
   const [addable, setAddable] = useState<Set<string> | null>(null);
-  const [adding, setAdding] = useState<ItemSummary | null>(null);
+  /** "Fill" on a login not saved for the page: the question, about the page it was asked for (the list may follow the tab meanwhile). */
+  const [adding, setAdding] = useState<{ item: ItemSummary; page: WebPage } | null>(null);
   const bodyRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -82,23 +103,21 @@ export function VaultList({
   const lastScroll = useRef(scroll);
 
   useEffect(() => {
-    // `version` asks for a fresh load; the rows on screen stay until it arrives.
+    // `version` and `tabChanges` ask for a fresh load; the rows on screen stay until it arrives.
     void version;
+    void tabChanges;
     let alive = true;
     activeTab()
       .then((tab) => {
-        const url = tab?.url?.startsWith("http") ? tab.url : undefined;
+        const now = webPage(tab);
         if (alive) setSiteAccess(needsSiteAccess(tab));
-        if (alive && url) {
-          setHost(hostOf(url));
-          setPageUrl(url);
-          setTabId(tab?.id);
-        }
-        return callPopup("items", { url, ...(url && tab?.id !== undefined ? { tabId: tab.id } : {}) });
+        return callPopup("items", now ? { url: now.url, tabId: now.tabId } : {}).then((d) => ({ d, now }));
       })
       .then(
-        (d) => {
+        ({ d, now }) => {
           if (!alive) return;
+          // Together: the rows offered for a page are always that page's.
+          setPage(now);
           setData(d);
           setError(null);
         },
@@ -107,7 +126,7 @@ export function VaultList({
     return () => {
       alive = false;
     };
-  }, [version]);
+  }, [version, tabChanges]);
 
   // Back to where the list was: once the first load is drawn, and whenever it shows again.
   useLayoutEffect(() => {
@@ -125,27 +144,19 @@ export function VaultList({
     wasVisible.current = visible;
   }, [visible, activeKey]);
 
-  const fill = useCallback(
-    async (id: string) => {
-      if (tabId === undefined) return;
-      try {
-        await callPopup("fill", { id, tabId });
-        window.close();
-      } catch (e) {
-        ctx.notify(msg(e));
-      }
-    },
-    [tabId, ctx],
-  );
+  const fill = async (id: string) => {
+    if (page) await fillPage(ctx, id, page);
+  };
 
   const suggestedIds = new Set(data?.suggested.map((i) => i.id));
   const searching = filtering(filter);
 
-  // Fresh for every load of the list (an item edited or a site added since).
+  // Fresh for every load of the list (an item edited or a site added since) and every page.
   useEffect(() => {
     void version;
+    void pageUrl;
     setAddable(null);
-  }, [version]);
+  }, [version, pageUrl]);
   useEffect(() => {
     if (!searching || !pageUrl || addable) return;
     let alive = true;
@@ -172,12 +183,24 @@ export function VaultList({
   const addToExisting = () => pageUrl && ctx.go({ tab: "vault", page: "addSite", url: pageUrl });
   const rowsOf = (name: string, items: ItemSummary[]): Row[] =>
     items.map((item) => {
-      const fillable = item.kind === "login" && (item.hasPassword || !!item.username);
-      const canFill = suggestedIds.has(item.id) && fillable;
-      return { key: `${name}:${item.id}`, item, canFill, canAddSite: !canFill && fillable && tabId !== undefined && !!addable?.has(item.id) };
+      const canFill = fillsOn(item, page, suggestedIds.has(item.id));
+      const canAddSite = !canFill && item.kind === "login" && (item.hasPassword || !!item.username) && !!page && !!addable?.has(item.id);
+      return { key: `${name}:${item.id}`, item, canFill, canAddSite };
     });
+  const active = filterCount(filter);
+  /** Every filter off; the search text stays. */
+  const clearFilters = () => setFilter({ ...NO_FILTER, query: filter.query });
   if (data && searching) {
     sections.push({
+      ...(active
+        ? {
+            add: (
+              <button type="button" className="btn btn-text btn-sm" onClick={clearFilters}>
+                Clear filters
+              </button>
+            ),
+          }
+        : {}),
       title: filter.query.trim() ? "Search results" : "Filtered items",
       count: results.length,
       rows: rowsOf("r", results),
@@ -254,7 +277,12 @@ export function VaultList({
     mains[Math.min(n, mains.length - 1)]?.focus();
   };
 
+  /** Enter on a row: fill it into the page when it can be, else open it (never adds a site: that asks first). */
+  const act = (row: Row) => void (row.canFill ? fill(row.item.id) : ctx.go({ tab: "vault", page: "item", id: row.item.id }));
+
   function onListKey(e: KeyboardEvent<HTMLDivElement>) {
+    // An open row menu has its own keys (shell.tsx `Menu`), also while its button still has the focus.
+    if ((e.target as HTMLElement).closest('[role="menu"], [aria-haspopup="menu"][aria-expanded="true"]')) return;
     const el = (e.target as HTMLElement).closest<HTMLElement>(".item-row");
     const index = order.findIndex((r) => r.key === el?.dataset.row);
     const row = order[index];
@@ -264,10 +292,10 @@ export function VaultList({
     if (e.key === "ArrowDown" || e.key === "ArrowUp") focusRow(index + (e.key === "ArrowDown" ? 1 : -1));
     else if (e.key === "Home") focusRow(0);
     else if (e.key === "End") focusRow(order.length - 1);
-    else if (onMain && e.key === "Enter") void (row.canFill ? fill(row.item.id) : ctx.go({ tab: "vault", page: "item", id: row.item.id }));
+    else if (onMain && e.key === "Enter") act(row);
     else if (onMain && e.key === "ArrowRight") ctx.go({ tab: "vault", page: "item", id: row.item.id });
     else if (mod && e.code === "KeyC") {
-      const field: Field = e.altKey ? "totp" : e.shiftKey ? "username" : "password";
+      const field: CopyField = e.altKey ? "totp" : e.shiftKey ? "username" : "password";
       if (!copyable(row.item).includes(field)) return;
       void ctx.copy({ id: row.item.id, field }, FIELD_LABEL[field]);
     } else return;
@@ -324,9 +352,12 @@ export function VaultList({
             value={filter.query}
             onChange={(e) => setFilter({ ...filter, query: e.target.value })}
             onKeyDown={(e) => {
-              if (e.key !== "ArrowDown") return;
+              // Not while an input method is still composing a word (its Enter only confirms the word).
+              const first = e.key === "Enter" && !e.nativeEvent.isComposing && filter.query.trim() ? order[0] : undefined;
+              if (!first && e.key !== "ArrowDown") return;
               e.preventDefault();
-              focusRow(0);
+              if (first) act(first);
+              else focusRow(0);
             }}
             autoFocus={visible}
           />
@@ -337,9 +368,16 @@ export function VaultList({
           )}
         </label>
         <span id="search-help" className="sr-only">
-          Press the down arrow to move to the results.
+          Press Enter for the first result, or the down arrow to move to the results.
         </span>
-        <button type="button" className={`btn btn-icon${showFilter ? " on" : ""}`} aria-label="Filters" title="Filters" aria-expanded={showFilter} onClick={() => setShowFilter(!showFilter)}>
+        <button
+          type="button"
+          className={`btn btn-icon filter-btn${showFilter || active ? " on" : ""}${active ? " set" : ""}`}
+          aria-label={active ? `Filters, ${active} active` : "Filters"}
+          title={active ? `Filters, ${active} active` : "Filters"}
+          aria-expanded={showFilter}
+          onClick={() => setShowFilter(!showFilter)}
+        >
           <Icon name="filter" />
         </button>
       </div>
@@ -347,7 +385,7 @@ export function VaultList({
         <div className="filters">
           {/* biome-ignore lint/a11y/useSemanticElements: a row of toggle chips; a fieldset would bring its own border and spacing */}
           <div className="chips" role="group" aria-label="Show">
-            {chip("All", !filter.kind && !filter.favorite && filter.vault === null, () => setFilter({ ...filter, kind: "", favorite: false, vault: null }), "all")}
+            {chip("All", !active, clearFilters, "all")}
             {KINDS.map((k) => chip(PLURAL[k], filter.kind === k, () => setFilter({ ...filter, kind: filter.kind === k ? "" : k }), k))}
             {chip(
               <>
@@ -387,12 +425,13 @@ export function VaultList({
           {SITE_ACCESS_TEXT}
         </div>
       )}
-      <Notices ctx={ctx} data={data} tabId={tabId} />
-      {adding && pageUrl && (
+      <Notices ctx={ctx} data={data} tabId={page?.tabId} />
+      {data?.siteOff && <SiteOff off={data.siteOff} ctx={ctx} />}
+      {adding && (
         <AddSiteConfirm
-          item={adding}
-          url={pageUrl}
-          tabId={tabId}
+          item={adding.item}
+          url={adding.page.url}
+          page={adding.page}
           ctx={ctx}
           onClose={() => setAdding(null)}
           onDone={() => {
@@ -417,7 +456,14 @@ export function VaultList({
             {s.rows.length ? (
               <div className="list">
                 {s.rows.map((r) => (
-                  <ItemRow key={r.key} row={r} ctx={ctx} tabStop={r.key === tabStop} onFocusRow={setActiveKey} onFill={() => (r.canFill ? fill(r.item.id) : setAdding(r.item))} />
+                  <ItemRow
+                    key={r.key}
+                    row={r}
+                    ctx={ctx}
+                    tabStop={r.key === tabStop}
+                    onFocusRow={setActiveKey}
+                    onFill={() => (r.canFill ? fill(r.item.id) : page && setAdding({ item: r.item, page }))}
+                  />
                 ))}
               </div>
             ) : s.collapsed ? null : (
@@ -428,6 +474,40 @@ export function VaultList({
         {data?.others?.length && !searching ? <OtherItems items={data.others} /> : null}
       </div>
     </Page>
+  );
+}
+
+/** What the user once turned off on this site ("Hide on …", "Never for this site"), with the way back. */
+function SiteOff({ off, ctx }: { off: NonNullable<ItemList["siteOff"]>; ctx: Ctx }) {
+  const undo = (type: "hiddenSites:remove" | "neverSave:remove", done: string) =>
+    void callPopup(type, { domain: off.domain }).then(
+      () => {
+        // The settings page lists the same sites.
+        ctx.reload();
+        ctx.go({ tab: "vault", page: "list" });
+        ctx.notify(done);
+      },
+      (e) => ctx.notify(msg(e), "error"),
+    );
+  return (
+    <div className="site-off small muted">
+      {off.hidden && (
+        <p>
+          PassAuth is hidden on {off.domain}.{" "}
+          <button type="button" className="link" onClick={() => undo("hiddenSites:remove", `PassAuth shows again on ${off.domain}.`)}>
+            Show again
+          </button>
+        </p>
+      )}
+      {off.neverSave && (
+        <p>
+          PassAuth doesn't ask to save logins on {off.domain}.{" "}
+          <button type="button" className="link" onClick={() => undo("neverSave:remove", `PassAuth asks again on ${off.domain}.`)}>
+            Ask again
+          </button>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -578,21 +658,26 @@ function ItemRow({ row, ctx, tabStop, onFocusRow, onFill }: { row: Row; ctx: Ctx
         {row.canFill && <MenuItem onClick={onFill}>Fill on this page</MenuItem>}
         {row.canAddSite && <MenuItem onClick={onFill}>Fill and add this site…</MenuItem>}
         <MenuItem onClick={open}>View</MenuItem>
-        <MenuItem onClick={() => ctx.go({ tab: "vault", page: "edit", id: i.id })}>Edit</MenuItem>
-        <MenuItem
-          onClick={async () => {
-            try {
-              const r = await callPopup("item", { id: i.id });
-              await callPopup("updateItem", { id: i.id, item: { ...r.item, favorite: !i.favorite } });
-              ctx.notify(i.favorite ? "Removed from favorites." : "Added to favorites.");
-              ctx.go({ tab: "vault", page: "list" });
-            } catch (e) {
-              ctx.notify(msg(e));
-            }
-          }}
-        >
-          {i.favorite ? "Remove from favorites" : "Add to favorites"}
-        </MenuItem>
+        {/* An item in a vault the user may only view offers no change (as on its page). */}
+        {i.canWrite !== false && (
+          <>
+            <MenuItem onClick={() => ctx.go({ tab: "vault", page: "edit", id: i.id })}>Edit</MenuItem>
+            <MenuItem
+              onClick={async () => {
+                try {
+                  const r = await callPopup("item", { id: i.id });
+                  await callPopup("updateItem", { id: i.id, item: { ...r.item, favorite: !i.favorite } });
+                  ctx.notify(i.favorite ? "Removed from favorites." : "Added to favorites.");
+                  ctx.go({ tab: "vault", page: "list" });
+                } catch (e) {
+                  ctx.notify(msg(e), "error");
+                }
+              }}
+            >
+              {i.favorite ? "Remove from favorites" : "Add to favorites"}
+            </MenuItem>
+          </>
+        )}
       </Menu>
     </div>
   );

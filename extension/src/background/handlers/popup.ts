@@ -6,7 +6,7 @@ import type { LoginUrl } from "@web/lib/types";
 import { AppError, NOT_FOUND } from "../../shared/errors";
 import { logged, loggedAs } from "../../shared/log";
 import type { PasskeyWindowApi, PopupApi } from "../../shared/protocol";
-import type { Settings } from "../../shared/types";
+import type { ItemList, Settings } from "../../shared/types";
 import { touch } from "../activity";
 import { addSite, addSiteTargets } from "../add-site";
 import { SERVER_UPDATE_TEXT } from "../api";
@@ -17,6 +17,7 @@ import { afterUnlock, orderedMatches } from "../commands";
 import { createDeviceRequest, discardDeviceSession, keyDeviceTwoStep, pollDeviceRequest, startDeviceSignIn, verifyDeviceTwoStep } from "../device-sign-in";
 import { fill } from "../fill";
 import { fillProblem } from "../fill-problems";
+import { noteGenerated, recentPasswords } from "../generated";
 import { ROLLBACK_ITEM_TEXT } from "../item-revs";
 import { markUsed } from "../last-used";
 import { ensureLive } from "../live-sync";
@@ -26,9 +27,11 @@ import { accountNotices, allowedTimeout, enforceTimeoutPolicy, TIMEOUT_LOWERED_K
 import type { Handlers } from "../router";
 import type { SenderKind } from "../senders";
 import { answerSignIn, refreshSignInRequests, signInRequests } from "../sign-in-requests";
-import { regexError } from "../site";
+import { moveSignIn } from "../sign-in-window";
+import { baseDomain, parse, regexError } from "../site";
+import { isHidden } from "../sites";
 import { activeId, getSettings, local } from "../storage";
-import { cancelKeySignIn, keyPageOffered, keySignInStatus, startKeySignIn } from "../two-step-key";
+import { cancelKeySignIn, keyPageOffered, keySignInStatus, resetKeySignIn, startKeySignIn } from "../two-step-key";
 import * as vault from "../vault";
 
 const POPUP: readonly SenderKind[] = ["popup"];
@@ -45,6 +48,15 @@ function refusedPatterns(urls: readonly LoginUrl[], defaultMatch: Settings["defa
     if (error) out[n] = error;
   });
   return out;
+}
+
+/** What the user turned off on the page's site (hidden there, or never asked to save): the vault list says so. */
+async function siteOff(url: string): Promise<ItemList["siteOff"]> {
+  const domain = baseDomain(parse(url)?.hostname ?? "");
+  const { hiddenSites, neverSave, settings } = await local.get();
+  const hidden = isHidden(hiddenSites, domain);
+  const never = settings.askToSave && !!domain && neverSave.includes(domain);
+  return hidden || never ? { domain, ...(hidden ? { hidden } : {}), ...(never ? { neverSave: never } : {}) } : undefined;
 }
 
 const entry = (id: string) => {
@@ -76,6 +88,15 @@ export const popupHandlers = {
   login: { from: POPUP, activity: "force", run: ({ email, password, secretKey }) => vault.login(email, password, secretKey) },
   verify2fa: { from: POPUP, activity: "force", run: ({ token, provider, code, remember }) => vault.verifyTwoFactor(token, provider, code, remember) },
   email2fa: { from: POPUP, run: ({ token }) => vault.sendTwoFactorEmail(token) },
+  "signIn:pending": { from: POPUP, run: () => vault.pendingSignIn() },
+  "signIn:window": { from: POPUP, run: ({ windowId }) => moveSignIn(typeof windowId === "number" ? windowId : undefined) },
+  "signIn:cancel": {
+    from: POPUP,
+    async run() {
+      vault.dropPendingSignIn();
+      await resetKeySignIn();
+    },
+  },
   "twoStepKey:start": { from: POPUP, activity: "force", run: ({ email, challenge, remember }) => startKeySignIn(String(email), challenge, remember === true) },
   "twoStepKey:status": { from: POPUP, run: () => keySignInStatus() },
   "twoStepKey:cancel": { from: POPUP, run: () => cancelKeySignIn() },
@@ -99,6 +120,7 @@ export const popupHandlers = {
       const others = vault.otherItems();
       const outdated = await vault.serverNeedsUpdate();
       const problem = url && tabId !== undefined ? await fillProblem(tabId, url) : undefined;
+      const off = url ? await siteOff(url) : undefined;
       const offline = vault.offlineSummary();
       const offlineNotice = vault.offlineNotice();
       return {
@@ -113,6 +135,7 @@ export const popupHandlers = {
         ...(others.length ? { others } : {}),
         ...(outdated ? { serverProblem: SERVER_UPDATE_TEXT } : {}),
         ...(problem ? { fillProblem: problem } : {}),
+        ...(off ? { siteOff: off } : {}),
         ...(offline ? { offline } : {}),
         ...(offlineNotice ? { offlineNotice } : {}),
       };
@@ -195,14 +218,29 @@ export const popupHandlers = {
     unlock: true,
     activity: "restart",
     async run({ id, field }) {
-      const login = vault.getEntry(id)?.item.login;
-      const value = field === "totp" ? (login?.totp ? vault.totp(login.totp).code : "") : (login?.[field] ?? "");
+      const { login, card } = vault.getEntry(id)?.item ?? {};
+      const value =
+        field === "totp"
+          ? login?.totp
+            ? vault.totp(login.totp).code
+            : ""
+          : ((field === "cardNumber" ? card?.number : field === "cardCode" ? card?.code : field === "username" || field === "password" ? login?.[field] : "") ?? "");
       if (!value) throw new AppError(NOT_FOUND, "Nothing to copy.");
       await copy(value);
       // Copying a login's field counts as using it (suggestions, the right-click menu and the fill shortcut put it first).
       void markUsed(await activeId(), id).catch(logged("Noting the login as used"));
     },
   },
+  copyGenerated: {
+    from: POPUP,
+    unlock: true,
+    activity: "restart",
+    async run({ text, url }) {
+      await copy(text);
+      await noteGenerated(text, url).catch(logged("Keeping a generated password"));
+    },
+  },
+  "generated:list": { from: POPUP, unlock: true, run: () => recentPasswords() },
   "account:add": { from: POPUP, activity: "restart", run: () => vault.addAccount() },
   "account:switch": { from: POPUP, activity: "restart", run: ({ id }) => vault.switchAccount(id) },
   "account:cancelAdd": { from: POPUP, activity: "restart", run: () => vault.cancelAddAccount() },

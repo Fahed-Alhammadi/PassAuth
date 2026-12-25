@@ -34,6 +34,7 @@ export async function newItem(kind: ItemKind, prefill?: Prefill): Promise<Item> 
       item.login.urls = [{ url: page.origin, match: "default" }];
     }
     if (prefill?.username) item.login.username = prefill.username;
+    if (prefill?.password) item.login.password = prefill.password;
   }
   if (item.identity && prefill?.username) item.identity.username = prefill.username;
   return item;
@@ -64,7 +65,11 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
   }, []);
   const defaultMatch = ctx.state.settings.defaultMatch;
   // Reopened with a draft: it is unsaved work from the start.
-  const [dirty, setDirty] = useState(!!draft);
+  // (So is a new login that starts with a generated password.)
+  const unsaved = !!draft || !!prefill?.password;
+  const [dirty, setDirty] = useState(unsaved);
+  /** The item is in a vault the user may only view: why, instead of a form that could never be saved. */
+  const [viewOnly, setViewOnly] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   // The new item's id, kept for this editor (and its draft): saving again after a failure or a timeout can't create it twice.
   const newId = useRef(draft?.newId ?? crypto.randomUUID());
@@ -80,14 +85,29 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: loads once per item or new kind (ctx and prefill change with every state reload)
   useEffect(() => {
+    // Left before it was loaded: the draft is another page's by now.
+    let live = true;
     (async () => {
       const info = await callPopup("editorInfo");
       if (id) {
         const r = await callPopup("item", { id });
+        if (!live) return;
+        if (!r.canWrite) {
+          saveDraft(null);
+          setDirty(false);
+          return setViewOnly(r.vaultName);
+        }
         return setInit({ item: structuredClone(draft?.item ?? r.item), vaults: [], vaultId: r.vaultId, folders: info.folders });
       }
-      setInit({ item: draft ? structuredClone(draft.item) : await newItem(kind ?? "login", prefill), vaults: info.vaults, vaultId: info.defaultVault, folders: info.folders });
-    })().catch((e) => ctx.notify(msg(e)));
+      const item = draft ? structuredClone(draft.item) : await newItem(kind ?? "login", prefill);
+      if (!live) return;
+      // Kept from the start: the password would be lost with the popup, and it isn't part of the stored route.
+      if (!draft && prefill?.password) saveDraft({ key, item, newId: newId.current });
+      setInit({ item, vaults: info.vaults, vaultId: info.defaultVault, folders: info.folders });
+    })().catch((e) => live && ctx.notify(msg(e), "error"));
+    return () => {
+      live = false;
+    };
   }, [id, kind]);
 
   // Closing the pop-out window with unsaved changes: the browser asks (a toolbar popup closes without asking).
@@ -101,6 +121,16 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
   const label = KIND_LABEL[init ? kindOf(init.item) : (kind ?? "login")].toLowerCase();
   return (
     <Page title={id ? `Edit ${label}` : `New ${label}`} onBack={leave}>
+      {viewOnly !== null && (
+        <>
+          <div className="alert alert-info" role="status">
+            You can only view items in {viewOnly}. Ask the vault's owner if you need to change them.
+          </div>
+          <button type="button" className="btn btn-primary btn-block" onClick={() => done(id)}>
+            Back to the item
+          </button>
+        </>
+      )}
       {init && (
         <div className="pop-editor">
           <ItemEditor
@@ -110,7 +140,7 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
             defaultVault={init.vaultId}
             folders={init.folders}
             generate={generateWithSaved}
-            onDirtyChange={(d) => setDirty(d || !!draft)}
+            onDirtyChange={(d) => setDirty(d || unsaved)}
             onChange={(item) => saveDraft({ key, item, ...(id ? {} : { newId: newId.current }) })}
             {...(core ? { websiteNote: (url: string, match: Parameters<typeof patternNote>[2]) => patternNote(core, url, match, defaultMatch) } : {})}
             {...(core ? { totpNote: (key: string) => <TotpNote problem={totpKeyProblem(core.totpCode, key)} /> } : {})}

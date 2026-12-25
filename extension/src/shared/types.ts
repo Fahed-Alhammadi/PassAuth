@@ -47,7 +47,7 @@ export interface PopupState {
   name: string;
   /** The active account's profile picture (a data URL), when it has one; else its initials are shown. */
   avatar?: string;
-  /** The account is unlocked and its server has profile pictures (feature `avatar`): Change picture / Remove are offered. */
+  /** Only while unlocked: whether the server has profile pictures (feature `avatar`); absent while its features aren't known. */
   avatarEditable?: boolean;
   server: string;
   email: string;
@@ -74,8 +74,29 @@ export interface PopupState {
   timeoutLowered?: VaultTimeout;
   /** Website icons from the server: the "Show website icons" setting, and the server offers them (api.ts `siteIconsShown`). */
   iconsShown?: boolean;
-  /** The server lets another device approve a sign-in (`login_with_device`): the sign-in screen offers it. */
+  /** Whether the server offers website icons at all, whatever the setting says (absent: not known, it can't be reached). */
+  iconsOffered?: boolean;
+  /** Only while signed out: whether the server lets another device approve a sign-in (`login_with_device`; absent: not known). */
   deviceSignIn?: boolean;
+  /** Only while signed out: whether the server takes new accounts (`signups_allowed`; absent: not known). */
+  signUps?: boolean;
+}
+
+/** A sign-in waiting for its two-step code in the worker's memory: what a reopened popup or PassAuth's own window goes on with. */
+export interface PendingSignIn {
+  email: string;
+  challenge: TwoFactorChallenge;
+  /** A code was emailed for it. */
+  emailed: boolean;
+}
+
+/** A generated password that was copied or filled lately (background/generated.ts), newest first. */
+export interface RecentPassword {
+  value: string;
+  /** When (ms). */
+  at: number;
+  /** The web origin of the page it was made on, when there was one. */
+  url?: string;
 }
 
 /** What the server's policies ask of the active account (`GET /account` `policy_violations`), as popup notices. */
@@ -112,6 +133,11 @@ export interface ItemSummary {
   favorite: boolean;
   hasPassword: boolean;
   hasTotp: boolean;
+  /** Cards: the card has a number, a security code (what the row's menu can copy; never the values). */
+  hasCardNumber?: boolean;
+  hasCardCode?: boolean;
+  /** false: the user may only view items in its vault, so nothing here offers a change. */
+  canWrite?: boolean;
   passkeys: number;
   vaultName: string;
   /** Vault id (the popup's vault filter). */
@@ -175,6 +201,8 @@ export interface OtherItem {
 export interface ItemList {
   suggested: ItemSummary[];
   all: ItemSummary[];
+  /** What the user turned off on the page's site (its base domain `domain`): the inline menu and fill entries, the save prompt. */
+  siteOff?: { domain: string; hidden?: boolean; neverSave?: boolean };
   /** Vaults shared with the account and waiting to be accepted (in the web vault), and which ones (for dismissing the notice). */
   invitations?: { count: number; key: string };
   /** Why the last fill from the page's inline menu, right-click menu or shortcut didn't work on the tab's page (no secrets). */

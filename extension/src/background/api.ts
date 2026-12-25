@@ -277,6 +277,8 @@ export interface ServerConfig {
   policies?: unknown;
   /** The admin's limits (`max_import_items`, …). */
   limits?: unknown;
+  /** Whether anyone may create an account (false: invitations only). */
+  signups_allowed?: unknown;
 }
 
 /** `GET /api/config` of a server (unauthenticated), or null when no PassAuth server answers. */
@@ -302,6 +304,8 @@ export interface ServerInfo {
   policies: unknown;
   /** The admin's limits, raw (`max_import_items` for the old-trash batches: manifests.ts `purgeBatch`). */
   limits?: unknown;
+  /** Whether the server takes new accounts (absent: it didn't say). */
+  signUps?: boolean;
 }
 
 /** Signed sharing: every server from 0.12.0 lists it, and this app needs it. */
@@ -366,6 +370,7 @@ const readInfo = (cfg: ServerConfig): ServerInfo => ({
   features: new Set(Array.isArray(cfg.features) ? cfg.features.filter((f): f is string => typeof f === "string") : []),
   policies: cfg.policies ?? null,
   limits: cfg.limits ?? null,
+  ...(typeof cfg.signups_allowed === "boolean" ? { signUps: cfg.signups_allowed } : {}),
 });
 
 // Feature detection (API contract v2): what a server supports comes from its `features` list, never from its version

@@ -383,7 +383,9 @@ export async function answer(sender: Sender, nonce: string, accept: "save" | "ne
   if (accept === "never") {
     const site = baseDomain(parse(p.url)?.hostname ?? "");
     await local.update((l) => ({ neverSave: [...new Set([...l.neverSave, site])] }));
-    return finish();
+    const done = await finish();
+    await notifyTab(tabId, pageText`PassAuth won't ask to save on ${hostText(site)}. You can change this in PassAuth's settings.`);
+    return done;
   }
   if (accept !== "save") return finish();
   const addTo = typeof target === "string" ? p.addTo?.find((t) => t.id === target) : undefined;

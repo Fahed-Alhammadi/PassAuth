@@ -106,7 +106,7 @@ export function Files({ itemId, item, ctx }: { itemId: string; item: Item; ctx: 
       ctx.notify(`${att.name} downloaded.`);
     } catch (e) {
       if (e instanceof MissingFile) setMissing((old) => new Set(old).add(att.id));
-      if (!(e instanceof TransferCancelled)) ctx.notify(fileError(e));
+      if (!(e instanceof TransferCancelled)) ctx.notify(fileError(e), "error");
     } finally {
       if (abort.current === stop) abort.current = null;
       setBusy(null);
