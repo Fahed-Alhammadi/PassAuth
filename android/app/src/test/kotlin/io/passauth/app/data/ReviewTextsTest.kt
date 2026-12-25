@@ -59,7 +59,7 @@ class ReviewTextsTest {
     @Test
     fun aListFromAnotherRecordIsJoinedWithoutLosingAChange() {
         val mine = OfflineList(changes = listOf(edit("1", "Mine")))
-        val out = OfflineChanges.joined(mine, listOf(edit("1", "Older"), edit("2", "Two"))) { "new-${it.itemId}" to "c-new" }
+        val out = OfflineChanges.joined(mine, listOf(edit("1", "Older").copy(id = "older"), edit("2", "Two").copy(id = "two"))) { "new-${it.itemId}" to "c-new" }
         assertEquals(listOf("1", "new-1", "2"), out.changes.map { it.itemId })
         assertEquals("Older" + OfflineChanges.COPY_SUFFIX, OfflineChanges.name(out.of("new-1")!!.item!!))
         assertEquals(ChangeKind.Create, out.of("new-1")!!.kind)

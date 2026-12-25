@@ -260,6 +260,79 @@ class RepositoryTest {
         assertNotNull(repo.vault.value)
     }
 
+    /** Lock, unlock, lock while a request has no answer: the first lock's end must not undo the second one. */
+    @Test
+    fun aSecondLockCatchesTheUnlockThatWaitedForTheFirst() = phone().run {
+        server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        val seen = mutableListOf<Status>()
+        silence("/items")
+        coroutineScope {
+            val save = async { repo.createItem(login("Bank"), null) }
+            until("the save is on its way") { server.count("POST /items") == 1 }
+            launch { repo.lock() }
+            until("closed") { repo.state.value.status == Status.Locked }
+            val watch = launch { repo.state.collect { seen += it.status } }
+            val unlock = launch { repo.unlock(PASSWORD, null) }
+            until("the unlock waits") { repo.unlocking }
+            val lock = launch { repo.lockAll() }
+            blocked.countDown()
+            listOf(save, unlock, lock).forEach { it.join() }
+            watch.cancel()
+        }
+        assertFalse("it never opened", Status.Unlocked in seen)
+        until("locked") { repo.state.value.status == Status.Locked }
+        assertNull(repo.vault.value)
+        assertFalse(repo.unlocking)
+        repo.unlock(PASSWORD, null)
+        until("nothing keeps it closed") { repo.state.value.status == Status.Unlocked }
+        assertNotNull(repo.vault.value)
+    }
+
+    /** "Never" keeps the keys on the phone: a lock takes them away before it waits, or the app's next start would open the vault. */
+    @Test
+    fun aLockThatWaitsLeavesNoKeysOnThePhone() = phone().run {
+        server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        repo.updateSettings { it.copy(vaultTimeout = VaultTimeout.Never) }
+        assertNotNull(store.get().active!!.persistedKeys)
+        silence("/items")
+        coroutineScope {
+            launch { repo.createItem(login("Bank"), null) }
+            until("the save is on its way") { server.count("POST /items") == 1 }
+            val lock = launch { repo.lock() }
+            until("the kept keys are gone") { store.get().active!!.persistedKeys == null }
+            assertFalse(lock.isCompleted)
+            blocked.countDown()
+        }
+        assertNull(store.get().active!!.persistedKeys)
+    }
+
+    /** A sign-in to a second account that ends after every account was signed out is signed out too. */
+    @Test
+    fun signingOutEverythingCatchesASignInUnderWay() {
+        val work = FakeVaultServer("https://work.example.com")
+        phone(work).run {
+            server.addAccount(EMAIL, PASSWORD)
+            val (b, _, _) = work.addAccount("b@example.com", PASSWORD)
+            signIn(server, EMAIL, PASSWORD)
+            repo.addAccount()
+            repo.setServer(work.url)
+            val gate = CountDownLatch(1)
+            work.after = { _, p -> if (p == "/auth/login/finish") gate.await() }
+            coroutineScope {
+                launch { runCatching { repo.login("b@example.com", PASSWORD, null) } }
+                until("signing in") { work.count("POST /auth/login/finish") == 1 }
+                val out = launch { repo.logoutAll() }
+                until("the first account is signed out") { store.get().accounts.values.none { it.tokens != null } }
+                gate.countDown()
+                out.join()
+            }
+            assertTrue(store.get().accounts.values.none { it.tokens != null })
+            until("its session ended") { b.sessions == 0 }
+        }
+    }
+
     @Test
     fun aSyncWithoutAnAnswerHoldsNeitherTheLockNorTheUnlockUp() = phone().run {
         server.addAccount(EMAIL, PASSWORD)
@@ -463,6 +536,22 @@ class RepositoryTest {
         assertNotNull(repo.vault.value!!.get(kept))
     }
 
+    /** The end of the old session is handled a moment later: it must not lock the session of a sign-in made meanwhile. */
+    @Test
+    fun theEndOfAnOldSessionLeavesANewSignInOpen() = phone().run {
+        val (a, _, _) = server.addAccount(EMAIL, PASSWORD)
+        repeat(5) {
+            signIn(server, EMAIL, PASSWORD)
+            until("signed in") { repo.state.value.status == Status.Unlocked }
+            server.endSession(a)
+            runCatching { repo.sync() }
+            repo.login(EMAIL, PASSWORD, null)
+            delay(50)
+            assertEquals(Status.Unlocked, repo.state.value.status)
+            assertNotNull(repo.vault.value)
+        }
+    }
+
     /** One change made offline, then the server ends the session. */
     private suspend fun TestPhone.signedOutWithAChange(a: ServerAccount): String {
         signIn(server, EMAIL, PASSWORD)
@@ -492,6 +581,7 @@ class RepositoryTest {
             answer.join()
         }
         assertEquals("nothing was lost", 1, repo.state.value.pendingChanges)
+        until("the session it opened was ended") { server.accounts[1].sessions == 0 }
         coroutineScope {
             launch {
                 until("the question") { repo.lostChanges.value != null }
@@ -504,6 +594,26 @@ class RepositoryTest {
         repo.createItem(login("B's own"), null)
         until("one change of its own") { repo.state.value.pendingChanges == 1 }
         assertEquals(listOf("B's own"), repo.vault.value!!.entries.map { it.item.name })
+    }
+
+    /** A list that can't be read as one (not another account's) never blocks the sign-in. */
+    @Test
+    fun aDamagedListDoesNotStopTheSignIn() = phone().run {
+        val (a, _, _) = server.addAccount(EMAIL, PASSWORD)
+        val record = signedOutWithAChange(a)
+        assertTrue(store.offlineChanges(record).write { "%%%" })
+        assertEquals(LoginResult.Done, repo.login(EMAIL, PASSWORD, null))
+        until("signed in") { repo.state.value.status == Status.Unlocked }
+    }
+
+    /** The app was ended after the list had moved and before the old record went: the next sign-in finds both. */
+    @Test
+    fun aListThatHasMovedAlreadyIsNotJoinedTwice() {
+        val c = OfflineChange("c1", ChangeKind.Create, "v1", "i1", null, ItemCodec.encodeJson(login("Offline")), null, 1)
+        val list = OfflineList(changes = listOf(c))
+        assertEquals(list, OfflineChanges.joined(list, listOf(c)) { "i2" to "c2" })
+        val other = c.copy(id = "c9")
+        assertEquals(listOf("i1", "i2"), OfflineChanges.joined(list, listOf(other)) { "i2" to "c2" }.changes.map { it.itemId })
     }
 
     @Test

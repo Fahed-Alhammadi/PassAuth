@@ -296,6 +296,8 @@ object OfflineChanges {
     fun joined(list: OfflineList, moved: List<OfflineChange>, newIds: (OfflineChange) -> Pair<String, String>): OfflineList {
         var out = list
         for (c in moved) {
+            // Moved already: the app was ended before the old record went.
+            if (out.changes.any { it.id == c.id }) continue
             val both = out.of(c.itemId) != null
             if (both && c.item == null) continue
             val (item, change) = newIds(c)

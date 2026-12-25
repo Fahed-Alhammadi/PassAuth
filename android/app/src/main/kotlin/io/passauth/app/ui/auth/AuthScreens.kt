@@ -829,9 +829,13 @@ class UnlockUi internal constructor(ctx: UiCtx) {
         ctx.scope.launch {
             try {
                 ctx.repo.unlock(password, secretKey.ifBlank { null })
+                password = ""
+                secretKey = ""
             } catch (e: Exception) {
                 askedKey = SecretKeyAsk.after(e, askedKey)
                 error = errorMessage(e)
+            } finally {
+                // Also after an unlock that a lock overtook: the form stays and must work again.
                 busy = false
             }
         }
@@ -855,10 +859,13 @@ class UnlockUi internal constructor(ctx: UiCtx) {
                 }
                 val ok = ctx.activity.authenticate(cipher, "Unlock PassAuth", state.email) ?: return@launch
                 busy = true
-                ctx.repo.unlockWithBiometric(ok)
+                try {
+                    ctx.repo.unlockWithBiometric(ok)
+                } finally {
+                    busy = false
+                }
             } catch (e: Exception) {
                 error = errorMessage(e)
-                busy = false
             }
         }
     }

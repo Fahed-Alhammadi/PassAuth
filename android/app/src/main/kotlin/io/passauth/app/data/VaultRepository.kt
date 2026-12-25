@@ -384,8 +384,15 @@ class VaultRepository(
      * Accounts being locked or signed out. Written without [mutex], so locking shows at once: such an account
      * counts as locked everywhere ([state], [vault], the autofill and passkey services) although a request in
      * progress still uses its keys. They are freed under [mutex] once that request has ended ([closeNow]).
+     * Counted: a second lock that comes while the first still waits (an unlock may wait between them) keeps its own mark.
      */
-    private val closing = MutableStateFlow<Set<String>>(emptySet())
+    private val closing = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    /** Unlocks under way (also one that waits for [mutex]): [unlocking]. */
+    private val unlocks = java.util.concurrent.atomic.AtomicInteger()
+
+    /** An unlock was asked for and isn't done: a lock that comes now must still win, although nothing is unlocked yet ([LockManager]). */
+    val unlocking: Boolean get() = unlocks.get() > 0
     private var vaultKeys = mapOf<String, VaultKey>()
 
     /** The vault headers [vaultKeys] were opened from (a changed header opens the key again). */
@@ -493,7 +500,7 @@ class VaultRepository(
     /** Profile pictures kept on this device, decoded, by account record id. */
     private val _avatars = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
 
-    val state: StateFlow<AppState> = combine(store.data, sessionIds, closing, gated, _avatars) { s, open, shut, g, pics -> toState(s, open - shut, g, pics) }
+    val state: StateFlow<AppState> = combine(store.data, sessionIds, closing, gated, _avatars) { s, open, shut, g, pics -> toState(s, open - shut.keys, g, pics) }
         .stateIn(scope, SharingStarted.Eagerly, AppState())
 
     /**
@@ -503,7 +510,7 @@ class VaultRepository(
      */
     val unsavedSecretKey: StateFlow<UnsavedSecretKey?> = combine(store.data, sessionIds, closing) { s, open, shut ->
         val a = s.active
-        if (a == null || s.activeId !in open - shut) null else s.unsavedKey(s.activeId)?.let { UnsavedSecretKey(it.key, a.server, a.email) }
+        if (a == null || s.activeId !in open - shut.keys) null else s.unsavedKey(s.activeId)?.let { UnsavedSecretKey(it.key, a.server, a.email) }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
     /** The user has saved the new Secret Key [key]: it isn't shown again. */
@@ -513,7 +520,10 @@ class VaultRepository(
 
     init {
         // Runs later: the request that noticed it may hold the lock.
-        api.onSessionLost = { id -> scope.launch { closeNow(setOf(id)) } }
+        api.onSessionLost = { id ->
+            // Not the session of a sign-in that came in between.
+            scope.launch { closeNow(setOf(id)) { store.get().accounts[id]?.tokens == null } }
+        }
         // The server requires two-step login first: the app shows only the setup screen for that account.
         api.onTwoStepRequired = { id -> gated.update { it + id } }
         // Pictures kept on this device: read for the listed records; files of records gone are deleted.
@@ -870,15 +880,13 @@ class VaultRepository(
             // Changes waiting on these records: this account's own stay (or move here), another account's can never be sent.
             val own = keptList(id, account)
             val others = dupes.associateWith { keptList(it, account) }
-            val gone = others.filterValues { it is KeptList.Foreign || it is KeptList.Unreadable }.keys + listOfNotNull(id.takeIf { own is KeptList.Foreign })
-            val lost = gone.sumOf { before.accounts[it]?.pendingChanges ?: 0 }
-            if (lost > 0 && !confirmLoss(lost)) {
-                signOutLater(id, result)
-                throw UserException(OfflineChanges.SIGN_IN_STOPPED)
-            }
             val copyOwner = readSnapshot(id)?.bundle?.let { Stored.bundleUserId(it.toString()) }
             // The copy and the list of another account that was signed in on this record.
-            if (own is KeptList.Foreign || (own is KeptList.None && copyOwner != null && copyOwner != bundleAccountId(bundle))) deleteLocalCopy(id)
+            val foreign = own is KeptList.Foreign || (own !is KeptList.Mine && copyOwner != null && copyOwner != bundleAccountId(bundle))
+            val gone = others.filterValues { it is KeptList.Foreign || it is KeptList.Unreadable }.keys + listOfNotNull(id.takeIf { foreign })
+            val lost = gone.sumOf { before.accounts[it]?.pendingChanges ?: 0 }
+            if (lost > 0 && !confirmLoss(lost)) throw UserException(OfflineChanges.SIGN_IN_STOPPED)
+            if (foreign) deleteLocalCopy(id)
             var changes = (own as? KeptList.Mine)?.list ?: OfflineList()
             val moved = others.values.filterIsInstance<KeptList.Mine>().flatMap { it.list.changes }
             if (moved.isNotEmpty()) {
@@ -899,7 +907,11 @@ class VaultRepository(
             opened = true
             openSession(id, Session(bundleAccountId(bundle), account))
         } finally {
-            if (!opened) account.destroy()
+            if (!opened) {
+                account.destroy()
+                // The session the server just opened won't be used.
+                signOutLater(id, result)
+            }
         }
     }
 
@@ -920,14 +932,16 @@ class VaultRepository(
         SealedFile.Read.Missing -> KeptList.None
         SealedFile.Read.Unreadable -> KeptList.Unreadable
         is SealedFile.Read.Text -> {
-            val text = try {
-                core { account.openOfflineChanges(r.text) }
+            try {
+                val text = core { account.openOfflineChanges(r.text) }
+                KeptList.Mine(AppJson.decodeFromString(OfflineList.serializer(), text))
             } catch (_: CoreException.DecryptFailed) {
-                null
-            }
-            when {
-                text == null -> KeptList.Foreign
-                else -> runCatching { AppJson.decodeFromString(OfflineList.serializer(), text) }.fold({ KeptList.Mine(it) }, { KeptList.Unreadable })
+                KeptList.Foreign
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Damaged: whose it is can't be said, and it must not stop the sign-in.
+                KeptList.Unreadable
             }
         }
     }
@@ -1199,8 +1213,18 @@ class VaultRepository(
 
     // ------------------------------------------------------------- unlock
 
+    /** [block], an unlock, counted from when it was asked for ([unlocking]). */
+    private suspend fun opening(block: suspend () -> Unit) {
+        unlocks.incrementAndGet()
+        try {
+            mutex.withLock { block() }
+        } finally {
+            unlocks.decrementAndGet()
+        }
+    }
+
     suspend fun unlock(password: String, secretKey: String?) {
-        mutex.withLock {
+        opening {
             val s = store.get()
             val id = s.activeId
             val a = s.active ?: throw UserException("Sign in first.")
@@ -1271,7 +1295,7 @@ class VaultRepository(
     suspend fun biometricBlob(): Pair<String, Sealed>? = store.get().let { s -> s.active?.biometric?.let { s.activeId to it } }
 
     suspend fun unlockWithBiometric(cipher: Cipher) {
-        mutex.withLock {
+        opening {
             val s = store.get()
             val id = s.activeId
             val a = s.active ?: throw UserException("Sign in first.")
@@ -1346,7 +1370,6 @@ class VaultRepository(
         sessionIds.value = sessions.keys.toSet()
         store.updateAccount(id) { it.copy(persistedKeys = null) }
         if (id == store.get().activeId) unloadVault()
-        closing.update { it - id }
     }
 
     /** Is account [id] unlocked, and not being locked? */
@@ -1384,27 +1407,44 @@ class VaultRepository(
     /** Every account this phone knows, also one whose unlock hasn't finished: it stays locked. */
     private fun knownIds(): Set<String> = sessionIds.value + state.value.accounts.map { it.id } + state.value.activeId
 
-    /** These accounts count as locked from now on ([closing]). */
+    /** These accounts count as locked from now on ([closing]), until [closed] is called once for them. */
     private fun hide(ids: Set<String>) {
-        closing.update { it + ids }
+        closing.update { it + ids.associateWith { id -> (it[id] ?: 0) + 1 } }
         publish()
         if (_shown.value == null) onVaultClosed?.invoke()
+    }
+
+    /** The keys that one [hide] of [ids] announced are gone. */
+    private fun closed(ids: Set<String>) {
+        closing.update { now -> now.mapValues { (id, n) -> if (id in ids) n - 1 else n }.filterValues { it > 0 } }
     }
 
     /**
      * Lock [ids]: at once for everything that looks at the vault ([hide]); their keys are freed when the request in
      * progress has ended (a save that gets no answer still reaches the offline list). In the app's scope: a caller
-     * that goes away doesn't leave keys behind.
+     * that goes away doesn't leave keys behind. [still]: asked when it is this lock's turn; false leaves them as they are.
      */
-    private suspend fun closeNow(ids: Set<String>) {
+    private suspend fun closeNow(ids: Set<String>, still: suspend () -> Boolean = { true }) {
         hide(ids)
-        scope.async {
-            mutex.withLock {
-                ids.filter { sessions.containsKey(it) }.forEach { closeSession(it) }
-                if (activeId() in ids) unloadVault()
-                closing.update { it - ids }
+        val done = scope.async {
+            try {
+                mutex.withLock {
+                    if (!still()) return@withLock
+                    ids.filter { sessions.containsKey(it) }.forEach { closeSession(it) }
+                    if (activeId() in ids) unloadVault()
+                }
+            } finally {
+                closed(ids)
+                publish()
             }
-        }.await()
+        }
+        // Keys kept for the timeout "never" don't wait: the app may be ended meanwhile, and its next start would open them.
+        scope.launch {
+            if (store.get().accounts.any { (id, a) -> id in ids && a.persistedKeys != null } && still()) {
+                store.update { s -> s.copy(accounts = s.accounts.mapValues { (id, a) -> if (id in ids) a.copy(persistedKeys = null) else a }) }
+            }
+        }
+        done.await()
     }
 
     /**
@@ -1431,17 +1471,24 @@ class VaultRepository(
         hide(ids)
         scope.async {
             val left = forgetTokens { true }
-            mutex.withLock {
-                sessions.keys.toList().forEach { closeSession(it) }
-                unloadVault()
-                left.keys.forEach { id ->
-                    Keystore.deleteBiometricKey(id)
-                    deleteLocalCopy(id)
-                    forgetSessionState(id)
+            var late = emptyMap<String, Pair<String, Tokens>>()
+            try {
+                mutex.withLock {
+                    // A sign-in that was still on its way has stored its session since.
+                    late = forgetTokens { true }
+                    sessions.keys.toList().forEach { closeSession(it) }
+                    unloadVault()
+                    (left.keys + late.keys).forEach { id ->
+                        Keystore.deleteBiometricKey(id)
+                        deleteLocalCopy(id)
+                        forgetSessionState(id)
+                    }
                 }
-                closing.update { it - ids }
+            } finally {
+                closed(ids)
+                endSessions(left)
+                endSessions(late)
             }
-            endSessions(left)
         }.await()
     }
 
@@ -1459,6 +1506,7 @@ class VaultRepository(
             try {
                 mutex.withLock { signOutLocally(id) }
             } finally {
+                closed(setOf(id))
                 endSessions(left)
             }
         }.await()
@@ -1546,7 +1594,7 @@ class VaultRepository(
                 store.update { it.copy(accounts = it.accounts - it.activeId, activeId = to) }
             }
         }
-        if (sessions.containsKey(to)) mutex.withLock { syncLocked(fallbackToCache = true) }
+        if (sessions.containsKey(to)) mutex.withLock { syncLocked(fallbackToCache = true, cacheFirst = true) }
     }
 
     // ----------------------------------------------------------- settings
@@ -1723,6 +1771,8 @@ class VaultRepository(
                 val next = result.snapshot
                 val text = core { next.encode() }
                 mutex.withLock {
+                    // Signed out while this waited: nothing of the account comes back to this phone.
+                    if (store.get().accounts[id]?.tokens == null) return@withLock
                     // Unlocked and shown meanwhile: its own sync writes the copy.
                     if (sessions.containsKey(id) && activeId() == id) return@withLock
                     // Beside the checked copy, never over it.
@@ -3996,7 +4046,7 @@ class VaultRepository(
         val s = store.get()
         val id = s.activeId
         val a = s.accounts[id]?.takeIf { it.tokens != null } ?: return null
-        if (id !in sessionIds.value - closing.value) return null
+        if (id !in sessionIds.value - closing.value.keys) return null
         val features = a.features ?: refreshConfig(id)?.features ?: return null
         if (DeviceLogin.FEATURE !in features) return null
         return AuthRequestListing(id, AuthRequestApi(securityTransport(id)).list(now()))
