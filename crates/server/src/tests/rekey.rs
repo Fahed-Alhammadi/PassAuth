@@ -1446,6 +1446,13 @@ async fn writers_waiting_for_a_commit_leave_the_connections_to_others() {
             })
         })
         .collect();
+    // Parts wait the same way: a dozen of them would use up the connections too.
+    let parts: Vec<_> = (0..12)
+        .map(|_| {
+            let (s, items) = (s.clone(), items.clone());
+            tokio::spawn(async move { part(&s.app, &s.tc, s.vault(), "none", &items).await })
+        })
+        .collect();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     for _ in 0..5 {
         let quick = std::time::Duration::from_millis(1500);
@@ -1464,6 +1471,9 @@ async fn writers_waiting_for_a_commit_leave_the_connections_to_others() {
     for w in writers {
         let (st, v) = w.await.unwrap();
         assert_eq!(st, StatusCode::OK, "{v}");
+    }
+    for p in parts {
+        assert_eq!(refused(p.await.unwrap()), is(409, "rekey_gone"));
     }
     assert_eq!(s.sync().await["items"].as_array().unwrap().len(), 28);
     std::sync::Arc::into_inner(s).unwrap().done();

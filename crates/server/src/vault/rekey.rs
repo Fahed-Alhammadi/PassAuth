@@ -80,7 +80,7 @@ const DELETE_BYTES: i64 = 1024 * 1024;
 #[derive(Default)]
 pub struct Rekeys {
     running: Mutex<HashSet<String>>,
-    /// Every vault write holds this shared, a commit alone. A large commit takes seconds
+    /// Every vault write, a new stage and a part hold this shared, a commit alone. A large commit takes seconds
     /// (minutes on a slow disk) and others can't write meanwhile. Waiting here, before
     /// they take a database connection, they leave the connections to reads, sign-ins
     /// and `/health`.
@@ -192,6 +192,7 @@ pub(super) async fn begin(
     ensure_room(&state, (max_bytes + size) as u64).await?;
 
     let id = uuid::Uuid::new_v4().to_string();
+    let place = state.rekeys.gate.read().await;
     let mut tx = state.db.begin().await?;
     let fresh = sqlx::query(
         "INSERT INTO vault_rekeys (user_id, id, vault_id, key_epoch, state, bytes, max_bytes, updated_at)
@@ -235,6 +236,7 @@ pub(super) async fn begin(
         .await?;
     }
     tx.commit().await?;
+    drop(place);
     // Before the answer, so beginning again and again can't pile up data.
     if let Some(old) = replaced {
         drop_items(&state, &old).await?;
@@ -286,6 +288,7 @@ pub(super) async fn put_items(
     let given: i64 = b.items.iter().map(|i| item_bytes(&i.key, &i.data)).sum();
     ensure_room(&state, given as u64).await?;
 
+    let _place = state.rekeys.gate.read().await;
     let mut tx = state.db.begin().await?;
     let stage: Option<(i64, i64, i64)> = sqlx::query_as(
         "UPDATE vault_rekeys SET updated_at = $1
