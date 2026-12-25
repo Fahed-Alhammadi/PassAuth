@@ -5,7 +5,7 @@
  * the frame to the tab; the first frame to use it owns it (nonces.ts).
  *
  * When the prompt shows: after a page load the background shows it itself (`onTabUpdated`; content scripts don't
- * ask on every load), and in single-page apps when the submitted form goes away (page:formDone). It takes the
+ * ask on every load; `showIfLoaded` when the page was faster than the save), and in single-page apps when the submitted form goes away (page:formDone). It takes the
  * keyboard focus only after a keyboard submit. A password PassAuth generated ("Use a strong password", inline
  * menu) is kept as a pending save from the moment it is filled (`rememberGenerated`, 10 minutes), so its prompt
  * follows the sign-up even when PassAuth doesn't see the submit.
@@ -303,7 +303,27 @@ export async function onSubmitted(sender: Sender, username: string, password: st
     ...(generated ? { generated: true } : {}),
   };
   await keep(tabId, next, before);
+  void showIfLoaded(tabId, sender, page.href);
   return true;
+}
+
+/**
+ * The next page can finish loading while the login is still being looked up (a worker that just started, a fast page):
+ * `onTabUpdated` then found nothing to show. So once it is kept: is the document it was typed in gone, and the tab done
+ * loading? Then the prompt is shown now. Showing the same one twice does nothing.
+ */
+async function showIfLoaded(tabId: number, sender: Sender, submittedAt: string) {
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (tab?.status !== "complete" || !tab.url) return;
+  if (sender.documentId) {
+    // Any command does as a question: only a document that is still there answers.
+    const there = await toTab(tabId, { type: "save:close", nonce: "" }, { frameId: sender.frameId ?? 0, documentId: sender.documentId }).then(
+      () => true,
+      () => false,
+    );
+    if (there) return;
+  } else if (withoutHash(tab.url) === withoutHash(submittedAt)) return;
+  await onTabUpdated(tabId, { status: "complete" }, tab);
 }
 
 /**
