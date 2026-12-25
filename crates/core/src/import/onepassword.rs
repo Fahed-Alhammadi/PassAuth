@@ -3,22 +3,26 @@
 use serde_json::Value;
 
 use super::dates::{unix_seconds, unix_to_date};
-use super::{Format, ImportResult, SETUP_KEY, drop_login, err, field, login_item};
+use super::limits::{self, Taken};
+use super::{Format, ImportResult, SETUP_KEY, drop_login, err, field, folder_name, login_item};
 use crate::Result;
 use crate::item::{Card, Field, Identity, Item, PasswordHistory, SshKey};
 
 pub fn parse(json: &str) -> Result<ImportResult> {
+    limits::json(json.as_bytes())?;
     let v: Value = serde_json::from_str(json).map_err(|_| err("export.data is not valid JSON"))?;
 
     let mut items = Vec::new();
     let mut warnings = Vec::new();
+    let mut taken = Taken::default();
     for account in v["accounts"].as_array().into_iter().flatten() {
         for vault in account["vaults"].as_array().into_iter().flatten() {
-            let vault_name = s(&vault["attrs"]["name"]);
+            let vault_name = folder_name(&s(&vault["attrs"]["name"]));
             for it in vault["items"].as_array().into_iter().flatten() {
                 if s(&it["state"]) == "deleted" {
                     continue;
                 }
+                taken.item(Some(&vault_name))?;
                 let item = convert(it, &vault_name, &mut warnings);
                 items.push(item);
             }
@@ -329,6 +333,19 @@ mod tests {
             r#"{{"accounts":[{{"vaults":[{{"attrs":{{"name":"V"}},"items":[{json}]}}]}}]}}"#
         ));
         super::super::import(&data, None, None).unwrap()
+    }
+
+    /// Every item gets a copy of its vault's name: a huge one must not multiply.
+    #[test]
+    fn long_vault_names_are_cut() {
+        let name = "é".repeat(50_000);
+        let data = pux(&format!(
+            r#"{{"accounts":[{{"vaults":[{{"attrs":{{"name":"{name}"}},
+               "items":[{{"overview":{{"title":"A"}}}},{{"overview":{{"title":"B"}}}}]}}]}}]}}"#
+        ));
+        let r = super::super::import(&data, None, None).unwrap();
+        assert_eq!(r.items.len(), 2);
+        assert!(r.items.iter().all(|i| i.folder == Some("é".repeat(500))));
     }
 
     fn fields(i: &Item) -> Vec<(&str, &str, bool)> {

@@ -1479,6 +1479,66 @@ async fn writers_waiting_for_a_commit_leave_the_connections_to_others() {
     std::sync::Arc::into_inner(s).unwrap().done();
 }
 
+/// The same for the writes outside the vaults: on SQLite more refreshes than there are
+/// connections wait for a long commit, one of them for a session whose last tokens were
+/// never used. Reading goes on, also with an access token used for the first time (which
+/// has something to write down), and every refresh goes through afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refreshes_waiting_for_a_commit_leave_the_connections_to_others() {
+    let s = std::sync::Arc::new(scene().await);
+    let refresh = |token: &Value| {
+        let (app, body) = (s.app.clone(), json!({ "refresh_token": token }));
+        async move { call(&app, Method::POST, "/api/auth/refresh", None, body).await }
+    };
+    let mut tokens = Vec::new();
+    for n in 0..14 {
+        let email = ["rk-a", "rk-b", "rk-c", "rk-d"][n % 4];
+        let email = format!("{email}@example.com");
+        let (st, v) = login(&s.app, &email, "pw-rekey-1234", &format!("wait-{n}")).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        tokens.push(v);
+    }
+    let first_use = refresh(&tokens.pop().unwrap()["refresh_token"]).await.1;
+    let first_use = first_use["access_token"].as_str().unwrap();
+
+    let key = SymmetricKey::generate().unwrap();
+    let (id, items) = s.staged(&key).await;
+    let hold = s.state.rekeys.hold.write().await;
+    let b = body(0, &s.everyone(), &items);
+    let running = tokio::spawn({
+        let s = s.clone();
+        async move { commit(&s.app, &s.ta, s.vault(), &id, &b).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let waiting: Vec<_> = tokens
+        .iter()
+        .map(|t| tokio::spawn(refresh(&t["refresh_token"])))
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let quick = std::time::Duration::from_millis(1500);
+    for path in [
+        "/api/health",
+        "/api/sync/revision",
+        "/api/sync",
+        "/api/account",
+        "/api/health",
+    ] {
+        let read = call(&s.app, Method::GET, path, Some(first_use), json!(null));
+        let (st, v) = tokio::time::timeout(quick, read).await.expect(path);
+        assert_eq!(st, StatusCode::OK, "{path}: {v}");
+    }
+    drop(hold);
+    assert_eq!(running.await.unwrap().0, StatusCode::OK);
+    for w in waiting {
+        let (st, v) = w.await.unwrap();
+        assert_eq!(st, StatusCode::OK, "{v}");
+        let t = v["access_token"].as_str();
+        let (st, _) = call(&s.app, Method::GET, "/api/account", t, json!(null)).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    std::sync::Arc::into_inner(s).unwrap().done();
+}
+
 /// Commits crossing item writes, parts, new beginnings by the same user, a member's
 /// removal, the deletion of a member's account and of the committer's, and a second
 /// commit: no deadlock, no 5xx, and the vault is either wholly replaced or not at all.

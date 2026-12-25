@@ -898,16 +898,16 @@ async fn public_access(
     )?;
     if let Some(expected) = &s.access_verifier {
         let t = now();
+        // While the hour's wrong passwords are used up, every password gets this answer and
+        // none is compared: neither the answer nor its time tells a guesser which was right.
+        if let Some(wait) = locked_for(s.wrong_passwords, s.wrong_since, t) {
+            return Err(ApiError::TooManyRequests(wait));
+        }
         let right = verifier
             .as_deref()
             .is_some_and(|v| ct_eq(&verifier_hash(v), expected));
         if !right {
             return Err(wrong_password(&state, &id, t).await?);
-        }
-        // While the hour's wrong passwords are used up, the right one waits too:
-        // otherwise its answer would tell a guesser which guess was right.
-        if let Some(wait) = locked_for(s.wrong_passwords, s.wrong_since, t) {
-            return Err(ApiError::TooManyRequests(wait));
         }
     }
     let mut tx = state.db.begin().await?;

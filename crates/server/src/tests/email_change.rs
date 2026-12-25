@@ -822,6 +822,24 @@ async fn older_desktop_apps_keep_the_address_they_know() {
     assert_eq!(released.len(), 1);
     assert!(!released[0].to_string().contains('@'));
     register(&app, "d1@example.com", PW).await;
+
+    // The same for an address that was never confirmed. It still reserves nothing.
+    let typo = user(&app, "typo@example.com").await;
+    exec(
+        &state,
+        "UPDATE users SET email_verified = 0 WHERE email = 'typo@example.com'",
+    )
+    .await;
+    change(&app, &typo, "typo@example.com", "right@example.com").await;
+    assert_eq!(sync_email(&app, &typo.t, old).await, "typo@example.com");
+    assert_eq!(
+        sync_email(&app, &typo.t, "desktop/0.20.2").await,
+        "right@example.com"
+    );
+    let (s, _) = login(&app, "typo@example.com", PW, "dev-4").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    register(&app, "typo@example.com", PW).await;
+    assert_eq!(sync_email(&app, &typo.t, old).await, "typo@example.com");
 }
 
 #[tokio::test]

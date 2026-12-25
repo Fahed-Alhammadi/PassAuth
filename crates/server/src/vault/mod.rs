@@ -43,13 +43,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use sqlx::{Any, AnyConnection, Transaction};
+use sqlx::AnyConnection;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 
 use crate::auth::AuthUser;
 use crate::db::{is_postgres, now, now_ms};
 use crate::error::{ApiError, ApiResult};
 use crate::events::{self, Event};
+use crate::pool::WriteTx;
 use crate::settings::Num;
 use crate::state::{AppState, SyncNotice};
 
@@ -359,7 +360,7 @@ struct Locked {
 /// One write into one or more vaults; see the module docs. Dropping it without
 /// [`VaultWrite::commit`] rolls everything back.
 struct VaultWrite {
-    tx: Transaction<'static, Any>,
+    tx: WriteTx,
     /// The caller (`None` for the server's own writes, e.g. the trash sweeper).
     me: Option<AuthUser>,
     /// Live-sync origin of the writing session (`None` for the server's own writes).

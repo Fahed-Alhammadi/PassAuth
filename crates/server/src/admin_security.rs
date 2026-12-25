@@ -22,6 +22,7 @@ use crate::db::{self, Db, now};
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::Event;
 use crate::mail::Email;
+use crate::pool::WriteTx;
 use crate::state::{AdminLogin, AppState, Class, ct_eq, hash_token};
 use crate::twofactor::{self, check_totp, new_recovery_codes, new_totp_secret};
 
@@ -75,7 +76,10 @@ pub fn check_network(state: &AppState, headers: &HeaderMap) -> ApiResult<()> {
 
 // ------------------------------------------------------------ two-step login
 
-async fn load(db: &Db) -> ApiResult<Option<(String, Admin2fa)>> {
+async fn load<'e, E>(db: E) -> ApiResult<Option<(String, Admin2fa)>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
     let Some(raw) = db::setting(db, SETTING).await? else {
         return Ok(None);
     };
@@ -110,8 +114,9 @@ fn is_authenticator_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Check an authenticator code or a recovery code and use it up. False when it is
-/// wrong, already used, or two-step login is off. Wrong authenticator codes are counted
+/// Check an authenticator code or a recovery code and use it up, in the transaction
+/// returned: the caller does there what the code is for and commits, so a write that fails
+/// loses no code. `None` when it is wrong, already used, or two-step login is off. Wrong authenticator codes are counted
 /// for the whole server and pause that kind of code after [`WRONG_CODES_PER_HOUR`] (403
 /// `two_step_paused`); recovery codes work during the pause. Every wrong code goes into
 /// the activity log with `step`, what the code was asked for.
@@ -120,7 +125,7 @@ pub async fn check_code(
     headers: &HeaderMap,
     code: &str,
     step: &'static str,
-) -> ApiResult<bool> {
+) -> ApiResult<Option<WriteTx>> {
     let code = code.trim().replace([' ', '-'], "");
     let app = is_authenticator_code(&code);
     if app {
@@ -138,16 +143,11 @@ pub async fn check_code(
         )?;
     }
     match use_code(&state.db, &code).await {
-        Ok(true) => {
-            if app {
-                twofactor::clear_failures(&state.db, FAILURES_ID).await?;
-            }
-            return Ok(true);
-        }
-        Ok(false) => {}
+        Ok(Some(tx)) => return Ok(Some(tx)),
+        Ok(None) => {}
         Err(e) => {
             if app {
-                twofactor::release_attempt(&state.db, FAILURES_ID).await?;
+                let _ = twofactor::release_attempt(&state.db, FAILURES_ID).await;
             }
             return Err(e);
         }
@@ -175,7 +175,7 @@ pub async fn check_code(
         alert(state);
         return Err(paused(twofactor::LOCKOUT as u64));
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// 403, not 429: the wait isn't about the visitor's address, and a recovery code works now.
@@ -214,27 +214,37 @@ fn alert(state: &AppState) {
     );
 }
 
-/// [`check_code`] without its limits; `code` has no spaces or dashes.
-async fn use_code(db: &Db, code: &str) -> ApiResult<bool> {
+/// [`check_code`] without its limits; `code` has no spaces or dashes. A right code from
+/// the authenticator app clears the count of wrong ones.
+async fn use_code(db: &Db, code: &str) -> ApiResult<Option<WriteTx>> {
     let Some((raw, mut data)) = load(db).await? else {
-        return Ok(false);
+        return Ok(None);
     };
-    if is_authenticator_code(code) {
+    let app = is_authenticator_code(code);
+    if app {
         let Some(step) = check_totp(&data.secret, code, data.last_step) else {
-            return Ok(false);
+            return Ok(None);
         };
         data.last_step = step;
     } else {
         let h = hash_token(&code.to_ascii_uppercase());
         let Some(pos) = data.recovery.iter().position(|x| ct_eq(x, &h)) else {
-            return Ok(false);
+            return Ok(None);
         };
         data.recovery.remove(pos);
-        tracing::warn!(left = data.recovery.len(), "admin recovery code used");
     }
     let new = serde_json::to_string(&data).map_err(anyhow::Error::from)?;
     // Only if nobody used a code in between, so one code can't sign in twice.
-    Ok(db::swap_setting(db, SETTING, &raw, &new).await?)
+    let mut tx = db.begin().await?;
+    if !db::swap_setting(&mut *tx, SETTING, &raw, &new).await? {
+        return Ok(None);
+    }
+    if app {
+        twofactor::clear_failures(&mut *tx, FAILURES_ID).await?;
+    } else {
+        tracing::warn!(left = data.recovery.len(), "admin recovery code used");
+    }
+    Ok(Some(tx))
 }
 
 /// Wrong codes on these endpoints are limited per address like the sign-in.
@@ -343,10 +353,9 @@ async fn disable(
     Json(b): Json<CodeBody>,
 ) -> ApiResult<Json<Value>> {
     limit(&state, &headers)?;
-    if !check_code(&state, &headers, &b.code, "settings").await? {
+    let Some(mut tx) = check_code(&state, &headers, &b.code, "settings").await? else {
         return Err(ApiError::invalid_code(WRONG_CODE));
-    }
-    let mut tx = state.db.begin().await?;
+    };
     if db::delete_setting(&mut *tx, SETTING).await? {
         Event::new("admin.two_step_disabled")
             .by_admin(&admin)
@@ -366,16 +375,15 @@ async fn new_codes(
     Json(b): Json<CodeBody>,
 ) -> ApiResult<Json<Value>> {
     limit(&state, &headers)?;
-    if !check_code(&state, &headers, &b.code, "settings").await? {
+    let Some(mut tx) = check_code(&state, &headers, &b.code, "settings").await? else {
         return Err(ApiError::invalid_code(WRONG_CODE));
-    }
-    let Some((raw, mut data)) = load(&state.db).await? else {
+    };
+    let Some((raw, mut data)) = load(&mut *tx).await? else {
         return Err(ApiError::Conflict("two-step login is off".into()));
     };
     let (codes, hashes) = new_recovery_codes();
     data.recovery = hashes;
     let new = serde_json::to_string(&data).map_err(anyhow::Error::from)?;
-    let mut tx = state.db.begin().await?;
     if !db::swap_setting(&mut *tx, SETTING, &raw, &new).await? {
         return Err(ApiError::Conflict("try again".into()));
     }

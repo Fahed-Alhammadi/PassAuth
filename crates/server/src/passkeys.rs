@@ -14,7 +14,7 @@ use webauthn_rs::prelude::*;
 
 use sqlx::AnyConnection;
 
-use crate::db::{Db, now};
+use crate::db::now;
 use crate::error::{ApiError, ApiResult};
 use crate::twofactor;
 
@@ -88,7 +88,11 @@ pub struct Stored {
     pub key: SecurityKey,
 }
 
-pub async fn list(db: &Db, user_id: &str) -> ApiResult<Vec<Stored>> {
+/// On the pool or inside a caller's transaction.
+pub async fn list<'e, E>(db: E, user_id: &str) -> ApiResult<Vec<Stored>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
     let rows: Vec<(String, String, String, i64, Option<i64>)> = sqlx::query_as(
         "SELECT id, name, credential, created_at, last_used_at FROM passkey_credentials WHERE user_id = $1 ORDER BY created_at, id",
     )
@@ -195,27 +199,29 @@ pub async fn remove(conn: &mut AnyConnection, user_id: &str, id: &str) -> ApiRes
     Ok(true)
 }
 
-/// After a successful assertion: persist the counter / backup flags and the use time.
+/// After a successful assertion, in the transaction that makes the session: persist the
+/// counter / backup flags and the use time. False when the account no longer has the key:
+/// the assertion was checked against the keys it had when the challenge was made.
 pub async fn record_use(
-    db: &Db,
+    conn: &mut AnyConnection,
     user_id: &str,
-    keys: &mut [Stored],
     result: &AuthenticationResult,
-) -> ApiResult<()> {
-    for k in keys.iter_mut() {
+) -> ApiResult<bool> {
+    for mut k in list(&mut *conn, user_id).await? {
         if k.key.update_credential(result).is_some() {
-            sqlx::query(
+            let done = sqlx::query(
                 "UPDATE passkey_credentials SET credential = $1, last_used_at = $2 WHERE user_id = $3 AND id = $4",
             )
             .bind(serde_json::to_string(&k.key).map_err(anyhow::Error::from)?)
             .bind(now())
             .bind(user_id)
             .bind(&k.id)
-            .execute(db)
+            .execute(&mut *conn)
             .await?;
+            return Ok(done.rows_affected() == 1);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Options for the browser. Two things webauthn-rs adds for security keys are

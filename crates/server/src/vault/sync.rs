@@ -351,7 +351,7 @@ pub(super) async fn sync(
     // queries would otherwise hand out old wrapped keys with new items, and a
     // write committing in between would be missing from the items but not from
     // the cursor.
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.snapshot().await?;
     if postgres {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)

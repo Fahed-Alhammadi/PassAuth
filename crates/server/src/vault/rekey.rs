@@ -80,10 +80,12 @@ const DELETE_BYTES: i64 = 1024 * 1024;
 #[derive(Default)]
 pub struct Rekeys {
     running: Mutex<HashSet<String>>,
-    /// Every vault write, a new stage and a part hold this shared, a commit alone. A large commit takes seconds
-    /// (minutes on a slow disk) and others can't write meanwhile. Waiting here, before
-    /// they take a database connection, they leave the connections to reads, sign-ins
-    /// and `/health`.
+    /// Every vault write, a new stage and a part hold this shared, a commit alone. A
+    /// large commit takes seconds (minutes on a slow disk) and others can't write
+    /// meanwhile. Here they wait before they take a database connection, for as long as
+    /// their request lives. The writes outside the vaults (refreshes, sign-ins, two-step
+    /// counters) don't pass here: on SQLite they wait for their turn in `pool.rs`, also
+    /// without a connection, so reads and `/health` always find one.
     pub(super) gate: Arc<RwLock<()>>,
     /// A test holds this to stop a commit right before its copy.
     #[cfg(test)]

@@ -111,9 +111,15 @@ pub(crate) fn decrypt(doc: &Encrypted, password: &str) -> Result<Plain> {
     }
     let key = export_key(password, &doc.kdf)?;
     let mut plain = key.decrypt(&unb64(&doc.data)?, AAD)?;
-    let parsed = serde_json::from_slice(&plain);
+    let parsed = parse_plain(&plain);
     plain.zeroize();
-    Ok(parsed?)
+    parsed
+}
+
+/// The document inside a protected export, if it isn't more than an import may hold.
+pub(crate) fn parse_plain(text: &[u8]) -> Result<Plain> {
+    crate::import::limits::json(text)?;
+    Ok(serde_json::from_slice(text)?)
 }
 
 /// CSV with the widely understood column names. Cards, identities and SSH keys

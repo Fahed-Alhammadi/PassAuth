@@ -374,7 +374,7 @@ async fn totp_setup(State(state): State<AppState>, user: AuthUser) -> ApiResult<
             "authenticator app already enabled; disable it first",
         ));
     }
-    let mut conn = state.db.acquire().await?;
+    let mut conn = state.db.writer().await?;
     twofactor::upsert(&mut conn, &user.user_id, twofactor::TOTP, &data, false).await?;
     drop(conn);
     let label = urlencode(&format!("PassAuth:{}", user.email));
@@ -529,10 +529,15 @@ async fn email_enable(
 ) -> ApiResult<Json<Value>> {
     let reauth = reauth_header(&headers);
     check_reauth(&state, &user, reauth, REAUTH_FIRST)?;
-    if !twofactor::verify_email_code(&state.db, &user.user_id, "2fa-setup", b.code.trim()).await? {
+    let checked =
+        twofactor::check_email_code(&state.db, &user.user_id, "2fa-setup", b.code.trim()).await?;
+    let Some(proof) = checked else {
+        return Err(ApiError::invalid_code("invalid code"));
+    };
+    let mut tx = state.db.begin().await?;
+    if !proof.spend(&mut tx, &user.user_id).await? {
         return Err(ApiError::invalid_code("invalid code"));
     }
-    let mut tx = state.db.begin().await?;
     twofactor::upsert(&mut tx, &user.user_id, twofactor::EMAIL, "{}", true).await?;
     let codes = first_recovery_codes(&mut tx, &user).await?;
     two_step_enabled(&mut tx, &state, &user, twofactor::EMAIL, codes.is_some()).await?;
@@ -611,6 +616,13 @@ async fn two_factor_disable(
             .await?;
     }
     if done.rows_affected() > 0 {
+        if provider == twofactor::EMAIL {
+            // A sign-in code sent before this is no longer good.
+            sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = '2fa'")
+                .bind(&user.user_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         policies::keep_last_method(&mut tx, &state, &user.user_id).await?;
         Event::new("account.two_step_disabled")
             .by(&user)
@@ -620,6 +632,7 @@ async fn two_factor_disable(
     }
     tx.commit().await?;
     if done.rows_affected() > 0 {
+        state.forget_pending_sign_ins(&user.user_id);
         two_step_changed(&state, &user, TwoStepChange::Disabled(&provider));
     }
     Ok(Json(json!({ "ok": true })))
@@ -727,6 +740,7 @@ async fn passkey_remove(
         .record(&mut tx, &state)
         .await?;
     tx.commit().await?;
+    state.forget_pending_sign_ins(&user.user_id);
     two_step_changed(&state, &user, TwoStepChange::SecurityKeyRemoved);
     Ok(Json(json!({ "ok": true })))
 }

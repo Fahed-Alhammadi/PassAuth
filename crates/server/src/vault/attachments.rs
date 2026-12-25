@@ -451,7 +451,11 @@ async fn finish(
         .await
         .map_err(|e| anyhow::Error::from(e).context("storing an attachment"))?;
     let done = mark_ready(state, w, &row).await;
-    if done.is_err() {
+    // Refused (a limit): the row is pending for certain, and its file goes at once. Not after
+    // a database error: that can come from a commit that did happen, and a ready row must
+    // have its file. A pending one keeps it until the next upload replaces it or the sweeper
+    // deletes both.
+    if matches!(&done, Err(e) if !matches!(e, ApiError::Internal(_))) {
         store.remove(&[id.to_owned()]).await;
     }
     done

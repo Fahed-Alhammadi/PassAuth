@@ -208,16 +208,18 @@ pub async fn authenticate(state: &AppState, token: &str) -> ApiResult<AuthUser> 
     if retries > 0 {
         // The first use of the tokens of a refresh: its answer arrived, so the token
         // before them is now spent for good ([`refresh`]). No row: a retry replaced
-        // this access token since the read above.
-        let current = sqlx::query(
+        // this access token since the read above. While a long write holds the database
+        // this must not hold up a request that only reads: it is remembered here instead,
+        // and a later request writes it down.
+        let clear = sqlx::query(
             "UPDATE sessions SET refresh_retries = 0 WHERE id = $1 AND access_hash = $2",
         )
         .bind(&session_id)
-        .bind(&hash)
-        .execute(&state.db)
-        .await?;
-        if current.rows_affected() == 0 {
-            return Err(ApiError::Unauthorized);
+        .bind(&hash);
+        match state.db.execute_if_free(clear).await? {
+            Some(done) if done.rows_affected() == 0 => return Err(ApiError::Unauthorized),
+            Some(_) => {}
+            None => state.used_tokens.add(&session_id, &hash),
         }
     }
     Ok(AuthUser {
@@ -979,12 +981,15 @@ async fn login_finish(
             &device,
             None,
             two_step,
+            None,
             SignIn::Password {
                 record: &record,
                 email: &pending.email,
             },
         )
-        .await?,
+        .await?
+        // Nothing to use up here.
+        .ok_or(ApiError::InvalidCredentials)?,
     ))
 }
 
@@ -1071,41 +1076,84 @@ async fn two_factor_verify(
         state.two_factor.put_back(b.two_factor_token, pending, exp);
         return Err(e);
     }
-    match twofactor::verify(&state.db, &pending.user_id, &b.provider, &b.code).await {
-        Ok(true) => {}
-        Ok(false) => {
+    let proof = match twofactor::check(&state.db, &pending.user_id, &b.provider, &b.code).await {
+        Ok(Some(proof)) => proof,
+        Ok(None) => {
             return Err(
                 two_factor_failed(&state, &headers, b.two_factor_token, pending, exp).await?,
             );
         }
         Err(e) => {
             // Nothing was checked (a method unknown here, the database): not a wrong code.
-            twofactor::release_attempt(&state.db, &pending.user_id).await?;
+            let _ = twofactor::release_attempt(&state.db, &pending.user_id).await;
+            if undecided(&e) {
+                state.two_factor.put_back(b.two_factor_token, pending, exp);
+            }
             return Err(e);
         }
-    }
-    twofactor::clear_failures(&state.db, &pending.user_id).await?;
-    let remember = b.remember.then(random_token);
+    };
     let method = match b.provider.as_str() {
         twofactor::TOTP => twofactor::TOTP,
         twofactor::EMAIL => twofactor::EMAIL,
         _ => twofactor::RECOVERY,
     };
-    Ok(Json(
-        issue_session(
-            &state,
-            &headers,
-            &pending.user_id,
-            &pending.device,
-            remember,
-            Some(method),
-            SignIn::Password {
-                record: &pending.record,
-                email: &pending.email,
-            },
-        )
-        .await?,
-    ))
+    let second = SecondStep::Code(proof);
+    let done = two_factor_session(&state, &headers, &pending, method, &second, b.remember).await;
+    match done {
+        Ok(Some(session)) => Ok(Json(session)),
+        // Used by another request since the check.
+        Ok(None) => {
+            Err(two_factor_failed(&state, &headers, b.two_factor_token, pending, exp).await?)
+        }
+        Err(e) => {
+            if undecided(&e) {
+                state.two_factor.put_back(b.two_factor_token, pending, exp);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// An error that says nothing about the sign-in itself (the database, a long write): it can
+/// go on with the same code.
+fn undecided(e: &ApiError) -> bool {
+    matches!(
+        e,
+        ApiError::Busy | ApiError::Internal(_) | ApiError::Conflict(_)
+    )
+}
+
+/// The session of a sign-in whose second step was right; see [`issue_session`]. After an
+/// [`undecided`] error neither the second step nor the try counted for it is used up.
+async fn two_factor_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    pending: &PendingTwoFactor,
+    method: &'static str,
+    second: &SecondStep,
+    remember: bool,
+) -> ApiResult<Option<Value>> {
+    let done = issue_session(
+        state,
+        headers,
+        &pending.user_id,
+        &pending.device,
+        remember.then(random_token),
+        Some(method),
+        Some(second),
+        SignIn::Password {
+            record: &pending.record,
+            email: &pending.email,
+        },
+    )
+    .await;
+    if done.as_ref().is_err_and(undecided) {
+        let _ = twofactor::release_attempt(&state.db, &pending.user_id).await;
+        if let SecondStep::Code(proof) = second {
+            let _ = proof.keep(&state.db).await;
+        }
+    }
+    done
 }
 
 /// Count a try of the account's two-step login before it is checked, so tries made at
@@ -1128,29 +1176,37 @@ async fn two_factor_failed(
     mut pending: PendingTwoFactor,
     exp: i64,
 ) -> ApiResult<ApiError> {
-    let max = state.num(Num::TwoStepAttemptsPerHour);
     failed(state, headers, &pending.user_id, "two_step");
+    let user_id = pending.user_id.clone();
+    let locked = two_factor_pause(state, headers, &user_id).await;
+    pending.attempts += 1;
+    pending.passkey = None;
+    // Also when the pause couldn't be written: the try stays counted.
+    if !matches!(locked, Ok(true)) && pending.attempts < 5 {
+        state.two_factor.put_back(token, pending, exp);
+    }
+    if locked? {
+        alert_two_factor_lockout(state, &user_id).await?;
+        return Ok(ApiError::TooManyRequests(twofactor::LOCKOUT as u64));
+    }
+    Ok(ApiError::invalid_code("invalid two-factor code"))
+}
+
+/// Pause two-step login if that was the last try allowed; true when it did.
+async fn two_factor_pause(state: &AppState, headers: &HeaderMap, user_id: &str) -> ApiResult<bool> {
+    let max = state.num(Num::TwoStepAttemptsPerHour);
     let mut tx = state.db.begin().await?;
-    let locked = twofactor::lock_if_spent(&mut tx, &pending.user_id, max).await?;
+    let locked = twofactor::lock_if_spent(&mut tx, user_id, max).await?;
     if locked {
         Event::new("auth.two_step_locked")
-            .target(&pending.user_id)
+            .target(user_id)
             .from(client_app(headers), visitor_ip(state, headers))
             .data(json!({ "seconds": twofactor::LOCKOUT }))
             .record(&mut tx, state)
             .await?;
     }
     tx.commit().await?;
-    if locked {
-        alert_two_factor_lockout(state, &pending.user_id).await?;
-        return Ok(ApiError::TooManyRequests(twofactor::LOCKOUT as u64));
-    }
-    pending.attempts += 1;
-    pending.passkey = None;
-    if pending.attempts < 5 {
-        state.two_factor.put_back(token, pending, exp);
-    }
-    Ok(ApiError::invalid_code("invalid two-factor code"))
+    Ok(locked)
 }
 
 // ------------------------------------------------- security keys / passkeys
@@ -1318,25 +1374,24 @@ async fn two_factor_passkey_finish(
             );
         }
     };
-    twofactor::clear_failures(&state.db, &pending.user_id).await?;
-    let mut keys = passkeys::list(&state.db, &pending.user_id).await?;
-    passkeys::record_use(&state.db, &pending.user_id, &mut keys, &result).await?;
-    let remember = b.remember.then(random_token);
-    Ok(Json(
-        issue_session(
-            &state,
-            &headers,
-            &pending.user_id,
-            &pending.device,
-            remember,
-            Some(twofactor::PASSKEY),
-            SignIn::Password {
-                record: &pending.record,
-                email: &pending.email,
-            },
-        )
-        .await?,
-    ))
+    let second = SecondStep::Key(result);
+    let method = twofactor::PASSKEY;
+    let done = two_factor_session(&state, &headers, &pending, method, &second, b.remember).await;
+    match done {
+        Ok(Some(session)) => Ok(Json(session)),
+        // The key was removed from the account since the challenge.
+        Ok(None) => {
+            Err(two_factor_failed(&state, &headers, b.two_factor_token, pending, exp).await?)
+        }
+        Err(e) => {
+            if undecided(&e) {
+                // The same answer of the key is still good.
+                pending.passkey = Some(auth_state);
+                state.two_factor.put_back(b.two_factor_token, pending, exp);
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Tell the owner that a security key's signature counter went backwards (a
@@ -1435,6 +1490,26 @@ pub(crate) enum SignIn<'a> {
     Device(&'a DeviceLogin),
 }
 
+/// The right second step of a two-step login, used up with the session it makes.
+pub(crate) enum SecondStep {
+    Code(twofactor::Proof),
+    Key(webauthn_rs::prelude::AuthenticationResult),
+}
+
+impl SecondStep {
+    /// Use it up and clear the account's wrong tries. False when it is no longer good.
+    async fn spend(&self, conn: &mut sqlx::AnyConnection, user_id: &str) -> ApiResult<bool> {
+        let good = match self {
+            Self::Code(proof) => proof.spend(conn, user_id).await?,
+            Self::Key(result) => passkeys::record_use(conn, user_id, result).await?,
+        };
+        if good {
+            twofactor::clear_failures(&mut *conn, user_id).await?;
+        }
+        Ok(good)
+    }
+}
+
 /// Create a session for `device`, alerting the user by email on new devices.
 /// The app that signed in ([`CLIENT_HEADER`]) is kept with the session; the
 /// sign-in goes into the activity log with the two-step method used, if any
@@ -1444,6 +1519,11 @@ pub(crate) enum SignIn<'a> {
 /// also carries the sealed account key (`sealed_key`). `email` in the answer is the
 /// address the app signed in with, a former one included: the apps keep the Secret Key
 /// under the address typed and look it up under the one answered.
+///
+/// What works once (`second`, an approved request) is used up in the transaction that makes
+/// the session: after an error it is as good as before. `None`: it was used or ended since
+/// the caller looked, and there is no session.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn issue_session(
     state: &AppState,
     headers: &HeaderMap,
@@ -1451,8 +1531,9 @@ pub(crate) async fn issue_session(
     device: &DeviceInfo,
     remember: Option<String>,
     two_step: Option<&str>,
+    second: Option<&SecondStep>,
     via: SignIn<'_>,
-) -> ApiResult<Value> {
+) -> ApiResult<Option<Value>> {
     let client = client_app(headers);
     let t = now();
     let known: i64 =
@@ -1501,6 +1582,16 @@ pub(crate) async fn issue_session(
             code::ACCOUNT_DISABLED,
             "this account is disabled",
         ));
+    }
+    if let Some(second) = second
+        && !second.spend(&mut tx, user_id).await?
+    {
+        return Ok(None);
+    }
+    if let SignIn::Device(login) = &via
+        && !crate::auth_requests::claim(&mut *tx, &login.request_id).await?
+    {
+        return Ok(None);
     }
     // The account's very first sign-in sends no new-device email. Kept with the account:
     // its devices are forgotten in time, and its activity log is deleted.
@@ -1612,7 +1703,7 @@ pub(crate) async fn issue_session(
     if let SignIn::Device(login) = via {
         out["sealed_key"] = login.sealed_key.clone().into();
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// The email sent when a device signs in for the first time; its button opens
@@ -1642,7 +1733,7 @@ struct RefreshBody {
 
 /// How long after a rotation its refresh token may be presented again, when the
 /// answer with the new tokens may have been lost.
-const REFRESH_RETRY_SECS: i64 = 60;
+pub(crate) const REFRESH_RETRY_SECS: i64 = 60;
 /// How often within [`REFRESH_RETRY_SECS`].
 const REFRESH_RETRIES: i64 = 3;
 
@@ -1652,6 +1743,7 @@ struct Rotated {
     id: String,
     user_id: String,
     created_at: i64,
+    access_hash: String,
     refresh_hash: String,
     refreshed_at: i64,
     refresh_retries: i64,
@@ -1662,9 +1754,9 @@ struct Rotated {
 /// the whole session is revoked. One exception: the answer to a refresh can get lost
 /// (a phone changing networks), and the app then only has the old token. So for
 /// [`REFRESH_RETRY_SECS`] after the rotation, and only while neither of the new tokens
-/// has been used (`sessions.refresh_retries`, set to 0 by [`authenticate`]), the
-/// token just rotated is accepted again. The unused tokens are replaced and stop
-/// working; their refresh token is remembered as spent (`spent_refresh_tokens`), so
+/// has been used (`sessions.refresh_retries`, set to 0 by [`authenticate`], or
+/// `App::used_tokens` while that couldn't be written), the token just rotated is
+/// accepted again. The unused tokens are replaced and stop working; their refresh token is remembered as spent (`spent_refresh_tokens`), so
 /// whoever holds it revokes the session by using it, and so does any later use of the
 /// old one. A session can't be refreshed past `session_days` (admin page) after sign-in.
 async fn refresh(
@@ -1677,7 +1769,7 @@ async fn refresh(
     // Again when another request changed the session between the read and the write.
     for _ in 0..REFRESH_RETRIES + 1 {
         let rotated: Option<Rotated> = sqlx::query_as(
-            "SELECT s.id, s.user_id, s.created_at, s.refresh_hash, s.refreshed_at, s.refresh_retries, u.disabled
+            "SELECT s.id, s.user_id, s.created_at, s.access_hash, s.refresh_hash, s.refreshed_at, s.refresh_retries, u.disabled
              FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.prev_refresh_hash = $1",
         )
         .bind(&h)
@@ -1686,7 +1778,8 @@ async fn refresh(
         let Some(s) = rotated else { break };
         let retry = s.refresh_retries > 0
             && (0..=REFRESH_RETRY_SECS).contains(&(t - s.refreshed_at))
-            && s.disabled == 0;
+            && s.disabled == 0
+            && !state.used_tokens.has(&s.id, &s.access_hash);
         if !retry {
             return Err(revoke_reused(&state, &headers, &s.id, &s.user_id).await?);
         }
@@ -1750,16 +1843,15 @@ async fn refresh(
     // Best effort: the rotation above is committed, so the client must get the new
     // tokens. An error here would leave it with the old refresh token, whose next
     // use counts as reuse and revokes the session.
-    if let Err(e) = sqlx::query(
+    // For the same reason it doesn't wait for its turn: the answer must not be late.
+    let seen = sqlx::query(
         "UPDATE devices SET last_seen = $1 WHERE user_id = $2 AND id = $3 AND last_seen < $4",
     )
     .bind(t)
     .bind(&user_id)
     .bind(&device_id)
-    .bind(t - 3600)
-    .execute(&state.db)
-    .await
-    {
+    .bind(t - 3600);
+    if let Err(e) = state.db.execute_if_free(seen).await {
         tracing::warn!(user = %user_id, error = %e, "refresh: device last-seen not recorded");
     }
     Ok(Json(
@@ -1788,6 +1880,10 @@ async fn refresh_again(
     let (access, refresh) = (random_token(), random_token());
     let client = client_app(headers);
     let mut tx = state.db.begin().await?;
+    // Used since `s` was read, while this waited for its turn.
+    if state.used_tokens.has(&s.id, &s.access_hash) {
+        return Ok(None);
+    }
     let done = sqlx::query(
         "UPDATE sessions SET access_hash = $1, access_expires = $2, refresh_hash = $3, refresh_expires = $4,
          last_used = $5, client = COALESCE($6, client), refresh_retries = refresh_retries - 1

@@ -40,6 +40,12 @@ aes = "0.9.3"
 cbc = "0.2.1"
 pbkdf2 = "0.13.0"
 keepass = { version = "0.18.5", features = ["totp"] }
+# What `import/kdbx.rs` measures KeePass files with, before `keepass` unpacks them without a
+# limit. The same crates in the same versions as in `keepass`, so nothing is added.
+chacha20 = "0.10.2"
+flate2 = "1.1.11"
+quick-xml = "0.42.0"
+twofish = "0.8.0"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std", "arithmetic"] }
 # Site matching (src/site): WHATWG URL parsing with UTS #46 IDNA like browsers, and the
 # linear-time regex engine from rust-lang/regex in its small form (ASCII classes and case
@@ -55,6 +61,8 @@ regex-lite = "0.1.9"
 
 [dev-dependencies]
 keepass = { version = "0.18.5", features = ["totp", "save_kdbx4"] }
+# The Argon2 that `keepass` takes its settings from (tests of `import/kdbx.rs`).
+argon2_of_keepass = { package = "rust-argon2", version = "3.0.0" }
 hex = "0.4.3"
 
 [features]

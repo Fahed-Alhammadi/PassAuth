@@ -362,7 +362,8 @@ pub async fn poll(
 
 /// An approved request, exchanged exactly once for `{status: "approved", sealed_key,
 /// access_token, refresh_token, expires_in, remember_token (always null), user_id,
-/// email, bundle}` (the session answer of a password sign-in). Never for a two-step
+/// email, bundle}` (the session answer of a password sign-in); used up together with the
+/// session it makes, so after an error the next poll gets it. Never for a two-step
 /// challenge: the approval by the account's own signed-in, unlocked app is the second
 /// step (since 0.16.1; older servers asked an account with two-step login for it
 /// here). A poll that loses the race for it answers `{status: "used"}`.
@@ -370,47 +371,27 @@ async fn exchange(state: &AppState, headers: &HeaderMap, row: Row) -> ApiResult<
     let (Some(user_id), Some(sealed_key)) = (row.user_id, row.sealed_key) else {
         return Err(anyhow::anyhow!("approved sign-in request without an account or a key").into());
     };
-    let claimed = sqlx::query(
-        "UPDATE auth_requests SET status = 'used', sealed_key = NULL, remember_hash = NULL
-         WHERE id = $1 AND status = 'approved' AND expires_at > $2",
-    )
-    .bind(&row.id)
-    .bind(now())
-    .execute(&state.db)
-    .await?;
-    if claimed.rows_affected() != 1 {
-        let now_status: Option<(String, i64)> =
-            sqlx::query_as("SELECT status, expires_at FROM auth_requests WHERE id = $1")
-                .bind(&row.id)
-                .fetch_optional(&state.db)
-                .await?;
-        let (status, expires_at) = now_status.ok_or(ApiError::NotFound)?;
-        return Ok(Json(
-            json!({ "status": effective(&status, expires_at, now()) }),
-        ));
-    }
-    // As at a password sign-in: the account may have changed since it approved.
+    // As at a password sign-in: the account may have changed since it approved. An approval
+    // refused for that is used up all the same.
     let account: Option<(i64, i64)> =
         sqlx::query_as("SELECT disabled, email_verified FROM users WHERE id = $1")
             .bind(&user_id)
             .fetch_optional(&state.db)
             .await?;
     let (disabled, verified) = account.ok_or(ApiError::NotFound)?;
-    if disabled != 0 {
-        auth::failed(state, headers, &user_id, "account_disabled");
-        return Err(ApiError::coded(
-            StatusCode::FORBIDDEN,
-            code::ACCOUNT_DISABLED,
-            "this account is disabled",
-        ));
-    }
-    if state.must_confirm_email(verified) {
-        auth::failed(state, headers, &user_id, "email_not_verified");
-        return Err(ApiError::coded(
-            StatusCode::FORBIDDEN,
-            code::EMAIL_NOT_VERIFIED,
-            "email_not_verified",
-        ));
+    let refused = if disabled != 0 {
+        Some((code::ACCOUNT_DISABLED, "this account is disabled"))
+    } else if state.must_confirm_email(verified) {
+        Some((code::EMAIL_NOT_VERIFIED, "email_not_verified"))
+    } else {
+        None
+    };
+    if let Some((reason, message)) = refused {
+        if !claim(&state.db, &row.id).await? {
+            return ended(state, &row.id).await;
+        }
+        auth::failed(state, headers, &user_id, reason);
+        return Err(ApiError::coded(StatusCode::FORBIDDEN, reason, message));
     }
     let device = DeviceInfo {
         id: row.device_id,
@@ -427,18 +408,52 @@ async fn exchange(state: &AppState, headers: &HeaderMap, row: Row) -> ApiResult<
         .await?
         .is_empty())
     .then_some("device_approval");
-    let mut out = auth::issue_session(
+    let session = auth::issue_session(
         state,
         headers,
         &user_id,
         &device,
         None,
         two_step,
+        None,
         SignIn::Device(&login),
     )
     .await?;
+    let Some(mut out) = session else {
+        return ended(state, &login.request_id).await;
+    };
     out["status"] = APPROVED.into();
     Ok(Json(out))
+}
+
+/// Use an approved request up, inside the transaction that makes its session. False when it
+/// isn't approved any more (another poll was first, or it ended).
+pub(crate) async fn claim<'e, E>(db: E, id: &str) -> ApiResult<bool>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    let claimed = sqlx::query(
+        "UPDATE auth_requests SET status = 'used', sealed_key = NULL, remember_hash = NULL
+         WHERE id = $1 AND status = 'approved' AND expires_at > $2",
+    )
+    .bind(id)
+    .bind(now())
+    .execute(db)
+    .await?;
+    Ok(claimed.rows_affected() == 1)
+}
+
+/// The answer for a request that could no longer be exchanged.
+async fn ended(state: &AppState, id: &str) -> ApiResult<Json<Value>> {
+    let now_status: Option<(String, i64)> =
+        sqlx::query_as("SELECT status, expires_at FROM auth_requests WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    let (status, expires_at) = now_status.ok_or(ApiError::NotFound)?;
+    Ok(Json(
+        json!({ "status": effective(&status, expires_at, now()) }),
+    ))
 }
 
 // ------------------------------------------------------- approving devices

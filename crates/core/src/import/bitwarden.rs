@@ -14,7 +14,8 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
 use super::dates::iso_to_unix;
-use super::{Format, ImportResult, count, err, words};
+use super::limits::{self, Taken};
+use super::{Format, ImportResult, count, err, folder_name, words};
 use crate::item::{
     Card, Field, FieldType, Identity, Item, Login, LoginUrl, Passkey, PasswordHistory, SshKey,
     UrlMatch,
@@ -30,8 +31,9 @@ pub fn parse_json(text: &str, password: Option<&str>) -> Result<ImportResult> {
             ));
         }
         let mut plain = decrypt_protected(&v, password.ok_or(Error::PasswordRequired)?)?;
-        let inner: Result<Value> =
-            serde_json::from_str(&plain).map_err(|_| err("decrypted export is not valid JSON"));
+        let inner: Result<Value> = limits::json(plain.as_bytes()).and_then(|()| {
+            serde_json::from_str(&plain).map_err(|_| err("decrypted export is not valid JSON"))
+        });
         plain.zeroize();
         return parse_plain(&inner?);
     }
@@ -56,11 +58,12 @@ fn parse_plain(v: &Value) -> Result<ImportResult> {
     let mut folders: HashMap<String, String> = HashMap::new();
     for key in ["folders", "collections"] {
         for f in v[key].as_array().into_iter().flatten() {
-            folders.insert(s(&f["id"]), s(&f["name"]));
+            folders.insert(s(&f["id"]), folder_name(&s(&f["name"])));
         }
     }
     let mut items = Vec::new();
     let mut warnings = Vec::new();
+    let mut taken = Taken::default();
     for it in v["items"].as_array().into_iter().flatten() {
         if !it["deletedDate"].is_null() {
             continue;
@@ -76,6 +79,7 @@ fn parse_plain(v: &Value) -> Result<ImportResult> {
             created_at: iso_to_unix(&s(&it["creationDate"])),
             ..Default::default()
         };
+        taken.item(item.folder.as_deref())?;
         if !it["archivedDate"].is_null() {
             item.tags.push("archived".into());
         }
@@ -607,5 +611,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.to_string().contains("Password protected"));
+    }
+
+    /// Every item gets a copy of its folder's name: a huge one must not multiply. (2,000 items
+    /// in a folder with a name of 1 MB took 2 GB.)
+    #[test]
+    fn long_folder_names_are_cut() {
+        let name = "é".repeat(50_000);
+        let json = format!(
+            r#"{{"encrypted":false,"folders":[{{"id":"f","name":"{name}"}}],
+              "collections":[{{"id":"c","name":"{name}"}}],"items":[
+              {{"type":2,"name":"A","folderId":"f"}},{{"type":2,"name":"B","collectionIds":["c"]}}]}}"#
+        );
+        let r = parse_json(&json, None).unwrap();
+        assert_eq!(r.items.len(), 2);
+        assert!(r.items.iter().all(|i| i.folder == Some("é".repeat(500))));
     }
 }

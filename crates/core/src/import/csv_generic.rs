@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use super::bitwarden::is_secret;
-use super::{Format, ImportResult, drop_login, err, field, login_item, words};
+use super::limits::{self, Taken};
+use super::{Format, ImportResult, drop_login, err, field, folder_name, login_item, words};
 use crate::Result;
 use crate::item::{Field, FieldType};
 
@@ -90,6 +91,7 @@ pub fn parse(text: &str) -> Result<ImportResult> {
         .headers()
         .map_err(|e| err(format!("invalid CSV: {e}")))?
         .clone();
+    limits::columns(headers.len())?;
     let cols = Columns(
         headers
             .iter()
@@ -154,6 +156,7 @@ pub fn parse(text: &str) -> Result<ImportResult> {
 
     let mut items = Vec::new();
     let mut warnings = Vec::new();
+    let mut taken = Taken::default();
     for (row, rec) in rdr.records().enumerate() {
         let rec = match rec {
             Ok(r) => r,
@@ -162,6 +165,16 @@ pub fn parse(text: &str) -> Result<ImportResult> {
                 continue;
             }
         };
+        limits::columns(rec.len())?;
+        // Lists in one cell, counted before they are taken apart.
+        let marks = |c: Option<usize>, marks: &[u8]| {
+            let cell = c.and_then(|i| rec.get(i)).unwrap_or("");
+            cell.bytes().filter(|b| marks.contains(b)).count()
+        };
+        taken.parts(marks(tags, b";,") + marks(fields, b"\n"))?;
+        if format == Format::BitwardenCsv {
+            taken.parts(marks(url, b",\r\n"))?;
+        }
         let get = |c: Option<usize>| c.and_then(|i| rec.get(i)).unwrap_or("").to_owned();
 
         let kind_v = get(kind).to_ascii_lowercase();
@@ -196,6 +209,8 @@ pub fn parse(text: &str) -> Result<ImportResult> {
             let column = &mut extra[i];
             if !column.skip && !cell.trim().is_empty() {
                 column.seen = true;
+                taken.parts(1)?;
+                taken.copy(&column.name)?;
                 item.fields.push(field(&column.name, cell, column.hidden));
             }
         }
@@ -213,7 +228,8 @@ pub fn parse(text: &str) -> Result<ImportResult> {
         }
 
         let folder_v = get(folder);
-        item.folder = (!folder_v.is_empty()).then(|| normalize_folder(&folder_v, format));
+        item.folder =
+            (!folder_v.is_empty()).then(|| folder_name(&normalize_folder(&folder_v, format)));
         let tags_v = get(tags);
         if !tags_v.is_empty() {
             item.tags = tags_v
@@ -222,13 +238,14 @@ pub fn parse(text: &str) -> Result<ImportResult> {
                 .filter(|t| !t.is_empty())
                 .collect();
             if item.folder.is_none() {
-                item.folder = item.tags.first().cloned();
+                item.folder = item.tags.first().map(|t| folder_name(t));
             }
         }
         item.favorite = matches!(get(fav).to_ascii_lowercase().as_str(), "1" | "true" | "yes");
         if get(archived).eq_ignore_ascii_case("true") || !get(archived_date).trim().is_empty() {
             item.tags.push("archived".into());
         }
+        taken.item(item.folder.as_deref())?;
         items.push(item);
     }
     let kept: Vec<String> = extra
@@ -437,6 +454,13 @@ mod tests {
         let csv = format!("name,{}\nA,x\nB,y\n", "é".repeat(5_000));
         let r = parse(&csv).unwrap();
         assert_eq!(r.items[1].fields[0].name, "é".repeat(NAME_CHARS));
+    }
+
+    #[test]
+    fn long_folder_names_are_cut() {
+        let csv = format!("name,folder\nA,{}\n", "é".repeat(5_000));
+        let r = parse(&csv).unwrap();
+        assert_eq!(r.items[0].folder, Some("é".repeat(500)));
     }
 
     #[test]

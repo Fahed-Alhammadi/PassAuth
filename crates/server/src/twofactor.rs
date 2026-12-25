@@ -48,13 +48,25 @@ where
     .await?)
 }
 
-/// Verify a code for `provider`, consuming it where applicable.
-pub async fn verify(db: &Db, user_id: &str, provider: &str, code: &str) -> ApiResult<bool> {
+/// A right code, not used up yet: [`Proof::spend`] does that in the transaction it is good
+/// for, so a code is never lost to a write that failed.
+#[derive(Debug)]
+pub enum Proof {
+    /// The step of the code, and the method's data it was checked with.
+    Totp { step: i64, data: String },
+    /// The `email_tokens` row.
+    Email { id: String },
+    /// The code's hash.
+    Recovery { hash: String },
+}
+
+/// Check a two-step code. `None`: it is wrong.
+pub async fn check(db: &Db, user_id: &str, provider: &str, code: &str) -> ApiResult<Option<Proof>> {
     let code = code.trim().replace([' ', '-'], "");
     match provider {
-        TOTP => verify_totp(db, user_id, &code).await,
-        EMAIL => verify_email_code(db, user_id, "2fa", &code).await,
-        RECOVERY => verify_recovery(db, user_id, &code).await,
+        TOTP => check_totp_code(db, user_id, &code).await,
+        EMAIL => check_email_code(db, user_id, "2fa", &code).await,
+        RECOVERY => check_recovery(db, user_id, &code).await,
         PASSKEY => Err(ApiError::bad(
             "security keys sign in through /auth/2fa/passkey/start and /finish",
         )),
@@ -62,29 +74,67 @@ pub async fn verify(db: &Db, user_id: &str, provider: &str, code: &str) -> ApiRe
     }
 }
 
-async fn verify_totp(db: &Db, user_id: &str, code: &str) -> ApiResult<bool> {
-    let Some((data, last_used)): Option<(String, i64)> = sqlx::query_as(
+impl Proof {
+    /// Use the code up. False when that is no longer possible: another request used it, or
+    /// the method was turned off or set up anew since the check.
+    pub async fn spend(&self, conn: &mut AnyConnection, user_id: &str) -> ApiResult<bool> {
+        let done =
+            match self {
+                Self::Totp { step, data } => sqlx::query(
+                    "UPDATE two_factor SET last_used = $1 WHERE user_id = $2 AND provider = 'totp'
+                     AND enabled = 1 AND data = $3 AND last_used < $1",
+                )
+                .bind(step)
+                .bind(user_id)
+                .bind(data)
+                .execute(&mut *conn)
+                .await?,
+                // A sign-in code only while email codes are on: one asked for just before
+                // they were turned off can be stored just after.
+                Self::Email { id } => {
+                    sqlx::query(
+                        "DELETE FROM email_tokens WHERE id = $1 AND user_id = $2
+                     AND (purpose <> '2fa' OR EXISTS (SELECT 1 FROM two_factor
+                          WHERE user_id = $2 AND provider = 'email' AND enabled = 1))",
+                    )
+                    .bind(id)
+                    .bind(user_id)
+                    .execute(&mut *conn)
+                    .await?
+                }
+                Self::Recovery { hash } => return spend_recovery(conn, user_id, hash).await,
+            };
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// The write that would have used the code failed: take back the try of an emailed code
+    /// that [`check_email_code`] counted. (Left out while another write runs.)
+    pub async fn keep(&self, db: &Db) -> ApiResult<()> {
+        if let Self::Email { id } = self {
+            db.execute_if_free(
+                sqlx::query(
+                    "UPDATE email_tokens SET attempts = attempts - 1 WHERE id = $1 AND attempts > 0",
+                )
+                .bind(id),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+async fn check_totp_code(db: &Db, user_id: &str, code: &str) -> ApiResult<Option<Proof>> {
+    let Some((raw, last_used)): Option<(String, i64)> = sqlx::query_as(
         "SELECT data, last_used FROM two_factor WHERE user_id = $1 AND provider = 'totp' AND enabled = 1",
     )
     .bind(user_id)
     .fetch_optional(db)
     .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    let data: TotpData = serde_json::from_str(&data).map_err(anyhow::Error::from)?;
-    let Some(step) = check_totp(&data.secret, code, last_used) else {
-        return Ok(false);
-    };
-    // Conditional, so two concurrent requests can't both use the same code.
-    let done = sqlx::query(
-        "UPDATE two_factor SET last_used = $1 WHERE user_id = $2 AND provider = 'totp' AND last_used < $1",
-    )
-    .bind(step)
-    .bind(user_id)
-    .execute(db)
-    .await?;
-    Ok(done.rows_affected() == 1)
+    let data: TotpData = serde_json::from_str(&raw).map_err(anyhow::Error::from)?;
+    Ok(check_totp(&data.secret, code, last_used).map(|step| Proof::Totp { step, data: raw }))
 }
 
 /// Accept the current step ±1, rejecting any step at or before `last_step`
@@ -149,12 +199,13 @@ pub async fn issue_email_code(db: &Db, user_id: &str, purpose: &str) -> ApiResul
     Ok(code)
 }
 
-pub async fn verify_email_code(
+/// Check an emailed code for `purpose`. `None`: it is wrong or no longer good.
+pub async fn check_email_code(
     db: &Db,
     user_id: &str,
     purpose: &str,
     code: &str,
-) -> ApiResult<bool> {
+) -> ApiResult<Option<Proof>> {
     let row: Option<(String, String, i64)> = sqlx::query_as(
         "SELECT id, token_hash, expires_at FROM email_tokens WHERE user_id = $1 AND purpose = $2",
     )
@@ -163,7 +214,7 @@ pub async fn verify_email_code(
     .fetch_optional(db)
     .await?;
     let Some((id, hash, expires)) = row else {
-        return Ok(false);
+        return Ok(None);
     };
     // Counted before it is compared: tries made at the same moment can't all pass.
     let counted = expires >= now()
@@ -176,35 +227,52 @@ pub async fn verify_email_code(
         .await?
         .rows_affected()
             == 1;
-    let right = counted && ct_eq(&hash, &hash_token(code));
-    if counted && !right {
-        return Ok(false);
+    if !counted {
+        // No longer usable.
+        sqlx::query("DELETE FROM email_tokens WHERE id = $1")
+            .bind(&id)
+            .execute(db)
+            .await?;
+        return Ok(None);
     }
-    // Used, or no longer usable. Only one request can delete it, so it works once.
-    let gone = sqlx::query("DELETE FROM email_tokens WHERE id = $1")
-        .bind(&id)
-        .execute(db)
-        .await?;
-    Ok(right && gone.rows_affected() == 1)
+    Ok(ct_eq(&hash, &hash_token(code)).then_some(Proof::Email { id }))
 }
 
 /// Other codes of the account used at the same moment this many times in a row.
 const RECOVERY_TRIES: usize = 5;
 
-async fn verify_recovery(db: &Db, user_id: &str, code: &str) -> ApiResult<bool> {
-    let h = hash_token(&code.to_ascii_uppercase());
+/// The account's recovery codes as stored, and where `hash` is among them.
+async fn find_recovery<'e, E>(
+    db: E,
+    user_id: &str,
+    hash: &str,
+) -> ApiResult<Option<(String, RecoveryData, usize)>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT data FROM two_factor WHERE user_id = $1 AND provider = 'recovery'",
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+    let Some(raw) = stored else {
+        return Ok(None);
+    };
+    let data: RecoveryData = serde_json::from_str(&raw).map_err(anyhow::Error::from)?;
+    let pos = data.hashes.iter().position(|x| ct_eq(x, hash));
+    Ok(pos.map(|pos| (raw, data, pos)))
+}
+
+async fn check_recovery(db: &Db, user_id: &str, code: &str) -> ApiResult<Option<Proof>> {
+    let hash = hash_token(&code.to_ascii_uppercase());
+    let found = find_recovery(db, user_id, &hash).await?;
+    Ok(found.map(|_| Proof::Recovery { hash }))
+}
+
+async fn spend_recovery(conn: &mut AnyConnection, user_id: &str, hash: &str) -> ApiResult<bool> {
     for _ in 0..RECOVERY_TRIES {
-        let Some(old): Option<String> = sqlx::query_scalar(
-            "SELECT data FROM two_factor WHERE user_id = $1 AND provider = 'recovery'",
-        )
-        .bind(user_id)
-        .fetch_optional(db)
-        .await?
-        else {
-            return Ok(false);
-        };
-        let mut data: RecoveryData = serde_json::from_str(&old).map_err(anyhow::Error::from)?;
-        let Some(pos) = data.hashes.iter().position(|x| ct_eq(x, &h)) else {
+        let Some((old, mut data, pos)) = find_recovery(&mut *conn, user_id, hash).await? else {
             return Ok(false);
         };
         data.hashes.remove(pos);
@@ -218,7 +286,7 @@ async fn verify_recovery(db: &Db, user_id: &str, code: &str) -> ApiResult<bool> 
         .bind(now())
         .bind(user_id)
         .bind(&old)
-        .execute(db)
+        .execute(&mut *conn)
         .await?;
         if done.rows_affected() == 1 {
             return Ok(true);
@@ -334,13 +402,15 @@ pub async fn reserve_attempt(db: &Db, user_id: &str, max_failures: i64) -> ApiRe
     Ok(Some((until - t).max(1) as u64))
 }
 
-/// Take back a try counted by [`reserve_attempt`] whose code was never checked.
+/// Take back a try counted by [`reserve_attempt`] whose code was never checked, or was right
+/// without a session coming of it. Left out while another write runs: then it stays counted.
 pub async fn release_attempt(db: &Db, user_id: &str) -> ApiResult<()> {
-    sqlx::query(
-        "UPDATE two_factor_failures SET failures = failures - 1 WHERE user_id = $1 AND failures > 0",
+    db.execute_if_free(
+        sqlx::query(
+            "UPDATE two_factor_failures SET failures = failures - 1 WHERE user_id = $1 AND failures > 0",
+        )
+        .bind(user_id),
     )
-    .bind(user_id)
-    .execute(db)
     .await?;
     Ok(())
 }
@@ -366,7 +436,11 @@ pub async fn lock_if_spent(
     Ok(locked.rows_affected() == 1)
 }
 
-pub async fn clear_failures(db: &Db, user_id: &str) -> ApiResult<()> {
+/// On the pool or inside a caller's transaction.
+pub async fn clear_failures<'e, E>(db: E, user_id: &str) -> ApiResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
     sqlx::query("DELETE FROM two_factor_failures WHERE user_id = $1")
         .bind(user_id)
         .execute(db)

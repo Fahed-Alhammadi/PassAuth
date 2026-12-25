@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use sqlx::any::{AnyPoolOptions, install_default_drivers};
 
-pub type Db = sqlx::AnyPool;
+pub use crate::pool::Db;
 
 const SCHEMA_V1: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS server_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -127,8 +127,8 @@ pub async fn open(url: &str, max_connections: u32) -> Result<Db> {
         .max_connections(max)
         .after_connect(move |conn, _| {
             Box::pin(async move {
-                // SQLite writers take turns. A large vault getting a new key holds the
-                // turn for some seconds, longer than the driver's own 5.
+                // This server's writes wait for each other in front of the pool
+                // (`pool.rs`); this is for another process writing the same file.
                 if sqlite {
                     sqlx::query("PRAGMA busy_timeout = 30000")
                         .execute(&mut *conn)
@@ -151,7 +151,7 @@ pub async fn open(url: &str, max_connections: u32) -> Result<Db> {
             sqlx::query(pragma).execute(&pool).await.ok();
         }
     }
-    Ok(pool)
+    Ok(Db::new(pool, sqlite))
 }
 
 /// Schema changes in order; each runs once, in one transaction, when the stored version is lower.
@@ -540,8 +540,8 @@ const SCHEMA_V20: &[&str] = &[
 /// Changing the email address (`email_change.rs`). `users.email_seq` counts an account's
 /// changes, `email_statement` is the last one as its identity signed it (JSON, NULL =
 /// none). `former_emails`: confirmed addresses an account had, kept for it and good for
-/// signing in only. `sessions.email`: the former address the session's app knows (NULL =
-/// the account's current one); never for mail. `auth_requests.sign_in_email`: the former
+/// signing in only. `sessions.email`: the earlier address the session's app knows, also one
+/// that was never confirmed (NULL = the account's current one); never for mail. `auth_requests.sign_in_email`: the former
 /// address a device asked with (NULL = the current one, or no account). `email_changes`:
 /// a started change, one per account (`code_hash` NULL = started while the server had no
 /// email).
@@ -718,7 +718,7 @@ async fn scrub_sqlite(db: &Db) -> Result<()> {
     if setting(db, "test_fail_vacuum").await?.is_some() {
         anyhow::bail!("VACUUM failed (a test's fault)");
     }
-    let mut conn = db.acquire().await?;
+    let mut conn = db.writer().await?;
     sqlx::query("VACUUM")
         .execute(&mut *conn)
         .await
@@ -840,7 +840,10 @@ pub async fn delete_secret(db: &Db, name: &str) -> Result<()> {
 }
 
 /// Read an admin-changed server setting (None = use the env default).
-pub async fn setting(db: &Db, name: &str) -> Result<Option<String>> {
+pub async fn setting<'e, E>(db: E, name: &str) -> Result<Option<String>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
+{
     Ok(
         sqlx::query_scalar("SELECT value FROM server_settings WHERE name = $1")
             .bind(name)

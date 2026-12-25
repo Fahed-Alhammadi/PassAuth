@@ -1660,7 +1660,7 @@ async fn migration_13_asks_to_confirm_contacts_again() {
     let bobs = confirmed(&app, &bob, &tb, "m13-a@example.com", &ta).await;
     // Back to the schema of migration 12, the sealed keys as v1 stored them (on one
     // connection that overwrites what it frees, so only the rows hold them).
-    let mut conn = state.db.acquire().await.unwrap();
+    let mut conn = state.db.writer().await.unwrap();
     if std::env::var("PASSAUTH_TEST_DATABASE_URL").is_err() {
         sqlx::query("PRAGMA secure_delete = ON")
             .execute(&mut *conn)
@@ -1687,7 +1687,7 @@ async fn migration_13_asks_to_confirm_contacts_again() {
     // An access confirmed and removed before the upgrade: its key stays in the space
     // the deletion freed (no secure_delete then), where only rebuilding the file reaches.
     if std::env::var("PASSAUTH_TEST_DATABASE_URL").is_err() {
-        let mut conn = state.db.acquire().await.unwrap();
+        let mut conn = state.db.writer().await.unwrap();
         sqlx::query("PRAGMA secure_delete = OFF")
             .execute(&mut *conn)
             .await

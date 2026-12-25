@@ -5,7 +5,9 @@
 mod bitwarden;
 mod csv_generic;
 mod dates;
+mod kdbx;
 mod keepass;
+pub(crate) mod limits;
 mod onepassword;
 mod zip_export;
 
@@ -79,6 +81,7 @@ pub fn import(
 
 /// A JSON export: PassAuth's own or the Bitwarden format.
 fn json(text: &str, password: Option<&str>) -> Result<ImportResult> {
+    limits::json(text.as_bytes())?;
     match passauth_export(text, password)? {
         Some(r) => Ok(r),
         None => bitwarden::parse_json(text, password),
@@ -226,6 +229,15 @@ pub(crate) fn words(key: &str) -> Vec<String> {
         out.push(word);
     }
     out
+}
+
+/// How much of a folder's name an item carries (a whole path too).
+const FOLDER_CHARS: usize = 500;
+
+/// The name of a folder, group or vault as its items carry it. Each of them gets a copy, so a
+/// file with a name of megabytes would take memory without end.
+pub(crate) fn folder_name(name: &str) -> String {
+    name.chars().take(FOLDER_CHARS).collect()
 }
 
 /// "1 passkey", "2 passkeys".

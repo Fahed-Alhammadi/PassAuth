@@ -126,6 +126,9 @@ pub mod code {
     /// (signed by someone who may not make the change, or the hierarchy broken: only
     /// the owner changes the owner entry and admins).
     pub const ROSTER_UNAUTHORIZED: &str = "roster_unauthorized";
+    /// 503: the database is busy with a long write (SQLite: a large vault getting a new
+    /// key); nothing was written, try again in a moment (`Retry-After`).
+    pub const BUSY: &str = "busy";
     pub const MANIFEST_CONFLICT: &str = "manifest_conflict";
     pub const MANIFEST_REQUIRED: &str = "manifest_required";
     pub const MANIFEST_NOT_READY: &str = "manifest_not_ready";
@@ -163,9 +166,15 @@ pub enum ApiError {
         message: String,
         fields: serde_json::Map<String, serde_json::Value>,
     },
+    /// 503 `busy`: a write got no turn (`pool.rs`), so nothing was written.
+    #[error("the server is busy saving a large change; try again in a moment")]
+    Busy,
     #[error("internal error")]
-    Internal(#[from] anyhow::Error),
+    Internal(anyhow::Error),
 }
+
+/// `Retry-After` of [`ApiError::Busy`], in seconds.
+const BUSY_RETRY_SECS: u64 = 5;
 
 impl ApiError {
     pub fn bad(msg: impl Into<String>) -> Self {
@@ -291,6 +300,7 @@ impl ApiError {
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Coded { status, .. } | Self::CodedWith { status, .. } => *status,
+            Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -305,6 +315,7 @@ impl ApiError {
             Self::Conflict(_) => "conflict",
             Self::TooManyRequests(_) => "rate_limited",
             Self::Coded { code, .. } | Self::CodedWith { code, .. } => code,
+            Self::Busy => code::BUSY,
             Self::Internal(_) => "internal",
         }
     }
@@ -312,7 +323,24 @@ impl ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
-        Self::Internal(e.into())
+        if crate::pool::is_busy(&e) {
+            Self::Busy
+        } else {
+            Self::Internal(e.into())
+        }
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        let busy = |c: &(dyn std::error::Error + 'static)| {
+            c.downcast_ref().is_some_and(crate::pool::is_busy)
+        };
+        if e.chain().any(busy) {
+            Self::Busy
+        } else {
+            Self::Internal(e)
+        }
     }
 }
 
@@ -345,9 +373,14 @@ impl IntoResponse for ApiError {
             }
         }
         let mut resp = (self.status(), Json(json)).into_response();
-        if let Self::TooManyRequests(secs) = self {
+        let retry_after = match self {
+            Self::TooManyRequests(secs) => Some(secs.max(1)),
+            Self::Busy => Some(BUSY_RETRY_SECS),
+            _ => None,
+        };
+        if let Some(secs) = retry_after {
             resp.headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from(secs.max(1)));
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
         }
         resp
     }
