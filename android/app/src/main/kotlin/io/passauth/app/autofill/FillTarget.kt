@@ -159,8 +159,12 @@ object AutofillMatcher {
     /**
      * May a new login be saved for [target], or its address added to one? Not from a page inside
      * an app that isn't one of the app's own websites: what was typed there belongs to neither.
+     * Nor from Android's own screens: the phone's screen lock PIN is asked for there.
      */
-    fun mayCreate(target: FillTarget): Boolean = target !is FillTarget.App || target.ownPage
+    fun mayCreate(target: FillTarget): Boolean = target !is FillTarget.App || (target.ownPage && target.packageName !in SYSTEM_SCREENS)
+
+    /** Packages of Android's own screens (the screen lock in Settings, the lock screen, system dialogs). */
+    private val SYSTEM_SCREENS = setOf("android", "com.android.settings", "com.android.systemui")
 
     /**
      * What to say after an unlock that brought no login to fill; null when there is nothing to

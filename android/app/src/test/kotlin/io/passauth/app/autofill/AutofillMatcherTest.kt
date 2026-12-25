@@ -60,6 +60,14 @@ class AutofillMatcherTest {
         assertEquals(listOf(true, true, false), fills(linked.copy(page = null), site, byApp, evil))
     }
 
+    /** Android's screens ask for the screen lock PIN in a password field: never offered to be saved as a login. */
+    @Test
+    fun thePhonesOwnPinIsNeverSaved() {
+        assertFalse(AutofillMatcher.mayCreate(FillTarget.App("com.android.settings")))
+        assertFalse(AutofillMatcher.mayCreate(FillTarget.App("com.android.systemui")))
+        assertTrue(AutofillMatcher.mayCreate(FillTarget.App("com.example.app")))
+    }
+
     @Test
     fun anAppsLoginIsOfferedOnItsOwnWebsiteInsideIt() {
         val site = login("https://social.com")
