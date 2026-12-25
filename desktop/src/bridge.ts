@@ -1,5 +1,7 @@
 /** Native → web: menu and tray actions. (Root tells the tray the vault state; `timeout.ts` locks by itself.) */
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { askLeave } from "@web/lib/leave-guard";
 import { getState, holdsKeys, lock } from "@web/lib/vault";
 import { changeServer } from "./hooks";
 import { clearPersistedKeys } from "./timeout";
@@ -17,6 +19,18 @@ const lockNow = async () => {
 };
 
 /**
+ * "Lock Vault" with the window in front asks about unsaved changes first, like the sidebar's Lock. Otherwise nobody
+ * would see the question: it locks at once.
+ */
+const lockFromMenu = async () => {
+  const inFront = await getCurrentWindow()
+    .isFocused()
+    .catch(() => false);
+  if (inFront) askLeave(() => void lockNow());
+  else await lockNow();
+};
+
+/**
  * The web vault's router follows popstate, so a native "Settings…" can navigate without a React handle. The entry has
  * the router's own shape (`idx` counts entries): only then can the router go back while it asks about unsaved changes.
  */
@@ -27,8 +41,9 @@ export function navigateTo(path: string) {
 }
 
 export function installBridge() {
-  void listen("lock", lockNow);
-  void listen("change-server", () => void changeServer());
+  void listen("lock", lockFromMenu);
+  // The app shows its window for this one.
+  void listen("change-server", () => askLeave(() => void changeServer()));
   void listen("settings", () => navigateTo("/settings"));
   void listen("check-updates", () => checkForUpdates(true).catch(() => {}));
 }

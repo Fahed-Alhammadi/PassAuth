@@ -4,8 +4,10 @@
  * error text, never an item: those stay with the page that read the file.
  */
 import { useSyncExternalStore } from "react";
-import { errorMessage } from "./api";
+import { ApiError, errorMessage, isOutOfStorage, isQuotaExceeded, UnreachableError } from "./api";
 import { holdPage } from "./leave-guard";
+import type { VaultTimeout } from "./platform";
+import { minutesLabel } from "./policies";
 import type { Item } from "./types";
 import { getState, importItems, onVaultChange, type ImportLimits } from "./vault";
 
@@ -25,6 +27,26 @@ export function sentence(s: string) {
   if (!t) return t;
   const up = t[0].toUpperCase() + t.slice(1);
   return /[.!?]$/.test(up) ? up : `${up}.`;
+}
+
+/**
+ * What to say when an import ended before the server confirmed any item. Without a clear refusal the first items may be
+ * stored all the same (only the answer was lost): the same vault again is safe, another one would get them twice.
+ */
+export function nothingConfirmed(cause: unknown): string {
+  const why = sentence(errorMessage(cause));
+  // Trying again at once doesn't help when the server's storage limit is reached.
+  if (isQuotaExceeded(cause) || isOutOfStorage(cause)) return `Nothing was imported. ${why}`;
+  const unclear = cause instanceof UnreachableError || (cause instanceof ApiError && (cause.status >= 500 || cause.code === "bad_response"));
+  if (unclear) return `Your server didn't confirm the import. ${why} Try again with the same vault: nothing is saved twice.`;
+  return `Nothing was imported. ${why} Try again.`;
+}
+
+/** A lock ends the import, and watching it isn't activity: what to say beside the progress (null: nothing locks by itself). */
+export function lockNote(timeout: VaultTimeout): string | null {
+  if (timeout === "never" || timeout === "restart") return null;
+  if (typeof timeout !== "number") return "If PassAuth locks, the import stops.";
+  return `PassAuth locks after ${minutesLabel(timeout)} without a click or key press, and that stops the import. Click on this page now and then until it finishes.`;
 }
 
 let run: ImportRun | null = null;

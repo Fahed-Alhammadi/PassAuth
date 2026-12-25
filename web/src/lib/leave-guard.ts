@@ -1,8 +1,9 @@
 /**
  * What would be lost when the user leaves the open page: the item editor's unsaved changes, or an import that can
  * only be continued from its page. `Shell` asks before a navigation, Lock and Sign out (`components/LeaveGuard.tsx`),
- * and the browser asks before the tab closes. Only the user's own clicks are asked about: the idle timer, a lock from
- * another tab and an ended session never wait for an answer.
+ * and the browser asks before the tab closes. The desktop app's menu asks the same way while its window is in front
+ * (desktop/src/bridge.ts). Only the user's own clicks are asked about: the idle timer, a lock from another tab or from
+ * the tray while the window is behind others, and an ended session never wait for an answer.
  */
 import { hasUnsavedEdit, setEditorDirty } from "./drafts";
 

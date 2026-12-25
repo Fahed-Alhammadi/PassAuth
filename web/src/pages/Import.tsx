@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type RefObject } from "react";
-import { clientName } from "../lib/platform";
+import { clientName, getDesktop } from "../lib/platform";
 import { Link } from "react-router";
 import { ErrorText, Icon, PasswordField } from "../components/ui";
-import { errorMessage, isOutOfStorage, isQuotaExceeded, usePublicConfig } from "../lib/api";
-import { dismissImport, sentence, startImport, useImportRun } from "../lib/import-run";
+import { errorMessage, isOutOfStorage, isQuotaExceeded, usePolicies, usePublicConfig } from "../lib/api";
+import { dismissImport, lockNote, nothingConfirmed, sentence, startImport, useImportRun } from "../lib/import-run";
 import { setLeaveQuestion, type LeaveQuestion } from "../lib/leave-guard";
+import { clampTimeout, webLockMinutes } from "../lib/policies";
+import { useLockMinutes } from "../lib/prefs";
 import { formatBytes } from "../lib/sizes";
 import { kindOf, type Item, type ItemKind } from "../lib/types";
 import { getState, importFile, newItemId, oversizedForImport, useVault, writableVaults } from "../lib/vault";
@@ -86,6 +88,9 @@ export function ImportPage() {
   useVault(); // re-render when vaults change
   const vaults = writableVaults();
   const config = usePublicConfig();
+  const webLock = webLockMinutes(usePolicies().maxVaultTimeoutMinutes, useLockMinutes());
+  const appLock = getDesktop()?.vaultTimeout;
+  const lockText = lockNote(appLock ? clampTimeout(appLock.get().vaultTimeout, appLock.maxMinutes?.() ?? 0) : webLock);
   const [step, setStep] = useState<Step>({ kind: "choose" });
   const [fileName, setFileName] = useState("");
   const [password, setPassword] = useState("");
@@ -255,7 +260,7 @@ export function ImportPage() {
     const full = isQuotaExceeded(r.cause) || isOutOfStorage(r.cause);
     if (r.done === 0) {
       setStep(back);
-      setError(`Nothing was imported. ${why}${full ? "" : " Check your connection and try again."}`);
+      setError(nothingConfirmed(r.cause));
       return;
     }
     const rest = getState().status === "unlocked" ? items.slice(r.done - before) : [];
@@ -387,7 +392,9 @@ export function ImportPage() {
                   ? `Encrypting and uploading ${fmt(progress.done)} of ${fmt(progress.total)}`
                   : "All items uploaded. Refreshing your vault."}
               </p>
-              <p className="small muted">Keep this tab open until the import finishes.</p>
+              <p className="small muted">
+                Keep this tab open until the import finishes.{lockText && ` ${lockText}`}
+              </p>
             </>
           )}
 
