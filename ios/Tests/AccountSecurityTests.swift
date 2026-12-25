@@ -217,7 +217,7 @@ final class AccountSecurityRepoTests: XCTestCase {
         let st = store.get()
         let stored = try XCTUnwrap(st.file.accounts["acc"]?.bundle)
         XCTAssertEqual(try JSON.parse(stored), try JSON.parse(String(decoding: try JSONSerialization.data(withJSONObject: bundle), as: UTF8.self)))
-        XCTAssertEqual(st.secrets.secretKeys[email], secretKey)
+        XCTAssertEqual(st.secrets.secretKeys["\(server)|\(email)"], secretKey)
         XCTAssertNil(st.secrets.rememberTokens["\(server)|\(email)"])
         XCTAssertEqual(st.secrets.persistedKeys["acc"], keptBefore)
         XCTAssertTrue(repo.state.secretKeyRequired)
@@ -237,7 +237,7 @@ final class AccountSecurityRepoTests: XCTestCase {
         let none = try await repo.changeKeys(reauthToken: "reauth-2", newPassword: newPassword, secretKeyChange: .turnOff)
         XCTAssertNil(none)
         XCTAssertEqual(SecurityServer.recorded.last?.headers["x-reauth-token"], "reauth-2")
-        XCTAssertNil(store.get().secrets.secretKeys[email])
+        XCTAssertNil(store.get().secrets.secretKeys["\(server)|\(email)"])
         XCTAssertFalse(repo.state.secretKeyRequired)
         await repo.lockActive()
         try await repo.unlock(password: newPassword, secretKey: nil)
@@ -257,8 +257,8 @@ final class AccountSecurityRepoTests: XCTestCase {
             XCTAssertEqual(errorMessage(error), newKeyUnconfirmedMessage)
         }
         let pending = try XCTUnwrap(store.get().secrets.pendingSecretKeys?["\(server)|\(email)"])
-        XCTAssertNil(store.get().secrets.secretKeys[email])
-        XCTAssertEqual(store.get().secrets.secretKey(server: server, email: email), pending.key, "tried at the next sign-in")
+        XCTAssertNil(store.get().secrets.secretKeys["\(server)|\(email)"])
+        XCTAssertEqual(store.get().secrets.secretKeyCandidates(server: server, email: email), [pending.key], "tried at the next sign-in")
         let again = SecureStore(directory: dir, role: .app)
         again.load()
         XCTAssertEqual(again.get().secrets.pendingSecretKeys?.count, 1, "on the device, not only in memory")
@@ -270,13 +270,28 @@ final class AccountSecurityRepoTests: XCTestCase {
         SecurityServer.lost = []
         try await repo.sync()
         XCTAssertEqual(repo.recoveredSecretKey?.key, pending.key)
-        XCTAssertEqual(store.get().secrets.secretKeys[email], pending.key)
+        XCTAssertEqual(store.get().secrets.secretKeys["\(server)|\(email)"], pending.key)
         repo.secretKeySaved(pending.key)
         XCTAssertNil(repo.recoveredSecretKey)
         XCTAssertNil(store.get().secrets.pendingSecretKeys)
         await repo.lockActive()
         try await repo.unlock(password: oldPassword, secretKey: nil)
         XCTAssertTrue(repo.isUnlocked)
+    }
+
+    /// The same for a plain password change: the app says that it isn't clear which one counts.
+    func testALostAnswerToAPasswordChangeSaysSo() async throws {
+        let (repo, _, _) = try await unlockedRepo()
+        SecurityServer.reset()
+        SecurityServer.lost = ["/api/account/keys/finish", "/api/sync"]
+        for (change, text) in [(SecretKeyChange.keep, passwordUnconfirmedMessage), (.turnOff, keyOffUnconfirmedMessage)] {
+            do {
+                _ = try await repo.changeKeys(reauthToken: "t", newPassword: newPassword, secretKeyChange: change)
+                XCTFail("no answer")
+            } catch {
+                XCTAssertEqual(errorMessage(error), text)
+            }
+        }
     }
 
     /// A refused change leaves no key behind.

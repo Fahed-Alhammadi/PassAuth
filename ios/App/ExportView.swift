@@ -11,6 +11,7 @@ struct ExportPage: View {
     @State private var exportPassword = ""
     @State private var confirm = ""
     @State private var master = ""
+    @State private var secretKey = ""
     @State private var busy = false
     @State private var error: String?
     /// The finished file, held in memory only between "Export" and the exporter's answer.
@@ -37,10 +38,10 @@ struct ExportPage: View {
         Section {
             Text("Exports the \(count) item\(count == 1 ? "" : "s") in all vaults of \(model.state.email). You choose where the file is saved.")
                 .foregroundStyle(Color.paInk)
-            if AttachmentList.any(model.repo.vault?.entries.map(\.item) ?? []) {
             if let leftOut = model.repo.exportLeftOut {
                 Notice(text: leftOut, kind: .error).promptPlainRow().accessibilityIdentifier("export.leftOut")
             }
+            if AttachmentList.any(model.repo.vault?.entries.map(\.item) ?? []) {
                 Text("Attached files aren't included. Download the ones you need from their items.")
                     .font(.footnote).foregroundStyle(Color.paMuted)
             }
@@ -73,6 +74,9 @@ struct ExportPage: View {
         }
         Section {
             SecretInput(label: "Master password", text: $master, mono: false, identifier: "export.master")
+            if model.state.secretKeyRequired && !model.state.secretKeyStored {
+                LabeledInput(label: "Secret Key", text: $secretKey, mono: true, autocap: .characters, identifier: "export.secretKey")
+            }
         } footer: {
             Text("Confirm it's you before your vault leaves PassAuth.")
         }
@@ -134,7 +138,7 @@ struct ExportPage: View {
         let pw = f.isEncrypted ? exportPassword : nil
         Task {
             do {
-                try await model.repo.verifyMasterPassword(master)
+                try await model.repo.verifyMasterPassword(master, secretKey: secretKey.isEmpty ? nil : secretKey)
                 let text = try await Task.detached(priority: .userInitiated) { try VaultExport.build(f, itemsJson: items.json, password: pw) }.value
                 file = ExportFile(text: text, type: f == .csv ? .commaSeparatedText : .json, name: VaultExport.fileName(f, date: Date()))
                 exporting = true

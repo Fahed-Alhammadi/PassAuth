@@ -104,6 +104,8 @@ private struct VaultList: View {
     @State private var askingIn = ""
     /// A page opened from a notice (invitations, what the server's policies ask for).
     @State private var noticeTarget: VaultNoticeTarget?
+    /// The vault that couldn't be loaded after signing in is asked for again.
+    @State private var loading = false
 
     var body: some View {
         let v = model.repo.vault
@@ -181,6 +183,19 @@ private struct VaultList: View {
                     if !favorites.isEmpty { section("Favorites", favorites) }
                     section("All items", all)
                 }
+            } else if let problem = model.repo.firstSyncError {
+                ContentUnavailableView {
+                    Label("Your vault couldn't be loaded", systemImage: "arrow.clockwise.icloud")
+                } description: {
+                    Text(problem)
+                } actions: {
+                    Button(loading ? "Trying again…" : "Try again", action: loadAgain)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(loading)
+                        .accessibilityIdentifier("vault.tryAgain")
+                }
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("vault.loadError")
             } else {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             }
@@ -210,6 +225,16 @@ private struct VaultList: View {
                 .accessibilityIdentifier("newItem")
                 AccountMenu()
             }
+        }
+    }
+
+    private func loadAgain() {
+        guard !loading else { return }
+        loading = true
+        Task {
+            // Its error replaces the one shown.
+            try? await model.repo.sync()
+            loading = false
         }
     }
 

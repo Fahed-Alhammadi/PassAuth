@@ -109,6 +109,8 @@ struct LoginView: View {
     @State private var password = ""
     @State private var secretKey = ""
     @State private var needKey = false
+    /// The address the server wants confirmed before it signs anyone in: offer a new link.
+    @State private var unconfirmed: String?
     /// Two-step login after the master password, or after another device approved (`fromDevice`).
     @State private var challenge: (token: String, providers: [String], fromDevice: Bool)?
     /// Another device approved: the code it shows comes next (the email the request was for).
@@ -162,6 +164,7 @@ struct LoginView: View {
                     AuthField(label: "Secret Key", text: $secretKey, mono: true, prompt: "PA1-XXXXXX-…", submit: submit)
                 }
                 ErrorText(text: error)
+                if let unconfirmed { ResendLinkButton(email: unconfirmed) }
                 PrimaryButton(title: busy ? "Signing in…" : "Sign in", busy: busy, enabled: !email.trimmingCharacters(in: .whitespaces).isEmpty && !password.isEmpty, action: submit)
                 // Always shown; off with a note when the server doesn't offer it.
                 VStack(spacing: 6) {
@@ -206,15 +209,62 @@ struct LoginView: View {
     private func signIn(_ e: String, _ p: String, _ sk: String?) {
         busy = true
         error = nil
+        unconfirmed = nil
         Task {
             do {
                 if case .twoFactor(let token, let providers) = try await model.repo.login(email: e, password: p, secretKey: sk) {
                     challenge = (token, providers, false)
                 }
             } catch {
-                if (error as? UserError)?.message == secretKeyRequiredMessage { needKey = true }
+                if needsTypedSecretKey(error) { needKey = true }
+                if isEmailUnconfirmed(error) { unconfirmed = e }
                 self.error = errorMessage(error)
             }
+            busy = false
+        }
+    }
+}
+
+/// "Send a new link" for an email address that isn't confirmed yet. Off while it is asked for and
+/// for a minute after (the server allows a few an hour).
+struct ResendLinkButton: View {
+    @Environment(AppModel.self) private var model
+    let email: String
+    @State private var busy = false
+    @State private var sent = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            QuietActions {
+                QuietButton(title: busy ? "Sending…" : "Send a new link", symbol: "envelope", action: send)
+                    .disabled(busy || sent)
+                    .accessibilityIdentifier("resendLink")
+            }
+            if sent { Notice(text: "If \(email) needs confirming, a new link is on its way. Check your inbox, then sign in.", kind: .ok) }
+            ErrorText(text: error)
+        }
+        .onChange(of: email) { _, _ in
+            sent = false
+            error = nil
+        }
+        .task(id: sent) {
+            guard sent else { return }
+            try? await Task.sleep(for: .seconds(60))
+            if !Task.isCancelled { sent = false }
+        }
+    }
+
+    private func send() {
+        guard !busy, !sent else { return }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await model.repo.resendConfirmation(email: email)
+                sent = true
+                UIAccessibility.post(notification: .announcement, argument: "A new link is on its way.")
+            } catch { self.error = errorMessage(error) }
             busy = false
         }
     }
@@ -610,6 +660,7 @@ struct RegisterView: View {
                 }
                 if d.emailVerificationRequired {
                     Notice(text: "We sent a verification link to \(email). Open it, then sign in.", kind: .ok)
+                    ResendLinkButton(email: email)
                 }
                 PrimaryButton(title: d.emailVerificationRequired ? "Go to sign in" : "Open my vault", enabled: d.secretKey == nil || saved) {
                     model.showsSecret = false

@@ -244,22 +244,54 @@ public struct Secrets: Codable, Equatable, Sendable {
     public var tokens: [String: Tokens] = [:]
     /// Two-step "remember this device" tokens, keyed `server|email`.
     public var rememberTokens: [String: String] = [:]
-    /// Secret Keys typed at sign-in, keyed by lower-case email.
+    /// Secret Keys that opened an account, keyed `server|email` (lower-case email). Versions up to
+    /// 0.18.1 kept one per email, whatever the server: such an entry (no `://` in its key) stays,
+    /// only as a candidate, until it has opened an account (`keepSecretKey`), so none is ever lost.
     public var secretKeys: [String: String] = [:]
     /// Unlocked keys (base64 session bytes), only while the vault timeout is "never".
     public var persistedKeys: [String: String] = [:]
     /// New Secret Keys not confirmed as saved, keyed `server|email` (nil: none, and older files).
     public var pendingSecretKeys: [String: PendingSecretKey]?
 
-    /// The Secret Key to try for an account: the one stored, else a new one still pending.
+    static func accountKey(server: String, email: String) -> String {
+        "\(server)|\(email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+    }
+
+    private static func mail(_ email: String) -> String { email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    /// The Secret Key kept for an account: its own, else one an earlier version kept for the email.
     func secretKey(server: String, email: String) -> String? {
-        let mail = email.lowercased()
-        return secretKeys[mail] ?? pendingSecretKeys?["\(server)|\(mail)"]?.key
+        secretKeys[Self.accountKey(server: server, email: email)] ?? secretKeys[Self.mail(email)]
+    }
+
+    /// The Secret Keys to try for an account when none is typed, the likeliest first: its own, a
+    /// new one still pending, one an earlier version kept for the email.
+    func secretKeyCandidates(server: String, email: String) -> [String] {
+        let id = Self.accountKey(server: server, email: email)
+        var out: [String] = []
+        for k in [secretKeys[id], pendingSecretKeys?[id]?.key, secretKeys[Self.mail(email)]] {
+            if let k, !k.isEmpty, !out.contains(k) { out.append(k) }
+        }
+        return out
+    }
+
+    /// `key` opened this account: it is the one kept for it. An earlier version's entry with the
+    /// same key has found its account and goes; another one may be another server's and stays.
+    mutating func keepSecretKey(_ key: String, server: String, email: String) {
+        secretKeys[Self.accountKey(server: server, email: email)] = key
+        if secretKeys[Self.mail(email)] == key { secretKeys[Self.mail(email)] = nil }
+    }
+
+    /// The account no longer uses a Secret Key, or is gone. `alone`: no other account on this
+    /// device has this email, so an earlier version's entry for it goes too.
+    mutating func forgetSecretKey(server: String, email: String, alone: Bool) {
+        let old = secretKeys.removeValue(forKey: Self.accountKey(server: server, email: email))
+        if alone || secretKeys[Self.mail(email)] == old { secretKeys[Self.mail(email)] = nil }
     }
 
     mutating func setPending(_ p: PendingSecretKey?, server: String, email: String) {
         var all = pendingSecretKeys ?? [:]
-        all["\(server)|\(email.lowercased())"] = p
+        all[Self.accountKey(server: server, email: email)] = p
         pendingSecretKeys = all.isEmpty ? nil : all
     }
 }

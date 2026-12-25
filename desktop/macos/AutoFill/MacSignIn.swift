@@ -204,7 +204,7 @@ private struct MacLoginStep: View {
                     busy = false
                 }
             } catch {
-                if (error as? UserError)?.message == secretKeyRequiredMessage { needKey = true }
+                if needsTypedSecretKey(error) { needKey = true }
                 self.error = errorMessage(error)
                 busy = false
             }

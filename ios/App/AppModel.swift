@@ -132,15 +132,15 @@ final class AppModel {
             AttachmentTransfer.cleanUp()
         }
         push.attach(repo)
+        repo.onSessionReplaced = { [push] id in push.registerAgain(id) }
     }
 
     var state: AppState { repo.state }
 
-    /// Log out of the active account (Log out buttons): its server forgets this device's
-    /// notification token first (best effort; the server also drops it with the session).
+    /// Sign out of the active account: this device forgets it at once. Its server ends the session
+    /// in the background and drops this device's notification token with it.
     func logOut() async {
         let id = state.activeId
-        await push.unregister(id)
         await repo.logout(only: id)
         forgetUnfinished(id)
     }

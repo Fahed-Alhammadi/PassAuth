@@ -271,6 +271,10 @@ public func securityErrorMessage(_ error: Error) -> String {
 /// A new Secret Key was sent and nothing says whether the server took it.
 let newKeyUnconfirmedMessage = "Your server didn't answer, so it isn't clear whether the change was made. PassAuth kept the new Secret Key: if your server uses it, PassAuth shows it after the next sync."
 
+/// The same for a change of the master password alone, and for turning the Secret Key off.
+let passwordUnconfirmedMessage = "Your server didn't answer, so it isn't clear whether your master password was changed. If the old one stops working, use the new one."
+let keyOffUnconfirmedMessage = "Your server didn't answer, so it isn't clear whether the change was made. If your old sign-in details stop working, use the new ones."
+
 /// A new Secret Key the server turned out to use, to be shown to the user.
 public struct RecoveredSecretKey: Equatable, Sendable {
     public let accountId: String
@@ -321,7 +325,7 @@ extension VaultRepository {
         let enabled = (try JSON.parse(bundle))["secret_key_enabled"]?.bool ?? false
         let email = a.email.lowercased()
         let typed = typedSecretKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let current = enabled ? ((typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKeys[email]) : nil
+        let current = enabled ? ((typed?.isEmpty == false ? typed : nil) ?? s.secrets.secretKey(server: a.server, email: email)) : nil
         let withKey: Bool = switch change {
         case .keep: enabled
         case .turnOn: true
@@ -361,7 +365,7 @@ extension VaultRepository {
             switch await serverHas(id, bundle: newBundle) {
             case true?: break
             case false?: throw error
-            case nil: throw pending == nil ? error : UserError(newKeyUnconfirmedMessage)
+            case nil: throw UserError(pending != nil ? newKeyUnconfirmedMessage : change == .turnOff ? keyOffUnconfirmedMessage : passwordUnconfirmedMessage)
             }
         }
         // Everything on this device that depends on the password: the bundle (unlock in the
@@ -375,11 +379,11 @@ extension VaultRepository {
         store.update { st in
             st.file.accounts[id]?.bundle = next.bundleJson
             if let sk = next.secretKey {
-                st.secrets.secretKeys[email] = sk
+                st.secrets.keepSecretKey(sk, server: server, email: email)
             } else if withKey, let current {
-                st.secrets.secretKeys[email] = current
-            } else if !withKey, !sameEmailElsewhere {
-                st.secrets.secretKeys[email] = nil
+                st.secrets.keepSecretKey(current, server: server, email: email)
+            } else if !withKey {
+                st.secrets.forgetSecretKey(server: server, email: email, alone: !sameEmailElsewhere)
             }
             st.secrets.rememberTokens["\(server)|\(email)"] = nil
         }
@@ -393,11 +397,12 @@ extension VaultRepository {
     /// one made with it): keep the key for sign-in, and have the app show it (`recoveredSecretKey`).
     func settlePendingKey(_ id: String, bundle: String) {
         let s = store.get()
-        guard let a = s.file.accounts[id], let p = s.secrets.pendingSecretKeys?["\(a.server)|\(a.email.lowercased())"],
+        guard let a = s.file.accounts[id], let p = s.secrets.pendingSecretKeys?[Secrets.accountKey(server: a.server, email: a.email)],
               let wrapped = (try? JSON.parse(bundle))?["wrapped_account_key"]?.string, !wrapped.isEmpty, wrapped == p.wrapped else { return }
-        if s.secrets.secretKeys[a.email.lowercased()] != p.key {
-            store.update { $0.secrets.secretKeys[a.email.lowercased()] = p.key }
+        if s.secrets.secretKeys[Secrets.accountKey(server: a.server, email: a.email)] != p.key {
+            store.update { $0.secrets.keepSecretKey(p.key, server: a.server, email: a.email) }
         }
+        rejectedSecretKeys.remove(id)
         // While the change itself runs, its own answer shows the key.
         if isApp, keyChanges == 0, recoveredSecretKey?.key != p.key {
             recoveredSecretKey = RecoveredSecretKey(accountId: id, key: p.key, email: a.email, server: a.server)
