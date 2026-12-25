@@ -656,10 +656,10 @@ function VaultTimeoutCard({ hook }: { hook: VaultTimeoutHook }) {
       {max > 0 &&
         (clamped ? (
           <div className="alert alert-info small" role="note">
-            Your server's admin allows a vault timeout of at most {minutesLabel(max)}, so the vault locks after {minutesLabel(max)} instead of "{savedLabel}".
+            Your server's admin allows at most {minutesLabel(max)}, so the vault locks after {minutesLabel(max)} instead of "{savedLabel}".
           </div>
         ) : (
-          <p className="small muted">Your server's admin allows a vault timeout of at most {minutesLabel(max)}.</p>
+          <p className="small muted">Your server's admin allows at most {minutesLabel(max)}.</p>
         ))}
       {unavailable.map(([label, reason]) => (
         <p key={label} className="small muted">

@@ -1,5 +1,5 @@
 /**
- * Authenticator keys from otpauth links, like the iOS app's `OtpAuth`. The key is stored as the whole
+ * Setup keys from otpauth links, like the iOS app's `OtpAuth`. The key is stored as the whole
  * `otpauth://totp/…` URI (what the web vault's editor stores); the core's TOTP parser (`totpCode`) has
  * the last word, so anything accepted here produces codes.
  */
@@ -44,10 +44,10 @@ export function parseOtpLink(link: string): OtpParse {
     return { problem: "This is an authenticator app's export of several accounts. Scan the QR code a website shows when you set up two-step login." };
   }
   if (lower.startsWith("otpauth://hotp/")) {
-    return { problem: "This is a counter-based (HOTP) key. PassAuth supports time-based (TOTP) keys only." };
+    return { problem: "This is a counter-based (HOTP) key. PassAuth supports time-based keys only." };
   }
   if (!lower.startsWith(PREFIX)) {
-    return { problem: "This isn't an authenticator key. Look for a QR code or key on the website's two-step login setup page." };
+    return { problem: "This isn't a setup key. Look for a QR code or key on the website's two-step login setup page." };
   }
   // The core matches the prefix exactly.
   const uri = PREFIX + text.slice(PREFIX.length);

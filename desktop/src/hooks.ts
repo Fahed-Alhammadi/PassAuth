@@ -44,8 +44,8 @@ export async function changeServer() {
 }
 
 /**
- * The account is gone and signed out: nothing of it stays, also not what a sign-out keeps for the next sign-in, and the
- * AutoFill and Safari extensions no longer offer it.
+ * The account is gone and signed out: what a sign-out keeps for the next sign-in goes too, and the AutoFill and Safari
+ * extensions no longer offer it. (Signed sharing's trust memory stays, as on Change server; it holds no secret.)
  */
 async function accountDeleted(email: string) {
   await clearAutofillHandoff();
