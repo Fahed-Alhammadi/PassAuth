@@ -322,11 +322,10 @@ pub(super) async fn update_item(
     // The row as it is now becomes a version. A move starts the history afresh:
     // earlier versions are encrypted with the old vault's key, which the new
     // vault's members may not have (as after a key replacement).
-    let kept = w.versions_kept;
     if moved {
         history::forget(w.conn(), &id).await?;
     } else {
-        history::save(w.conn(), &id, kept).await?;
+        w.keep_version(&old_vault, &id).await?;
     }
     // Conditional on the vault and revision read above: an edit or move that
     // committed in between makes this a conflict instead of a lost update.
@@ -425,8 +424,7 @@ async fn set_deleted(
     let seq = w.seq(&vault);
     let rev = now_ms();
     if deleted_at.is_some() {
-        let kept = w.versions_kept;
-        history::save(w.conn(), id, kept).await?;
+        w.keep_version(&vault, id).await?;
     }
     let done = sqlx::query(
         "UPDATE items SET deleted_at = $1, revision = $2, updated_at = $3, seq = $4

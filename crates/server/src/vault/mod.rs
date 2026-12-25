@@ -351,6 +351,12 @@ struct VaultWrite {
     keep_ip: bool,
     /// The admin's `item_versions_kept` when the write began.
     versions_kept: i64,
+    /// Whether the admin limits storage per user (then history is counted, see
+    /// [`VaultWrite::keep_version`]).
+    storage_limited: bool,
+    /// The item whose history grew in this write: what [`VaultWrite::check_quota`]
+    /// shortens when the owner has no room for it.
+    versioned: Option<String>,
 }
 
 impl VaultWrite {
@@ -405,6 +411,8 @@ impl VaultWrite {
             postgres: is_postgres(&state.config.database_url),
             keep_ip: state.numbers.event_ip(),
             versions_kept: state.num(Num::ItemVersionsKept),
+            storage_limited: quota(state).1 > 0,
+            versioned: None,
         })
     }
 
@@ -608,6 +616,24 @@ impl VaultWrite {
         c.files += bytes;
     }
 
+    /// Keep `item`'s current row as a version ([`history::save`]) before this write
+    /// changes it. With a storage limit, what its history grew by is noted for
+    /// [`Self::check_quota`]. One item per write.
+    async fn keep_version(&mut self, vault: &str, item: &str) -> ApiResult<()> {
+        let kept = self.versions_kept;
+        if !self.storage_limited {
+            return history::save(&mut self.tx, item, kept).await;
+        }
+        let before = history::bytes(&mut self.tx, item).await?;
+        history::save(&mut self.tx, item, kept).await?;
+        let grown = history::bytes(&mut self.tx, item).await? - before;
+        if grown > 0 {
+            self.charges.entry(vault.to_owned()).or_default().versions += grown;
+            self.versioned = Some(item.to_owned());
+        }
+        Ok(())
+    }
+
     /// `item` left `vault` in this write (deleted for good or moved out): apps
     /// that sync changes only learn it from this tombstone.
     async fn tombstone(&mut self, vault: &str, item: &str) -> ApiResult<()> {
@@ -644,7 +670,12 @@ impl VaultWrite {
     /// attachment limit: a vault's owners for what the write adds to the vault, an
     /// uploader for the uploads they started. Only growth counts: a write that keeps
     /// or lowers someone's usage always passes, also above a limit that was lowered
-    /// later. Run after [`Self::bump`], which locked every member's row.
+    /// later. An edit that doesn't make its item larger, and the trash, pass as well
+    /// although they keep a version: when that version takes the owner past the storage
+    /// limit, the item's oldest versions go until it fits (or until the owner uses no
+    /// more than before, when they were past the limit already). So a password can
+    /// still be changed at the limit, and history can't grow past it. Run after
+    /// [`Self::bump`], which locked every member's row.
     async fn check_quota(&mut self, state: &AppState) -> ApiResult<()> {
         let charges = std::mem::take(&mut self.charges);
         let mut owners = std::mem::take(&mut self.user_charges);
@@ -670,7 +701,7 @@ impl VaultWrite {
             .into_iter()
             .filter(|(_, c)| {
                 (c.items > 0 && max_items > 0)
-                    || (c.bytes > 0 && max_bytes > 0)
+                    || ((c.bytes > 0 || c.versions > 0) && max_bytes > 0)
                     || (c.files > 0 && max_files > 0)
             })
             .collect();
@@ -682,13 +713,28 @@ impl VaultWrite {
         // other instead of each seeing only its own new rows.
         let ids: Vec<String> = growing.iter().map(|(id, _)| id.clone()).collect();
         lock_users(&mut self.tx, self.postgres, &ids).await?;
+        // Bytes of versions deleted for an owner before (a vault can have two).
+        let mut freed = 0;
         for (owner, c) in growing {
             let more_items = c.items > 0 && max_items > 0;
             let more_bytes = c.bytes > 0 && max_bytes > 0;
-            if more_items || more_bytes {
+            let versions = if max_bytes > 0 {
+                (c.versions - freed).max(0)
+            } else {
+                0
+            };
+            if more_items || more_bytes || versions > 0 {
                 let (count, size) = usage(&mut self.tx, &owner).await?;
                 if (more_items && count > max_items) || (more_bytes && size > max_bytes) {
                     return Err(ApiError::quota_exceeded());
+                }
+                let before = size - versions - c.bytes;
+                let excess = size - max_bytes.max(before);
+                if versions > 0
+                    && excess > 0
+                    && let Some(item) = &self.versioned
+                {
+                    freed += history::shorten(&mut self.tx, item, excess).await?;
                 }
             }
             if c.files > 0
@@ -765,6 +811,8 @@ struct Charge {
     bytes: i64,
     /// The attachments' part of `bytes`.
     files: i64,
+    /// What an item's history grew by (not in `bytes`: by itself it never refuses a write).
+    versions: i64,
 }
 
 impl Charge {
@@ -772,6 +820,7 @@ impl Charge {
         self.items += other.items;
         self.bytes += other.bytes;
         self.files += other.files;
+        self.versions += other.versions;
     }
 }
 
