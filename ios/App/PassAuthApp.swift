@@ -192,7 +192,7 @@ struct MainView: View {
     @State private var draftChecked = false
 
     private struct RestoredDraft: Identifiable {
-        let id = UUID()
+        let id: UUID
         let draft: EditDraft
     }
 
@@ -217,7 +217,7 @@ struct MainView: View {
         .sheet(item: Binding(get: { model.authRequests.shown }, set: { _ in })) { shown in
             AuthRequestSheet(initial: shown)
         }
-        .sheet(item: $draft) { d in EditView(draft: d.draft, entry: d.draft.entry(in: model.repo.vault)) }
+        .sheet(item: $draft) { d in EditView(draft: d.draft, editor: d.id, entry: d.draft.entry(in: model.repo.vault)) }
         .task(id: model.repo.vault != nil) { restoreDraft() }
         .unsavedSecretSheet()
         .signInElsewhereAlert()
@@ -233,11 +233,11 @@ struct MainView: View {
         switch model.drafts.take(model.state.activeId, open: { try model.repo.openAfterLock($0) }) {
         case .none: break
         case .gone: model.notify(DraftKeeper.gone)
-        case .back(let d):
+        case .back(let d, let editor):
             // The editor "Add verification code" opened: the draft holds that key.
             if d.fromLink { model.pendingOtp = nil }
             tab = .vault
-            draft = RestoredDraft(draft: d)
+            draft = RestoredDraft(id: editor, draft: d)
             model.notify(DraftKeeper.back)
         }
     }

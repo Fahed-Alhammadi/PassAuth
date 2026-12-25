@@ -316,14 +316,17 @@ public final class AuthRequestInbox {
     public var shown: ShownApproval? { queue.shown }
 
     /// Ask the server again; nothing to ask (locked, no feature) empties the list, an error keeps it.
-    public func refresh() async {
-        guard let source else { return }
+    /// False when the server couldn't be asked.
+    @discardableResult
+    public func refresh() async -> Bool {
+        guard let source else { return true }
         let started = generation
         do {
             let fresh = try await source.listAuthRequests()
-            guard started == generation else { return }
+            guard started == generation else { return true }
             if let fresh { queue.listed(fresh, now: now(), choices: makeChoices) } else { queue.clear() }
-        } catch {}
+            return true
+        } catch { return false }
     }
 
     /// Answered on another device (live sync).

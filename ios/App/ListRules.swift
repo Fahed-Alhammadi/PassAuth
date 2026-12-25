@@ -74,8 +74,9 @@ enum TrashText {
     static func rule(_ days: Int64?) -> String {
         guard let days else { return "Items in the trash can be restored or deleted forever." }
         guard days > 0 else { return "Items stay in the trash until you delete them forever." }
-        // "About": in vaults the apps look after, an app deletes them, some time after the deadline.
-        return "Items are deleted for good after about \(days) \(days == 1 ? "day" : "days") in the trash. Until then you can restore them."
+        // "At the earliest": in vaults the apps look after, an app deletes them, never before 7 days
+        // and some time after the deadline. The same sentence as in the web vault.
+        return "Items are deleted for good after \(days) \(days == 1 ? "day" : "days") in the trash at the earliest. Until then you can restore them."
     }
 
     static func confirm(_ count: Int, skipped: Int) -> String {

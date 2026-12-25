@@ -79,7 +79,7 @@ struct TrashPage: View {
         let canRestore = ItemActions.canRestore(canWrite: canWrite, pending: s.entry.pending?.kind)
         let canPurge = ItemActions.canPurge(canWrite: canWrite, pending: s.entry.pending?.kind)
         return NavigationLink {
-            ItemView(id: s.entry.id) { editing = .edit(s.entry.id) }
+            ItemView(id: s.entry.id) { editing = EditTarget.next(editing, .edit(s.entry.id), editing: model.drafts.editing) }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 ItemRow(summary: s)

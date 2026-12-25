@@ -16,15 +16,21 @@ struct SignInElsewhere: Equatable {
     /// Accounts with an open request, and accounts that couldn't be asked.
     var waiting: [Account] = []
     var unknown: [Account] = []
+    /// The active account's server answered; if not, nobody can say there is no request.
+    var activeAsked = true
 
     static let nothing = "No new sign-in request was found."
+    static let notAsked = "PassAuth couldn't look for the sign-in request. Check your connection, then open PassAuth again."
+
+    /// What to say when there is nothing to offer.
+    var notice: String { activeAsked ? Self.nothing : Self.notAsked }
 
     /// What the alert says; nil: nothing to offer.
     var message: String? {
         if !waiting.isEmpty {
             return "A sign-in request is waiting for \(waiting.map(\.email).formatted(.list(type: .and))). Switch to that account to answer it."
         }
-        if !unknown.isEmpty { return "No new request was found for this account. Switch account to look for the request." }
+        if activeAsked && !unknown.isEmpty { return "No new request was found for this account. Switch account to look for the request." }
         return nil
     }
 

@@ -97,14 +97,16 @@ final class OpenAccountTests: XCTestCase {
 
         // Both ways to lock.
         for lock in [m.repo.lockActive, m.repo.lockAll] {
-            drafts.edited(UUID(), account: "acc", d)
+            let editor = UUID()
+            drafts.edited(editor, account: "acc", d)
             await lock()
             XCTAssertNil(drafts.open, "nothing readable stays while locked")
             XCTAssertThrowsError(try m.repo.openAfterLock("x"))
             ScriptedServer.syncBodies = [try m.sync("Shop, changed elsewhere", 4)]
             try await m.repo.unlock(password: password, secretKey: nil)
-            guard case .back(let back) = drafts.take("acc", open: { try m.repo.openAfterLock($0) }) else { return XCTFail("the draft is gone") }
+            guard case .back(let back, let sameEditor) = drafts.take("acc", open: { try m.repo.openAfterLock($0) }) else { return XCTFail("the draft is gone") }
             XCTAssertEqual(back, d)
+            XCTAssertEqual(sameEditor, editor)
             XCTAssertEqual(try ItemCodec.decode(back.item).login?.password, "typed-in-safari")
             XCTAssertEqual(back.newItemId, "new", "saving twice can't add a new item twice")
             // Changed on another device meanwhile: saving still starts from the version editing did.
@@ -113,6 +115,11 @@ final class OpenAccountTests: XCTestCase {
             XCTAssertEqual(entry.item, base.item)
             XCTAssertEqual(entry.enc, base.enc)
             XCTAssertEqual(drafts.take("acc", open: { $0 }), .none, "once")
+            // Locked again before the editor was back on screen: it still waits.
+            await lock()
+            try await m.repo.unlock(password: password, secretKey: nil)
+            XCTAssertEqual(drafts.take("acc", open: { try m.repo.openAfterLock($0) }), .back(d, editor: editor))
+            drafts.closed(editor)
         }
     }
 
@@ -146,6 +153,14 @@ final class OpenAccountTests: XCTestCase {
         drafts.edited(editor, account: "acc", d)
         drafts.closed(UUID())
         XCTAssertNotNil(drafts.open, "another editor")
+        XCTAssertTrue(drafts.editing)
+        // The screen went while the vault stayed open (two-step login became required).
+        XCTAssertEqual(drafts.take("acc", open: seal), .none, "its editor is still on screen")
+        drafts.left(editor)
+        XCTAssertFalse(drafts.editing)
+        XCTAssertEqual(drafts.take("work", open: seal), .none)
+        XCTAssertEqual(drafts.take("acc", open: seal), .back(d, editor: editor))
+        XCTAssertTrue(drafts.editing)
         drafts.edited(editor, account: "acc", nil)
         XCTAssertNil(drafts.open, "changed back")
 
@@ -162,7 +177,8 @@ final class OpenAccountTests: XCTestCase {
         drafts.edited(editor, account: "acc", d)
         drafts.seal("acc", with: seal)
         time += 599
-        XCTAssertEqual(drafts.take("acc", open: seal), .back(d))
+        XCTAssertEqual(drafts.take("acc", open: seal), .back(d, editor: editor))
+        drafts.closed(editor)
 
         drafts.edited(editor, account: "acc", d)
         drafts.seal("acc", with: seal)
@@ -242,5 +258,18 @@ final class OpenAccountTests: XCTestCase {
         XCTAssertTrue(found.waiting.isEmpty)
         XCTAssertEqual(found.offered.map(\.id), ["work"])
         XCTAssertTrue(try XCTUnwrap(found.message).contains("Switch account to look for the request"))
+
+        // Nor can the active account: nothing is claimed about it, and switching wouldn't help.
+        found.activeAsked = false
+        XCTAssertNil(found.message)
+        XCTAssertEqual(found.notice, SignInElsewhere.notAsked)
+        requests { _ in (503, Data(#"{"error":"unavailable"}"#.utf8)) }
+        let inbox = AuthRequestInbox(source: m.repo)
+        m.repo.store.update { $0.file.accounts["acc"]?.features = [DeviceLogin.feature] }
+        let unanswered = await inbox.refresh()
+        XCTAssertFalse(unanswered)
+        requests { _ in (200, Data(#"{"requests":[]}"#.utf8)) }
+        let answered = await inbox.refresh()
+        XCTAssertTrue(answered)
     }
 }

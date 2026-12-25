@@ -61,22 +61,30 @@ final class DraftKeeper {
     static let back = "Your unsaved changes are back."
     static let gone = "Your unsaved changes are gone: PassAuth keeps them for 10 minutes after it locks."
 
-    enum Kept: Equatable { case none, back(EditDraft), gone }
+    enum Kept: Equatable { case none, back(EditDraft, editor: UUID), gone }
 
     private struct Waiting { let editor: UUID; let sealed: String?; let at: TimeInterval }
 
-    /// The open editor's changes (nothing while it has none).
-    private(set) var open: (editor: UUID, account: String, draft: EditDraft)?
+    /// The open editor's changes (nothing while it has none). `left`: the editor went from the
+    /// screen without Save or Discard while the vault stayed open (two-step login became required).
+    private(set) var open: (editor: UUID, account: String, draft: EditDraft, left: Bool)?
+    /// An editor with changes is on screen.
+    var editing: Bool { open.map { !$0.left } ?? false }
     private var waiting: [String: Waiting] = [:]
     /// Seconds that keep counting while the device sleeps.
     var now: () -> TimeInterval = { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000 }
 
     /// The editor's changes so far; nil: nothing to lose.
     func edited(_ editor: UUID, account: String, _ draft: EditDraft?) {
-        if let draft { open = (editor, account, draft) } else if open?.editor == editor { open = nil }
+        if let draft { open = (editor, account, draft, false) } else if open?.editor == editor { open = nil }
     }
 
-    /// The editor is gone (discarded, or closed by the lock).
+    /// The editor went from the screen, and nobody said what becomes of its changes.
+    func left(_ editor: UUID) {
+        if open?.editor == editor { open?.left = true }
+    }
+
+    /// Its changes were discarded.
     func closed(_ editor: UUID) {
         if open?.editor == editor { open = nil }
     }
@@ -104,13 +112,19 @@ final class DraftKeeper {
         for (id, w) in waiting where w.sealed != nil && now() - w.at >= Self.kept { waiting[id] = Waiting(editor: w.editor, sealed: nil, at: w.at) }
     }
 
-    /// The account is unlocked again: its draft, once.
+    /// The account's vault is on screen again: its draft, once. It counts as open from here, so
+    /// another lock before its editor shows doesn't lose it.
     func take(_ account: String, open: (String) throws -> String) -> Kept {
         dropOld()
-        guard let w = waiting.removeValue(forKey: account) else { return .none }
+        guard let w = waiting.removeValue(forKey: account) else {
+            guard let o = self.open, o.left, o.account == account else { return .none }
+            self.open?.left = false
+            return .back(o.draft, editor: o.editor)
+        }
         guard let sealed = w.sealed, let text = try? open(sealed),
               let draft = try? JSONDecoder().decode(EditDraft.self, from: Data(text.utf8)) else { return .gone }
-        return .back(draft)
+        self.open = (w.editor, account, draft, false)
+        return .back(draft, editor: w.editor)
     }
 
     /// Signed out or removed.

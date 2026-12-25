@@ -25,8 +25,8 @@ final class AppScreensTests: XCTestCase {
     func testTrashDeadline() {
         XCTAssertFalse(TrashText.rule(nil).contains("days"), "offline or an older server: nothing is claimed")
         XCTAssertTrue(TrashText.rule(0).contains("until you delete them"))
-        XCTAssertTrue(TrashText.rule(30).contains("about 30 days"))
-        XCTAssertTrue(TrashText.rule(1).contains("about 1 day in"))
+        XCTAssertTrue(TrashText.rule(30).contains("after 30 days in the trash at the earliest"))
+        XCTAssertTrue(TrashText.rule(1).contains("after 1 day in"))
         XCTAssertTrue(TrashText.confirm(80, skipped: 2).contains("80 items"))
         XCTAssertTrue(TrashText.confirm(80, skipped: 2).contains("2 items stay"))
     }
@@ -85,6 +85,13 @@ final class AppScreensTests: XCTestCase {
         XCTAssertNil(ReadableWidth.margin(720, pad: true))
         XCTAssertNil(ReadableWidth.margin(832, pad: false), "iPhones keep their margins, also in landscape")
         XCTAssertEqual(ReadableWidth.margin(1032, pad: true), 196)
+    }
+
+    func testAShortcutNeverReplacesAnOpenEditor() {
+        XCTAssertEqual(EditTarget.next(nil, .new(.login), editing: false)?.id, "new:login")
+        XCTAssertEqual(EditTarget.next(.edit("a"), .new(.login), editing: false)?.id, "edit:a")
+        XCTAssertEqual(EditTarget.next(.new(.card), .edit("a"), editing: true)?.id, "new:card")
+        XCTAssertNil(EditTarget.next(nil, .new(.login), editing: true), "an edit that came back after a lock")
     }
 
     // MARK: Words

@@ -23,7 +23,7 @@ struct EditView: View {
     /// server but its answer didn't come back, the next one doesn't add the item twice.
     @State private var newItemId: String
     /// This editor, for the draft kept over a lock (`DraftKeeper`).
-    @State private var editorId = UUID()
+    @State private var editorId: UUID
     private let fromLink: Bool
     @FocusState private var nameFocused: Bool
 
@@ -32,6 +32,7 @@ struct EditView: View {
     init(entry: Entry?, kind: ItemKind, otp: OtpKey? = nil, onSaved: @escaping (String?) -> Void) {
         _entry = State(initialValue: entry)
         _newItemId = State(initialValue: UUID().uuidString.lowercased())
+        _editorId = State(initialValue: UUID())
         fromLink = otp != nil
         self.onSaved = onSaved
         let start = entry?.item ?? Item.empty(kind)
@@ -50,14 +51,15 @@ struct EditView: View {
     }
 
     /// Go on with an edit that was open when the vault locked. `entry`: what it is saved on
-    /// (`EditDraft.entry`).
-    init(draft: EditDraft, entry: Entry?, onSaved: @escaping (String?) -> Void = { _ in }) {
+    /// (`EditDraft.entry`); `editor`: the editor that held it.
+    init(draft: EditDraft, editor: UUID, entry: Entry?, onSaved: @escaping (String?) -> Void = { _ in }) {
         let original = (try? ItemCodec.decode(draft.original)) ?? Item.empty(.login)
         _entry = State(initialValue: entry)
         _original = State(initialValue: original)
         _item = State(initialValue: (try? ItemCodec.decode(draft.item)) ?? original)
         _vaultId = State(initialValue: draft.vaultId)
         _newItemId = State(initialValue: draft.newItemId)
+        _editorId = State(initialValue: editor)
         fromLink = draft.fromLink
         self.onSaved = onSaved
     }
@@ -150,7 +152,7 @@ struct EditView: View {
             }
             .interactiveDismissDisabled(item != original || busy)
             .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-                Button("Discard changes", role: .destructive) { dismiss() }
+                Button("Discard changes", role: .destructive) { discard() }
                 Button("Keep editing", role: .cancel) {}
             }
             .alert("Couldn't save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
@@ -162,7 +164,7 @@ struct EditView: View {
                 Button("Keep my version") { save(overwrite: true) }
                 Button("Use the other version", role: .destructive) {
                     model.run { try await model.repo.sync() }
-                    dismiss()
+                    discard()
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
@@ -180,7 +182,7 @@ struct EditView: View {
                 if !Task.isCancelled { nameFocused = true }
             }
             .onChange(of: vaultId) { keepDraft() }
-            .onDisappear { model.drafts.closed(editorId) }
+            .onDisappear { model.drafts.left(editorId) }
             // Typing happens in the keyboard's window, which the activity recognizer doesn't see:
             // count edits as activity for the vault timeout.
             .onChange(of: item) {
@@ -400,6 +402,11 @@ struct EditView: View {
             c.login = l
         }
         return c
+    }
+
+    private func discard() {
+        model.drafts.closed(editorId)
+        dismiss()
     }
 
     private func save() { save(overwrite: false) }

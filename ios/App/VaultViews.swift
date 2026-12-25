@@ -54,6 +54,12 @@ enum EditTarget: Identifiable {
         case .edit(let id): "edit:\(id)"
         }
     }
+
+    /// The editor to show when `asked` for one. A keyboard shortcut also works while an editor is
+    /// open: that one stays, with what was typed in it.
+    static func next(_ now: EditTarget?, _ asked: EditTarget, editing: Bool) -> EditTarget? {
+        now ?? (editing ? nil : asked)
+    }
 }
 
 struct VaultTab: View {
@@ -83,11 +89,13 @@ struct VaultTab: View {
 }
 
 extension VaultTab {
+    private func edit(_ id: String) { editing = EditTarget.next(editing, .edit(id), editing: model.drafts.editing) }
+
     private var stack: some View {
         NavigationStack(path: $path) {
             VaultList(query: $query, filter: $filter, editing: $editing)
                 .navigationDestination(for: String.self) { id in
-                    ItemView(id: id) { editing = .edit(id) }
+                    ItemView(id: id) { edit(id) }
                 }
         }
     }
@@ -100,7 +108,7 @@ extension VaultTab {
         } detail: {
             NavigationStack {
                 if let id = path.last {
-                    ItemView(id: id, onEdit: { editing = .edit(id) }, onClose: { path = [] })
+                    ItemView(id: id, onEdit: { edit(id) }, onClose: { path = [] })
                         // Another item starts fresh (revealed fields, open questions).
                         .id(id)
                 } else {
@@ -250,7 +258,7 @@ private struct VaultList: View {
         .task(id: filter.codes) { if filter.codes { await clock.run() } }
         .background {
             ShortcutButton(title: "Search vault", key: "f") { searching = true }
-            ShortcutButton(title: "New login", key: "n") { editing = .new(.login) }
+            ShortcutButton(title: "New login", key: "n") { editing = EditTarget.next(editing, .new(.login), editing: model.drafts.editing) }
         }
         .sheet(item: $noticeTarget) { VaultNoticeSheet(target: $0) }
         .navigationTitle(filter.scope == .trash ? "Trash" : "Vault")

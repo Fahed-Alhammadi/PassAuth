@@ -70,14 +70,15 @@ final class AppModel {
     /// one is open for another account.
     func askForSignInRequests() async {
         let id = state.activeId
-        await authRequests.refresh()
+        let asked = await authRequests.refresh()
         guard let at = requestTapped, state.activeId == id, state.status == .unlocked, !state.twoStepRequired else { return }
         requestTapped = nil
         // A request is open for 15 minutes.
         guard authRequests.shown == nil, Date().timeIntervalSince(at) < 900 else { return }
-        let found = await SignInElsewhere.find(repo)
+        var found = await SignInElsewhere.find(repo)
+        found.activeAsked = asked
         guard authRequests.shown == nil, state.activeId == id, state.status == .unlocked else { return }
-        if found.message == nil { notify(SignInElsewhere.nothing) } else { signInElsewhere = found }
+        if found.message == nil { notify(found.notice) } else { signInElsewhere = found }
     }
 
     /// Forget what the account's screens had under way (signed out, deleted).

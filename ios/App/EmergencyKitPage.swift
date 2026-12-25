@@ -10,6 +10,7 @@ struct EmergencyKitPage: View {
     @State private var error: String?
     @State private var key: String?
     @State private var kit: EmergencyKitPDF?
+    @State private var left = false
 
     var body: some View {
         let s = model.state
@@ -57,7 +58,9 @@ struct EmergencyKitPage: View {
         .navigationTitle("Emergency Kit")
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
+        .onAppear { left = false }
         .onDisappear {
+            left = true
             password = ""
             key = nil
             kit = nil
@@ -74,6 +77,9 @@ struct EmergencyKitPage: View {
             do {
                 let k = try await model.repo.keptSecretKey(password: typed)
                 password = ""
+                busy = false
+                // The page was closed while the password was checked: nothing to show.
+                guard !left else { return }
                 model.showsSecret = true
                 kit = EmergencyKitPDF(data: EmergencyKit.pdf(server: model.state.server, email: model.state.email, secretKey: k))
                 key = k
