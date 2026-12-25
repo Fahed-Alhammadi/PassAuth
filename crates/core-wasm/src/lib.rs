@@ -1675,24 +1675,10 @@ pub fn public_suffix(#[wasm_bindgen(unchecked_param_type = "string")] host: JsVa
     Ok(passauth_core::site::public_suffix(&string(host)?))
 }
 
-/// Registrable domain ("example.co.uk", "nas.myfritz.net"); `undefined` for a public suffix
-/// itself, IP addresses and invalid hosts.
-#[wasm_bindgen(js_name = registrableDomain)]
-pub fn registrable_domain(
-    #[wasm_bindgen(unchecked_param_type = "string")] host: JsValue,
-) -> R<Option<String>> {
-    Ok(passauth_core::site::registrable_domain(&string(host)?))
-}
-
 /// The site "domain" matching compares: the registrable domain, else the host itself.
 #[wasm_bindgen(js_name = baseDomain)]
 pub fn base_domain(#[wasm_bindgen(unchecked_param_type = "string")] host: JsValue) -> R<String> {
     Ok(passauth_core::site::base_domain(&string(host)?))
-}
-
-#[wasm_bindgen(js_name = isPublicSuffix)]
-pub fn is_public_suffix(#[wasm_bindgen(unchecked_param_type = "string")] host: JsValue) -> R<bool> {
-    Ok(passauth_core::site::is_public_suffix(&string(host)?))
 }
 
 /// "<date> <commit>" of the embedded Public Suffix List.

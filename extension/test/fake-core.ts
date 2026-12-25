@@ -209,8 +209,6 @@ async function realSiteLogic() {
   const {
     normalizeHost,
     publicSuffix,
-    registrableDomain,
-    isPublicSuffix,
     baseDomain,
     publicSuffixListVersion,
     matchesUrl,
@@ -232,8 +230,6 @@ async function realSiteLogic() {
   return {
     normalizeHost,
     publicSuffix,
-    registrableDomain,
-    isPublicSuffix,
     baseDomain,
     publicSuffixListVersion,
     matchesUrl,
