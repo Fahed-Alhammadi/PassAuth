@@ -227,6 +227,7 @@ async fn a_two_step_code_is_not_lost_to_a_long_write() {
     // The code of the next step: the one of now turned the method on.
     let next = || totp.generate(crate::db::now() as u64 + totp.period);
     let codes = recovery_codes(&app, email, pw, &t).await;
+    add_email_codes(&state, &id).await;
     let emailed = twofactor::issue_email_code(&state.db, &id, "2fa")
         .await
         .unwrap();

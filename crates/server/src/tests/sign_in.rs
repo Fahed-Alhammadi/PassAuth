@@ -303,6 +303,7 @@ async fn one_time_codes_work_once_also_at_the_same_moment() {
     assert_eq!(account["recovery_codes_left"], 6);
 
     // Emailed codes: five tries, however they arrive, and one use.
+    add_email_codes(&state, &id).await;
     let email_code = |code: String| {
         let (db, id) = (state.db.clone(), id.clone());
         async move {
@@ -777,7 +778,8 @@ async fn a_removed_security_key_finishes_no_sign_in() {
     }
 }
 
-/// Email codes turned off: one sent before is no longer good.
+/// Email codes turned off: one sent before is no longer good, nor one asked for before
+/// and stored only after.
 #[tokio::test]
 async fn an_emailed_code_ends_with_its_method() {
     let (app, state) = app_with_state().await;
@@ -786,12 +788,8 @@ async fn an_emailed_code_ends_with_its_method() {
     let t = token(&app, email, pw).await;
     let id = user_id(&app, &t).await;
     add_totp(&app, email, pw, &t).await;
-    let mut tx = state.db.begin().await.unwrap();
-    twofactor::upsert(&mut tx, &id, twofactor::EMAIL, "{}", true)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    let code = twofactor::issue_email_code(&state.db, &id, "2fa")
+    add_email_codes(&state, &id).await;
+    let before = twofactor::issue_email_code(&state.db, &id, "2fa")
         .await
         .unwrap();
     let ra = reauth_token(&app, email, pw, &t).await;
@@ -799,9 +797,77 @@ async fn an_emailed_code_ends_with_its_method() {
     let headers = [("x-reauth-token", ra.as_str())];
     let (s, v) = call_with(&app, Method::DELETE, path, Some(&t), &headers, json!(null)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    let waiting = waiting(&state, email, 1).await;
-    let (s, v) = verify(&app, &waiting[0], "email", &code).await;
+    let waiting = waiting(&state, email, 2).await;
+    let (s, v) = verify(&app, &waiting[0], "email", &before).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let after = twofactor::issue_email_code(&state.db, &id, "2fa")
+        .await
+        .unwrap();
+    let (s, v) = verify(&app, &waiting[1], "email", &after).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+}
+
+/// The same code, key answer or approval sent three times at the same moment makes one
+/// session, whatever the sign-ins it is sent for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn at_the_same_moment_everything_works_once() {
+    use super::device_login::{NewDevice, approve, ask, id_of, poll_owned};
+    let (app, state) = app_with_state().await;
+    let (email, pw) = ("thrice@example.com", "pw-thrice-123");
+    let c = register(&app, email, pw).await;
+    let t = token(&app, email, pw).await;
+    let id = user_id(&app, &t).await;
+    let key = add_security_key(&app, email, pw, &t).await;
+    let totp = add_totp(&app, email, pw, &t).await;
+    add_email_codes(&state, &id).await;
+    let codes = recovery_codes(&app, email, pw, &t).await;
+    let emailed = twofactor::issue_email_code(&state.db, &id, "2fa")
+        .await
+        .unwrap();
+    let next = totp.generate(crate::db::now() as u64 + totp.period);
+    let sessions = async || -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(&state.db)
+            .await
+            .unwrap()
+    };
+    for (provider, code) in [
+        ("recovery", &codes[0]),
+        ("email", &emailed),
+        ("totp", &next),
+    ] {
+        let before = sessions().await;
+        let sign_ins = waiting(&state, email, 3).await;
+        let tries = sign_ins.into_iter().map(|tf| {
+            let (app, code) = (app.clone(), code.clone());
+            tokio::spawn(async move { verify(&app, &tf, provider, &code).await.0 })
+        });
+        let answers: Vec<_> = join_all(tries)
+            .await
+            .into_iter()
+            .map(|a| a.unwrap())
+            .collect();
+        let good = answers.iter().filter(|s| **s == StatusCode::OK).count();
+        assert_eq!(good, 1, "{provider}: {answers:?}");
+        assert_eq!(sessions().await, before + 1, "{provider}");
+    }
+    let (_, tf, options) = passkey_challenge(&app, email, pw).await;
+    let answer = json!({ "two_factor_token": tf, "credential": key.assert(&options, true) });
+    let nd = NewDevice::new("new-phone");
+    let request = id_of(&ask(&app, &nd, email).await);
+    approve(&app, &c, &t, &nd, &request).await;
+    let before = sessions().await;
+    let tries = (0..3).map(|_| {
+        let (app, answer) = (app.clone(), answer.clone());
+        tokio::spawn(async move {
+            let path = "/api/auth/2fa/passkey/finish";
+            call(&app, Method::POST, path, None, answer).await
+        })
+    });
+    let _ = join_all(tries).await;
+    assert_eq!(sessions().await, before + 1, "the key's answer");
+    join_all((0..3).map(|_| poll_owned(&app, &request, &nd))).await;
+    assert_eq!(sessions().await, before + 2, "the approval");
 }
 
 /// What works once is used up with the session it makes: when that can't be written, the
@@ -817,6 +883,7 @@ async fn a_session_that_cannot_be_written_uses_up_nothing() {
     let key = add_security_key(&app, email, pw, &t).await;
     let totp = add_totp(&app, email, pw, &t).await;
     let codes = recovery_codes(&app, email, pw, &t).await;
+    add_email_codes(&state, &id).await;
     let emailed = twofactor::issue_email_code(&state.db, &id, "2fa")
         .await
         .unwrap();

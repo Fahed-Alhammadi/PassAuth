@@ -5374,6 +5374,15 @@ async fn add_totp(app: &Router, email: &str, pw: &str, token: &str) -> Totp {
     turn_on_totp(app, email, pw, token).await.0
 }
 
+/// Turn sign-in codes by email on (their setup needs a mail server).
+async fn add_email_codes(state: &AppState, user_id: &str) {
+    let mut tx = state.db.begin().await.unwrap();
+    crate::twofactor::upsert(&mut tx, user_id, crate::twofactor::EMAIL, "{}", true)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
 /// New recovery codes.
 async fn recovery_codes(app: &Router, email: &str, pw: &str, token: &str) -> Vec<String> {
     let reauth = reauth_token(app, email, pw, token).await;

@@ -89,12 +89,18 @@ impl Proof {
                 .bind(data)
                 .execute(&mut *conn)
                 .await?,
+                // A sign-in code only while email codes are on: one asked for just before
+                // they were turned off can be stored just after.
                 Self::Email { id } => {
-                    sqlx::query("DELETE FROM email_tokens WHERE id = $1 AND user_id = $2")
-                        .bind(id)
-                        .bind(user_id)
-                        .execute(&mut *conn)
-                        .await?
+                    sqlx::query(
+                        "DELETE FROM email_tokens WHERE id = $1 AND user_id = $2
+                     AND (purpose <> '2fa' OR EXISTS (SELECT 1 FROM two_factor
+                          WHERE user_id = $2 AND provider = 'email' AND enabled = 1))",
+                    )
+                    .bind(id)
+                    .bind(user_id)
+                    .execute(&mut *conn)
+                    .await?
                 }
                 Self::Recovery { hash } => return spend_recovery(conn, user_id, hash).await,
             };
