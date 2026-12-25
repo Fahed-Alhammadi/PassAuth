@@ -4,13 +4,13 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteForever
@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.passauth.app.data.Entry
 import io.passauth.app.data.ItemKind
+import io.passauth.app.data.Trash
 import io.passauth.app.data.VaultData
 import io.passauth.app.ui.Route
 import io.passauth.app.ui.UiCtx
@@ -42,6 +43,8 @@ import io.passauth.app.ui.components.QuietActions
 import io.passauth.app.ui.components.QuietButton
 import io.passauth.app.ui.components.SiteIcon
 import io.passauth.app.ui.components.cardSegment
+import io.passauth.app.ui.components.pageInsets
+import io.passauth.app.ui.components.pageListPadding
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Space
 
@@ -52,7 +55,7 @@ const val TRASH = "trash"
  * Tapping one offers Restore and Delete forever (confirmed again); both need a connection.
  */
 @Composable
-fun TrashScreen(ctx: UiCtx) {
+fun TrashScreen(ctx: UiCtx, list: LazyListState) {
     val vault by ctx.repo.vault.collectAsStateWithLifecycle()
     val v = vault
     var picked by remember { mutableStateOf<String?>(null) }
@@ -61,12 +64,13 @@ fun TrashScreen(ctx: UiCtx) {
 
     Scaffold(topBar = { PageBar("Trash", onBack = { ctx.go(Route.Settings()) }) }) { padding ->
         LazyColumn(
-            Modifier.padding(padding).fillMaxSize(),
-            contentPadding = PaddingValues(Space.l),
+            Modifier.pageInsets(padding).fillMaxSize(),
+            state = list,
+            contentPadding = pageListPadding(),
         ) {
             item(key = "intro") {
                 Text(
-                    if (trash.isEmpty()) "The trash is empty." else "Items in the trash can be restored or deleted forever. Tap an item to choose.",
+                    if (trash.isEmpty()) "The trash is empty." else "Tap an item to restore it or delete it forever. ${Trash.rule(ctx.state.trashDays, v?.vaults.orEmpty())}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = Space.m, start = Space.xs, end = Space.xs),

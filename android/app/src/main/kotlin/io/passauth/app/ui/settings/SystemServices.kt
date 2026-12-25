@@ -6,13 +6,32 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.view.autofill.AutofillManager
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.passauth.app.credentials.PassAuthCredentialService
 
 /** Status of, and Android's settings screens for, PassAuth's autofill service and credential provider. */
 object SystemServices {
     fun autofillEnabled(context: Context): Boolean =
         runCatching { context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true }.getOrDefault(false)
+
+    /** [autofillEnabled], read again whenever PassAuth comes back on screen (Android's settings may have changed it). */
+    @Composable
+    fun rememberAutofillEnabled(): Boolean {
+        val context = LocalContext.current
+        var on by remember { mutableStateOf(autofillEnabled(context)) }
+        LifecycleResumeEffect(Unit) {
+            on = autofillEnabled(context)
+            onPauseOrDispose { }
+        }
+        return on
+    }
 
     fun providerEnabled(context: Context): Boolean = runCatching {
         context.getSystemService(android.credentials.CredentialManager::class.java)

@@ -5,19 +5,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -57,20 +55,26 @@ import io.passauth.app.data.OwnedSend
 import io.passauth.app.data.SendEdit
 import io.passauth.app.data.SendState
 import io.passauth.app.data.Sends
+import io.passauth.app.ui.FeatureNote
 import io.passauth.app.ui.Route
+import io.passauth.app.ui.ServerFeatureText
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.components.Alert
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.CheckRow
 import io.passauth.app.ui.components.DecisionSheet
 import io.passauth.app.ui.components.ErrorText
+import io.passauth.app.ui.components.GuardChanges
+import io.passauth.app.ui.components.LocalOnTyping
 import io.passauth.app.ui.components.PageBar
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PasswordField
 import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.PromptText
 import io.passauth.app.ui.components.QuietActions
 import io.passauth.app.ui.components.QuietButton
 import io.passauth.app.ui.components.SelectField
+import io.passauth.app.ui.components.SheetNote
 import io.passauth.app.ui.components.TextInput
 import io.passauth.app.ui.components.Tile
 import io.passauth.app.ui.errorMessage
@@ -149,14 +153,11 @@ fun SendsScreen(ctx: UiCtx) {
     Scaffold(
         topBar = {
             PageBar("Send", onBack = { ctx.go(Route.Settings()) }) {
-                if (enabled) IconButton(onClick = { creating = true }) { Icon(Icons.Outlined.Add, "New Send") }
+                IconButton(onClick = { creating = true }, enabled = enabled) { Icon(Icons.Outlined.Add, "New Send") }
             }
         },
     ) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding) {
             Text(
                 "Share a password or a note through a link that works for anyone, even without PassAuth. The text is encrypted on this phone " +
                     "and the key is only in the link, so your server can't read it.",
@@ -166,6 +167,7 @@ fun SendsScreen(ctx: UiCtx) {
                 Alert("Send is turned off on this server, so links you made don't open now. Ask the server's admin if you need it.")
             }
             ErrorText(error)
+            if (features == null && (sends != null || error != null)) FeatureNote(ServerFeatureText.UNKNOWN, retry = { reload++ })
             val list = sends
             when {
                 list == null && error == null -> Muted("Loading…")
@@ -190,11 +192,10 @@ fun SendsScreen(ctx: UiCtx) {
                     )
                 }
             }
-            if (enabled) {
-                Button(onClick = { creating = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Icon(Icons.Outlined.Add, null)
-                    Text("New Send", Modifier.padding(start = Space.s))
-                }
+            // Off while the server doesn't offer Send (the notice above says so).
+            Button(onClick = { creating = true }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Icon(Icons.Outlined.Add, null)
+                Text("New Send", Modifier.padding(start = Space.s))
             }
         }
     }
@@ -277,14 +278,23 @@ private fun SendCard(ctx: UiCtx, s: OwnedSend, name: String?, linkOnly: Boolean,
                         Icon(Icons.Outlined.ContentCopy, null)
                         Text("Copy link", Modifier.padding(start = Space.s))
                     }
+                    OutlinedButton(onClick = {
+                        ctx.launch {
+                            val key = withContext(Dispatchers.Default) { ctx.repo.sends().keyOf(s) }
+                            if (!ctx.share(ctx.repo.sendLink(s.id, key), "Share link")) ctx.notify(NO_SHARE)
+                        }
+                    }) {
+                        Icon(Icons.Outlined.Share, null)
+                        Text("Share", Modifier.padding(start = Space.s))
+                    }
                 }
-                if (readable && enabled) {
-                    OutlinedButton(onClick = onEdit) {
+                if (readable) {
+                    OutlinedButton(onClick = onEdit, enabled = enabled) {
                         Icon(Icons.Outlined.Edit, null)
                         Text("Edit", Modifier.padding(start = Space.s))
                     }
                 }
-                if (enabled) TextButton(onClick = onToggle, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (s.disabled) "Turn on link" else "Turn off link") }
+                TextButton(onClick = onToggle, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (s.disabled) "Turn on link" else "Turn off link") }
                 TextButton(
                     onClick = onDelete,
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -317,6 +327,14 @@ private sealed interface When {
 
 private enum class PasswordMode { Keep, Set, Remove }
 
+/** Everything the Send editor can change, to tell whether something was. */
+private data class SendForm(
+    val name: String, val text: String, val password: Boolean, val views: String, val deletion: When, val deletionAt: Long,
+    val expiry: When, val expiryAt: Long, val hideEmail: Boolean, val disabled: Boolean,
+)
+
+private const val NO_SHARE = "No app can share this link. Copy it instead."
+
 /** New Send, or changes to one (its text is fetched and decrypted when the editor opens). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -338,8 +356,14 @@ private fun SendEditor(ctx: UiCtx, send: OwnedSend?, limits: Sends.Limits, onClo
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf<String?>(null) }
-    val close = { if (!busy) onClose() }
+    val typing = LocalOnTyping.current
+    // What the form started with: anything else is asked about before it is lost.
+    val form = SendForm(name, text, passwordMode == PasswordMode.Remove || password.isNotEmpty(), views, deletion, deletionAt, expiry, expiryAt, hideEmail, disabled)
+    val start = remember { form }
+    val changed = !busy && loaded.let { it != null && form != start.copy(name = it.first, text = it.second) }
+    val close = { if (!busy) ctx.leave.leave(onClose) }
     BackHandler(onBack = close)
+    GuardChanges(ctx.leave, changed, "this Send", onClose)
 
     LaunchedEffect(send?.id) {
         val s = send ?: return@LaunchedEffect
@@ -427,19 +451,16 @@ private fun SendEditor(ctx: UiCtx, send: OwnedSend?, limits: Sends.Limits, onClo
 
     val durationOptions: List<Pair<When, String>> = durations.map { (seconds, label) -> When.In(seconds) to "In $label" }
     Scaffold(topBar = { PageBar(if (isNew) "New Send" else "Edit Send", onBack = close) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+        PageColumn(padding, spacing = 14.dp) {
             if (loaded == null) {
                 if (error == null) Muted("Opening…") else ErrorText(error)
-                return@Column
+                return@PageColumn
             }
             TextInput(name.take(Sends.NAME_MAX), { name = it.take(Sends.NAME_MAX) }, "Name")
             Muted("Shown to the people who open it, after any password.")
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = { typing(); text = it },
                 label = { Text("Text") },
                 minLines = 4,
                 modifier = Modifier.fillMaxWidth(),
@@ -536,12 +557,15 @@ fun formatBytes(bytes: Long): String {
 }
 
 /**
- * Shown once after creating a Send: its link to copy. The key part (after #) is hidden until Show,
- * so someone looking along doesn't get it; Copy link always copies the whole link.
+ * Shown once after creating a Send: its link to copy or share. The key part (after #) is hidden until Show,
+ * so someone looking along doesn't get it; Copy link and Share always use the whole link.
  */
 @Composable
 private fun CreatedSheet(ctx: UiCtx, c: Created, close: () -> Unit) {
     var shown by remember { mutableStateOf(false) }
+    // Said in the sheet: it covers the page's notices.
+    var note by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
     val s = c.send
     val until = formatDate(s.expiresAt ?: s.deleteAt)
     val limit = s.maxViews?.let { if (it == 1L) ", at most once" else ", at most $it times" }.orEmpty()
@@ -550,9 +574,13 @@ private fun CreatedSheet(ctx: UiCtx, c: Created, close: () -> Unit) {
         title = "Send created",
         subtitle = c.name,
         tile = { Tile(icon = Icons.AutoMirrored.Outlined.Send) },
+        error = error,
         actions = {
-            PrimaryButton("Copy link", { ctx.copy(c.link, "Link") }, icon = Icons.Outlined.ContentCopy)
-            QuietActions { QuietButton("Done", close) }
+            PrimaryButton("Copy link", { error = null; note = ctx.copied(c.link, "Link") }, icon = Icons.Outlined.ContentCopy)
+            QuietActions {
+                QuietButton("Share", { error = if (ctx.share(c.link, "Share link")) null else NO_SHARE }, icon = Icons.Outlined.Share)
+                QuietButton("Done", close)
+            }
         },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -568,7 +596,8 @@ private fun CreatedSheet(ctx: UiCtx, c: Created, close: () -> Unit) {
         }
         PromptText(
             "Anyone with this link${if (s.hasPassword) " and the password" else ""} can open it until $until$limit. The part after # is the key, so it's hidden here; " +
-                "Copy link copies the whole link. Share it only with the people it's for. You can copy it again from the list.",
+                "Copy link and Share use the whole link. Share it only with the people it's for. You can copy it again from the list.",
         )
+        SheetNote(note)
     }
 }

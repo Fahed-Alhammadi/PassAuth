@@ -75,7 +75,7 @@ import io.passauth.app.ui.components.TextInput
 import io.passauth.app.ui.theme.PassAuthTheme
 import java.util.concurrent.Executors
 
-/** The item editor's authenticator key: type it, scan its QR code or paste it. */
+/** The item editor's setup key for verification codes: type it, scan its QR code or paste it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TotpInput(ctx: UiCtx, value: String, onChange: (String) -> Unit) {
@@ -84,7 +84,7 @@ fun TotpInput(ctx: UiCtx, value: String, onChange: (String) -> Unit) {
     var denied by remember { mutableStateOf(false) }
     val accept = { key: OtpKey ->
         onChange(key.value)
-        ctx.notify(if (key.label.isNotEmpty()) "Authenticator key added for ${key.label}." else "Authenticator key added.")
+        ctx.notify(if (key.label.isNotEmpty()) "Setup key added for ${key.label}." else "Setup key added.")
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         // Kept so "not asked yet" can be told from "denied for good".
@@ -92,7 +92,7 @@ fun TotpInput(ctx: UiCtx, value: String, onChange: (String) -> Unit) {
         if (granted) scanning = true else denied = true
     }
 
-    TextInput(value, onChange, "Authenticator key (TOTP)", mono = true)
+    TextInput(value, onChange, "Setup key", mono = true)
     val problem = remember(value) { (OtpAuth.parse(value) as? OtpParse.Invalid)?.reason?.takeIf { value.isNotBlank() } }
     if (problem != null) {
         Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -134,6 +134,8 @@ fun TotpInput(ctx: UiCtx, value: String, onChange: (String) -> Unit) {
             actions = {
                 PrimaryButton("Open Android settings", {
                     denied = false
+                    // Comes back to the item being edited, also with "Immediately".
+                    ctx.graph.lock.expectSystemScreen()
                     runCatching {
                         context.startActivity(
                             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),

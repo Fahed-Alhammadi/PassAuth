@@ -5,11 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -37,6 +33,7 @@ import io.passauth.app.ui.components.AlertKind
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.ErrorText
 import io.passauth.app.ui.components.PageBar
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PasswordField
 import io.passauth.app.ui.components.SelectField
 import io.passauth.app.ui.errorMessage
@@ -125,10 +122,7 @@ fun ExportScreen(ctx: UiCtx) {
     }
 
     Scaffold(topBar = { PageBar("Export vault", onBack = { ctx.go(Route.Settings("vault")) }) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding) {
             if (!allowed) {
                 CardSection(null) {
                     Column(Modifier.padding(vertical = 10.dp)) { Alert(PolicyRules.EXPORT_OFF_PAGE) }

@@ -304,7 +304,7 @@ fun PromptSheet(
                     modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().semantics { paneTitle = "PassAuth" },
                 ) {
                     CompositionLocalProvider(LocalOnSheet provides true) {
-                        Column {
+                        AnnouncerHost { Column {
                             Row(
                                 Modifier.fillMaxWidth().padding(start = Space.l, end = Space.xs, top = Space.xs).heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -332,7 +332,7 @@ fun PromptSheet(
                             }
                             // The sheet's colour runs under the navigation bar and the keyboard; its content stays above them.
                             if (!wide) Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.safeDrawing))
-                        }
+                        } }
                     }
                 }
             }
@@ -389,7 +389,8 @@ fun DecisionSheet(
         tonalElevation = 0.dp,
     ) {
         CompositionLocalProvider(LocalOnSheet provides true) {
-            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+            // Its own window: its messages are announced from here.
+            AnnouncerHost { Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = Space.l),
                     verticalArrangement = Arrangement.spacedBy(Space.l),
@@ -408,9 +409,16 @@ fun DecisionSheet(
                     }
                     actions()
                 }
-            }
+            } }
         }
     }
+}
+
+/** What a button of the open sheet did ("Copied…", "Saved."): the page's own notices are covered by the sheet. */
+@Composable
+fun SheetNote(text: String?) {
+    Announce(text)
+    if (text != null) Text(text, style = MaterialTheme.typography.bodyMedium, color = PassAuthTheme.colors.ok, modifier = Modifier.fillMaxWidth())
 }
 
 /** Body text of a prompt. */

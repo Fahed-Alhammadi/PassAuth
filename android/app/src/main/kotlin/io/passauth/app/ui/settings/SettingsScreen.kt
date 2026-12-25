@@ -29,8 +29,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import io.passauth.app.data.MAX_ACCOUNTS
+import io.passauth.app.data.WebsiteMatching
+import io.passauth.app.ui.PageScrolls
+import io.passauth.app.ui.ServerFeatureText
 import io.passauth.app.ui.components.Avatar
 import io.passauth.app.ui.components.GroupCard
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.initials
 import io.passauth.app.ui.theme.TileColors
 import androidx.compose.foundation.layout.Arrangement
@@ -38,20 +42,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ContactEmergency
-import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
@@ -64,9 +64,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
@@ -92,7 +90,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -105,7 +102,6 @@ import io.passauth.app.data.PolicyRules
 import io.passauth.app.data.Settings
 import io.passauth.app.data.ThemeMode
 import io.passauth.app.data.TimeoutAction
-import io.passauth.app.data.UrlMatch
 import io.passauth.app.data.VaultTimeout
 import io.passauth.app.data.secondsLabel
 import io.passauth.app.ui.auth.LogoutSheet
@@ -136,24 +132,6 @@ import io.passauth.app.ui.vault.TRASH
 import io.passauth.app.ui.vault.TrashScreen
 import kotlinx.coroutines.launch
 
-private val MATCHES = listOf(
-    UrlMatch.Domain to "Base domain",
-    UrlMatch.Host to "Host",
-    UrlMatch.StartsWith to "Starts with",
-    UrlMatch.Regex to "Regular expression",
-    UrlMatch.Exact to "Exact",
-    UrlMatch.Never to "Never",
-)
-
-private fun matchHelp(m: UrlMatch) = when (m) {
-    UrlMatch.Host -> "Same host name and port only: login.example.com doesn't match www.example.com."
-    UrlMatch.StartsWith -> "The page address must start with the saved website address."
-    UrlMatch.Regex -> "The saved website is a regular expression tested against the page address. Advanced."
-    UrlMatch.Exact -> "The page address must be exactly the saved website address."
-    UrlMatch.Never -> "Never suggest or fill logins automatically. Items can still set their own matching."
-    else -> "login.example.com and www.example.com both match example.com."
-}
-
 private fun formatTime(ms: Long): String {
     if (ms == 0L) return "never"
     return if (DateUtils.isToday(ms)) {
@@ -180,16 +158,16 @@ private fun section(key: String) = SECTIONS.first { it.key == key }
 /**
  * Settings: the account card on top, then one group per job without header labels (like the iOS app): what you do
  * with the vault, how it's protected and filled, how the app looks, and About. Everything about
- * the account itself (switching, adding, locking, logging out, deleting) is on the Account page behind the card.
+ * the account itself (switching, adding, locking, signing out, deleting) is on the Account page behind the card.
  */
 @Composable
-fun SettingsScreen(ctx: UiCtx, section: String?) {
+fun SettingsScreen(ctx: UiCtx, section: String?, scrolls: PageScrolls) {
     if (section == "export") return ExportScreen(ctx)
     if (section == "password") return ChangePasswordScreen(ctx)
     if (section == "two-step") return TwoStepScreen(ctx)
     if (section == "sessions") return SessionsScreen(ctx)
-    if (section == HEALTH) return HealthScreen(ctx)
-    if (section == TRASH) return TrashScreen(ctx)
+    if (section == HEALTH) return HealthScreen(ctx, scrolls.health)
+    if (section == TRASH) return TrashScreen(ctx, scrolls.trash)
     if (section == "sends") return SendsScreen(ctx)
     if (section == "emergency") return EmergencyScreen(ctx)
     if (section == "sharing") return SharingScreen(ctx)
@@ -198,7 +176,7 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
     val open = SECTIONS.firstOrNull { it.key == section }
     if (open == null) {
         Scaffold(topBar = { PageBar("Settings", brand = true) }) { padding ->
-            Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(Space.xl)) {
+            PageColumn(padding, spacing = Space.xl, scroll = scrolls.settings) {
                 val vault by ctx.repo.vault.collectAsStateWithLifecycle()
                 val waiting = vault?.invitations.orEmpty().size
                 GroupCard {
@@ -212,7 +190,11 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
                     }
                 }
                 TileGroup {
-                    TileRow("Password health", Icons.Filled.HealthAndSafety, TileColors.Green, { ctx.go(Route.Settings(HEALTH)) })
+                    TileRow("Password health", Icons.Filled.HealthAndSafety, TileColors.Green, {
+                        // Opened from here it starts at the top; coming back from a login it stays where it was.
+                        scrolls.health.requestScrollToItem(0)
+                        ctx.go(Route.Settings(HEALTH))
+                    })
                     TileDivider()
                     TileRow("Send", Icons.AutoMirrored.Filled.Send, TileColors.Teal, { ctx.go(Route.Settings("sends")) })
                     TileDivider()
@@ -221,7 +203,7 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
                     TileRow("Emergency access", Icons.Filled.ContactEmergency, TileColors.Red, { ctx.go(Route.Settings("emergency")) })
                     TileDivider()
                     val trashed = vault?.trash.orEmpty().size
-                    TileRow("Trash", Icons.Filled.Delete, TileColors.Gray, { ctx.go(Route.Settings(TRASH)) }, if (trashed == 1) "Trash, 1 item" else "Trash, $trashed items") {
+                    TileRow("Trash", Icons.Filled.Delete, TileColors.Gray, { scrolls.trash.requestScrollToItem(0); ctx.go(Route.Settings(TRASH)) }, if (trashed == 1) "Trash, 1 item" else "Trash, $trashed items") {
                         if (trashed > 0) Text("$trashed", style = MaterialTheme.typography.bodyLarge, color = PassAuthTheme.colors.muted)
                     }
                     TileDivider()
@@ -230,7 +212,11 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
                 TileGroup {
                     PageRow(ctx, section("security"))
                     TileDivider()
-                    PageRow(ctx, section("autofill"))
+                    val autofillOn = SystemServices.rememberAutofillEnabled()
+                    val s = section("autofill")
+                    TileRow(s.title, s.icon, s.tint, { ctx.go(Route.Settings(s.key)) }, if (autofillOn) null else "Autofill, off") {
+                        if (!autofillOn) Text("Off", style = MaterialTheme.typography.bodyLarge, color = PassAuthTheme.colors.muted)
+                    }
                 }
                 TileGroup { PageRow(ctx, section("appearance")) }
                 Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -246,10 +232,7 @@ fun SettingsScreen(ctx: UiCtx, section: String?) {
         return
     }
     Scaffold(topBar = { PageBar(open.title, onBack = { ctx.go(Route.Settings()) }) }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        PageColumn(padding) {
             when (open.key) {
                 "account" -> Account(ctx)
                 else -> CardSection(null) {
@@ -335,7 +318,7 @@ private fun AccountCard(ctx: UiCtx) {
 
 /**
  * Settings → Account: everything about the signed-in account in one place. Who and where, the accounts on this
- * device (switch, add), then Lock and Log out, then Delete account at the bottom.
+ * device (switch, add), then Lock and Sign out, then Delete account at the bottom.
  */
 @Composable
 private fun ColumnScope.Account(ctx: UiCtx) {
@@ -351,7 +334,7 @@ private fun ColumnScope.Account(ctx: UiCtx) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
         CardSection(null) { KeyValue("Server") { ValueText(s.server) } }
-        Muted("To use another PassAuth server, add an account or log out and choose \"Change server\" on the sign-in screen.")
+        Muted("To use another PassAuth server, add an account or sign out and choose \"Change server\" on the sign-in screen.")
     }
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
         CardSection("Accounts on this device") {
@@ -387,9 +370,9 @@ private fun ColumnScope.Account(ctx: UiCtx) {
         CardSection(null) {
             ActionRow("Lock", Icons.Outlined.Lock, MaterialTheme.colorScheme.primary) { ctx.launch { ctx.repo.lock() } }
             HorizontalDivider(Modifier.padding(start = 34.dp + Space.m), color = PassAuthTheme.colors.line)
-            ActionRow("Log out", Icons.AutoMirrored.Outlined.Logout, MaterialTheme.colorScheme.error) { loggingOut = true }
+            ActionRow("Sign out", Icons.AutoMirrored.Outlined.Logout, MaterialTheme.colorScheme.error) { loggingOut = true }
         }
-        Muted("Locking keeps the encrypted vault on this device. Logging out removes it.")
+        Muted("Locking keeps the encrypted vault on this device. Signing out removes it.")
     }
     if (loggingOut) LogoutSheet(ctx) { loggingOut = false }
     var deleting by remember { mutableStateOf(false) }
@@ -412,6 +395,10 @@ private fun AccountPhoto(ctx: UiCtx) {
     val editable = s.avatarAvailable && s.status == io.passauth.app.data.Status.Unlocked
     if (!editable) {
         Avatar(initials(s.name, s.email), 72.dp, image = s.avatar)
+        // pushOffered is null exactly while the server's features aren't known: then nothing is claimed.
+        if (!s.avatarAvailable && s.pushOffered != null) {
+            Text(ServerFeatureText.AVATAR, style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted, textAlign = TextAlign.Center)
+        }
         return
     }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -458,6 +445,7 @@ private fun AccountPhoto(ctx: UiCtx) {
                 leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, null) },
                 onClick = {
                     menu = false
+                    ctx.graph.lock.expectSystemScreen()
                     pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
             )
@@ -486,7 +474,7 @@ private fun AccountPhoto(ctx: UiCtx) {
 private fun statusLabel(s: io.passauth.app.data.Status) = when (s) {
     io.passauth.app.data.Status.Unlocked -> "Unlocked"
     io.passauth.app.data.Status.Locked -> "Locked"
-    io.passauth.app.data.Status.LoggedOut -> "Logged out"
+    io.passauth.app.data.Status.LoggedOut -> "Signed out"
     io.passauth.app.data.Status.Setup -> ""
 }
 
@@ -520,10 +508,10 @@ internal fun Muted(text: String) = Text(text, style = MaterialTheme.typography.b
 @Composable
 private fun ColumnScope.Security(ctx: UiCtx) {
     val s = ctx.state.settings
-    // The servers' longest vault timeout: only the choices within it (a saved one above it was lowered).
+    // "Lock after" (the vault timeout): the servers' longest one; only the choices within it (a saved one above it was lowered).
     val limit = ctx.state.timeoutLimit
     SelectField(
-        "Vault timeout",
+        "Lock after",
         PolicyRules.timeoutOptions(limit).map { it to it.label },
         s.vaultTimeout,
         { v -> ctx.update { it.copy(vaultTimeout = v, vaultTimeoutLowered = false) } },
@@ -538,10 +526,10 @@ private fun ColumnScope.Security(ctx: UiCtx) {
             AlertKind.Error,
         )
     }
-    SelectField("Timeout action", listOf(TimeoutAction.Lock to "Lock", TimeoutAction.Logout to "Log out"), s.timeoutAction, { v -> ctx.update { it.copy(timeoutAction = v) } })
+    SelectField("When time is up", listOf(TimeoutAction.Lock to "Lock", TimeoutAction.Logout to "Sign out"), s.timeoutAction, { v -> ctx.update { it.copy(timeoutAction = v) } })
     Muted(
         if (s.timeoutAction == TimeoutAction.Lock) "Locking keeps your encrypted vault here; unlock with your master password or biometrics."
-        else "Logging out removes the vault from this phone; sign in again (with two-step login) to use it.",
+        else "Signing out removes the vault from this phone; sign in again (with two-step login) to use it.",
     )
     HorizontalDivider(color = PassAuthTheme.colors.line)
     val available = biometricsAvailable(ctx.activity)
@@ -645,11 +633,9 @@ private fun ColumnScope.Autofill(ctx: UiCtx) {
     ) { if (!SystemServices.openProviderSettings(context)) ctx.notify("Open Android settings → Passwords, passkeys & accounts to turn on PassAuth.") }
     ChromeAutofillHint(ctx, resumes)
     HorizontalDivider(color = PassAuthTheme.colors.line)
-    SelectField("Default URI match detection", MATCHES, s.defaultMatch, { v -> ctx.update { it.copy(defaultMatch = v) } })
-    Muted("${matchHelp(s.defaultMatch)} Applies to websites set to \"Default\" in an item. Apps match logins with the website androidapp://<package name>, and logins of websites that list the app in their Digital Asset Links.")
     ToggleRow(
-        "Copy verification code automatically", s.autoCopyTotp, { v -> ctx.update { it.copy(autoCopyTotp = v) } },
-        help = "After filling a login that has an authenticator key, the current code is copied so you can paste it.",
+        "Copy verification code after filling", s.autoCopyTotp, { v -> ctx.update { it.copy(autoCopyTotp = v) } },
+        help = "After filling a login that has a setup key, the current code is copied so you can paste it.",
     )
     SelectField(
         "Clear clipboard",
@@ -678,6 +664,17 @@ private fun ColumnScope.Autofill(ctx: UiCtx) {
             }
         }
     }
+    HorizontalDivider(color = PassAuthTheme.colors.line)
+    WebsiteMatchingSetting(ctx)
+}
+
+/** How saved websites are compared with pages, for people who need another way than the usual one. */
+@Composable
+private fun ColumnScope.WebsiteMatchingSetting(ctx: UiCtx) {
+    val match = ctx.state.settings.defaultMatch
+    Text("Advanced", style = MaterialTheme.typography.labelLarge, modifier = Modifier.semantics { heading() })
+    SelectField("Website matching", WebsiteMatching.OPTIONS, match, { v -> ctx.update { it.copy(defaultMatch = v) } }, hint = WebsiteMatching::example)
+    Muted("${WebsiteMatching.example(match)} Used for websites set to \"Default\" in a login. An app is offered the logins of the website it belongs to.")
 }
 
 private fun neverSaveLabel(key: String) = key.removePrefix("androidapp://").let { if (it != key) "App: $it" else it }
@@ -711,7 +708,7 @@ private fun ColumnScope.VaultOptions(ctx: UiCtx) {
                     ctx.repo.sync()
                     ctx.notify("Sync complete. Your vault is up to date.")
                 } catch (e: Exception) {
-                    ctx.notify("Sync failed: ${errorMessage(e)}")
+                    ctx.warn("Sync failed: ${errorMessage(e)}")
                 }
                 syncing = false
             }
@@ -732,21 +729,20 @@ private fun ColumnScope.VaultOptions(ctx: UiCtx) {
     )
     Muted("Keeps your offline copy up to date while the app is closed.")
     HorizontalDivider(color = PassAuthTheme.colors.line)
-    if (PolicyRules.exportAllowed(ctx.state.policies)) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { ctx.go(Route.Settings("export")) }.padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(Icons.Outlined.Download, null, tint = MaterialTheme.colorScheme.primary)
-            Column(Modifier.weight(1f)) {
-                Text("Export vault", style = MaterialTheme.typography.bodyLarge)
-                Muted("Save a copy of your items to a file.")
-            }
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = PassAuthTheme.colors.muted)
+    // Not allowed by the server: the row stays, off, with the reason.
+    val export = PolicyRules.exportAllowed(ctx.state.policies)
+    val muted = PassAuthTheme.colors.muted
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = export, role = Role.Button) { ctx.go(Route.Settings("export")) }.padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(Icons.Outlined.Download, null, tint = if (export) MaterialTheme.colorScheme.primary else muted)
+        Column(Modifier.weight(1f)) {
+            Text("Export vault", style = MaterialTheme.typography.bodyLarge, color = if (export) Color.Unspecified else muted)
+            Muted(if (export) "Save a copy of your items to a file." else PolicyRules.EXPORT_OFF_NOTE)
         }
-    } else {
-        Muted(PolicyRules.EXPORT_OFF_NOTE)
+        if (export) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = muted)
     }
     HorizontalDivider(color = PassAuthTheme.colors.line)
     Text("In the web vault", style = MaterialTheme.typography.labelLarge, modifier = Modifier.semantics { heading() })

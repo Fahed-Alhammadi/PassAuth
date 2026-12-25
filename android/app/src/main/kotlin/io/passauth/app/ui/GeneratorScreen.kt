@@ -1,13 +1,9 @@
 package io.passauth.app.ui
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -16,22 +12,29 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.passauth.app.data.GeneratorOptions
 import io.passauth.app.ui.auth.StrengthMeter
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.ui.Alignment
+import io.passauth.app.ui.components.DecisionSheet
 import io.passauth.app.ui.components.GroupCard
+import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.QuietActions
 import io.passauth.app.ui.components.QuietButton
@@ -44,82 +47,142 @@ import io.passauth.app.ui.components.ToggleRow
 import io.passauth.core.generatePassphrase
 import io.passauth.core.generatePassword
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-@Composable
-fun GeneratorScreen(ctx: UiCtx) {
-    var passphrase by rememberSaveable { mutableStateOf(false) }
-    var length by rememberSaveable { mutableIntStateOf(20) }
-    var upper by rememberSaveable { mutableStateOf(true) }
-    var lower by rememberSaveable { mutableStateOf(true) }
-    var digits by rememberSaveable { mutableStateOf(true) }
-    var symbols by rememberSaveable { mutableStateOf(true) }
-    var avoidAmbiguous by rememberSaveable { mutableStateOf(false) }
-    var words by rememberSaveable { mutableIntStateOf(5) }
-    var separator by rememberSaveable { mutableStateOf("-") }
-    var capitalize by rememberSaveable { mutableStateOf(true) }
-    var number by rememberSaveable { mutableStateOf(true) }
-    var value by rememberSaveable { mutableStateOf("") }
-    var seed by rememberSaveable { mutableIntStateOf(0) }
+/** A generator at work: its [options], and the [value] made with them (memory only, never saved). */
+@Stable
+class GeneratorUi(options: GeneratorOptions) {
+    var options by mutableStateOf(options)
+    var value by mutableStateOf("")
+        private set
 
-    LaunchedEffect(passphrase, length, upper, lower, digits, symbols, avoidAmbiguous, words, separator, capitalize, number, seed) {
+    fun make() {
+        val o = options
         value = runCatching {
-            if (passphrase) {
+            if (o.passphrase) {
                 generatePassphrase(buildJsonObject {
-                    put("words", words); put("separator", separator); put("capitalize", capitalize); put("include_number", number)
+                    put("words", o.words); put("separator", o.separator); put("capitalize", o.capitalize); put("include_number", o.number)
                 }.toString())
             } else {
                 generatePassword(buildJsonObject {
-                    put("length", length); put("uppercase", upper); put("lowercase", lower)
-                    put("digits", digits); put("symbols", symbols); put("avoid_ambiguous", avoidAmbiguous)
+                    put("length", o.length); put("uppercase", o.upper); put("lowercase", o.lower)
+                    put("digits", o.digits); put("symbols", o.symbols); put("avoid_ambiguous", o.avoidAmbiguous)
                 }.toString())
             }
         }.getOrElse { "" }
     }
+}
+
+/** A generator starting from the options used last; the new ones are kept in the settings when it is left. */
+@Composable
+fun rememberGenerator(ctx: UiCtx): GeneratorUi {
+    val ui = remember { GeneratorUi(ctx.state.settings.generator) }
+    LaunchedEffect(ui.options) { ui.make() }
+    DisposableEffect(ui) {
+        onDispose {
+            val used = ui.options
+            ctx.graph.scope.launch { runCatching { ctx.repo.updateSettings { if (it.generator == used) it else it.copy(generator = used) } } }
+        }
+    }
+    return ui
+}
+
+@Composable
+fun GeneratorScreen(ctx: UiCtx) {
+    val ui = rememberGenerator(ctx)
+    val kind = if (ui.options.passphrase) "passphrase" else "password"
     SecureWindow()
 
     Scaffold(topBar = { PageBar("Generator", brand = true) { AccountMenu(ctx) } }) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(!passphrase, { passphrase = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Password") }
-                SegmentedButton(passphrase, { passphrase = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Passphrase") }
-            }
-            GroupCard {
-                SelectionContainer {
-                    Text(
-                        value, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(Space.xl).fillMaxWidth(),
-                    )
-                }
-            }
-            StrengthMeter(value)
+        PageColumn(padding) {
+            GeneratorKind(ui)
+            GeneratedValue(ui)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                PrimaryButton(if (passphrase) "Copy passphrase" else "Copy password", { ctx.copy(value, if (passphrase) "Passphrase" else "Password") }, icon = Icons.Outlined.ContentCopy)
-                QuietActions { QuietButton("Regenerate", { seed++ }, icon = Icons.Outlined.Refresh) }
+                PrimaryButton("Copy $kind", { ctx.copy(ui.value, kind.replaceFirstChar { it.uppercase() }) }, icon = Icons.Outlined.ContentCopy)
+                QuietActions { QuietButton("Regenerate", ui::make, icon = Icons.Outlined.Refresh) }
             }
-            CardSection("Options") {
-                Column(Modifier.padding(vertical = 8.dp)) {
-                    if (passphrase) {
-                        Text("Words: $words", style = MaterialTheme.typography.labelLarge)
-                        Slider(words.toFloat(), { words = it.roundToInt() }, valueRange = 3f..12f)
-                        TextInput(separator, { separator = it.take(3) }, "Word separator")
-                        ToggleRow("Capitalize words", capitalize, { capitalize = it })
-                        ToggleRow("Include a number", number, { number = it })
-                    } else {
-                        Text("Length: $length", style = MaterialTheme.typography.labelLarge)
-                        Slider(length.toFloat(), { length = it.roundToInt() }, valueRange = 8f..64f)
-                        ToggleRow("Uppercase (A-Z)", upper, { upper = it || !(lower || digits || symbols) })
-                        ToggleRow("Lowercase (a-z)", lower, { lower = it || !(upper || digits || symbols) })
-                        ToggleRow("Numbers (0-9)", digits, { digits = it || !(upper || lower || symbols) })
-                        ToggleRow("Symbols (!@#…)", symbols, { symbols = it || !(upper || lower || digits) })
-                        ToggleRow("Avoid ambiguous characters", avoidAmbiguous, { avoidAmbiguous = it }, help = "Leaves out characters that look alike, such as l, 1, O and 0.")
-                    }
-                }
+            GeneratorOptionsCard(ui)
+        }
+    }
+}
+
+/** The item editor's generator: the same options, and the new password goes into the field only with "Use this password". */
+@Composable
+fun GeneratorSheet(ctx: UiCtx, close: () -> Unit, use: (String) -> Unit) {
+    val ui = rememberGenerator(ctx)
+    DecisionSheet(
+        onDismiss = close,
+        title = "Generate a password",
+        actions = {
+            PrimaryButton(if (ui.options.passphrase) "Use this passphrase" else "Use this password", { use(ui.value); close() }, enabled = ui.value.isNotEmpty())
+            QuietActions {
+                QuietButton("Regenerate", ui::make, icon = Icons.Outlined.Refresh)
+                QuietButton("Cancel", close)
+            }
+        },
+    ) {
+        GeneratorKind(ui)
+        GeneratedValue(ui)
+        GeneratorOptionsCard(ui)
+    }
+}
+
+@Composable
+private fun GeneratorKind(ui: GeneratorUi) {
+    val passphrase = ui.options.passphrase
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        SegmentedButton(!passphrase, { ui.options = ui.options.copy(passphrase = false) }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Password") }
+        SegmentedButton(passphrase, { ui.options = ui.options.copy(passphrase = true) }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Passphrase") }
+    }
+}
+
+@Composable
+private fun GeneratedValue(ui: GeneratorUi) {
+    GroupCard {
+        SelectionContainer {
+            Text(
+                ui.value, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(Space.xl).fillMaxWidth(),
+            )
+        }
+    }
+    StrengthMeter(ui.value)
+}
+
+@Composable
+private fun GeneratorOptionsCard(ui: GeneratorUi) {
+    val o = ui.options
+    fun set(next: GeneratorOptions) {
+        // At least one kind of character stays on.
+        ui.options = if (next.upper || next.lower || next.digits || next.symbols) next else return
+    }
+    CardSection("Options") {
+        Column(Modifier.padding(vertical = 8.dp)) {
+            if (o.passphrase) {
+                Text("Words: ${o.words}", style = MaterialTheme.typography.labelLarge)
+                CountSlider("Words", o.words, 3..12) { set(o.copy(words = it)) }
+                TextInput(o.separator, { set(o.copy(separator = it.take(3))) }, "Word separator")
+                ToggleRow("Capitalize words", o.capitalize, { set(o.copy(capitalize = it)) })
+                ToggleRow("Include a number", o.number, { set(o.copy(number = it)) })
+            } else {
+                Text("Length: ${o.length}", style = MaterialTheme.typography.labelLarge)
+                CountSlider("Length", o.length, 8..64) { set(o.copy(length = it)) }
+                ToggleRow("Uppercase (A-Z)", o.upper, { set(o.copy(upper = it)) })
+                ToggleRow("Lowercase (a-z)", o.lower, { set(o.copy(lower = it)) })
+                ToggleRow("Numbers (0-9)", o.digits, { set(o.copy(digits = it)) })
+                ToggleRow("Symbols (!@#…)", o.symbols, { set(o.copy(symbols = it)) })
+                ToggleRow("Avoid ambiguous characters", o.avoidAmbiguous, { set(o.copy(avoidAmbiguous = it)) }, help = "Leaves out characters that look alike, such as l, 1, O and 0.")
             }
         }
     }
 }
+
+/** A slider over whole numbers; screen readers hear its name and the number, not a percentage. */
+@Composable
+private fun CountSlider(label: String, value: Int, range: IntRange, onChange: (Int) -> Unit) = Slider(
+    value.toFloat(), { v -> v.roundToInt().let { if (it != value) onChange(it) } },
+    valueRange = range.first.toFloat()..range.last.toFloat(),
+    modifier = Modifier.semantics { contentDescription = label; stateDescription = "$value" },
+)
