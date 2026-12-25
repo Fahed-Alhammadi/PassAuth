@@ -164,13 +164,13 @@ use passauth_core::sharing::{
 use super::*;
 
 /// A user for these tests: the client, a token and the user id.
-struct User {
-    c: Client,
-    t: String,
-    id: String,
+pub(super) struct User {
+    pub(super) c: Client,
+    pub(super) t: String,
+    pub(super) id: String,
 }
 
-async fn user(app: &Router, email: &str) -> User {
+pub(super) async fn user(app: &Router, email: &str) -> User {
     let c = register(app, email, "pw-signing-1").await;
     let t = token(app, email, "pw-signing-1").await;
     let id = c.unlocked.account_id.clone();
@@ -178,7 +178,7 @@ async fn user(app: &Router, email: &str) -> User {
 }
 
 /// Make and upload `u`'s signing identity.
-async fn identity(app: &Router, u: &User) -> SigningIdentity {
+pub(super) async fn identity(app: &Router, u: &User) -> SigningIdentity {
     let new = u.c.unlocked.new_signing_identity().unwrap();
     let v = ok(
         app,
@@ -205,7 +205,7 @@ async fn lookup(app: &Router, token: &str, email: &str) -> PublicIdentity {
     serde_json::from_value(v).unwrap()
 }
 
-fn input(p: &PublicIdentity, role: &str) -> RosterMemberInput {
+pub(super) fn input(p: &PublicIdentity, role: &str) -> RosterMemberInput {
     RosterMemberInput {
         identity: p.clone(),
         role: role.into(),
@@ -216,7 +216,7 @@ fn input(p: &PublicIdentity, role: &str) -> RosterMemberInput {
 /// Share `owner`'s vault with `to` (public identity) signed by `signer`, with roster
 /// version `version` listing `members`.
 #[allow(clippy::too_many_arguments)]
-async fn signed_add(
+pub(super) async fn signed_add(
     app: &Router,
     owner: &User,
     signer: &SigningIdentity,

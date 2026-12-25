@@ -135,7 +135,9 @@ async function read(): Promise<LocalData> {
   };
 }
 
-/** Write `patch`: shared fields as they are, account fields into `accountId`'s record (default: the active one; one is created if none). */
+/**
+ * Write `patch` in one go (a move of an account's Secret Key must never be stored without its new address): shared
+ * fields as they are, account fields into `accountId`'s record (default: the active one; one is created if none). */
 async function write(patch: LocalPatch, accountId?: string) {
   const shared: Record<string, unknown> = {};
   const own: Record<string, unknown> = {};
@@ -143,17 +145,19 @@ async function write(patch: LocalPatch, accountId?: string) {
     if ((ACCOUNT_FIELDS as readonly string[]).includes(k)) own[k] = v;
     else shared[k] = v;
   }
-  if (Object.keys(shared).length) await chrome.storage.local.set(shared);
-  if (!Object.keys(own).length) return;
+  const setShared = async () => {
+    if (Object.keys(shared).length) await chrome.storage.local.set(shared);
+  };
+  if (!Object.keys(own).length) return setShared();
   const raw = (await chrome.storage.local.get(["accounts", "active"])) as Stored;
   const accounts = raw.accounts ?? {};
   let id = accountId ?? raw.active ?? "";
   if (!id || !accounts[id]) {
-    if (accountId) return; // that account was removed meanwhile
+    if (accountId) return setShared(); // that account was removed meanwhile
     id = crypto.randomUUID();
-    await chrome.storage.local.set({ active: id });
+    shared.active = id;
   }
-  await chrome.storage.local.set({ accounts: { ...accounts, [id]: { ...emptyAccount, ...accounts[id], ...own } } });
+  await chrome.storage.local.set({ ...shared, accounts: { ...accounts, [id]: { ...emptyAccount, ...accounts[id], ...own } } });
 }
 
 /** Read-modify-write of one entry of a shared map, in the write queue (concurrent writers don't drop each other's entries). */
@@ -172,6 +176,32 @@ export const sharesDevice = (others: Record<string, AccountData>, a: Pick<Accoun
 /** The same for what is kept by account id (trust and device memory); a record without an id (never opened since 0.12) goes by its email. */
 const sharesMemory = (others: Record<string, AccountData>, a: AccountData): boolean =>
   Object.values(others).some((o) => o.server === a.server && (o.userId ? o.userId === a.userId : !!o.email && accountKey(o.server, o.email) === accountKey(a.server, a.email)));
+
+/**
+ * The server knows the account of record `id` by another address than this browser (its email was changed): the patch
+ * that moves its Secret Key and remember-device token to `email` and stores that address, for one `local.update`.
+ * What is stored under the new address is replaced (the entries under the old one are the ones this account uses);
+ * without an old entry it stays. The old entries stay while another record of the same address uses them. Null when
+ * there is nothing to do: the same address, or another record on this server already uses the new one (the old address
+ * keeps signing in then).
+ */
+export function adoptEmail(l: Pick<LocalData, "accounts" | "secretKeys" | "rememberTokens">, id: string, email: string): LocalPatch | null {
+  const { [id]: own, ...others } = l.accounts;
+  const next = email.trim();
+  if (!own?.server || !own.email || !next) return null;
+  const from = accountKey(own.server, own.email);
+  const to = accountKey(own.server, next);
+  if (from === to || sharesDevice(others, { server: own.server, email: next })) return null;
+  const keep = sharesDevice(others, own);
+  const move = (map: Record<string, string>) => {
+    const kept = map[from];
+    if (kept === undefined) return map;
+    const out = { ...map, [to]: kept };
+    if (!keep) delete out[from];
+    return out;
+  };
+  return { email: next, secretKeys: move(l.secretKeys), rememberTokens: move(l.rememberTokens) };
+}
 
 export const local = {
   async get(): Promise<LocalData> {
@@ -222,6 +252,14 @@ export const local = {
 
   /** Store (or with `null` forget) the Secret Key of the account `server|email`. */
   setSecretKey: (server: string, email: string, secretKey: string | null) => setEntry("secretKeys", accountKey(server, email), secretKey),
+
+  /** Store the Secret Key of the account in record `id`, under the address the record has at that moment. */
+  setSecretKeyOf: (id: string, secretKey: string) =>
+    serial(async () => {
+      const { accounts, secretKeys } = await read();
+      const own = accounts[id];
+      if (own?.server && own.email) await chrome.storage.local.set({ secretKeys: { ...secretKeys, [accountKey(own.server, own.email)]: secretKey } });
+    }),
 
   /** Store (or with `null` forget) the two-step "remember this device" token of the account `server|email`. */
   setRememberToken: (server: string, email: string, token: string | null) => setEntry("rememberTokens", accountKey(server, email), token),

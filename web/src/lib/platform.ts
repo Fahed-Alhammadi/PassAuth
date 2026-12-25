@@ -160,6 +160,12 @@ export const secretStore = {
   },
 };
 
+/** Whether `key` is really stored as `value`: read back from the keychain (desktop) or this browser's storage. */
+export async function secretStored(key: string, value: string): Promise<boolean> {
+  if (desktop) return (await desktop.secrets.get(key).catch(() => null)) === value;
+  return localGet(key) === value;
+}
+
 /** Desktop: read `keys` from the keychain into the mirror. Call before `boot()` and after changing server. */
 export async function loadSecrets(keys: string[]) {
   if (!desktop) return;

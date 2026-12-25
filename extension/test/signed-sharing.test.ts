@@ -577,6 +577,40 @@ test("M3: names and emails from the server are cleaned; the pinned email comes f
   expect(first.trust).toMatchObject({ state: "ok", signer: { email: "alice@example.com", pinned: false, listedAs: "Alice", verified: false } });
 });
 
+test("someone's address change: never a changed key or a conflict, 'now uses' after their own signature, and a stranger there is one", async () => {
+  const w = world();
+  const NEW = "alice@new.example";
+  const me = w.aliceSigner.publicIdentity();
+  const pins = core.pinSet(w.accepted(), me, "alice@example.com", true, 1000);
+  const from = (email: string, p: core.KeyPins) => check(w, signedRow(w, "write", { signer: w.snapshot(me, email) }), { pins: p });
+  expect((await from(NEW, pins)).trust).toMatchObject({ state: "ok", signer: { email: "alice@example.com", listedAs: NEW, verified: true } });
+  const moved = core.pinsNoteEmail(pins, me, w.aliceSigner.signEmail(NEW, 1));
+  for (const email of [NEW, "alice@example.com"]) {
+    const { trust } = await from(email, moved);
+    expect(trust).toMatchObject({ state: "ok", signer: { email: "alice@example.com", nowUses: NEW, verified: true } });
+    expect((trust as { signer: object }).signer).not.toHaveProperty("listedAs");
+  }
+  const other = (await from("ceo@evil.example", moved)).trust as { signer: object };
+  expect(other.signer).toMatchObject({ listedAs: "ceo@evil.example" });
+  expect(other.signer).not.toHaveProperty("nowUses");
+  // Back at the address known: nothing to say.
+  const back = core.pinsNoteEmail(moved, me, w.aliceSigner.signEmail("alice@example.com", 2));
+  expect(((await from("alice@example.com", back)).trust as { signer: object }).signer).not.toHaveProperty("nowUses");
+  // An invitation from her is fine too, and a stranger at either address isn't her.
+  const s = w.share("write");
+  const inv = {
+    vault_id: VID,
+    role: "write",
+    wrapped_key: s.sealed_key,
+    meta: "",
+    invited_at: null,
+    key_epoch: 0,
+    share: { signature: s.signature, signer: w.snapshot(me, NEW), signer_deleted: false },
+  };
+  expect(ss.checkInvitation(inv as never, w.bobSigner.publicIdentity(), moved, false)).toMatchObject({ state: "ok", from: "alice@example.com" });
+  for (const email of [NEW, "alice@example.com"]) expect(core.pinCheck(moved, who("carol"), email)).toBe("email_conflict");
+});
+
 test("paused: every shared vault is refused (signed or not); own vaults stay", async () => {
   const w = world();
   expect((await check(w, signedRow(w), { paused: true })).trust).toMatchObject({ state: "refused", reason: ss.PAUSED_TEXT });
@@ -2099,4 +2133,28 @@ test("round 5: a first signature on a vault the account holds needs one OK (firs
   expect(ok.trust.state).toBe("ok");
   expect(ok.pins?.epochs?.[VID]).toMatchObject({ key_id: w.key.keyId(VID), signed_since: 1, roster_version_max: 1, roster_hash: core.rosterHash(w.v1) });
   expect(ok.pins?.pins.map((p) => p.email)).toContain("alice@example.com");
+});
+
+test("an invitation's sharer who moved is noted in the key pins, for this browser and the others", async () => {
+  stubMatchesBundle();
+  const { w, stored, bob } = await bobSignedIn({ pins: (x) => core.pinsSetOwnIdentity(core.pinSet(x.accepted(), x.aliceSigner.publicIdentity(), "alice@example.com", true, 1000), ident("bob").hash) });
+  const me = w.aliceSigner.publicIdentity();
+  const by = { id: me.user_id, email: "alice@new.example", name: "Alice", ...me, email_statement: w.aliceSigner.signEmail("alice@new.example", 1) };
+  const s = w.share("read");
+  const invite = (invited_by: object) => [
+    { vault_id: "00000000-0000-4000-8000-0000000000f9", role: "read", wrapped_key: s.sealed_key, meta: "x", invited_by, invited_at: 1, key_epoch: 0, share: null },
+  ];
+  await vault.sync();
+  const before = stored.seq;
+  // A statement that isn't hers changes nothing and breaks nothing.
+  server.invitations = invite({ ...by, email_statement: { ...by.email_statement, email: "ceo@evil.example" } });
+  server.revision++;
+  await vault.sync();
+  expect(stored.seq).toBe(before);
+  server.invitations = invite(by);
+  server.revision++;
+  await vault.sync();
+  const pin = bob.openKeyPins(stored.pins!, stored.seq).pins.find((p) => p.user_id === me.user_id)!;
+  expect(pin).toMatchObject({ email: "alice@example.com", verified: true, moved: { seq: 1, email: "alice@new.example" } });
+  expect(vault.vaultTrust(VID).signer).toMatchObject({ email: "alice@example.com", nowUses: "alice@new.example" });
 });

@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::canonical;
 use crate::db::{now, now_ms};
+use crate::email_change::{self, former_owner, sign_in_email};
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::Event;
 use crate::mail::Email;
@@ -100,6 +101,18 @@ const KEEPS_MANIFESTS: &[(&str, (u64, u64, u64))] = &[
 /// unknown or unparseable = no).
 pub fn keeps_manifests(client: Option<&str>) -> bool {
     client_at_least(client, KEEPS_MANIFESTS)
+}
+
+/// The first desktop release that follows a changed email address: every one after 0.20.1.
+const HANDLES_EMAIL_CHANGE: &[(&str, (u64, u64, u64))] = &[("desktop", (0, 20, 2))];
+
+/// Whether the app of a request takes the account's address from `/sync` as it is now. A
+/// desktop app from before the email change looks its Secret Key up under the address it
+/// signed in with but saves it under the one in `/sync`: it would ask for the Secret Key
+/// at every start. Every other app from before ignores the address in `/sync`.
+pub fn handles_email_change(client: Option<&str>) -> bool {
+    !client.is_some_and(|c| c.split_once('/').is_some_and(|(name, _)| name == "desktop"))
+        || client_at_least(client, HANDLES_EMAIL_CHANGE)
 }
 
 /// Whether `client` (`<name>/<version>`) is a known app at or above its version in
@@ -367,7 +380,7 @@ async fn prelogin(
         attempts * 2,
         60,
     )?;
-    let email = normalize_email(&b.email);
+    let email = sign_in_email(&state.db, &normalize_email(&b.email)).await?;
     let bundle: Option<String> = sqlx::query_scalar("SELECT bundle FROM users WHERE email = $1")
         .bind(&email)
         .fetch_optional(&state.db)
@@ -455,12 +468,12 @@ async fn register_init(
         .bind(&email)
         .fetch_one(&state.db)
         .await?;
-    if exists > 0 {
-        return Err(ApiError::coded(
-            StatusCode::CONFLICT,
-            code::ACCOUNT_EXISTS,
-            "an account with this email already exists",
-        ));
+    let reserved = {
+        let mut conn = state.db.acquire().await?;
+        former_owner(&mut conn, &email).await?.is_some()
+    };
+    if exists > 0 || reserved {
+        return Err(email_change::taken());
     }
     let account_id = uuid::Uuid::new_v4().to_string();
     let registration_id = state.registrations.insert(
@@ -570,6 +583,13 @@ async fn register_finish(
             "an account with this email already exists",
         )
     })?;
+    // Only now, after the write (keep this order, here and in `email_change::confirm`):
+    // the unique index made the insert wait for an account leaving this address at the same
+    // moment, and its reservation is visible now. Read before the insert, both could go
+    // through and people who know that account would see this one under its address.
+    if former_owner(&mut tx, &pending.email).await?.is_some() {
+        return Err(email_change::taken());
+    }
     crate::vault::insert_vault(&mut tx, &pending.account_id, &b.vault, "owner", "account").await?;
     sqlx::query("DELETE FROM invites WHERE email = $1")
         .bind(&pending.email)
@@ -712,13 +732,15 @@ async fn login_start(
     headers: HeaderMap,
     Json(b): Json<LoginStart>,
 ) -> ApiResult<Json<Value>> {
-    let email = normalize_email(&b.email);
+    let typed = normalize_email(&b.email);
     limit(
         &state,
         format!("login-ip:{}", client_ip(&state, &headers)),
         state.num(Num::SigninAttemptsPerMinute) as u32,
         60,
     )?;
+    // Before the limits per email: a former address gives no extra tries.
+    let email = sign_in_email(&state.db, &typed).await?;
     // Per (email, address), so nobody can lock an account out from elsewhere;
     // the higher per-email ceiling still slows a distributed guesser.
     let ip = client_ip(&state, &headers);
@@ -751,6 +773,7 @@ async fn login_start(
     let login_id = state.logins.insert(
         PendingLogin {
             account,
+            email: typed,
             state: start.state.serialize().to_vec(),
         },
         120,
@@ -939,7 +962,12 @@ async fn login_finish(
     };
     if !providers.is_empty() && !remembered {
         return Ok(Json(two_factor_challenge(
-            &state, user_id, record, device, providers,
+            &state,
+            user_id,
+            record,
+            pending.email,
+            device,
+            providers,
         )));
     }
     let two_step = remembered.then_some("remembered_device");
@@ -951,7 +979,10 @@ async fn login_finish(
             &device,
             None,
             two_step,
-            SignIn::Password { record: &record },
+            SignIn::Password {
+                record: &record,
+                email: &pending.email,
+            },
         )
         .await?,
     ))
@@ -964,6 +995,7 @@ fn two_factor_challenge(
     state: &AppState,
     user_id: String,
     record: String,
+    email: String,
     device: DeviceInfo,
     providers: Vec<String>,
 ) -> Value {
@@ -971,6 +1003,7 @@ fn two_factor_challenge(
         PendingTwoFactor {
             user_id,
             record,
+            email,
             device,
             attempts: 0,
             passkey: None,
@@ -1068,6 +1101,7 @@ async fn two_factor_verify(
             Some(method),
             SignIn::Password {
                 record: &pending.record,
+                email: &pending.email,
             },
         )
         .await?,
@@ -1298,6 +1332,7 @@ async fn two_factor_passkey_finish(
             Some(twofactor::PASSKEY),
             SignIn::Password {
                 record: &pending.record,
+                email: &pending.email,
             },
         )
         .await?,
@@ -1392,8 +1427,9 @@ async fn two_factor_send_email(
 /// How an account proved who it is when a session starts.
 pub(crate) enum SignIn<'a> {
     /// The master password (OPAQUE), proven against this stored record: no session once
-    /// the account has another one (the password changed meanwhile).
-    Password { record: &'a str },
+    /// the account has another one (the password changed meanwhile). `email` is the
+    /// address typed.
+    Password { record: &'a str, email: &'a str },
     /// A sign-in request another device approved (`auth_requests.rs`). The account
     /// key sealed to the new device goes out with the session, never before it.
     Device(&'a DeviceLogin),
@@ -1405,7 +1441,9 @@ pub(crate) enum SignIn<'a> {
 /// (`remembered_device` when this device may skip it, `device_approval` for an
 /// approved sign-in request of an account with two-step login), and for an approved
 /// sign-in request `method: "device"` with the request's id. That sign-in's answer
-/// also carries the sealed account key (`sealed_key`).
+/// also carries the sealed account key (`sealed_key`). `email` in the answer is the
+/// address the app signed in with, a former one included: the apps keep the Secret Key
+/// under the address typed and look it up under the one answered.
 pub(crate) async fn issue_session(
     state: &AppState,
     headers: &HeaderMap,
@@ -1431,7 +1469,7 @@ pub(crate) async fn issue_session(
     // sign-in proven against the old one gets none.
     let mut tx = state.db.begin().await?;
     let open = match &via {
-        SignIn::Password { record } => {
+        SignIn::Password { record, .. } => {
             sqlx::query(
                 "UPDATE users SET updated_at = updated_at WHERE id = $1 AND disabled = 0 AND opaque_record = $2",
             )
@@ -1497,11 +1535,33 @@ pub(crate) async fn issue_session(
             .await?;
     }
 
+    let (email, bundle): (String, String) =
+        sqlx::query_as("SELECT email, bundle FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    // The former address the app signed in with. Read here, with the account's row held:
+    // the address may have changed (or been released) since the sign-in began.
+    let typed: Option<String> = match &via {
+        SignIn::Password { email, .. } => Some((*email).to_owned()),
+        SignIn::Device(login) => {
+            sqlx::query_scalar("SELECT sign_in_email FROM auth_requests WHERE id = $1")
+                .bind(&login.request_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten()
+        }
+    };
+    let former = match typed.filter(|t| *t != email) {
+        Some(t) if former_owner(&mut tx, &t).await?.as_deref() == Some(user_id) => Some(t),
+        _ => None,
+    };
+
     let (access, refresh) = (random_token(), random_token());
     let session_id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
-        "INSERT INTO sessions (id, user_id, device_id, access_hash, access_expires, refresh_hash, refresh_expires, created_at, last_used, client)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)",
+        "INSERT INTO sessions (id, user_id, device_id, access_hash, access_expires, refresh_hash, refresh_expires, created_at, last_used, client, email)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)",
     )
     .bind(&session_id)
     .bind(user_id)
@@ -1512,6 +1572,7 @@ pub(crate) async fn issue_session(
     .bind(t + days(state, Num::RefreshDays).min(days(state, Num::SessionDays)))
     .bind(t)
     .bind(&client)
+    .bind(&former)
     .execute(&mut *tx)
     .await?;
     let mut data = json!({
@@ -1533,11 +1594,6 @@ pub(crate) async fn issue_session(
     tx.commit().await?;
     tracing::debug!(user = %user_id, session = %session_id, client = client.as_deref().unwrap_or("-"), "session started");
 
-    let (email, bundle): (String, String) =
-        sqlx::query_as("SELECT email, bundle FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_one(&state.db)
-            .await?;
     if known == 0 && !first {
         state.mailer.send_later(
             email.clone(),
@@ -1550,7 +1606,7 @@ pub(crate) async fn issue_session(
         "expires_in": ACCESS_TTL,
         "remember_token": remember,
         "user_id": user_id,
-        "email": email,
+        "email": former.unwrap_or(email),
         "bundle": serde_json::from_str::<Value>(&bundle).map_err(anyhow::Error::from)?,
     });
     if let SignIn::Device(login) = via {

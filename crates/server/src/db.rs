@@ -167,6 +167,7 @@ const MIGRATIONS: &[(i64, &[&str])] = &[
     (18, SCHEMA_V18),
     (19, SCHEMA_V19),
     (20, SCHEMA_V20),
+    (21, SCHEMA_V21),
 ];
 
 /// Server-wide settings the admin can change at runtime (override the env defaults).
@@ -524,6 +525,33 @@ const SCHEMA_V20: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS spent_refresh_tokens (
         token_hash TEXT PRIMARY KEY,
         session_id TEXT NOT NULL)",
+];
+
+/// Changing the email address (`email_change.rs`). `users.email_seq` counts an account's
+/// changes, `email_statement` is the last one as its identity signed it (JSON, NULL =
+/// none). `former_emails`: confirmed addresses an account had, kept for it and good for
+/// signing in only. `sessions.email`: the former address the session's app knows (NULL =
+/// the account's current one); never for mail. `auth_requests.sign_in_email`: the former
+/// address a device asked with (NULL = the current one, or no account). `email_changes`:
+/// a started change, one per account (`code_hash` NULL = started while the server had no
+/// email).
+const SCHEMA_V21: &[&str] = &[
+    "ALTER TABLE users ADD COLUMN email_seq BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN email_statement TEXT",
+    "ALTER TABLE sessions ADD COLUMN email TEXT",
+    "ALTER TABLE auth_requests ADD COLUMN sign_in_email TEXT",
+    "CREATE TABLE IF NOT EXISTS former_emails (
+        email TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        changed_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS former_emails_user ON former_emails (user_id)",
+    "CREATE TABLE IF NOT EXISTS email_changes (
+        user_id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        code_hash TEXT,
+        attempts BIGINT NOT NULL,
+        expires_at BIGINT NOT NULL)",
 ];
 
 /// Migration 12: the ids of vaults deleted before it, as far as the database still

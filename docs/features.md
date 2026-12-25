@@ -45,6 +45,7 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - **Duplicate logins** can be combined in the web vault and the desktop app
 - **Emergency Kit** to print, with your server's address, your email and your Secret Key
 - **Sign in with another device:** approve a new device from one you're signed in on, with a matching phrase and a code
+- Change your email address: PassAuth sends a code to the new one, tells the old one, and people you share vaults with see that you moved
 - Two-step login with an authenticator app, an email code, a security key or a passkey, and recovery codes
 - A list of signed-in devices that you can sign out
 
@@ -91,7 +92,7 @@ Every setting is explained in [Self-hosting](SELF_HOSTING.md).
 
 ### What the server can see
 
-Your email address and the name you add, how many items you have, their types and when they change, which vaults you share and with whom,
+Your email address (and the ones you had before), the name you add, how many items you have, their types and when they change, which vaults you share and with whom,
 your IP address when a device connects, and the websites whose icons you ask it to fetch (icons can be turned off).
 
 The full design, with the limits it accepts on purpose, is in [Architecture](ARCHITECTURE.md).
@@ -102,8 +103,9 @@ The full design, with the limits it accepts on purpose, is in [Architecture](ARC
   purpose.
 - **iPhone and iPad:** beta on TestFlight, not in the App Store yet.
 - **Windows:** the installer isn't code-signed, so SmartScreen warns on the first run ("More info", then "Run anyway").
-- **The email address of an account can't be changed yet.** To move to another address, create a new account, then export and import your
-  vault and share your vaults again.
+- **Changing your email address** works in the web vault and the desktop app; the phone apps and the extension follow the change. Your old
+  address keeps signing you in, and your server keeps it for your account until its admin releases it or the account is deleted. Letters
+  outside the basic Latin alphabet aren't possible in the new address.
 - **English only.** The apps and the web vault aren't translated yet.
 - **Not in the phone apps:** creating and sharing vaults, and importing. The phone apps open the web vault for that.
 - **Web vault only:** the admin page, and adding a security key for two-step login (every app can use one).

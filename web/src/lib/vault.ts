@@ -68,6 +68,7 @@ import {
   signOutSession,
   type PublicConfig,
 } from "./api";
+import { EMAIL_KEY, adoptEmail, rememberKey, sameEmail, secretKeyKey } from "./adopt-email";
 import { stripAttachments } from "./attachments";
 import { avatars } from "./avatar";
 import { afterTwoStepSetup, isTwoStepClose, isTwoStepNotice, readPolicies, readViolations, type Violation } from "./policies";
@@ -129,6 +130,7 @@ import {
   readIdentity,
   readMemberDiff,
   readMembersAnswer,
+  readSignedEmail,
   type MembersAnswer,
   type PublicIdentity,
   type SignedMemberRow,
@@ -506,10 +508,7 @@ const read = localGet;
 
 // ------------------------------------------------------------- Secret Key
 
-/** Keys of the secrets kept per account (see `secretStore`); the desktop app preloads them from its keychain. */
-export const EMAIL_KEY = "pa.email";
-export const secretKeyKey = (email: string) => `pa.sk.${email.trim().toLowerCase()}`;
-export const rememberKey = (email: string) => `pa.remember.${email.trim().toLowerCase()}`;
+export { EMAIL_KEY, rememberKey, secretKeyKey };
 
 export function rememberedSecretKey(email: string): string | null {
   return secretStore.get(secretKeyKey(email));
@@ -560,6 +559,112 @@ export function normalizeSecretKey(input: string): string {
   return `PA1${t.slice(3).replace(/0/g, "O").replace(/8/g, "B")}`;
 }
 
+// ---------------------------------------------------------- email address
+
+/** The account goes by `next` here from now on (what is stored was moved already). */
+function takeEmail(next: string) {
+  const unsaved = state.unsavedSecretKey;
+  set({ email: next, ...(unsaved ? { unsavedSecretKey: { ...unsaved, email: next } } : {}) });
+}
+
+/**
+ * After a live sync answer was taken over (the account is unlocked and is the one the core authenticated): when the
+ * server knows it by another address than this device, move what is stored here (`adopt-email.ts`), then use the new
+ * address. Failing changes nothing: the old address still signs in, and the next sync tries again.
+ */
+async function followEmail(next: string) {
+  const user = state.userId;
+  const old = lastEmail() || state.email;
+  if (!next || !user) return;
+  if (sameEmail(old, next)) {
+    // Moved already, by another tab.
+    if (!sameEmail(state.email, next)) takeEmail(next);
+    return;
+  }
+  // The stored address is neither this account's as this tab knows it nor the new one: another tab signed in to
+  // another account meanwhile, and what is stored under it is that account's.
+  if (!sameEmail(old, state.email)) return;
+  const current = () => state.userId === user && sameEmail(lastEmail() || old, old);
+  await adoptEmail(old, next, current, () => {
+    takeEmail(next);
+    channel?.postMessage({ type: "email", user, old, next });
+  });
+}
+
+// Another tab moved what is stored to the account's new address: this one looks there too, also while locked.
+channel?.addEventListener("message", (e: MessageEvent<{ type?: string; user?: string; old?: string; next?: string }>) => {
+  const { type, user, old, next } = e.data ?? {};
+  if (type === "email" && next && old && user && user === state.userId && sameEmail(state.email, old)) takeEmail(next);
+});
+
+/** The address the last sync answer names (null before one). */
+const syncedEmail = (): string | null => synced?.user.email ?? null;
+
+/** A started email change (`startEmailChange`). */
+export interface EmailChange {
+  /** The new address as the server will store it: what gets signed. */
+  email: string;
+  seq: number;
+  /** The code sent there is needed (false: this server has no email). */
+  codeRequired: boolean;
+  emailSent: boolean;
+  /** Why the code's email wasn't sent, as the mail server says; null when it was. */
+  emailError: string | null;
+}
+
+/** The server answered a start with another address than the one asked for: it is never signed. */
+export const OTHER_ADDRESS = "Your server answered with a different address, so nothing was changed. Tell your server's admin.";
+
+/** `account_exists` here is about the new address, not about signing up. */
+function addressTaken(e: unknown): never {
+  if (hasErrorCode(e, "account_exists")) throw new Error("Another account on this server uses that address, or used it before.");
+  throw e;
+}
+
+/** Why this account's address can't be changed here right now, or null when it can. */
+export function emailChangeProblem(config: PublicConfig | null): string | null {
+  if (config && !hasFeature(config, "email_change")) return "Update your PassAuth server to change your email address.";
+  if (!signed.signingReady()) return "Sharing is paused on this device, so the address can't be changed here.";
+  return null;
+}
+
+/**
+ * Ask the server to change the account's address (servers with `email_change`): the master password (and the Secret
+ * Key, when this device has none stored) for a reauth token, then a code to the new address. Nothing changes until
+ * `confirmEmailChange`.
+ */
+export async function startEmailChange(email: string, password: string, secretKey: string | null): Promise<EmailChange> {
+  const token = await reauth(password, secretKey);
+  const a = await api<Record<string, unknown> | null>("/account/email/start", { body: { email: email.trim() }, headers: { "x-reauth-token": token } }).catch(addressTaken);
+  if (!a || typeof a.email !== "string" || !Number.isSafeInteger(a.seq) || typeof a.code_required !== "boolean") throw new Error(UNEXPECTED_RESPONSE);
+  if (core.normalizeEmail(a.email) !== core.normalizeEmail(email)) throw new Error(OTHER_ADDRESS);
+  return {
+    email: a.email,
+    seq: a.seq as number,
+    codeRequired: a.code_required,
+    emailSent: a.email_sent === true,
+    emailError: typeof a.email_error === "string" ? cleanText(a.email_error) || null : null,
+  };
+}
+
+/**
+ * Finish the change with the code (null when none is needed), signed with this account's identity. When the answer got
+ * lost, or a second try finds nothing waiting, the vault's next answer says whether it went through.
+ */
+export async function confirmEmailChange(change: EmailChange, code: string | null): Promise<void> {
+  const statement = signed.signEmail(change.email, change.seq);
+  try {
+    await api("/account/email/confirm", { body: { code: change.codeRequired ? (code ?? "").trim() : null, statement } });
+  } catch (e) {
+    if (!(e instanceof UnreachableError) && !hasErrorCode(e, "expired")) return addressTaken(e);
+    await sync().catch(() => {});
+    if (syncedEmail() !== change.email) throw e;
+    return;
+  }
+  // The address is changed; a sync that fails now follows it later.
+  await sync().catch(() => {});
+}
+
 // ---------------------------------------------------------------- startup
 
 export async function boot() {
@@ -588,8 +693,11 @@ export async function boot() {
         /* unusable: the first sync after unlocking fetches everything */
       }
     }
-    settlePendingKey(bundle, sync.user.email);
-    set({ status: "locked", email: sync.user.email, userId: sync.user.id, name: sync.user.name, emailVerified: sync.user.email_verified });
+    // The address this device knows, not the one in the answer: while locked everything stored here is still under it.
+    // After an email change the first sync once unlocked moves it (`followEmail`).
+    const email = lastEmail() || sync.user.email;
+    settlePendingKey(bundle, email);
+    set({ status: "locked", email, userId: sync.user.id, name: sync.user.name, emailVerified: sync.user.email_verified });
   } catch (e) {
     // The server requires two-step login and the account has none: the session stays, for setting a method up.
     if (getTokens() && twoStepRequired(e)) return showTwoStepGate();
@@ -670,7 +778,8 @@ async function showTwoStepGate() {
     const a = await api<{ email?: unknown; name?: unknown; user_id?: unknown; email_verified?: unknown }>("/account");
     if (state.status !== "two-step" || !a) return;
     set({
-      email: typeof a.email === "string" ? a.email : lastEmail(),
+      // As in `boot`: the Secret Key here is stored under the address this device knows.
+      email: lastEmail() || (typeof a.email === "string" ? a.email : ""),
       name: typeof a.name === "string" ? a.name : "",
       userId: typeof a.user_id === "string" ? a.user_id : "",
       emailVerified: a.email_verified !== false,
@@ -1303,15 +1412,16 @@ export async function restoreUnlocked(accountId: string, keys: Uint8Array) {
   if (opened) connectSocket();
 }
 
-/** Fresh proof of the master password for sensitive settings. */
-export async function reauth(password: string): Promise<string> {
+/** Fresh proof of the master password for sensitive settings. `secretKey`: typed, when none is stored here. */
+export async function reauth(password: string, secretKey: string | null = null): Promise<string> {
   // A key change whose answer got lost: the server's bundle says whether the account uses the new Secret Key now.
   if (account && bundle && !bundle.secret_key_enabled && pendingKeys(state.email).length) await sync().catch(() => {});
   // Before the first sync of a session (the two-step screen at start-up) the bundle isn't known: the server's
   // prelogin says whether the Secret Key is needed, and the one this app remembers is used then.
-  const sk = bundle && !bundle.secret_key_enabled ? null : rememberedSecretKey(state.email);
-  const { master, result } = await opaqueLogin(state.email, password, sk ? [sk] : [], "reauth");
+  const sk = bundle && !bundle.secret_key_enabled ? null : secretKey || rememberedSecretKey(state.email);
+  const { master, result, secretKey: used } = await opaqueLogin(state.email, password, sk ? [sk] : [], "reauth");
   master.free();
+  if (used && secretKey) rememberSecretKey(state.email, used);
   if (typeof result.reauth_token !== "string" || !result.reauth_token) throw new Error("reauth_required");
   return result.reauth_token;
 }
@@ -1567,6 +1677,8 @@ async function doSync() {
       continue;
     }
     adopt(snap, checked, checks, whole);
+    await followEmail(snap.user.email).catch(() => {});
+    if (gen !== generation || !account) return;
     void manifestUpkeep(snap, gen);
     return;
   }
@@ -3741,6 +3853,8 @@ export async function lookupUser(email: string): Promise<FoundUser> {
   const found = readFoundUser(answer);
   const identity = readIdentity(answer);
   if (!found || !identity) throw new Error(UNEXPECTED_RESPONSE);
+  signed.noteEmails([readSignedEmail(answer)]);
+  void signed.flushPins().catch(() => {});
   return { ...identity, name: cleanText(found.name) };
 }
 
@@ -3748,6 +3862,9 @@ export async function lookupUser(email: string): Promise<FoundUser> {
 export async function loadMembers(vaultId: string): Promise<MembersAnswer> {
   const answer = readMembersAnswer(await api(`/vaults/${vaultId}/members`));
   if (!answer) throw new Error(UNEXPECTED_RESPONSE);
+  // Every row before any of them is checked against the pins.
+  signed.noteEmails(answer.members.map((m) => (m.signing_key && m.email_statement ? { identity: m, statement: m.email_statement } : null)));
+  void signed.flushPins().catch(() => {});
   return answer;
 }
 
@@ -4294,7 +4411,10 @@ export async function changeKeys(currentPassword: string, newPassword: string, w
   const existing = bundle.secret_key_enabled ? rememberedSecretKey(state.email) : null;
   const next = account.rewrapWithKdf(bundle, newPassword, withSecretKey, existing ?? undefined, kdf.memory, kdf.iterations);
   const master = next.takeMaster();
-  const email = state.email;
+  const [user, before] = [state.userId, state.email];
+  // The address at that moment: a sync during the requests may move what is stored to a new one (`followEmail`), and a
+  // new key kept under the old one would never be found again. Signed out meanwhile: the one this began with.
+  const here = () => (state.userId === user ? state.email : before);
   const created = next.secretKey ?? null;
   const wrapped = String((next.bundle as Bundle).wrapped_account_key);
   changingKeys++;
@@ -4303,28 +4423,28 @@ export async function changeKeys(currentPassword: string, newPassword: string, w
     const resp = expectStrings(await api("/account/keys/start", { body: { message: start.message } }), "message");
     const upload = core.opaqueRegisterFinish(start.state, master, resp.message);
     // From here on the server may use the new Secret Key: kept until the user saved it (`secretKeySaved`).
-    if (created) await addPendingKey(email, created, wrapped);
+    if (created) await addPendingKey(here(), created, wrapped);
     try {
       await api("/account/keys/finish", { body: { upload, bundle: next.bundle }, headers: { "x-reauth-token": reauthToken } });
     } catch (e) {
       if (refusedByServer(e)) {
-        if (created) dropPendingKey(email, created);
+        if (created) dropPendingKey(here(), created);
         throw e;
       }
       // No answer: the change may have been made all the same. When that can't be told now, the pending key stays and
       // the next sync, start-up or sign-in tells (`settlePendingKey`).
       const made = await serverUsesBundle(wrapped);
-      if (!made && created) watchPendingKey(email, generation);
+      if (!made && created) watchPendingKey(here(), generation);
       if (made === null && created) throw new Error(NEW_KEY_UNCONFIRMED);
       if (!made) throw e;
     }
     bundle = next.bundle as Bundle;
     if (!withSecretKey) {
-      rememberSecretKey(email, null);
-      clearPendingKeys(email);
+      rememberSecretKey(here(), null);
+      clearPendingKeys(here());
     } else if (created) {
-      rememberSecretKey(email, created);
-      if (account) set({ unsavedSecretKey: { email, key: created } });
+      rememberSecretKey(here(), created);
+      if (account) set({ unsavedSecretKey: { email: here(), key: created } });
     }
     // New keys may meet policies the old ones didn't (Secret Key, key derivation).
     void refreshPolicyViolations().catch(() => {});

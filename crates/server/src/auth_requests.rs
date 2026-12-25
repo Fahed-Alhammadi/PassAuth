@@ -214,14 +214,16 @@ pub async fn create(
     // Shown on the account's devices as the new device claims it: one short line,
     // no control or format characters (no bidi tricks), at most 64 characters.
     device.name = auth::display_text(&device.name, MAX_CLAIMED_TEXT);
-    let email = normalize_email(&b.email);
-    if !email.contains('@') || email.len() > 254 {
+    let typed = normalize_email(&b.email);
+    if !typed.contains('@') || typed.len() > 254 {
         return Err(ApiError::bad("invalid email address"));
     }
     state
         .limiter
         .limit(Class::Target, SERVER_LIMIT_KEY, PER_SERVER, SERVER_WINDOW)?;
-    // Everything below is the same for every email, with an account or not.
+    // Everything below is the same for every email, with an account or not. A former
+    // address counts as the account's current one.
+    let email = crate::email_change::sign_in_email(&state.db, &typed).await?;
     let email_hash = hex(&auth::keyed(&state, "auth-request-email", &email));
     state.limiter.limit(
         Class::Address,
@@ -252,6 +254,8 @@ pub async fn create(
             (disabled == 0 && !state.must_confirm_email(verified)).then_some(id)
         })
         .filter(|_| room && shown_before < SHOWN_PER_EMAIL);
+    // Kept for the answer (`auth::issue_session`), only for a former address.
+    let former = user_id.as_ref().and((typed != email).then_some(typed));
     let id = uuid::Uuid::new_v4().to_string();
     // The address is shown to the approving app; kept only while the admin lets the
     // activity log keep addresses (`event_ip`).
@@ -262,8 +266,8 @@ pub async fn create(
     sqlx::query(
         "INSERT INTO auth_requests (id, user_id, email_hash, requester_public_key, device_id,
              device_name, device_kind, client, ip, access_code_hash, status, created_at,
-             expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+             expires_at, sign_in_email)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(&id)
     .bind(&user_id)
@@ -278,6 +282,7 @@ pub async fn create(
     .bind(PENDING)
     .bind(t)
     .bind(t + TTL)
+    .bind(&former)
     .execute(&mut *tx)
     .await?;
     if let Some(user) = &user_id {

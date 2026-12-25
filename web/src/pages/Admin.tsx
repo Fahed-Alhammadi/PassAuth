@@ -111,6 +111,8 @@ interface User {
   item_count: number;
   storage_bytes: number;
   two_factor: number;
+  /** Addresses the account had before: they still sign in, and nobody else can use them (absent from older servers). */
+  former_emails?: string[];
 }
 
 interface Invite {
@@ -964,6 +966,7 @@ function UsersCard({
   const q = query.trim().toLowerCase();
   const list = users.filter((u) => USER_FILTERS[filter].match(u) && (!q || u.email.toLowerCase().includes(q) || u.name.toLowerCase().includes(q)));
   const [confirming, setConfirming] = useState<User | null>(null);
+  const [releasing, setReleasing] = useState<{ user: User; address: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
@@ -1139,6 +1142,25 @@ function UsersCard({
                               Delete account…
                             </button>
                           </div>
+                          {!!u.former_emails?.length && (
+                            <div className="field">
+                              <span>Former addresses</span>
+                              {u.former_emails.map((address) => (
+                                <div className="row row-wrap" key={address}>
+                                  <span className="wrap-anywhere">{address}</span>
+                                  <button
+                                    type="button"
+                                    className="btn btn-text btn-sm"
+                                    aria-label={`Release ${address}`}
+                                    disabled={busy === u.id}
+                                    onClick={() => setReleasing({ user: u, address })}
+                                  >
+                                    Release…
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                           {!u.email_verified && !smtp && (
                             <p className="small muted">Email is off, so no confirmation link can be sent. The account can sign in without it.</p>
                           )}
@@ -1173,6 +1195,28 @@ function UsersCard({
             with it. If someone else signed up with the address, those vaults would go to the wrong person.
           </p>
           <p className="small muted">Do this only if you know the person and confirmed it with them. If email works, sending a new link is safer.</p>
+        </ConfirmDialog>
+      )}
+      {releasing && (
+        <ConfirmDialog
+          title="Release this address?"
+          subtitle={releasing.address}
+          icon="mail"
+          action="Release address"
+          busyAction="Releasing…"
+          onClose={() => setReleasing(null)}
+          onConfirm={async () => {
+            const { user: u, address } = releasing;
+            await call(`/users/${encodeURIComponent(u.id)}/former-emails/${encodeURIComponent(address)}`, { method: "DELETE" });
+            setReleasing(null);
+            toast(`${address} is released`);
+            await reload();
+          }}
+        >
+          <p className="card-text">
+            Someone else can then use this address. Signing in to this account with it stops working. People who shared vaults with this account may be warned
+            when another account uses the address.
+          </p>
         </ConfirmDialog>
       )}
       {deleting && <DeleteUserModal user={deleting} call={call} onClose={() => setDeleting(null)} onDeleted={reload} />}

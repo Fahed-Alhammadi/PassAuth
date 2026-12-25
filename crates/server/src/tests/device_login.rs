@@ -15,14 +15,14 @@ use super::*;
 use crate::auth_requests::{CHALLENGE_AAD, SERVER_LIMIT_KEY};
 
 /// The new device: a key pair made for one request, and the access code it polls with.
-struct NewDevice {
+pub(super) struct NewDevice {
     keys: KeyPair,
     code: String,
     id: String,
 }
 
 impl NewDevice {
-    fn new(id: &str) -> Self {
+    pub(super) fn new(id: &str) -> Self {
         Self {
             keys: KeyPair::generate().unwrap(),
             code: b64(&random_bytes::<32>().unwrap()),
@@ -91,7 +91,7 @@ fn next_address() -> String {
 }
 
 /// `POST /api/auth/requests` that must succeed; returns the body.
-async fn ask(app: &Router, nd: &NewDevice, email: &str) -> Value {
+pub(super) async fn ask(app: &Router, nd: &NewDevice, email: &str) -> Value {
     ask_with(app, nd.body(email)).await
 }
 
@@ -106,7 +106,7 @@ async fn ask_from(app: &Router, ip: &str, body: Value) -> (StatusCode, Value) {
     call_peer(app, ip, Method::POST, "/api/auth/requests", &[], body).await
 }
 
-fn id_of(request: &Value) -> String {
+pub(super) fn id_of(request: &Value) -> String {
     request["id"].as_str().unwrap().to_owned()
 }
 
@@ -124,7 +124,7 @@ async fn poll(app: &Router, id: &str, code: &str) -> (StatusCode, Value) {
 }
 
 /// [`poll`] that must succeed; returns the body.
-async fn polled(app: &Router, id: &str, nd: &NewDevice) -> Value {
+pub(super) async fn polled(app: &Router, id: &str, nd: &NewDevice) -> Value {
     let (s, v) = poll(app, id, &nd.code).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     v
@@ -187,7 +187,7 @@ fn approval(c: &Client, nd: &NewDevice, req: &Value) -> Value {
 }
 
 /// Approve request `id` of `nd` from the session of `token`.
-async fn approve(app: &Router, c: &Client, token: &str, nd: &NewDevice, id: &str) {
+pub(super) async fn approve(app: &Router, c: &Client, token: &str, nd: &NewDevice, id: &str) {
     let req = listed_one(app, token, id).await;
     let (s, v) = answer(app, token, id, approval(c, nd, &req)).await;
     assert_eq!(s, StatusCode::OK, "{v}");

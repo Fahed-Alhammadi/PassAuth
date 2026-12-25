@@ -305,6 +305,8 @@ export function describeEvent(e: ActivityEvent, ctx: DescribeContext): EventText
         ]),
       };
     }
+    case "account.email_changed":
+      return { text: `${S} changed ${you ? "your" : "their"} email address`, detail: d.confirmed === false ? "Not checked: the server had no email." : undefined };
     case "account.two_step_enabled": {
       const noun = typeof d.method === "string" ? METHOD_NOUN[d.method] : undefined;
       return {
@@ -571,6 +573,8 @@ export function describeEvent(e: ActivityEvent, ctx: DescribeContext): EventText
       return { text: `${S} sent a new confirmation email to ${accountRef(e, ctx)}` };
     case "admin.email_confirmed":
       return { text: `${S} marked the email address of ${accountRef(e, ctx)} as confirmed` };
+    case "admin.former_email_released":
+      return { text: `${S} released a former email address of ${accountRef(e, ctx)}` };
     case "admin.two_step_enabled":
       return { text: `${S} turned on two-step login for the admin page` };
     case "admin.two_step_disabled":
@@ -636,6 +640,7 @@ export const EVENT_TYPES: { category: string; label: string; types: [type: strin
       ["account.deleted", "Account deleted by its owner"],
       ["account.identity_created", "Signing identity made"],
       ["account.password_changed", "Master password or Secret Key changed"],
+      ["account.email_changed", "Email address changed"],
       ["account.two_step_enabled", "Two-step login turned on"],
       ["account.two_step_disabled", "Two-step login turned off"],
       ["account.recovery_codes_created", "Recovery codes made"],
@@ -738,6 +743,7 @@ export const EVENT_TYPES: { category: string; label: string; types: [type: strin
       ["admin.invite_deleted", "Invitation to create an account revoked"],
       ["admin.confirmation_resent", "Confirmation email sent again"],
       ["admin.email_confirmed", "Email address confirmed by the admin"],
+      ["admin.former_email_released", "Former email address released"],
     ],
   },
 ];

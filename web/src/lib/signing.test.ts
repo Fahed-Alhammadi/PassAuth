@@ -4,6 +4,7 @@ import {
   cleanText,
   isTrustMemoryKey,
   listedAs,
+  readSignedEmail,
   memoryKey,
   membersDifferText,
   namesFromRows,
@@ -239,6 +240,29 @@ describe("wording", () => {
     expect(listedAs("a@x", "b@x")).toBe("listed by your server as b@x");
     expect(listedAs("a@x", "A@X")).toBeNull();
     expect(listedAs(null, "b@x")).toBeNull();
+  });
+
+  it("says 'now uses …' for a signed move, while the server lists the moved or the pinned address", () => {
+    expect(listedAs("a@old", "a@new", "a@new")).toBe("now uses a@new");
+    expect(listedAs("a@old", "A@OLD", "a@new")).toBe("now uses a@new");
+    expect(listedAs("a@old", "x@evil", "a@new")).toBe("listed by your server as x@evil");
+    // Back at the pinned address: nothing to say, unless the server still lists another one.
+    expect(listedAs("a@old", "a@old", "a@old")).toBeNull();
+    expect(listedAs("a@old", "a@new", "a@old")).toBe("listed by your server as a@new");
+    expect(listedAs(null, "a@new", "a@new")).toBeNull();
+  });
+
+  it("reads an address change only when it is whole, and never fails a member list for it", () => {
+    const row = { user_id: "u", public_key: "p", signing_key: "s", identity_signature: "i", x25519_signature: "x", email: "a@old", name: "", role: "read" };
+    const good = { email: "a@new", seq: 1, signature: "sig" };
+    expect(readSignedEmail({ ...row, email_statement: good })?.statement).toEqual(good);
+    expect(readSignedEmail({ ...row, signing_key: null, identity_signature: null, x25519_signature: null, email_statement: good })).toBeNull();
+    expect(readMembersAnswer({ members: [{ ...row, email_statement: good }] })?.members[0].email_statement).toEqual(good);
+    for (const bad of [null, undefined, "x", [], { ...good, seq: 0 }, { ...good, seq: 1.5 }, { ...good, seq: "1" }, { ...good, email: 5 }, { ...good, signature: "" }]) {
+      expect(readSignedEmail({ ...row, email_statement: bad })).toBeNull();
+      expect(readMembersAnswer({ members: [{ ...row, email_statement: bad }] })?.members[0]).toMatchObject({ user_id: "u" });
+      expect(readMembersAnswer({ members: [{ ...row, email_statement: bad }] })?.members[0]).not.toHaveProperty("email_statement");
+    }
   });
 
   it("names who differs, never by a raw user id (L1)", () => {

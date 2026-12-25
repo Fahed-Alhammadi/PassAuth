@@ -314,6 +314,64 @@ fn signed_sharing_vectors() {
             c["expected"]
         );
     }
+    let moves = &s["emailMoves"];
+    for c in moves["statements"].as_array().unwrap() {
+        let signer = &signers[c["signer"].as_str().unwrap()];
+        let st = &c["statement"];
+        let signed = signer
+            .sign_email(st["email"].as_str().unwrap(), st["seq"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!(json!(signed), *st);
+        signed.verify(&signer.public()).unwrap();
+    }
+    for c in moves["refused"].as_array().unwrap() {
+        assert!(
+            signers["bob"]
+                .sign_email(c["email"].as_str().unwrap(), c["seq"].as_u64().unwrap())
+                .is_err(),
+            "{c}"
+        );
+    }
+    let email_pins = |name: &str| -> KeyPins {
+        let set = if name == "pins" {
+            &s["keyPins"]
+        } else {
+            &moves["pins"][name]
+        };
+        serde_json::from_value(set.clone()).unwrap()
+    };
+    for c in moves["notes"].as_array().unwrap() {
+        let noted = email_pins(c["pins"].as_str().unwrap()).note_email(
+            &who(&c["identity"], false),
+            &serde_json::from_value(c["statement"].clone()).unwrap(),
+        );
+        assert_eq!(json!(noted), c["expected"], "{}", c["name"]);
+    }
+    let moved = email_pins("emailMoved");
+    for c in moves["pinChecks"].as_array().unwrap() {
+        let got = moved
+            .check_identity(&who(&c["identity"], false), c["email"].as_str())
+            .unwrap();
+        assert_eq!(json!(got), c["expected"], "{c}");
+    }
+    let review = sharing::roster_review(
+        vault_id,
+        None,
+        &signers["alice"].public(),
+        &inputs(&moves["review"]["members"]),
+        &moved,
+    )
+    .unwrap();
+    assert_eq!(json!(review), moves["review"]["expected"]);
+    for c in moves["merges"].as_array().unwrap() {
+        let read = |k: &str| -> KeyPins { serde_json::from_value(c[k].clone()).unwrap() };
+        let (base, other) = (read("base"), read("other"));
+        assert_eq!(json!(base.merge(&other).unwrap()), c["merge"]);
+        assert_eq!(
+            json!(base.merge_last_known(&other).unwrap()),
+            c["lastKnown"]
+        );
+    }
     for c in s["reviews"].as_array().unwrap() {
         let previous = parse(&c["previous"]);
         let signer = &signers[c["signer"].as_str().unwrap()];

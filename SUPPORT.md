@@ -16,6 +16,7 @@ PassAuth is made by one person. A question with the right details gets a good an
 | "Your server's copy of this vault doesn't match its record of changes" | Did somebody restore the server from a backup? Then choose **Use the server's copy**, once for each device. If not, ask the person who runs the server before you accept ([more](docs/SELF_HOSTING.md#back-up)) |
 | Nothing is offered in a login field | Is PassAuth unlocked, and does the login have this website's address? On a phone or a Mac, AutoFill has to be turned on ([how](docs/guides/apps.md)) |
 | Windows warns before installing | The installer isn't code-signed. If it came from this project's releases, choose **More info**, then **Run anyway** |
+| Someone's address shows "listed by your server as" another one | They may have changed their email address. Update the app: it then says "now uses" if they signed the change themselves. If it doesn't, ask them |
 | You forgot your master password | Nobody can recover it, also not the server's admin. The account can only be deleted and created again |
 | You lost your two-step device | Use a recovery code or your second method. Without either, ask your server's admin to reset two-step login for your account |
 

@@ -25,6 +25,7 @@ use super::{
 };
 use crate::auth::{AuthUser, NewVault};
 use crate::db::{now, now_ms};
+use crate::email_change::statement_json;
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::Event;
 use crate::mail::Email;
@@ -206,7 +207,8 @@ pub(super) struct LookupQuery {
     email: String,
 }
 
-/// Public key of a verified user, so a vault key can be sealed to them.
+/// Public key of a verified user, so a vault key can be sealed to them. A former address
+/// finds nobody.
 /// Clients must show the fingerprint for out-of-band confirmation.
 pub(super) async fn lookup_user(
     State(state): State<AppState>,
@@ -223,15 +225,16 @@ pub(super) async fn lookup_user(
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
     );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT id, name, public_key, signing_key, identity_signature, x25519_signature FROM users
+        "SELECT id, name, public_key, signing_key, identity_signature, x25519_signature, email_statement FROM users
          WHERE email = $1 AND email_verified = 1 AND disabled = 0",
     )
     .bind(normalize_email(&q.email))
     .fetch_optional(&state.db)
     .await?;
-    let (id, name, public_key, signing_key, identity_signature, x25519_signature) =
+    let (id, name, public_key, signing_key, identity_signature, x25519_signature, statement) =
         row.ok_or(ApiError::NotFound)?;
     // `signing_key` / `identity_signature` / `x25519_signature`: null for an account
     // without a signing identity yet (signed sharing).
@@ -242,6 +245,7 @@ pub(super) async fn lookup_user(
         "signing_key": signing_key,
         "identity_signature": identity_signature,
         "x25519_signature": x25519_signature,
+        "email_statement": statement_json(statement.as_deref()),
     })))
 }
 
@@ -256,6 +260,11 @@ struct MemberRow {
     signing_key: Option<String>,
     identity_signature: Option<String>,
     x25519_signature: Option<String>,
+    #[serde(skip)]
+    statement: Option<String>,
+    /// "My address is now this", signed by that identity (`email_change.rs`), or null.
+    #[sqlx(skip)]
+    email_statement: Value,
     /// `active`, or `invited` until they accept.
     status: String,
     /// Who shared the vault with them (`null` for members from before invitations).
@@ -291,7 +300,7 @@ pub(super) async fn list_members(
     }
     let mut members: Vec<MemberRow> = sqlx::query_as(
         "SELECT m.user_id, u.email, u.name, m.role, u.public_key, u.signing_key, u.identity_signature,
-                u.x25519_signature, m.status, m.invited_by, m.invited_at, m.key_kind, m.share_signature,
+                u.x25519_signature, u.email_statement AS statement, m.status, m.invited_by, m.invited_at, m.key_kind, m.share_signature,
                 m.share_signer_identity,
                 CASE WHEN s.id IS NULL THEN 1 ELSE 0 END AS signer_gone
          FROM vault_members m JOIN users u ON u.id = m.user_id
@@ -309,6 +318,7 @@ pub(super) async fn list_members(
     .await?;
     tx.commit().await?;
     for m in &mut members {
+        m.email_statement = statement_json(m.statement.as_deref());
         m.share = super::signed::share_json(
             m.share_signature.take(),
             m.share_signer_identity.take(),

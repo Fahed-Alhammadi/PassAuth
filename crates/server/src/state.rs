@@ -153,6 +153,8 @@ pub struct PendingLogin {
     /// The account's id and the OPAQUE record this sign-in is proven against. `None`
     /// for unknown emails: the protocol runs against a fake record.
     pub account: Option<(String, String)>,
+    /// The address typed ([`PendingTwoFactor::email`]).
+    pub email: String,
     pub state: Vec<u8>,
 }
 
@@ -167,6 +169,9 @@ pub struct PendingTwoFactor {
     pub user_id: String,
     /// The OPAQUE record the master password was proven against ([`PendingLogin`]).
     pub record: String,
+    /// The address typed, which may be a former one: the session's answer repeats it
+    /// (`auth::issue_session`).
+    pub email: String,
     pub device: DeviceInfo,
     pub attempts: u32,
     /// Security-key challenge issued by `/auth/2fa/passkey/start`, if any.

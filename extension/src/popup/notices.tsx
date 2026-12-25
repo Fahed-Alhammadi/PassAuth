@@ -82,6 +82,7 @@ function WaitingVault({ w, vaultsUrl, refresh, notify }: { w: SharingNotice["wai
       {s && (
         <>
           Signed by {s.pinned ? s.email : `${s.email || "someone"} (as your server lists them)`}
+          {s.pinned && s.nowUses ? `, now uses ${s.nowUses}` : ""}
           {s.pinned && s.listedAs ? `, listed by your server as ${s.listedAs}` : ""}, fingerprint <span className="mono">{s.fingerprint}</span>
           {s.verified ? " (verified)" : ""}.{" "}
         </>

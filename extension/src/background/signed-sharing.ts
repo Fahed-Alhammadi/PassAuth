@@ -181,6 +181,8 @@ export interface SignerView {
   pinned: boolean;
   /** What the server lists now when it differs from the pinned email, or the server's name for the person (cleaned). */
   listedAs?: string;
+  /** The address this person signed as their new one, when the server lists it or the pinned one: "now uses …". */
+  nowUses?: string;
   /** The signer's account was deleted after signing (the share still verifies against the snapshot). */
   deleted: boolean;
   /** Identity fingerprint, computed by the core from the signer's keys. */
@@ -549,13 +551,17 @@ function signerView(share: ShareInfo, info: core.IdentityInfo, status: string, p
   const pinnedFull = status === "match" || status === "upgraded" ? normEmail(pinned?.email) : "";
   const pinnedEmail = cleanText(pinnedFull);
   const email = pinnedEmail || listed;
-  const listedAs = pinnedEmail && listed && !sameEmail(pinnedFull, share.signer.email) ? listed : name && name !== email ? name : undefined;
+  // Moved by their own signature (web `listedAs`): only for the identity pinned, and only while the server agrees.
+  const moved = status === "match" ? normEmail(pinned?.moved?.email) : "";
+  const nowUses = pinnedEmail && moved && !sameEmail(moved, pinnedFull) && (sameEmail(moved, share.signer.email) || sameEmail(pinnedFull, share.signer.email)) ? cleanText(moved) : "";
+  const listedAs = nowUses ? undefined : pinnedEmail && listed && !sameEmail(pinnedFull, share.signer.email) ? listed : name && name !== email ? name : undefined;
   return {
     userId: share.signer.user_id,
     email,
     emailFull: pinnedFull || normEmail(share.signer.email),
     pinned: !!pinnedEmail,
     ...(listedAs ? { listedAs } : {}),
+    ...(nowUses ? { nowUses } : {}),
     deleted: share.signer_deleted,
     fingerprint: info.fingerprint,
     verified: status === "match" && pinned?.verified === true,
