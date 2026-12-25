@@ -93,14 +93,14 @@ public enum OtpAuth {
             let v: String
             if let eq = pair.firstIndex(of: "=") {
                 k = pair[..<eq].lowercased()
-                v = String(pair[pair.index(after: eq)...])
+                v = decode(String(pair[pair.index(after: eq)...]))
             } else {
                 k = pair.lowercased()
                 v = ""
             }
             switch k {
             case "secret": secret = v
-            case "issuer": issuerParam = decode(v)
+            case "issuer": issuerParam = v
             case "algorithm":
                 if !["SHA1", "SHA256", "SHA512"].contains(v.uppercased()) { return .invalid("This key uses an unsupported algorithm (\(v)).") }
             case "digits":

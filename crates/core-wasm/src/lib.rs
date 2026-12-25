@@ -1778,15 +1778,22 @@ pub fn match_urls(
 }
 
 /// True when filling would send a secret saved for an https site to an http page.
+/// `defaultMatch`: the user's setting, which resolves "default" ("domain" when missing).
 #[wasm_bindgen]
 pub fn downgrade(
     #[wasm_bindgen(unchecked_param_type = "string")] page: JsValue,
     #[wasm_bindgen(unchecked_param_type = "string")] url: JsValue,
     #[wasm_bindgen(js_name = "match", unchecked_param_type = "string")] match_type: JsValue,
+    #[wasm_bindgen(
+        js_name = "defaultMatch",
+        unchecked_optional_param_type = "string | null"
+    )]
+    default: JsValue,
 ) -> R<bool> {
     let (page, url, match_type) = (string(page)?, string(url)?, string(match_type)?);
     let m = url_match(&match_type).unwrap_or(passauth_core::site::UrlMatch::Domain);
-    Ok(passauth_core::site::downgrade(&page, &url, m))
+    let default = default_match(opt_string(default)?.as_deref().unwrap_or("domain"));
+    Ok(passauth_core::site::downgrade(&page, &url, m, default))
 }
 
 /// Why a website pattern is refused (too long, too large, unsupported syntax such as

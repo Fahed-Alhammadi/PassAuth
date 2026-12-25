@@ -1557,10 +1557,17 @@ pub fn match_urls(page: String, default_match: String, urls: Vec<SavedUrl>) -> V
 }
 
 /// True when filling would send a secret saved for an https site to an http page.
-#[uniffi::export]
-pub fn downgrade(page: String, url: String, match_type: String) -> bool {
+/// `default_match`: the user's setting, which resolves "default" ("domain" when missing).
+#[uniffi::export(default(default_match = None))]
+pub fn downgrade(
+    page: String,
+    url: String,
+    match_type: String,
+    default_match: Option<String>,
+) -> bool {
     let m = site::parse_url_match(&match_type).unwrap_or(site::UrlMatch::Domain);
-    site::downgrade(&page, &url, m)
+    let default = self::default_match(default_match.as_deref().unwrap_or("domain"));
+    site::downgrade(&page, &url, m, default)
 }
 
 /// Why a website pattern is refused (too long, too large, unsupported syntax such as
@@ -2447,7 +2454,14 @@ mod tests {
         assert!(downgrade(
             "http://example.com/".into(),
             "example.com".into(),
-            "domain".into()
+            "domain".into(),
+            None
+        ));
+        assert!(!downgrade(
+            "http://nas.local/".into(),
+            r"nas\.local".into(),
+            "default".into(),
+            Some("regex".into())
         ));
         assert!(regex_error("(?=x)".into()).is_some());
         assert!(regex_warning(r"example\.com".into()).is_some());
