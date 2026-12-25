@@ -179,12 +179,15 @@ public struct SyncResponse: Decodable, Sendable {
     /// (0: kept forever); servers with `vault_manifest` (old trash is then deleted by the apps).
     public var serverTime: Int64?
     public var trashDays: Int64?
+    /// Emergency access requests waiting for this account's answer (a number; servers after
+    /// 0.22.1). Read leniently, so a malformed one never makes the answer unreadable.
+    public var emergencyWaiting: JSON?
     /// Only in this device's own stored copy (`LocalWarnings`); a server's is never used.
     public var localWarned: JSON?
 
     enum CodingKeys: String, CodingKey {
         case revision, cursor, user, bundle, vaults, items, deleted, reset, delta, invitations
-        case serverTime = "server_time", trashDays = "trash_days", localWarned = "local_warned"
+        case serverTime = "server_time", trashDays = "trash_days", emergencyWaiting = "emergency_waiting", localWarned = "local_warned"
     }
 }
 
@@ -221,6 +224,9 @@ public struct SyncSnapshot: Codable, Equatable, Sendable {
     /// (`SyncResponse`); not stored with the copy (nil in one read from the device).
     public var serverTime: Int64?
     public var trashDays: Int64?
+    /// The requests for emergency access of the last answer (`SyncResponse.emergencyWaiting`), always
+    /// the whole number; not stored with the copy. nil: the server doesn't say.
+    public var emergencyWaiting: Int?
     /// The warnings the answer this copy came from was left with (`LocalWarnings`; nil: none).
     /// Written by this device only, kept only when its own stored copy is read back.
     public var warned: LocalWarnings?
@@ -319,10 +325,12 @@ public enum SyncMerge {
         // Only trashed items may come without key and data (`trash=summary`).
         guard items.allSatisfy({ ($0.itemKey != nil && $0.data != nil) || $0.deletedAt != nil }) else { return nil }
         let invitations = SyncInvitation.read(r.invitations)
+        let waiting = r.emergencyWaiting?.number.flatMap { $0 >= 0 ? Int(clamping: $0) : nil }
         guard r.delta == true else {
             var full = SyncSnapshot(revision: revision, cursor: r.cursor, user: r.user, bundle: bundle, vaults: vaults, items: items, invitations: invitations)
             full.serverTime = r.serverTime
             full.trashDays = r.trashDays
+            full.emergencyWaiting = waiting
             if local, let kept = r.localWarned, let data = try? JSONEncoder().encode(kept),
                let w = try? JSONDecoder().decode(LocalWarnings.self, from: data), !w.isEmpty {
                 full.warned = w
@@ -345,6 +353,7 @@ public enum SyncMerge {
                                   invitations: invitations)
         merged.serverTime = r.serverTime
         merged.trashDays = r.trashDays
+        merged.emergencyWaiting = waiting
         return merged
     }
 

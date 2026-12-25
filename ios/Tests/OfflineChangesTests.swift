@@ -178,6 +178,19 @@ final class OfflineChangesTests: XCTestCase {
                        .conflict(.changed))
     }
 
+    /// Never into the trash, also after an attempt that landed before the item was trashed.
+    func testEditOfATrashedItemIsAConflict() {
+        let row = OfflineServerRow(revision: 4, data: "D", trashed: true)
+        XCTAssertEqual(OfflineQueue.decide(change(.edit, base: 3), row: row, hold: nil), .conflict(.trashed))
+        XCTAssertEqual(OfflineQueue.decide(change(.edit, base: 4), row: row, hold: nil), .conflict(.trashed))
+        let sent = OfflineSent(key: "k", data: "D", keyEpoch: 1)
+        for kind in [OfflineKind.edit, .create] {
+            XCTAssertEqual(OfflineQueue.decide(change(kind, sent: sent), row: row, hold: nil), .done, "it had landed as it is")
+            XCTAssertEqual(OfflineQueue.decide(change(kind, sent: sent), row: row, hold: nil, sentMatches: false), .conflict(.trashed))
+        }
+        XCTAssertEqual(OfflineQueue.conflictReason(.trashed), OfflineText.trashedText)
+    }
+
     // MARK: Sending: trash
 
     func testTrashOfAGoneOrTrashedItemIsDone() {
@@ -254,6 +267,8 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertEqual(OfflineQueue.conflictKind(change(.edit), serverHasItem: true), .changed)
         XCTAssertEqual(OfflineQueue.conflictKind(change(.edit), serverHasItem: false), .deleted)
         XCTAssertEqual(OfflineQueue.conflictKind(change(.trash), serverHasItem: true), .trash)
+        XCTAssertEqual(OfflineQueue.conflictKind(change(.edit), serverHasItem: true, trashed: true), .trashed)
+        XCTAssertEqual(OfflineQueue.choices(.trashed), [.saveAsNew, .discardMine])
         XCTAssertEqual(OfflineQueue.choices(.changed), [.keepMine, .keepOther, .keepBoth])
         XCTAssertEqual(OfflineQueue.choices(.deleted), [.saveAsNew, .discardMine])
         XCTAssertEqual(OfflineQueue.choices(.trash), [.trashAnyway, .keepOther])

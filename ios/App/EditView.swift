@@ -23,6 +23,8 @@ struct EditView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var conflict = false
+    /// Another device moved the item to the trash meanwhile.
+    @State private var trashedElsewhere = false
     @State private var confirmDiscard = false
     /// A new item's id, the same for every Save of this editor: if an earlier Save reached the
     /// server but its answer didn't come back, the next one doesn't add the item twice.
@@ -145,6 +147,14 @@ struct EditView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Saving now would overwrite those changes. Keep your version, or discard your edits and use the version from the other device.")
+            }
+            .alert(OfflineText.trashedElsewhere, isPresented: $trashedElsewhere) {
+                Button(OfflineChoice.saveAsNew.title) { saveAsNew() }
+                Button(OfflineChoice.discardMine.title, role: .destructive) { dismiss() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Your changes can't be saved to an item in the trash."
+                     + (AttachmentList.any([original]) ? " " + OfflineText.filesStay : ""))
             }
             .onAppear {
                 // New items go to the account's own vault unless the user picks another one.
@@ -327,6 +337,25 @@ struct EditView: View {
 
     private func save() { save(overwrite: false) }
 
+    /// The item is in the trash on the server: this version becomes an item of its own.
+    private func saveAsNew() {
+        guard !busy, let entry else { return }
+        error = nil
+        let clean = cleaned()
+        busy = true
+        Task {
+            do {
+                let id = try await model.repo.saveAsNewItem(clean, vaultId: entry.vaultId, id: newItemId)
+                model.notify(model.repo.lastWriteQueued ? OfflineText.savedWaiting : "Your version was saved as a new item.")
+                onSaved(id)
+                dismiss()
+            } catch {
+                self.error = errorMessage(error)
+            }
+            busy = false
+        }
+    }
+
     private func save(overwrite: Bool) {
         guard !busy else { return }
         error = nil
@@ -340,16 +369,14 @@ struct EditView: View {
         Task {
             do {
                 if let entry {
-                    var base = entry
                     if overwrite {
-                        // Write on top of the newer version from the server.
-                        try await model.repo.sync()
-                        guard let fresh = model.repo.vault?.get(entry.id) else { throw UserError("This item was deleted on another device.") }
-                        base = fresh
+                        // On top of the newer version from the server.
+                        try await model.repo.overwriteItem(entry.id, with: clean)
+                    } else {
+                        // The editor never changes the file list: the item as last synced keeps its
+                        // files (an overwrite too), as in the web vault.
+                        try await model.repo.updateItem(entry, AttachmentList.withAttachments(of: entry.item, clean))
                     }
-                    // The editor never changes the file list: the item as last synced keeps its files
-                    // (an overwrite too), as in the web vault.
-                    try await model.repo.updateItem(base, AttachmentList.withAttachments(of: base.item, clean))
                     model.notify(model.repo.lastWriteQueued ? OfflineText.savedWaiting : "Changes saved.")
                     onSaved(entry.id)
                 } else {
@@ -358,8 +385,10 @@ struct EditView: View {
                     onSaved(id)
                 }
                 dismiss()
-            } catch is ConflictError {
-                conflict = true
+            } catch let e as ConflictError {
+                if await model.repo.trashedElsewhere(e.itemId) { trashedElsewhere = true } else { conflict = true }
+            } catch is TrashedElsewhereError {
+                trashedElsewhere = true
             } catch {
                 self.error = errorMessage(error)
             }

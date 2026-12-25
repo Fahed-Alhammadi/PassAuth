@@ -154,26 +154,18 @@ final class PushTests: XCTestCase {
         XCTAssertEqual(fake.sent.filter { $0.method == "PUT" }.count, 3)
     }
 
-    func testUnregisterSendsDeleteAndForgets() async {
+    func testAReplacedSessionIsRegisteredAgain() async {
         let fake = Fake()
         fake.features = ["a": ["push"]]
         let r = registrar(fake)
         await r.sync(token: token1, signedIn: ["a"])
-        await r.unregister("a")
-        XCTAssertEqual(fake.sent.last, Sent(account: "a", method: "DELETE", body: nil))
+        await r.sync(token: token1, signedIn: ["a"])
+        XCTAssertEqual(fake.sent.count, 1, "registered already")
+        // The account signed in again: its new session needs a row of its own.
+        r.forget("a")
         XCTAssertEqual(r.registered, [:])
-        // Failing DELETE (offline) is fine: best effort.
-        fake.failing = ["a"]
-        await r.unregister("a")
-        XCTAssertEqual(fake.sent.last?.method, "DELETE")
-    }
-
-    func testUnregisterDoesNotWaitForASlowServer() async {
-        let r = PushRegistrar(environment: "sandbox", send: { _, _, _ in
-            try await Task.sleep(for: .seconds(30))
-        }, features: { _ in ["push"] })
-        let start = Date()
-        await r.unregister("a", timeout: .milliseconds(200))
-        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        await r.sync(token: token1, signedIn: ["a"])
+        XCTAssertEqual(fake.sent.count, 2)
+        XCTAssertEqual(r.registered, ["a": token1])
     }
 }

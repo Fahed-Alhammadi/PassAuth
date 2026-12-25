@@ -125,20 +125,7 @@ final class PushRegistrar {
         } while again
     }
 
-    /// Sign-out: remove this session's row (best effort; the server also drops it with the session).
-    func unregister(_ id: String, timeout: Duration = .seconds(3)) async {
-        registered[id] = nil
-        let send = self.send
-        let work = Task { @MainActor in try? await send(id, "DELETE", nil) }
-        let timer = Task {
-            try? await Task.sleep(for: timeout)
-            work.cancel()
-        }
-        await work.value
-        timer.cancel()
-    }
-
-    /// The account's next sign-in registers again.
+    /// The account has another session: the next `sync` registers it again.
     func forget(_ id: String) { registered[id] = nil }
 }
 
@@ -229,13 +216,11 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
         await registrar.sync(token: token, signedIn: signedIn)
     }
 
-    /// Before signing an account out: its server forgets this device's token.
-    func unregister(_ id: String) async {
-        guard token != nil, let registrar else {
-            registrar?.forget(id)
-            return
-        }
-        await registrar.unregister(id)
+    /// An account that was signed in signed in again: the server drops this device's token with
+    /// the old session, so it is registered with the new one.
+    func registerAgain(_ id: String) {
+        registrar?.forget(id)
+        Task { await sync() }
     }
 
     // MARK: UNUserNotificationCenterDelegate

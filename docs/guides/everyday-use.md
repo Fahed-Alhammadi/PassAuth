@@ -113,9 +113,9 @@ in the middle or the vault locked first.
 ## Emergency access
 
 You can let someone you trust, with an account on the same server, ask for view-only access to your personal vaults. You choose how
-many days they wait (1 to 90), and you can say no in that time. When someone asks, the web vault shows it above your items, and you get
-an email if your server is set up to send email. Without email, open the web vault more often than the waiting period is long. The
-waiting period is kept by the server, not by encryption.
+many days they wait (1 to 90), and you can say no in that time. When someone asks, the web vault and the iPhone app show it above
+your items, and you get an email if your server is set up to send email. Without email, open PassAuth more often than the waiting
+period is long. The waiting period is kept by the server, not by encryption.
 
 Before you confirm a contact, compare fingerprints: they read you **Your key fingerprint** from their own **Emergency access** page. The
 fingerprint on their Account page is a different one.

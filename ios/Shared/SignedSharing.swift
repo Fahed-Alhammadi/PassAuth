@@ -1472,7 +1472,7 @@ public enum SharingText {
     }
 
     public static func memberKeyChanged(_ who: String) -> String {
-        "\(who)'s keys changed. Compare their fingerprint with them before you continue. PassAuth didn't change the key."
+        "\(who)'s keys changed. PassAuth didn't change the vault's key. Compare their new fingerprint with them in the web vault or the desktop app, under the vault's members, and replace the key there."
     }
 
     public static let needsIdentity = "This vault's members are signed, and this device can't sign yet. Unlock PassAuth while it can reach your server, then try again."

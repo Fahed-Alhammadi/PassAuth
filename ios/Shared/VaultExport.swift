@@ -19,6 +19,17 @@ public enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum VaultExport {
+    /// What isn't in the file although the account has it; nil when everything is.
+    public static func leftOut(items: Int, vaults: Int) -> String? {
+        var parts: [String] = []
+        if items > 0 { parts.append(items == 1 ? "1 item can't be read by this app and isn't in the file." : "\(items) items can't be read by this app and aren't in the file.") }
+        if vaults > 0 {
+            parts.append(vaults == 1 ? "1 shared vault didn't pass PassAuth's checks. Its items aren't in the file."
+                : "\(vaults) shared vaults didn't pass PassAuth's checks. Their items aren't in the file.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
     /// The core rejects shorter export passwords.
     public static let minPassword = 10
 

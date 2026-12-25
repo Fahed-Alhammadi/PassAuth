@@ -162,13 +162,11 @@ public enum DeviceLogin {
 
     /// Whether a Secret Key that came with another device's approval is kept on this device (client
     /// review F7): only for the email typed here (when the server's answer names the account, it
-    /// must be that one, case aside), and never in place of a Secret Key already kept for it (the
-    /// one kept stays). Store it under `typedEmail` lowercased.
-    public static func keepsSecretKey(typedEmail: String, sessionEmail: String, stored: String?) -> Bool {
+    /// must be that one, case aside). Store it under the server and `typedEmail`.
+    public static func keepsSecretKey(typedEmail: String, sessionEmail: String) -> Bool {
         let typed = typedEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let answered = sessionEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !typed.isEmpty, answered.isEmpty || answered == typed else { return false }
-        return stored == nil
+        return !typed.isEmpty && (answered.isEmpty || answered == typed)
     }
 }
 

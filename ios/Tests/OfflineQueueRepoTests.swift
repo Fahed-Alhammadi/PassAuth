@@ -267,6 +267,161 @@ final class OfflineQueueRepoTests: XCTestCase {
         XCTAssertNotEqual(post.body["id"] as? String, f.itemId)
     }
 
+    private static let fileA = "11111111-1111-4111-8111-111111111111", fileB = "22222222-2222-4222-8222-222222222222"
+
+    private func listing(_ item: Item, _ id: String) -> Item {
+        AttachmentList.set(item, [["id": .string(id), "name": "scan.pdf", "size": 10, "key": "k"]])
+    }
+
+    /// An edit made offline, then `theirs` on the server at another revision: the conflict.
+    private func conflict(_ f: Fixture, mine: (inout Item) -> Void, theirs: Item, trashed: Bool = false) async throws -> (VaultRepository, OfflineChange) {
+        let repo = try await repo(f)
+        repo.networkAvailable = false
+        let e = try XCTUnwrap(repo.vault?.get(f.itemId))
+        var item = e.item
+        mine(&item)
+        try await repo.updateItem(e, item)
+        ScriptedServer.syncBodies = [try syncBody(f, item: theirs, revision: 6, trashed: trashed)]
+        repo.networkAvailable = true
+        try await repo.sync()
+        try await until("conflict") { repo.offlineChanges.first?.state == .conflict }
+        return (repo, try XCTUnwrap(repo.offlineChanges.first))
+    }
+
+    /// Files belong to the original: "Keep both" leaves them out, "Keep mine" keeps the list the
+    /// item has now, and the password the other device set goes into the history.
+    func testConflictAnswersKeepFilesAndPasswordsRight() async throws {
+        let f = try fixture()
+        for choice in [OfflineChoice.keepBoth, .keepMine] {
+            ScriptedServer.reset()
+            ScriptedServer.syncBodies = [try syncBody(f, item: listing(f.item, Self.fileA))]
+            var theirs = listing(f.item, Self.fileB)
+            theirs.login?.password = "pw-2"
+            theirs.passwordHistory = [PasswordChange(password: "pw-1", changedAt: 5)]
+            let (repo, c) = try await conflict(f, mine: { $0.notes = "mine" }, theirs: theirs)
+            try await repo.resolveOffline(c.id, choice)
+            let sent = try decrypt(f, try XCTUnwrap(writes(choice == .keepBoth ? "POST" : "PUT").first))
+            XCTAssertEqual(sent.notes, "mine")
+            if choice == .keepBoth {
+                XCTAssertTrue(AttachmentList.read(sent).isEmpty)
+            } else {
+                XCTAssertEqual(AttachmentList.read(sent).map(\.id), [Self.fileB])
+                XCTAssertEqual(sent.login?.password, "pw-1")
+                XCTAssertEqual(sent.passwordHistory.map(\.password), ["pw-2", "pw-1"])
+            }
+            SecureStore.wipeAll(directory: dir)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+    }
+
+    /// An edit of an item another device moved to the trash is never saved into the trash.
+    func testEditOfATrashedItem() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f, item: listing(f.item, Self.fileA))]
+        let (repo, c) = try await conflict(f, mine: { $0.notes = "keep me" }, theirs: listing(f.item, Self.fileA), trashed: true)
+        XCTAssertEqual(c.reason, OfflineText.trashedText)
+        XCTAssertEqual(repo.vault?.get(f.itemId)?.pending?.label, "Moved to the trash on another device")
+        do {
+            try await repo.resolveOffline(c.id, .keepMine)
+            XCTFail("refused")
+        } catch {
+            XCTAssertEqual(errorMessage(error), OfflineText.trashedText)
+        }
+        XCTAssertTrue(writes().isEmpty)
+        try await repo.resolveOffline(c.id, .saveAsNew)
+        let post = try XCTUnwrap(writes("POST").first)
+        XCTAssertNotEqual(post.body["id"] as? String, f.itemId)
+        XCTAssertEqual(try decrypt(f, post).notes, "keep me")
+        XCTAssertTrue(AttachmentList.read(try decrypt(f, post)).isEmpty)
+        XCTAssertTrue(repo.offlineChanges.isEmpty)
+    }
+
+    /// The editor's "Keep my version": the other device's password is in the history; an item in
+    /// the trash isn't written to.
+    func testOverwriteFromTheEditor() async throws {
+        let f = try fixture()
+        var theirs = f.item
+        theirs.login?.password = "pw-2"
+        theirs.passwordHistory = [PasswordChange(password: "pw-1", changedAt: 5)]
+        ScriptedServer.syncBodies = [try syncBody(f), try syncBody(f, item: theirs, revision: 6), try syncBody(f, item: theirs, revision: 6, trashed: true)]
+        let repo = try await repo(f)
+        var mine = f.item
+        mine.notes = "mine"
+        try await repo.overwriteItem(f.itemId, with: mine)
+        let put = try decrypt(f, try XCTUnwrap(writes("PUT").first))
+        XCTAssertEqual(put.notes, "mine")
+        XCTAssertEqual(put.login?.password, "pw-1")
+        XCTAssertEqual(put.passwordHistory.map(\.password), ["pw-2", "pw-1"])
+        do {
+            try await repo.overwriteItem(f.itemId, with: mine)
+            XCTFail("refused")
+        } catch is TrashedElsewhereError {}
+        XCTAssertEqual(writes("PUT").count, 1)
+        let trashed = await repo.trashedElsewhere(f.itemId)
+        XCTAssertTrue(trashed)
+    }
+
+    func testPasswordHistoryRules() {
+        func login(_ p: String, _ history: [String]) -> Item {
+            var i = Item(name: "x", login: Login(password: p))
+            i.passwordHistory = history.map { PasswordChange(password: $0, changedAt: 1) }
+            return i
+        }
+        // Equal histories, and a password that is on top already.
+        var a = login("new", ["older"])
+        a.keepPassword(of: login("old", ["older"]), at: 9)
+        XCTAssertEqual(a.passwordHistory.map(\.password), ["old", "older"])
+        a.keepPassword(of: login("old", ["older"]), at: 9)
+        XCTAssertEqual(a.passwordHistory.map(\.password), ["old", "older"], "not twice")
+        // Over another version with the same history, then saved: added once.
+        var b = login("mine", ["older"]).replacing(login("theirs", ["older"]), at: 9)
+        b.keepPassword(of: login("theirs", ["older"]), at: 9)
+        XCTAssertEqual(b.passwordHistory.map(\.password), ["theirs", "older"])
+        let many = login("mine", (0..<20).map { "m\($0)" }).replacing(login("theirs", (0..<20).map { "t\($0)" }), at: 9)
+        XCTAssertEqual(many.passwordHistory.count, 20)
+        XCTAssertEqual(many.passwordHistory.first?.password, "theirs")
+    }
+
+    /// Removing a file needs a connection and no waiting change, and deletes only a file the
+    /// server keeps for this item.
+    func testRemovingAFile() async throws {
+        let f = try fixture()
+        ScriptedServer.syncBodies = [try syncBody(f, item: listing(f.item, Self.fileA))]
+        let repo = try await repo(f)
+        let deletes = { ScriptedServer.recorded().filter { $0.method == "DELETE" && $0.path.hasPrefix("/api/attachments") }.count }
+        repo.networkAvailable = false
+        do {
+            try await repo.removeAttachment(Self.fileA, from: f.itemId)
+            XCTFail("needs a connection")
+        } catch { XCTAssertEqual(errorMessage(error), OfflineText.needsConnection) }
+        XCTAssertTrue(repo.offlineChanges.isEmpty)
+        repo.networkAvailable = true
+
+        // The connection goes between the two: the edit waits, the file stays.
+        let path = "/api/items/\(f.itemId)/attachments"
+        let kept = #"{"attachments":[{"id":"\#(Self.fileA)","size":26,"state":"ready","created_at":1}]}"#
+        ScriptedServer.answer("GET \(path)", 200, kept)
+        ScriptedServer.answer("PUT /api/items/\(f.itemId)", 503, "")
+        try await repo.removeAttachment(Self.fileA, from: f.itemId)
+        XCTAssertTrue(repo.lastWriteQueued)
+        XCTAssertEqual(deletes(), 0)
+        do {
+            try await repo.removeAttachment(Self.fileA, from: f.itemId)
+            XCTFail("a change waits")
+        } catch {}
+        try await repo.discardOfflineChange(f.itemId)
+        try await repo.sync()
+
+        // A copy made by an earlier version lists the original's file: only the entry goes.
+        ScriptedServer.answer("GET \(path)", 200, #"{"attachments":[]}"#)
+        try await repo.removeAttachment(Self.fileA, from: f.itemId)
+        XCTAssertEqual(deletes(), 0)
+        try await repo.sync()
+        ScriptedServer.answer("GET \(path)", 200, kept)
+        try await repo.removeAttachment(Self.fileA, from: f.itemId)
+        XCTAssertEqual(deletes(), 1)
+    }
+
     /// "Discard this change" removes it; restoring an item trashed offline drops that change.
     func testDiscardAndRestore() async throws {
         let f = try fixture()
