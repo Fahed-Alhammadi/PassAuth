@@ -472,6 +472,22 @@ object SignedSharing {
 
     fun consentTitle(name: String) = "Your server added $name to your account"
 
+    /** What the vault list says about signed sharing, one line each; none: no notice. */
+    fun notices(s: SharingStatus): List<String> = buildList {
+        if (s.paused) add(PAUSED)
+        s.pinsProblem?.let { add(it) }
+        // Only while a shared vault asks: once all are answered or gone, nothing needs an OK any more.
+        if (s.memoryMissing && s.consent.isNotEmpty()) add(MEMORY_MISSING)
+        s.changed.forEach { add(it.text) }
+        if (s.consent.isNotEmpty()) {
+            add(
+                if (s.consent.size == 1) consentTitle(s.consent[0].name) + ". Accept it only if you expected it."
+                else "Your server added ${s.consent.size} vaults to your account. Accept them only if you expected them.",
+            )
+        }
+        if (s.refused.isNotEmpty()) add(REFUSED)
+    }
+
     /** A consent row's signer as its wording names them: the pinned email, else "someone listed by your server as …" (never the server's word alone). */
     fun signerName(s: SignerView): String = if (s.pin == PinState.New) "someone listed by your server as ${s.email}" else s.email
 

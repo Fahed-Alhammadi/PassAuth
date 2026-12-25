@@ -363,19 +363,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, list: LazyListState, setFilt
                     }
                 }
                 // Signed sharing: a shared vault PassAuth refused, someone's keys changed, sharing paused, or the known keys rolled back.
-                val sharingLines = buildList {
-                    if (sharing.paused) add(io.passauth.app.data.SignedSharing.PAUSED)
-                    sharing.pinsProblem?.let { add(it) }
-                    if (sharing.memoryMissing) add(io.passauth.app.data.SignedSharing.MEMORY_MISSING)
-                    sharing.changed.forEach { add(it.text) }
-                    if (sharing.consent.isNotEmpty()) {
-                        add(
-                            if (sharing.consent.size == 1) io.passauth.app.data.SignedSharing.consentTitle(sharing.consent[0].name) + ". Accept it only if you expected it."
-                            else "Your server added ${sharing.consent.size} vaults to your account. Accept them only if you expected them.",
-                        )
-                    }
-                    if (sharing.refused.isNotEmpty()) add(io.passauth.app.data.SignedSharing.REFUSED)
-                }
+                val sharingLines = io.passauth.app.data.SignedSharing.notices(sharing)
                 if (sharingLines.isNotEmpty() && sharing.noticeKey !in dismissed) {
                     item(key = "notice:sharing") {
                         NoticeCard(

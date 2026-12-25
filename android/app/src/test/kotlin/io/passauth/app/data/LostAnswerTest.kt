@@ -166,6 +166,20 @@ class LostAnswerTest {
         assertEquals("elsewhere", server.item(a, account, id)!!.login!!.password)
     }
 
+    /** The same password again with a note typed since: the one its first save replaced stays in the history. */
+    @Test
+    fun savingAgainWithTheSamePasswordKeepsTheReplacedOne() = phone().run {
+        val (a, account, ids) = signedIn("Mail")
+        val opened = repo.vault.value!!.get(ids.single())!!
+        refuseAnswers(true)
+        assertTrue(runCatching { repo.updateItem(opened, typed(opened, "new")) }.isFailure)
+        refuseAnswers(false)
+        repo.updateItem(opened, typed(opened, "new").copy(notes = "a note"))
+        val item = server.item(a, account, opened.id)!!
+        assertEquals("a note", item.notes)
+        assertEquals(listOf("old"), item.passwordHistory.map { it.password })
+    }
+
     /** A save was told to have failed although it arrived; then the phone is offline and the form is saved again. */
     @Test
     fun savingAgainOfflineAfterAFailureThatWasNone() = phone().run {
@@ -247,6 +261,91 @@ class LostAnswerTest {
         repo.networkAvailable = { true }
         repo.sync()
         until("asked: $what") { repo.vault.value!!.changes.conflicts == conflicts }
+    }
+
+    /**
+     * A new item arrived although its save seemed to have failed, another device changed it, and the form that is still
+     * open is saved again: a question, as for an edit; "Keep mine" keeps the other password in the history.
+     */
+    @Test
+    fun aNewItemThatArrivedAndWasChangedElsewhereAsks() = phone().run {
+        val (a, account, _) = signedIn()
+        fun failing(on: Boolean) {
+            server.refuseAfter = { p -> if (on && p.startsWith("/items")) Refusal(500, "internal") else null }
+        }
+        var asked = 0
+        for ((offline, synced) in listOf(false to false, false to true, true to false, true to true)) {
+            val what = "offline $offline, synced $synced"
+            val id = newId()
+            failing(true)
+            assertTrue(what, runCatching { repo.createItem(login("Shop", "one"), null, id) }.isFailure)
+            failing(false)
+            server.elsewhere(a, account, id, login("Shop", "theirs"))
+            if (synced) repo.sync()
+            if (offline) {
+                repo.networkAvailable = { false }
+                repo.createItem(login("Shop", "two"), null, id)
+                askedAfterSync(1, what)
+                assertEquals(what, "theirs", repo.conflictView(id)!!.theirs!!.login!!.password)
+                assertEquals(what, "theirs", server.item(a, account, id)!!.login!!.password)
+                repo.resolveConflict(id, VaultRepository.ConflictChoice.Mine)
+                settled()
+            } else {
+                assertTrue(what, runCatching { repo.createItem(login("Shop", "two"), null, id) }.exceptionOrNull() is ConflictException)
+                assertEquals(what, "theirs", server.item(a, account, id)!!.login!!.password)
+                // "Keep my version" seems to fail too, and Save is tapped again: its own by now.
+                failing(true)
+                assertTrue(what, runCatching { repo.overwriteItem(id, login("Shop", "two")) }.isFailure)
+                failing(false)
+                repo.createItem(login("Shop", "two"), null, id)
+            }
+            val item = server.item(a, account, id)!!
+            assertEquals(what, "two", item.login!!.password)
+            assertEquals(what, listOf("theirs"), item.passwordHistory.map { it.password })
+            assertEquals("no second item: $what", ++asked, a.items.size)
+        }
+    }
+
+    /** "Keep mine" on a change made offline: the other device's password and the ones it replaced stay in the history. */
+    @Test
+    fun keepMineKeepsTheOtherPasswords() = phone().run {
+        val (a, account, ids) = signedIn("Mail")
+        val id = ids.single()
+        repo.networkAvailable = { false }
+        repo.updateItem(repo.vault.value!!.get(id)!!, repo.vault.value!!.get(id)!!.item.copy(notes = "mine"))
+        server.elsewhere(a, account, id, login("Mail", "theirs").copy(passwordHistory = listOf(PasswordChange("between", 5), PasswordChange("old", 4))))
+        askedAfterSync(1, "keep mine")
+        repo.resolveConflict(id, VaultRepository.ConflictChoice.Mine)
+        settled()
+        val item = server.item(a, account, id)!!
+        assertEquals("mine" to "old", item.notes to item.login!!.password)
+        assertEquals(listOf("theirs", "between", "old"), item.passwordHistory.map { it.password })
+    }
+
+    /** The same when the other device moved it to the trash: nothing to save over, so the form's version is an item of its own. */
+    @Test
+    fun aNewItemThatArrivedAndWasTrashedElsewhereAsks() = phone().run {
+        val (a, account, _) = signedIn()
+        val id = newId()
+        server.refuseAfter = { p -> if (p.startsWith("/items")) Refusal(500, "internal") else null }
+        assertTrue(runCatching { repo.createItem(login("Shop", "one"), null, id) }.isFailure)
+        server.refuseAfter = { null }
+        server.elsewhere(a, account, id, trashed = true)
+        assertTrue(runCatching { repo.createItem(login("Shop", "two"), null, id) }.exceptionOrNull() is ConflictException)
+        assertEquals(false, repo.overwriteItem(id, login("Shop", "two")))
+        assertEquals("one", server.item(a, account, id)!!.login!!.password)
+    }
+
+    /** The trash was told to have failed although it arrived: the phone looks and is done, so a later edit has nothing to meet. */
+    @Test
+    fun aTrashThatArrivedIsNoFailure() = phone().run {
+        val (_, _, ids) = signedIn("Mail")
+        val id = ids.single()
+        refuseAnswers(true)
+        repo.trashItem(repo.vault.value!!.get(id)!!)
+        refuseAnswers(false)
+        assertEquals(null, repo.vault.value!!.get(id))
+        assertEquals(listOf(id), repo.vault.value!!.trash.map { it.id })
     }
 
     /** The same for a new item that is thrown away again: what may have arrived goes to the trash. */

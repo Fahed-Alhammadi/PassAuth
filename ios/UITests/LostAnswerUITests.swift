@@ -78,5 +78,32 @@ final class LostAnswerUITests: UITestBase {
         }
         XCTAssertFalse(app.buttons["offline.decide"].exists)
         shot("lost-02-trash")
+
+        // A new item, answered 524 although it was taken, and changed on another device while the form is still
+        // open: Save asks, and "Keep my version" keeps the other password in the history.
+        newItem("Login")
+        type(app.textFields["edit.name"], "Driftwood")
+        type(app.secureTextFields["edit.password"], "mine-Pass-222")
+        try await lose(524)
+        app.buttons["edit.save"].tap()
+        sleep(3)
+        XCTAssertTrue(app.buttons["edit.save"].exists, "the form stays open with the reason")
+        try await srv.editItem(other, named: "Driftwood") { i in
+            var login = i["login"] as? [String: Any] ?? [:]
+            login["password"] = "theirs-Pass-333"
+            i["login"] = login
+        }
+        replace(app.textFields["edit.name"], "Driftwood 2")
+        app.buttons["edit.save"].tap()
+        wait(app.staticTexts["This item was changed on another device"], 30)
+        items = try await live()
+        XCTAssertEqual(secret(items.first), "theirs-Pass-333", "nothing goes over it unasked")
+        shot("lost-03-new-item-asks")
+        app.buttons["Keep my version"].tap()
+        wait(app.staticTexts["Driftwood 2"], 30)
+        items = try await live()
+        XCTAssertEqual(items.compactMap { $0["name"] as? String }, ["Driftwood 2"])
+        XCTAssertEqual(secret(items.first), "mine-Pass-222")
+        XCTAssertEqual((items.first?["password_history"] as? [[String: Any]])?.compactMap { $0["password"] as? String }, ["theirs-Pass-333"])
     }
 }

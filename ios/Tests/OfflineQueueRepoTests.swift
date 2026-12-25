@@ -460,7 +460,7 @@ final class OfflineQueueRepoTests: XCTestCase {
         ScriptedServer.syncBodies = [try syncBody(f, item: listing(f.item, Self.fileA))]
         let (repo, c) = try await conflict(f, mine: { $0.notes = "keep me" }, theirs: listing(f.item, Self.fileA), trashed: true)
         XCTAssertEqual(c.reason, OfflineText.trashedText)
-        XCTAssertEqual(repo.vault?.get(f.itemId)?.pending?.label, "Moved to the trash on another device")
+        XCTAssertEqual(repo.vault?.get(f.itemId)?.pending?.label, "Moved to the trash")
         do {
             try await repo.resolveOffline(c.id, .keepMine)
             XCTFail("refused")

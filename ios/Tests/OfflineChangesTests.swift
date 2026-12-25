@@ -162,9 +162,17 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 1, data: "D", trashed: false), hold: nil, sentMatches: false), .edit(revision: 1))
     }
 
+    /// It went out before: the item with its id is the one that arrived, changed on another device since.
+    func testCreateThatArrivedAndWasChangedElsewhereAsks() {
+        var tried = change(.create)
+        tried.addTried([OfflineQueue.mark("D")])
+        for c in [change(.create, sent: OfflineSent(key: "k", data: "D", keyEpoch: nil)), tried] {
+            XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 2, data: "X", trashed: false), hold: nil), .conflict(.changed))
+            XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 2, data: "X", trashed: true), hold: nil), .conflict(.trashed))
+        }
+    }
+
     func testCreateWhoseIdHoldsAnotherItemGetsANewId() {
-        let c = change(.create, sent: OfflineSent(key: "k", data: "D", keyEpoch: nil))
-        XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 1, data: "X", trashed: false), hold: nil), .newId)
         XCTAssertEqual(OfflineQueue.decide(change(.create), row: OfflineServerRow(revision: 1, data: "X", trashed: false), hold: nil), .newId)
     }
 
@@ -183,7 +191,7 @@ final class OfflineChangesTests: XCTestCase {
             XCTAssertEqual(OfflineQueue.decide(c, row: earlier, hold: nil), .done)
             XCTAssertEqual(OfflineQueue.decide(c, row: earlier, hold: nil, sentMatches: false), .edit(revision: 4))
             XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 4, data: "C", trashed: false), hold: nil, sentMatches: false),
-                           kind == .create ? .newId : .conflict(.changed))
+                           .conflict(.changed))
         }
         XCTAssertFalse(OfflineChangeList(changes: [change(.edit)]).encoded().contains("tried"))
         // An older version's list has none.

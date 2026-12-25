@@ -210,7 +210,7 @@ struct OfflineConflictSheet: View {
                 .paRow()
             } else if kind == .trashed {
                 Section {
-                    Text("This item was moved to the trash on another device after you changed it here. Save your version as a new item, or discard it.")
+                    Text("Your change can't be saved to an item in the trash. Save your version as a new item, or discard it.")
                         .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
                 }
                 .paRow()

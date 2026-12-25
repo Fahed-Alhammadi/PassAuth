@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContactEmergency
 import androidx.compose.material.icons.outlined.Key
@@ -36,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -67,6 +65,7 @@ import io.passauth.app.ui.components.Alert
 import io.passauth.app.ui.components.AlertKind
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.DecisionSheet
+import io.passauth.app.ui.components.FingerprintValue
 import io.passauth.app.ui.components.ErrorText
 import io.passauth.app.ui.components.PageBar
 import io.passauth.app.ui.components.PageColumn
@@ -284,7 +283,7 @@ fun EmergencyScreen(ctx: UiCtx) {
             if (own != null) {
                 CardSection("Your key fingerprint") {
                     Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SelectionContainer { Text(own, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge) }
+                        FingerprintValue(own)
                         Muted("Someone who names you as their emergency contact checks this with you before confirming you.")
                     }
                 }
@@ -653,7 +652,7 @@ private fun ConfirmContactSheet(ctx: UiCtx, g: Grant, again: Boolean, noEmail: B
         if (fp != null) {
             HorizontalDivider(color = PassAuthTheme.colors.sheetLine)
             Text("$who's key fingerprint", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            SelectionContainer { Text(fp, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge) }
+            FingerprintValue(fp)
             PromptText("Ask $who to read you their fingerprint, in person or on a call. In PassAuth it's on the Emergency access page, under Your key fingerprint. Confirm only if it matches exactly.")
         } else {
             Alert(

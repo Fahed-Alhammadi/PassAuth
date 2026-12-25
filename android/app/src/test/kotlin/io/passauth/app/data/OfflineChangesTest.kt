@@ -141,8 +141,14 @@ class OfflineChangesTest {
         val c = change(ChangeKind.Create, sent = sent)
         assertEquals(SendDecision.Send, OfflineChanges.decide(c, null))
         assertEquals(SendDecision.Done, OfflineChanges.decide(c, ServerRow(3, "data-1", false), same = true))
-        assertEquals(SendDecision.NewId, OfflineChanges.decide(c, ServerRow(3, "other", false)))
         assertEquals(SendDecision.NewId, OfflineChanges.decide(c.copy(sent = null), ServerRow(3, "data-1", false)))
+        // It went out before: the item is the one that arrived, changed on another device since.
+        for (o in listOf(c, c.copy(sent = null, earlier = setOf("a hash")))) {
+            assertEquals(SendDecision.Conflict(deleted = false), OfflineChanges.decide(o, ServerRow(3, "other", false)))
+            assertEquals(SendDecision.Conflict(deleted = true), OfflineChanges.decide(o, ServerRow(3, "other", true)))
+            // "Keep mine" goes over it.
+            assertEquals(SendDecision.Send, OfflineChanges.decide(OfflineChanges.over(o, 3), ServerRow(3, "other", false)))
+        }
     }
 
     @Test
@@ -192,8 +198,8 @@ class OfflineChangesTest {
         assertEquals(ChangeKind.Create, merged.kind)
         val matches = OfflineChanges.sameContent(ItemCodec.decodeJson(merged.item!!), ItemCodec.decodeJson(item("Shop")))
         assertEquals(SendDecision.EditOver, OfflineChanges.decide(merged, ServerRow(1, "data-1", false), same = matches))
-        // Other content under the id: still a new id.
-        assertEquals(SendDecision.NewId, OfflineChanges.decide(merged, ServerRow(1, "other", false), same = matches))
+        // Changed on another device since it arrived: a question.
+        assertEquals(SendDecision.Conflict(deleted = false), OfflineChanges.decide(merged, ServerRow(1, "other", false), same = matches))
     }
 
     @Test

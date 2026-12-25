@@ -25,7 +25,13 @@ class EditorDraft(val entry: Entry?, private val original: Item, private val sta
      * A new item's id, the same for every Save of this editor: if an earlier Save reached the
      * server but its answer didn't come back, the next one doesn't add the item twice.
      */
-    val newItemId: String = UUID.randomUUID().toString()
+    var newItemId: String = UUID.randomUUID().toString()
+        private set
+
+    /** The item with [newItemId] arrived and is in the trash now: what is typed here becomes an item of its own. */
+    fun asAnotherItem() {
+        newItemId = UUID.randomUUID().toString()
+    }
 
     val changed: Boolean get() = item != original || vaultId != startVault
 }

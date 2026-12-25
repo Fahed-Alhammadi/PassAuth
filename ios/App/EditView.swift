@@ -433,19 +433,24 @@ struct EditView: View {
 
     /// The item is in the trash on the server: this version becomes an item of its own.
     private func saveAsNew() {
-        guard !busy, let entry else { return }
+        guard !busy else { return }
         error = nil
         let clean = cleaned()
         busy = true
+        // A new item's own id is the one in the trash.
+        if entry == nil { newItemId = UUID().uuidString.lowercased() }
         Task {
             do {
-                let id = try await model.repo.saveAsNewItem(clean, vaultId: entry.vaultId, id: newItemId)
+                let id = try await model.repo.saveAsNewItem(clean, vaultId: entry?.vaultId ?? vaultId, id: newItemId)
                 model.notify(model.repo.lastWriteQueued ? OfflineText.savedWaiting : "Your version was saved as a new item.")
                 onSaved(id)
                 model.drafts.saved(editorId)
                 dismiss()
             } catch {
+                // That new item arrived at an earlier try and was changed elsewhere since: the next try is another one.
+                if error is ConflictError { newItemId = UUID().uuidString.lowercased() }
                 self.error = errorMessage(error)
+                keepDraft()
             }
             busy = false
         }
@@ -474,6 +479,11 @@ struct EditView: View {
                     }
                     model.notify(model.repo.lastWriteQueued ? OfflineText.savedWaiting : "Changes saved.")
                     onSaved(entry.id)
+                } else if overwrite {
+                    // Its first save arrived although it seemed to have failed, and another device changed it since.
+                    try await model.repo.overwriteItem(newItemId, with: AttachmentList.set(clean, []), tries: tries)
+                    model.notify(model.repo.lastWriteQueued ? OfflineText.savedWaiting : "Item saved.")
+                    onSaved(newItemId)
                 } else {
                     let id = try await model.repo.createItem(AttachmentList.set(clean, []), vaultId: vaultId, id: newItemId)
                     model.notify(model.repo.lastWriteQueued ? OfflineText.savedWaiting : "Item saved.")

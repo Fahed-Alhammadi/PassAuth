@@ -96,7 +96,7 @@ sealed interface SendDecision {
      */
     data object EditOver : SendDecision
 
-    /** A create whose id the server holds with other content: send under a new id. */
+    /** A create that never went out, whose id the server holds: send under a new id. */
     data object NewId : SendDecision
 
     /** The user decides; [deleted]: the item is gone from the server (or in its trash). */
@@ -249,6 +249,8 @@ object OfflineChanges {
                 // It arrived, and another device moved it to the trash; what was typed here since isn't lost without asking.
                 landed && row.trashed -> SendDecision.Conflict(deleted = true)
                 landed -> SendDecision.EditOver
+                // It went out before, so the item is this one: it arrived, and another device changed it since.
+                c.sent != null || c.earlier.isNotEmpty() -> SendDecision.Conflict(deleted = row.trashed)
                 else -> SendDecision.NewId
             }
             ChangeKind.Edit -> when {
@@ -390,9 +392,19 @@ object OfflineChanges {
     /** The item's name in its JSON ("" when it has none). */
     fun name(item: JsonObject): String = (item["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
-    /** "Keep mine" / "Move to trash anyway": the change again, now over the server's [revision]. */
+    /**
+     * [mine] going over [theirs]: no password of either is lost. The one replaced now ([at]) comes first in the history,
+     * then the other version's history, then this one's, each once (the iPhone app's `Item.replacing`).
+     */
+    fun keepingPasswords(mine: Item, theirs: Item, at: Long): Item {
+        val old = theirs.login?.password.orEmpty()
+        val replaced = if (mine.login == null || old.isEmpty() || old == mine.login.password) emptyList() else listOf(PasswordChange(old, at))
+        return mine.copy(passwordHistory = (replaced + theirs.passwordHistory + mine.passwordHistory).distinctBy { it.password }.take(20))
+    }
+
+    /** "Keep mine" / "Move to trash anyway": the change again, now over the server's [revision] (a new item that arrived is an edit from here). */
     fun over(c: OfflineChange, revision: Long?): OfflineChange =
-        c.copy(baseRevision = revision, sent = null, earlier = c.earlier + listOfNotNull(c.sent?.hash), state = ChangeState.Waiting, reason = null)
+        c.copy(kind = if (c.kind == ChangeKind.Create) ChangeKind.Edit else c.kind, baseRevision = revision, sent = null, earlier = c.earlier + listOfNotNull(c.sent?.hash), state = ChangeState.Waiting, reason = null)
 
     /** The conflict sheet's rows: every field either version has, in the editor's order. */
     fun differences(mine: Item, theirs: Item): List<FieldDiff> {

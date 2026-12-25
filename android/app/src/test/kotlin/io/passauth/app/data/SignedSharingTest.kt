@@ -1199,6 +1199,16 @@ class SignedSharingTest {
         assertNull(SignedSharing.fingerprintOfHash("short"))
     }
 
+    /** The trust memory stays missing for the whole session: the notice about vaults that need an OK is there only while one asks. */
+    @Test
+    fun theMissingMemoryNoticeGoesWithTheLastVaultThatAsks() {
+        val asking = SharingStatus(enabled = true, memoryMissing = true, consent = listOf(ConsentVault("w", "Other", "read", false, null, false)))
+        assertEquals(listOf(SignedSharing.MEMORY_MISSING, "Your server added Other to your account. Accept it only if you expected it."), SignedSharing.notices(asking))
+        assertEquals(emptyList<String>(), SignedSharing.notices(asking.copy(consent = emptyList())))
+        // What else there is to say stays.
+        assertEquals(listOf(SignedSharing.REFUSED), SignedSharing.notices(asking.copy(consent = emptyList(), refused = listOf(RefusedVault("v", "Team", "")))))
+    }
+
     @Test
     fun theStatusNoticeKeyChangesWithNewWarnings() {
         val a = SharingStatus(enabled = true)

@@ -197,17 +197,19 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
 
     /** "Keep mine": save these edits over the newer version (after fetching it, for its revision). */
     fun keepMine(mine: Item) {
-        val original = entry ?: return
+        val id = entry?.id ?: draft.newItemId
         conflict = null
         busy = true
         ctx.scope.launch {
             try {
-                ctx.repo.sync()
-                val latest = ctx.repo.vault.value?.get(original.id) ?: throw UserException("This item was deleted on another device.")
-                // Files added or removed meanwhile stay as the newer version has them.
-                ctx.repo.updateItem(latest, io.passauth.app.data.Attachments.withListOf(mine.copy(passwordHistory = latest.item.passwordHistory), latest.item))
-                ctx.notify("Changes saved.")
-                done(original.id)
+                var saved = id
+                if (!ctx.repo.overwriteItem(id, mine)) {
+                    if (entry != null) throw UserException("This item was deleted on another device.")
+                    draft.asAnotherItem()
+                    saved = ctx.repo.createItem(mine, draft.vaultId, id = draft.newItemId)
+                }
+                ctx.notify(if (ctx.repo.vault.value?.change(saved) != null) WAITING_NOTE else "Changes saved.")
+                done(saved)
             } catch (e: ConflictException) {
                 conflict = mine
                 busy = false

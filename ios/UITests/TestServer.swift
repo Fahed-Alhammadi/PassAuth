@@ -171,8 +171,10 @@ final class TestServer {
     func editItem(_ s: Session, named name: String, _ change: (inout [String: Any]) -> Void) async throws {
         let sync = try await call("GET", "/sync", session: s)
         var keys: [String: VaultKey] = [:]
+        var vaults: [String: [String: Any]] = [:]
         for v in sync["vaults"] as? [[String: Any]] ?? [] {
             let id = v["id"] as! String
+            vaults[id] = v
             keys[id] = try s.account.openVaultKey(vaultId: id, wrapped: v["wrapped_key"] as! String, kind: v["key_kind"] as! String,
                                          keyEpoch: UInt64(v["key_epoch"] as? Int ?? 0), legacyAllowed: true)
         }
@@ -185,7 +187,17 @@ final class TestServer {
             change(&item)
             let json = String(decoding: try JSONSerialization.data(withJSONObject: item), as: UTF8.self)
             let next = try key.updateItem(encrypted: enc, itemJson: json)
-            try await call("PUT", "/items/\(enc.id)", ["id": next.id, "vault_id": next.vaultId, "key": next.key, "data": next.data, "revision": row["revision"]!], session: s)
+            var body: [String: Any] = ["id": next.id, "vault_id": next.vaultId, "key": next.key, "data": next.data, "revision": row["revision"]!]
+            // A vault the app keeps a manifest for: the write carries its next one.
+            if let v = vaults[vaultId], let seq = v["manifest_seq"] as? Int, seq > 0, let prev = v["manifest_prev"] as? String, let sealed = v["manifest"] as? String {
+                func rows(_ data: String) throws -> String {
+                    String(decoding: try JSONSerialization.data(withJSONObject: [["id": enc.id, "deleted_at": NSNull(), "data": data] as [String: Any]]), as: UTF8.self)
+                }
+                let m = try key.manifestNext(vaultId: vaultId, keyEpoch: UInt64(v["key_epoch"] as? Int ?? 0), manifestSeq: UInt64(seq), prev: prev, sealed: sealed,
+                                             removedJson: try rows(enc.data), addedJson: try rows(next.data))
+                body["manifests"] = [["vault_id": vaultId, "seq": Int(m.seq), "prev": m.prev, "sealed": m.sealed] as [String: Any]]
+            }
+            try await call("PUT", "/items/\(enc.id)", body, session: s)
             return
         }
         throw Failure(description: "no item named \(name)")

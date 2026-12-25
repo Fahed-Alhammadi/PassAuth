@@ -445,9 +445,9 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(writes().filter { $0.method == "PUT" }.count, 1, "nothing sent on top of the other change")
     }
 
-    /// A create whose earlier attempt got through (409 `item_exists`): the item already there
-    /// is updated, not saved a second time.
-    func testCreateWithAnIdThatGotThroughUpdatesIt() async throws {
+    /// A create whose id exists (409 `item_exists`) with something this device never sent: the usual
+    /// question, nothing is written over it. (Its own earlier attempt: `ManifestContractTests`.)
+    func testCreateWithAnIdThatHoldsAnotherVersionAsks() async throws {
         for answer in [#"{"error":"item_exists","message":"item id already exists"}"#] {
             // A fresh device each time (no offline copy of the previous account).
             SecureStore.wipeAll(directory: dir)
@@ -458,13 +458,11 @@ final class ContractTests: XCTestCase {
             ScriptedServer.answer("POST /api/items", 409, answer)
             var again = f.item
             again.login?.password = "pw-2"
-            let id = try await repo.createItem(again, vaultId: nil, id: f.itemId)
-            XCTAssertEqual(id, f.itemId)
-            let w = writes()
-            XCTAssertEqual(w.map(\.method), ["POST", "PUT"], answer)
-            XCTAssertEqual(w[0].body["id"] as? String, f.itemId)
-            XCTAssertEqual(w[1].path, "/api/items/\(f.itemId)")
-            XCTAssertEqual((w[1].body["revision"] as? NSNumber)?.int64Value, 3)
+            do {
+                try await repo.createItem(again, vaultId: nil, id: f.itemId)
+                XCTFail("expected the conflict")
+            } catch let e as ConflictError { XCTAssertEqual(e.itemId, f.itemId) }
+            XCTAssertEqual(writes().map(\.method), ["POST"], answer)
         }
     }
 

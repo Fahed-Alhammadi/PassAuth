@@ -882,8 +882,8 @@ final class ManifestContractTests: XCTestCase {
                 w.loseAnswers = 1
                 let shown = try XCTUnwrap(repo.vault?.get(itemId))
                 let gone: Void? = try? await repo.trashItem(shown)
-                XCTAssertEqual(gone != nil, waits, what)
-                if !waits { try? await repo.trashItem(shown) }
+                XCTAssertNotNil(gone, "after a failure the app looks whether it is there: \(what)")
+                if !waits { XCTAssertNotNil(repo.vault?.get(itemId)?.deletedAt, what) }
                 try await assertSent(repo, what)
                 try await repo.sync()
                 XCTAssertEqual(repo.vault?.trash.map(\.id), [itemId], what)
@@ -1045,6 +1045,111 @@ final class ManifestContractTests: XCTestCase {
                 if !trash { XCTAssertEqual(try stored(v, id).name, "New, more", what) }
                 XCTAssertEqual(w.problems, [], what)
             }
+        }
+    }
+
+    /// A new item arrived although its save seemed to have failed, another device changed it, and the form that
+    /// is still open is saved again: it asks, as for an edit, and "Keep mine" keeps the other password.
+    func testANewItemThatArrivedAndWasChangedElsewhereAsks() async throws {
+        for (offline, manifest) in [(false, true), (false, false), (true, true), (true, false)] {
+            for synced in [false, true] {
+                let what = "offline \(offline), manifest \(manifest), synced \(synced)"
+                let (w, v, repo, _) = try await lossy(500, manifest: manifest)
+                let id = try newId()
+                var mine = named("New")
+                mine.login?.password = "mine-1"
+                w.loseAnswers = 1
+                let first = try? await repo.createItem(mine, vaultId: v.id, id: id)
+                XCTAssertNil(first, what)
+                var other = try stored(v, id)
+                other.login?.password = "theirs"
+                try theirs(v, id, other)
+                if synced { try await repo.sync() }
+                mine.login?.password = "mine-2"
+                if offline {
+                    repo.networkAvailable = false
+                    _ = try await repo.createItem(mine, vaultId: v.id, id: id)
+                    repo.networkAvailable = true
+                    try await repo.sync()
+                    await settled(repo)
+                    let c = try XCTUnwrap(repo.offlineChanges.first, what)
+                    XCTAssertEqual(c.state, .conflict, what)
+                    XCTAssertEqual(try stored(v, id).login?.password, "theirs", what)
+                    XCTAssertEqual(OfflineQueue.conflictKind(c, serverHasItem: repo.serverEntry(for: c) != nil), .changed, what)
+                    try await repo.resolveOffline(c.id, .keepMine)
+                } else {
+                    do {
+                        _ = try await repo.createItem(mine, vaultId: v.id, id: id)
+                        XCTFail("expected the question: \(what)")
+                    } catch { XCTAssertEqual((error as? ConflictError)?.itemId, id, "\(what): \(error)") }
+                    XCTAssertEqual(try stored(v, id).login?.password, "theirs", what)
+                    let trashed = await repo.trashedElsewhere(id)
+                    XCTAssertFalse(trashed, what)
+                    // "Keep my version" seems to fail too, and Save is tapped again: its own by now.
+                    w.loseAnswers = 1
+                    let kept: Void? = try? await repo.overwriteItem(id, with: mine, tries: OwnTries())
+                    XCTAssertNil(kept, what)
+                    _ = try await repo.createItem(mine, vaultId: v.id, id: id)
+                }
+                try await assertSent(repo, what)
+                let now = try stored(v, id)
+                XCTAssertEqual(now.login?.password, "mine-2", what)
+                XCTAssertEqual(now.passwordHistory.map(\.password), ["theirs"], what)
+                XCTAssertGreaterThan(now.createdAt, 0, what)
+                XCTAssertEqual(v.rows.count, 2, "no second item: \(what)")
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
+    /// The same when the other device moved the new item to the trash: the form asks about that.
+    func testANewItemThatArrivedAndWasTrashedElsewhereAsks() async throws {
+        let (w, v, repo, _) = try await lossy(500, manifest: true)
+        let id = try newId()
+        w.loseAnswers = 1
+        let first = try? await repo.createItem(named("New"), vaultId: v.id, id: id)
+        XCTAssertNil(first)
+        let i = try XCTUnwrap(v.rows.firstIndex { $0["id"] as? String == id })
+        v.rows[i]["deleted_at"] = 1_700_000_000
+        v.rows[i]["revision"] = 90
+        v.manifestSeq += 1
+        v.seq += 1
+        do {
+            _ = try await repo.createItem(named("New, more"), vaultId: v.id, id: id)
+            XCTFail("expected the question")
+        } catch { XCTAssertTrue(error is ConflictError, "\(error)") }
+        let trashed = await repo.trashedElsewhere(id)
+        XCTAssertTrue(trashed)
+        XCTAssertEqual(w.problems, [])
+    }
+
+    /// A trash the server took although it answered with a failure is done, so an edit made offline afterwards
+    /// has nothing to meet. When the phone couldn't look, the question about that edit names no other device.
+    func testAFailedTrashThatArrivedBlamesNoOtherDevice() async throws {
+        for looked in [true, false] {
+            let what = "looked \(looked)"
+            let (w, v, repo, itemId) = try await lossy(500, manifest: true)
+            let entry = try XCTUnwrap(repo.vault?.get(itemId))
+            w.loseAnswers = 1
+            if !looked { ScriptedServer.answer("GET /api/sync", 500, "{}") }
+            let gone: Void? = try? await repo.trashItem(entry)
+            XCTAssertEqual(gone != nil, looked, what)
+            XCTAssertFalse(v.rows[0]["deleted_at"] is NSNull, what)
+            if looked {
+                XCTAssertNotNil(repo.vault?.get(itemId)?.deletedAt, what)
+                continue
+            }
+            repo.networkAvailable = false
+            var mine = entry.item
+            mine.notes = "mine"
+            try await repo.updateItem(entry, mine)
+            repo.networkAvailable = true
+            try await repo.sync()
+            await settled(repo)
+            XCTAssertEqual(repo.offlineChanges.map(\.state), [.conflict], what)
+            let label = try XCTUnwrap(repo.vault?.get(itemId)?.pending)
+            XCTAssertFalse((label.label + (label.reason ?? "")).contains("another device"), label.label)
+            XCTAssertEqual(w.problems, [], what)
         }
     }
 

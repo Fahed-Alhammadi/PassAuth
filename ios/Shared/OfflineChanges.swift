@@ -223,7 +223,8 @@ public struct OfflineMark: Equatable, Sendable {
 public enum OfflineText {
     public static let waiting = "Waiting to sync"
     public static let conflict = "Changed on another device"
-    public static let trashedElsewhere = "Moved to the trash on another device"
+    /// Not by whom: it may be this device's own try that seemed to have failed.
+    public static let trashedElsewhere = "Moved to the trash"
     public static func held(_ reason: String?) -> String { "Not sent: " + (reason.flatMap { $0.isEmpty ? nil : $0 } ?? "try again later.") }
     public static let tooMany = "Too many changes are waiting. Connect to the internet before making more."
     public static let needsConnection = "You're offline. This needs a connection."
@@ -241,7 +242,7 @@ public enum OfflineText {
     public static let trashedWaiting = "Moved to trash on this device. It will sync when you're back online."
     public static let changedText = "This item was changed on another device."
     public static let deletedText = "This item was deleted on another device."
-    public static let trashedText = "This item was moved to the trash on another device."
+    public static let trashedText = "This item was moved to the trash."
     /// Under "Keep both" / "Save mine as a new item" for an item with files.
     public static let filesStay = "The attached files stay with the original item. The new item doesn't have them."
     public static let filesGone = "The attached files were deleted with the item. The new item doesn't have them."
@@ -322,7 +323,7 @@ public struct OfflineServerRow: Equatable, Sendable {
 public enum OfflineStep: Equatable, Sendable {
     /// Create: `POST /items` with the change's item id.
     case post
-    /// Create: another item has this id: a new id once, then post.
+    /// Create: another item has this id, though this change never went out: a new id once, then post.
     case newId
     /// Send the item as an edit of the server's row at this revision.
     case edit(revision: Int64)
@@ -452,6 +453,8 @@ public enum OfflineQueue {
         case .create:
             guard let row else { return .post }
             if landed { return sentMatches ? .done : row.trashed ? .conflict(.trashed) : .edit(revision: row.revision) }
+            // It went out before, so the item is this one: it arrived, and another device changed it since.
+            if c.sent != nil || c.tried != nil { return .conflict(row.trashed ? .trashed : .changed) }
             return .newId
         case .edit:
             guard let row else { return .conflict(.deleted) }

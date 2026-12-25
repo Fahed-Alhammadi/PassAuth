@@ -3107,7 +3107,9 @@ public final class VaultRepository {
     /// API v2: the body carries the vault key's `key_epoch`. If the key was replaced meanwhile
     /// (409 `vault_key_changed`, nothing written), the vault is synced for the new key and the
     /// item encrypted again under the same id, once. If the id already exists (409
-    /// `item_exists`), an earlier attempt got through: that item, once synced, is updated with this content instead.
+    /// `item_exists`), an earlier attempt got through: that item, once synced, is updated with this content instead,
+    /// but only while it is still what this device sent. Changed on another device since, it is the usual
+    /// `ConflictError` (its `itemId` is `id`): the caller asks, as for an edit.
     @discardableResult
     public func createItem(_ item: Item, vaultId: String?, id: String? = nil) async throws -> String {
         let made: (id: String, queued: Bool) = try await lock.run {
@@ -3162,10 +3164,18 @@ public final class VaultRepository {
                 v = try requireVault()
             } catch let e as ApiError where e.status == 409 && Self.itemExists(e) {
                 try await syncLocked()
-                guard let landed = served?.get(id), landed.vaultId == targetId, landed.deletedAt == nil else { throw e }
-                var mine = next
+                guard let landed = served?.get(id) else { throw e }
+                let tries = OwnTries(knownTries(id))
+                let live = landed.vaultId == targetId && landed.deletedAt == nil
+                // Passwords it replaced since it arrived stay in the history.
+                var mine = next.replacing(landed.item, at: now)
                 mine.createdAt = landed.item.createdAt
-                if !OfflineQueue.holds(landed.item, mine) { try await updateLocked(landed, mine, targetVaultId: nil, tries: OwnTries((unanswered[id] ?? []).map(\.mark))) }
+                if !live || !OfflineQueue.holds(landed.item, mine) {
+                    // Another device changed it, moved it or put it in the trash since: a question, never over it.
+                    guard landed.deletedAt == nil, tries.has(landed.enc.data) else { throw ConflictError(itemId: id) }
+                    guard live else { throw e }
+                    try await updateLocked(landed, mine, targetVaultId: nil, tries: tries)
+                }
                 unanswered[id] = nil
                 return id
             }
@@ -3370,7 +3380,10 @@ public final class VaultRepository {
         try await syncBeforeSave()
         guard let fresh = vault?.get(id) else { throw UserError(OfflineText.deletedText) }
         if fresh.deletedAt != nil { throw TrashedElsewhereError(itemId: id) }
-        try await updateItem(fresh, AttachmentList.withAttachments(of: fresh.item, item.replacing(fresh.item, at: now)), tries: tries)
+        var mine = item.replacing(fresh.item, at: now)
+        // A new item's form (its first save arrived after all) doesn't know when that was.
+        mine.createdAt = fresh.item.createdAt
+        try await updateItem(fresh, AttachmentList.withAttachments(of: fresh.item, mine), tries: tries)
     }
 
     /// A change to item `id` waits on this device: what a `ConflictError` was about, then.
@@ -3410,6 +3423,11 @@ public final class VaultRepository {
                 served?.offline = true
                 try queueTrash(entry)
                 return true
+            } catch let e as ApiError where e.status >= 500 {
+                // It may be in the trash all the same: looked up at once, so that a later change here doesn't
+                // meet this device's own trash as something that happened elsewhere.
+                guard (try? await syncLocked()) != nil, let v = served, v.get(entry.id)?.deletedAt != nil else { throw e }
+                return false
             }
         }
         lastWriteQueued = queued

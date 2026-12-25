@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material3.Button
@@ -29,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,6 +43,7 @@ import io.passauth.app.ui.Route
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.DecisionSheet
+import io.passauth.app.ui.components.FingerprintValue
 import io.passauth.app.ui.components.PageBar
 import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PrimaryButton
@@ -297,9 +296,7 @@ private fun ConsentSheet(ctx: UiCtx, c: ConsentVault, accept: Boolean, missingWh
 private fun FingerprintBlock(inv: Invitation, fp: String) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(InvitationText.fingerprintLabel(inv), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SelectionContainer {
-            Text(fp, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge)
-        }
+        FingerprintValue(fp)
     }
 }
 

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.HorizontalDivider
@@ -21,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.passauth.app.data.IdentityChange
@@ -37,6 +35,7 @@ import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.CheckRow
 import io.passauth.app.ui.components.DecisionSheet
+import io.passauth.app.ui.components.FingerprintValue
 import io.passauth.app.ui.components.PageBar
 import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PrimaryButton
@@ -55,7 +54,7 @@ import kotlinx.coroutines.launch
 internal fun FingerprintText(label: String, fingerprint: String) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SelectionContainer { Text(fingerprint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge) }
+        FingerprintValue(fingerprint)
     }
 }
 
@@ -181,7 +180,7 @@ fun SharingScreen(ctx: UiCtx) {
                             Text(p.email.ifEmpty { p.userId }, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                             Muted(if (p.verified) "Verified" else "Not verified")
                         }
-                        SelectionContainer { Text(p.fingerprint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium) }
+                        FingerprintValue(p.fingerprint, MaterialTheme.typography.bodyMedium)
                         if (!p.verified) {
                             FlowRow { OutlinedButton(onClick = { ask = Ask.Verify(p) }) { Text("Mark as verified…") } }
                         }
@@ -340,7 +339,7 @@ internal fun MemberReviewSheet(ctx: UiCtx, reviews: List<MemberReview>, close: (
                     }
                     p.usesNow?.let { Muted(SignedSharing.nowUses(it)) }
                     p.listedEmail?.let { Muted("Listed by your server as $it") }
-                    SelectionContainer { Text(p.fingerprint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium) }
+                    FingerprintValue(p.fingerprint, MaterialTheme.typography.bodyMedium)
                 }
             }
             r.missing.forEach { m ->
