@@ -54,7 +54,7 @@ docker run -d --name "$run" --env-file "$env_file" -p "127.0.0.1:${port}:8080" \
 wait_healthy || fail "server did not become healthy"
 ids="$(docker top "$run" -o pid,uid,gid | awk 'NR == 2 { print $2 ":" $3 }')"
 [ "$ids" = "1234:2345" ] || fail "server runs as $ids, expected 1234:2345"
-owner="$(docker run --rm -v "$run:/data" busybox:1.37 stat -c '%u:%g' /data /data/passauth.db | sort -u)"
+owner="$(docker run --rm -v "$run:/data" busybox:1.38 stat -c '%u:%g' /data /data/passauth.db | sort -u)"
 [ "$owner" = "1234:2345" ] || fail "data folder owned by $owner, expected 1234:2345"
 
 echo "== web vault"
@@ -93,7 +93,7 @@ echo 'PASSAUTH_ADMIN_PASSWORD_FILE=/run/secrets/admin' >>"$secret_env"
 # PUID may read is read after the switch to PUID:PGID.
 for owner in 0:0 1234:2345; do
   echo "   secret file owned by $owner, mode 0400"
-  docker run --rm -v "$run-secrets:/s" busybox:1.37 sh -c \
+  docker run --rm -v "$run-secrets:/s" busybox:1.38 sh -c \
     "printf 'secret-file-admin-password\r\n' >/s/admin && chown $owner /s/admin && chmod 0400 /s/admin"
   docker run -d --name "$run-secret" --env-file "$secret_env" -p "127.0.0.1:${port}:8080" \
     -v "$run-secret:/data" -v "$run-secrets:/run/secrets:ro" "${hardened[@]}" \
@@ -111,7 +111,7 @@ start_from_files() { # start_from_files: database and listening address from fil
   wait_healthy || { docker logs "$run-secret" 2>&1 | tail -n 30 >&2; fail "$1: did not become healthy"; }
   docker exec "$run-secret" /usr/local/bin/passauth-server healthcheck || fail "$1: the health check failed"
   local owner
-  owner="$(docker run --rm -v "$run-secret:/data" busybox:1.37 stat -c '%u:%g' /data/from-file.db)"
+  owner="$(docker run --rm -v "$run-secret:/data" busybox:1.38 stat -c '%u:%g' /data/from-file.db)"
   [ "$owner" = "1234:2345" ] || fail "$1: the database file belongs to $owner, expected 1234:2345"
   docker rm -f "$run-secret" >/dev/null
 }
@@ -119,13 +119,13 @@ echo "== database and listening address from secret files"
 for owner in 0:0 1234:2345; do
   echo "   secret files owned by $owner, mode 0400"
   docker volume rm "$run-secret" >/dev/null 2>&1 || true
-  docker run --rm -v "$run-secrets:/s" busybox:1.37 sh -c \
+  docker run --rm -v "$run-secrets:/s" busybox:1.38 sh -c \
     "echo 'sqlite:///data/from-file.db?mode=rwc' >/s/db && echo 0.0.0.0:8081 >/s/bind && chown $owner /s/db /s/bind && chmod 0400 /s/db /s/bind"
   start_from_files "address files ($owner)"
 done
 echo "== a database restored as root"
-docker run --rm -v "$run-secrets:/s" busybox:1.37 chown 0:0 /s/db /s/bind
-docker run --rm -v "$run-secret:/data" busybox:1.37 sh -c \
+docker run --rm -v "$run-secrets:/s" busybox:1.38 chown 0:0 /s/db /s/bind
+docker run --rm -v "$run-secret:/data" busybox:1.38 sh -c \
   'rm -f /data/from-file.db-wal /data/from-file.db-shm && chown 0:0 /data/from-file.db && chmod 0600 /data/from-file.db'
 start_from_files "restored database"
 
