@@ -15,6 +15,7 @@ GitHub Actions runs the tests of each part that a change touches, on every pull 
 - **Android app:** unit tests and a debug build
 - **iPhone and iPad app:** tests in the iOS Simulator
 - **Push relay:** its unit tests
+- **Release scripts:** with the stores faked. Also the links of the website and the guides
 
 The dependencies are checked for known security problems when they change, and once a week.
 

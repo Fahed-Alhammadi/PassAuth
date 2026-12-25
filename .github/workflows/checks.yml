@@ -1,0 +1,67 @@
+# The files around the products: the workflows, the scripts that build and release, the website and the guides.
+# - actionlint on .github/workflows, shellcheck on every shell script.
+# - Tests of the release scripts (release.sh in a throwaway repository, the store uploads and the TestFlight notes
+#   with the stores faked, the updater's latest.json) and of the links of the website and the guides.
+# Nothing here has a secret or reaches a store. The update key script is tested in desktop.yml, with Tauri's signer.
+name: Repository checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/**"
+      - "scripts/**"
+      - "**/*.sh"
+      - "extension/firefox-manifest.mjs"
+      - "website/**"
+      - "docs/**"
+      - "relay/README.md"
+      - "*.md"
+  pull_request:
+    paths:
+      - ".github/**"
+      - "scripts/**"
+      - "**/*.sh"
+      - "extension/firefox-manifest.mjs"
+      - "website/**"
+      - "docs/**"
+      - "relay/README.md"
+      - "*.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: workflows, scripts and links
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      # Dependabot doesn't update this one: take version and checksum from the release page together.
+      - name: Lint the workflows (actionlint)
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check --quiet
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -config-file .github/actionlint.yaml
+      - name: Lint the scripts (shellcheck)
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
+      - name: Release scripts and links
+        run: node --test scripts/release.test.mjs scripts/links.test.mjs
+      - name: TestFlight notes
+        run: python3 scripts/testflight_notes_test.py
