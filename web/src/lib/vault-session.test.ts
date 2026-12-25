@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   signOut: null as null | (() => Promise<void>),
   tokens: null as null | { access: string; refresh: string },
   bundle: null as unknown,
+  /** Tells `vault.ts` that the server ended the session (as api.ts does after a refused refresh). */
+  sessionLost: () => {},
   /** What the server's /config does at start-up. */
   config: "answers" as "answers" | "error" | "no connection",
 }));
@@ -42,6 +44,9 @@ vi.mock("./api", async (importOriginal) => {
       h.tokens = t;
     },
     signOutSession: () => h.signOut!(),
+    onSessionLost: (fn: () => void) => {
+      h.sessionLost = fn;
+    },
     knownPublicConfig: () => config,
     loadPublicConfig: async () => config,
     refreshPublicConfig: async () => (h.config === "answers" ? config : null),
@@ -359,6 +364,20 @@ describe("a sign-in whose first sync fails", () => {
     await unlock(PASSWORD, null);
     expect(getState()).toMatchObject({ status: "unlocked", lockedReason: null });
     expect(w.sessions).toBe(1);
+  });
+
+  it("says so when the server ended the session meanwhile, instead of an empty sign-in page", async () => {
+    await register(EMAIL, "Ada", PASSWORD, false);
+    const before = h.api!;
+    h.api = async (path, opts) => {
+      if (path !== "/sync") return before(path, opts);
+      h.tokens = null;
+      h.sessionLost();
+      throw new ApiError(401, "unauthorized", "signed out");
+    };
+    await expect(login(EMAIL, PASSWORD, null)).rejects.toThrow("signed out");
+    expect(getState()).toMatchObject({ status: "logged-out", opening: false });
+    expect(holdsKeys()).toBe(false);
   });
 });
 

@@ -1398,7 +1398,7 @@ export function endSession(accessToken: string) {
 /**
  * The first sync after the keys are in memory (sign-in, unlock, restore). False when the server requires two-step
  * login first: the gate is showing and the keys stay for `continueAfterTwoStep`. False too when the vault was locked
- * (or signed out) meanwhile: nothing is open then, whatever the sync came to. Other failures are thrown.
+ * meanwhile: nothing is open then, whatever the sync came to. Other failures are thrown, the end of the session too.
  */
 async function openVault(): Promise<boolean> {
   const gen = generation;
@@ -1407,7 +1407,8 @@ async function openVault(): Promise<boolean> {
   try {
     await sync();
   } catch (e) {
-    if (gen !== generation) return false;
+    // Locked, with the session still good. A session the server ended has dropped the keys as well, but says so.
+    if (gen !== generation && getTokens()) return false;
     if (twoStepRequired(e) && getTokens() && account) {
       enterTwoStepGate();
       return false;
