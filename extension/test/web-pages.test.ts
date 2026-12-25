@@ -363,6 +363,14 @@ test("with emergency access turned off: the page is still in Settings, a request
   expect(text(".toast")).toContain("Request rejected");
 });
 
+test("the master password for a shorter waiting period is marked too: the extension never offers to save it", async () => {
+  h.answers["GET /emergency-access"] = { as_grantor: [grant("accepted")], as_grantee: [] };
+  await open("/settings/emergency");
+  await click("Change waiting period");
+  await put(field("#ea-wait"), "3");
+  expect(field("#ea-wait-password")?.closest("[data-passauth-no-save]")).toBeTruthy();
+});
+
 test("the fingerprint to read out is on the page the dialog names, and matches what the other side sees", async () => {
   h.answers["GET /emergency-access"] = { as_grantor: [grant("accepted")], as_grantee: [] };
   await open("/settings/emergency");

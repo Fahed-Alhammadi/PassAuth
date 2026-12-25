@@ -565,7 +565,7 @@ function WaitDialog({ grant: g, who, onClose, onSaved }: { grant: Grant; who: st
           </span>
         </div>
         {shorter && (
-          <div className="field">
+          <div className="field" data-passauth-no-save>
             <label htmlFor="ea-wait-password">Master password</label>
             <PasswordInput id="ea-wait-password" value={password} onChange={setPassword} />
             <span className="field-hint">A shorter waiting period lets {who} in sooner, so it needs your master password.</span>

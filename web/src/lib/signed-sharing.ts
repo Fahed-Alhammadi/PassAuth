@@ -1273,7 +1273,8 @@ function setMissing(s: Session, ids: string[], why: "pins" | "device") {
 
 /**
  * After a sync's checks: a vault no longer waiting (accepted, declined, gone) leaves the `missing` list; the notice says
- * why consent is asked while any of them still waits.
+ * why consent is asked while any of them still waits. A refused one stays: a sync that couldn't check it (sharing paused,
+ * no answer) must not take away for good that it may be accepted unsigned here (the extension's rule too).
  */
 function settleMissing(s: Session, verdicts: Map<string, VaultVerdict>) {
   if (s.missing.size === 0) {
@@ -1282,7 +1283,7 @@ function settleMissing(s: Session, verdicts: Map<string, VaultVerdict>) {
   }
   const waiting = [...s.missing].filter((id) => {
     const v = verdicts.get(id);
-    return v?.status === "consent" || (v?.status === "refused" && v.reason === CHECK_LATER);
+    return v?.status === "consent" || v?.status === "refused";
   });
   if (waiting.length !== s.missing.size) {
     s.missing = new Set(waiting);

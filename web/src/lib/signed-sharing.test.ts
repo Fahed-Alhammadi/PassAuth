@@ -325,6 +325,24 @@ describe("vault rows", () => {
     expect(() => acceptConsent((c as { consent: Consent }).consent)).toThrow(/isn't signed/);
   });
 
+  it("a sync while sharing is paused doesn't take a waiting vault out of the missing trust memory", async () => {
+    const key = vaultKey();
+    const row: SignedVaultRow = { id: VID(), role: "write", wrapped_key: key.shareTo(VID(), pub("bob").public_key), key_kind: "sealed", key_epoch: 0, member_roster: null, member_roster_seq: 0, share: null };
+    await as("bob");
+    expect(await verdict(row)).toMatchObject({ status: "consent", consent: { unsignedAllowed: true } });
+    await flushPins();
+    // The server lists another identity for a while (a restored backup, say).
+    await as("bob", { identity: acct("carol").record });
+    expect(await verdict(row)).toMatchObject({ status: "refused", reason: SHARING_PAUSED });
+    await as("bob");
+    expect(await verdict(row)).toMatchObject({ status: "consent", consent: { unsignedAllowed: true } });
+    expect(pinsNotice()).toBe(TRUST_MEMORY_MISSING);
+    // Accepted: it leaves the list.
+    acceptConsent(((await verdict(row)) as { consent: Consent }).consent);
+    expect(await verdict(row)).toMatchObject({ status: "ok", trust: { kind: "unsigned" } });
+    expect(pinsNotice()).toBeNull();
+  });
+
   it("asks before using a key an app that doesn't sign replaced on a grandfathered vault (consent replaced)", async () => {
     const key = vaultKey();
     const unsigned: SignedVaultRow = { id: VID(), role: "write", wrapped_key: key.shareTo(VID(), pub("bob").public_key), key_kind: "sealed", key_epoch: 0, member_roster: null, member_roster_seq: 0, share: null };
