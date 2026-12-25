@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 #
 # PassAuth server image.
 # - Cross-compiles natively for amd64/arm64 (no QEMU emulation for Rust).
@@ -7,10 +7,12 @@
 #   to that user with no capabilities left (crates/server/src/privileges.rs). Started as
 #   another user (old compose files with `user:`), it runs as that user directly.
 
-# Base images are pinned by digest (Dependabot keeps them current).
+# Base images are pinned by digest (Dependabot keeps them current). The Rust image and the runtime
+# must be the same Debian release: a server linked against a newer glibc does not start on an older one.
+# The build caches are named after the release too, so that builds on two releases never share them.
 
 # ------------------------------------------------- core crypto → WebAssembly
-FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS wasm
+FROM --platform=$BUILDPLATFORM rust:1.100-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS wasm
 RUN rustup target add wasm32-unknown-unknown
 WORKDIR /src
 COPY Cargo.lock ./
@@ -22,11 +24,11 @@ COPY .cargo ./.cargo
 COPY crates ./crates
 COPY scripts ./scripts
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/src/target,id=passauth-wasm-target \
+    --mount=type=cache,target=/src/target,id=passauth-wasm-target-trixie \
     scripts/build-wasm.sh /wasm-out
 
 # ---------------------------------------------------------------- web vault
-FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS web
+FROM --platform=$BUILDPLATFORM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS web
 # web/ sits in a folder of its own: About imports the repo-root LICENSE and THIRD_PARTY_NOTICES.txt as ../../../<file>.
 WORKDIR /repo/web
 COPY LICENSE THIRD_PARTY_NOTICES.txt /repo/
@@ -45,7 +47,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends brotli && rm -r
       -exec gzip -9 -k {} + -exec brotli -q 11 -k {} +
 
 # ------------------------------------------------------------------- server
-FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS builder
+FROM --platform=$BUILDPLATFORM rust:1.100-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS builder
 ARG TARGETARCH
 ARG BUILDARCH
 RUN set -eux; \
@@ -69,7 +71,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/src/target,id=passauth-target-${TARGETARCH} \
+    --mount=type=cache,target=/src/target,id=passauth-target-trixie-${TARGETARCH} \
     set -eux; \
     target="$(cat /target)"; linker="$(cat /linker)"; \
     env_target="$(echo "$target" | tr 'a-z-' 'A-Z_')"; \
@@ -81,7 +83,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 RUN mkdir -p /rootfs/data /rootfs/tmp && chmod 1777 /rootfs/tmp
 
 # ------------------------------------------------------------------ runtime
-FROM gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
 
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="PassAuth" \
