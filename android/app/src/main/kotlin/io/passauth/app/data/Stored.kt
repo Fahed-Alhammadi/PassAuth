@@ -134,16 +134,13 @@ data class AccountData(
 data class RosterMemory(val seen: Long = 0, val trusted: String? = null)
 
 /**
- * First-launch "Set up PassAuth" (permissions) screen, shared by all accounts.
- * [cameraAsked] tells "not asked yet" from "denied for good" (Android reports
- * neither as needing a rationale). [offerBiometric]: the user chose fingerprint /
- * face unlock there, so it's offered once after the next sign-in or unlock.
+ * What this device already asked, shared by all accounts. [cameraAsked] tells "not asked yet"
+ * from "denied for good" (Android reports neither as needing a rationale). Stored files of older
+ * versions have more fields here; reading ignores them.
  */
 @Serializable
 data class Onboarding(
-    val permissionsShown: Boolean = false,
     val cameraAsked: Boolean = false,
-    val offerBiometric: Boolean = false,
     /** Android was asked for the notifications permission (tells "not asked" from "denied for good"). */
     val notificationsAsked: Boolean = false,
     /** The vault card offering sign-in request notifications was dismissed (device-wide, kept). */

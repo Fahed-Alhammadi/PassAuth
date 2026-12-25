@@ -1693,9 +1693,9 @@ class VaultRepository(
         )
         if (sessions[id] !== session) return
         // A refreshed copy is taken only when every vault's key checks out with what this phone has.
-        if (refreshed && checks != null && snap.vaults.any { checks.vaults[it.id] !is VaultCheck.Ok }) throw NotAdopted()
+        if (refreshed && snap.vaults.any { checks.vaults[it.id] !is VaultCheck.Ok }) throw NotAdopted()
         // An identity uploaded at this sync goes into the copy kept, so an offline unlock later opens it (instead of pausing).
-        val served = checks?.identityRecord?.let { withIdentity(snap, it) } ?: snap
+        val served = checks.identityRecord?.let { withIdentity(snap, it) } ?: snap
         val previous = if (copy?.first == id) _vault.value?.let { Opened(it, vaultKeys, vaultHeaders, emptyList()) } else null
         val names = if (copy?.first == id) invitationNames else emptyMap()
         // Rollback check: what this phone remembers, and the copies it has to compare with (the copy
@@ -1782,7 +1782,7 @@ class VaultRepository(
         noRecord = noRecord.filter { it in acceptable }.toSet()
         // The copy is taken from here on. Signed sharing's own writes (vaults the server stopped listing,
         // the key pins) belong to an answer that is kept, never to one that was just refused.
-        val pinsSeq = checks?.commit?.invoke()
+        val pinsSeq = checks.commit()
         if (sessions[id] !== session) {
             opened.fresh.forEach { it.destroy() }
             return
@@ -1855,7 +1855,7 @@ class VaultRepository(
             },
             memoryUnreadable = unreadableMemory?.takeIf { it.first == id }?.second?.offerReset == true,
         )
-        rememberUsable(id, session, opened.data.vaults.map { it.id }.toSet(), checks)
+        rememberUsable(id, session, opened.data.vaults.map { it.id }.toSet())
         if (!offline) vaultKeysMaybeChanged(id, opened.data.vaults)
     }
 
@@ -1955,12 +1955,11 @@ class VaultRepository(
 
     /**
      * The vaults just shown as usable, kept per account ([SigningMemory.usable]) as the next unlock's
-     * "earlier copy" (rule 6): every vault shown while the server doesn't sign, else the ones checked
-     * "ok" — only once this phone finished the account's first signed sync (a vault held meanwhile
-     * mustn't drop out of the list).
+     * "earlier copy" (rule 6): the ones checked "ok", and only once this phone finished the
+     * account's first signed sync (a vault held meanwhile mustn't drop out of the list).
      */
-    private suspend fun rememberUsable(id: String, session: Session, shown: Set<String>, checks: SharingChecks?) {
-        if (checks != null && session.sharing?.firstSignedSyncDone != true) return
+    private suspend fun rememberUsable(id: String, session: Session, shown: Set<String>) {
+        if (session.sharing?.firstSignedSyncDone != true) return
         val server = store.get().accounts[id]?.server.orEmpty()
         val me = session.sharing?.me ?: session.accountId
         if (store.get().signingMemory(server, me).usable == shown) return
@@ -2311,17 +2310,17 @@ class VaultRepository(
      * Decrypt a copy, reusing what [previous] already opened: a vault key whose header (wrapping,
      * kind, epoch) is unchanged, the vault's name while its `meta` is too, and items whose
      * ciphertext is the same in a vault whose key was kept. A vault key that can't be opened
-     * (rotated) is skipped with its items; trashed items aren't shown (the app has no trash view;
-     * with `trash=summary` they have no data anyway). A row that doesn't open is one of the cases of
-     * [ItemOpening] (rule T1); [own]: every row this phone has of each item (by id), for the key it
-     * holds when only the one served fails.
+     * (rotated) is skipped with its items; trashed items go to the trash page's own list, never
+     * among the others (a row of an old copy made with `trash=summary` has no data and is left out).
+     * A row that doesn't open is one of the cases of [ItemOpening] (rule T1); [own]: every row this
+     * phone has of each item (by id), for the key it holds when only the one served fails.
      */
     private fun decryptVault(
         account: Account,
         snap: SyncSnapshot,
         previous: Opened?,
         previousNames: Map<String, String?>,
-        checks: SharingChecks? = null,
+        checks: SharingChecks,
         revs: Map<String, Long> = emptyMap(),
         priors: Map<String, List<SyncItem>> = emptyMap(),
         own: Map<String, List<SyncItem>> = emptyMap(),
@@ -2333,10 +2332,9 @@ class VaultRepository(
         val vaults = mutableListOf<VaultInfo>()
         val oldNames = previous?.data?.vaults.orEmpty().associate { it.id to it.name }
         for (v in snap.vaults) {
-            // With signed sharing only a vault that passed is opened: one refused, held for consent or
+            // Only a vault that passed is opened: one refused, held for consent or
             // unopened is never shown, filled or saved to.
-            val check = checks?.vaults?.get(v.id)
-            if (checks != null && check !is VaultCheck.Ok) continue
+            val check = checks.vaults[v.id] as? VaultCheck.Ok ?: continue
             val old = previous?.headers?.get(v.id)
             val oldKey = previous?.keys?.get(v.id)
             var name: String? = null
@@ -2346,7 +2344,7 @@ class VaultRepository(
                 oldKey
             } else {
                 try {
-                    val legacy = checks?.legacyAllowed?.invoke(v.id, v.keyEpoch) ?: true
+                    val legacy = checks.legacyAllowed(v.id, v.keyEpoch)
                     account.openVaultKey(v.id, v.wrappedKey, v.keyKind.ifEmpty { VaultInfo.KEY_KIND_ACCOUNT }, (v.keyEpoch ?: 0).toULong(), legacy).also { fresh += it }
                 } catch (_: CoreException) {
                     continue // vault key unavailable (rotated); skip
@@ -2362,8 +2360,7 @@ class VaultRepository(
             }
             keys[v.id] = key
             headers[v.id] = v
-            val trust = (check as? VaultCheck.Ok)?.trust ?: VaultTrust.Unchecked
-            vaults += VaultInfo(v.id, shown, role, v.keyKind.ifEmpty { VaultInfo.KEY_KIND_ACCOUNT }, v.keyEpoch, v.rotationPending == 1L, trust)
+            vaults += VaultInfo(v.id, shown, role, v.keyKind.ifEmpty { VaultInfo.KEY_KIND_ACCOUNT }, v.keyEpoch, v.rotationPending == 1L, check.trust)
         }
         val before = previous?.data?.let { it.entries + it.trash }.orEmpty().associateBy { it.id }
         val entries = mutableListOf<Entry>()
@@ -2485,7 +2482,7 @@ class VaultRepository(
             val name = if (previousNames.containsKey(key)) previousNames[key] else invitationName(account, inv)
             names[key] = name
             name
-        }.map { inv -> checks?.invitations?.get(inv.vaultId)?.let { inv.copy(trust = it) } ?: inv }
+        }.map { inv -> checks.invitations[inv.vaultId]?.let { inv.copy(trust = it) } ?: inv }
         return Opened(
             VaultData(
                 entries, vaults, snap.revision, invitations = invitations, rolledBack = rolledBack, keptNewer = keptNewer,
@@ -2508,7 +2505,7 @@ class VaultRepository(
         val invitations: Map<String, InvitationTrust>,
         val legacyAllowed: (String, Long?) -> Boolean,
         /** The identity record this session uploaded, for a copy whose `user.identity` is still null. */
-        val identityRecord: String? = null,
+        val identityRecord: String?,
         /**
          * What signed sharing writes for an answer that is kept (called once the copy passed its other
          * checks, never for one that is refused): accepted vaults the server stopped listing are
@@ -2516,7 +2513,7 @@ class VaultRepository(
          * version this session wrote at this sync (null: none), for a copy whose `user.key_pins_seq`
          * was read before the write.
          */
-        val commit: (suspend () -> Long?)? = null,
+        val commit: suspend () -> Long?,
     )
 
     /** [snap] with [record] as `user.identity` when it lists none (the sync answer was read before the upload). */
@@ -2543,15 +2540,6 @@ class VaultRepository(
 
     /** Signed sharing of the active account (own fingerprint, refused vaults, changed identities, pinned people, vaults to consent to). */
     val sharing: StateFlow<SharingStatus> = _sharing.asStateFlow()
-
-    /**
-     * Whether account [id] checks signed sharing: always. This app only uses servers that sign
-     * shares ([ServerSupport]), so the checks never wait for the server's `/api/config` to say so
-     * (a server that breaks or changes its feature list can't switch them off, on a new phone
-     * either); a server that then sends nothing signed gets its shared vaults refused.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    private fun signedSharingOn(id: String, session: Session, online: Boolean, snap: SyncSnapshot? = null): Boolean = true
 
     /** The signed sharing of [session] (made once per unlock, on account [id]'s requests and this phone's memory). */
     private suspend fun sharingFor(id: String, session: Session): SharingSession {
@@ -2622,15 +2610,13 @@ class VaultRepository(
      * Signed sharing for a copy about to be shown: the account named must be this one, its identity
      * and key pins brought up to date ([online]: from the server; else this phone's copies, and newer
      * rosters can't be fetched), the vaults of the first signed sync grandfathered, every vault's key
-     * and every invitation checked, new pins written. Null when the account's server doesn't sign
-     * shares (nothing is checked, as before).
+     * and every invitation checked, new pins written. Always: this app only uses servers that sign
+     * shares ([ServerSupport]), so the checks never wait for the server's `/api/config` to say so
+     * (a server that breaks or changes its feature list can't switch them off, on a new phone
+     * either); a server that then sends nothing signed gets its shared vaults refused.
      */
-    private suspend fun verifySharing(id: String, session: Session, snap: SyncSnapshot, online: Boolean, sharedBefore: Set<String>, fromServer: Boolean): SharingChecks? {
-        if (!signedSharingOn(id, session, online, snap)) {
-            if (id == activeId()) _sharing.value = SharingStatus()
-            return null
-        }
-        return withContext(Dispatchers.Default) {
+    private suspend fun verifySharing(id: String, session: Session, snap: SyncSnapshot, online: Boolean, sharedBefore: Set<String>, fromServer: Boolean): SharingChecks =
+        withContext(Dispatchers.Default) {
             val sh = sharingFor(id, session)
             try {
                 sh.refresh(snap.user, online)
@@ -2691,7 +2677,6 @@ class VaultRepository(
             }
             SharingChecks(vaults, invitations, { vid, epoch -> sh.legacyAllowed(vid, epoch) }, sh.uploadedRecord, commit)
         }
-    }
 
     /** Write changed key pins; a failure leaves them for the next sync. */
     private suspend fun savePinsQuietly(sh: SharingSession) {
@@ -4188,7 +4173,7 @@ class VaultRepository(
             val header = vaultHeaders[vaultId] ?: return Rotation.Skipped
             val oldKey = vaultKeys[vaultId] ?: return Rotation.Skipped
             val oldEpoch = header.keyEpoch
-            val sh = session.sharing?.takeIf { signedSharingOn(id, session, online = true) }
+            val sh = session.sharing
             // Round 5 Info: no key replacement (own vaults included) without loaded, readable key pins.
             sh?.requireReadyToReplace()
             val me = sh?.me ?: session.accountId

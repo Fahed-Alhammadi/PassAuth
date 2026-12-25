@@ -98,7 +98,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.passauth.app.data.EmergencyKit
-import io.passauth.app.data.MasterPasswordRules
 import io.passauth.app.data.PolicyRules
 import io.passauth.app.data.QrEncoder
 import io.passauth.app.data.TwoStepGate
@@ -118,7 +117,6 @@ import io.passauth.app.ui.SecureWindow
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.auth.StrengthMeter
 import io.passauth.app.ui.components.Alert
-import io.passauth.app.ui.components.AlertKind
 import io.passauth.app.ui.components.CardSection
 import io.passauth.app.ui.components.CheckRow
 import io.passauth.app.ui.components.ErrorText

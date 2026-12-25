@@ -1,5 +1,5 @@
 [versions]
-# Newest stable releases that still build against compileSdk 36 (newer AndroidX/OkHttp releases require 37).
+# Newest stable releases (compileSdk: app/build.gradle.kts).
 agp = "9.5.3"
 kotlin = "2.5.0"
 composeBom = "2026.12.00"
@@ -19,14 +19,12 @@ okhttp = "5.5.1"
 jna = "5.19.1"
 camerax = "1.7.0"
 zxing = "3.5.4"
-# 2.10.x is the last WorkManager line for compileSdk 36.
 work = "2.12.0"
-# Auth Tab (1.9+) for two-step sign-in on the server's key page; 1.10.0 still builds against compileSdk 36.
+# Auth Tab (1.9+) for two-step sign-in on the server's key page.
 browser = "1.10.0"
-# Sign-in request notifications (FCM). firebase-messaging alone (no BoM, no analytics): 26.0.2 is the
-# newest release; its AARs and androidx dependencies still build against compileSdk 36.
+# Sign-in request notifications (FCM): firebase-messaging alone (no BoM, no analytics).
 firebaseMessaging = "26.0.3"
-# GoogleApiAvailability (phones without Google Play services hide the offer); the version messaging 26.0.2 uses.
+# GoogleApiAvailability (phones without Google Play services hide the offer); at least the version messaging uses (18.9.0 in 26.0.3).
 playServicesBase = "18.11.1"
 junit = "4.13.2"
 

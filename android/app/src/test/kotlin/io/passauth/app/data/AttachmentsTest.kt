@@ -80,8 +80,6 @@ class AttachmentsTest {
     fun keepsIdsAsWritten() {
         val upper = a.uppercase()
         assertEquals(upper, Attachments.read(item(listOf(obj("id" to upper, "name" to "a", "size" to 1, "key" to "k"))))[0].id)
-        assertTrue(Attachments.sameId(upper, a))
-        assertFalse(Attachments.sameId(a, b))
     }
 
     @Test

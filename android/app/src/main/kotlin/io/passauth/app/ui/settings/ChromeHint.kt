@@ -20,7 +20,7 @@ import io.passauth.app.ui.theme.PassAuthTheme
 /**
  * Chrome fills through a separate autofill service only when "Autofill using another service" is
  * on in Chrome's own settings; Android's choice alone isn't enough. Shown only when Chrome is
- * installed (Settings → Autofill and the first-launch setup screen). [refresh]: re-read after
+ * installed (Settings → Autofill). [refresh]: re-read after
  * PassAuth comes back to the front.
  */
 @Composable

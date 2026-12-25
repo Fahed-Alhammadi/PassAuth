@@ -40,7 +40,7 @@ class MainActivity : SecureActivity() {
 
     private fun handle(intent: Intent?) {
         // The "AutofillSettings" alias is the settings activity of the autofill service and the passkey provider.
-        if (intent?.component?.className?.endsWith(".AutofillSettings") == true || intent?.getBooleanExtra(EXTRA_AUTOFILL_SETTINGS, false) == true) {
+        if (intent?.component?.className?.endsWith(".AutofillSettings") == true) {
             requestedRoute.value = Route.Settings("autofill")
         }
         // A sign-in request notification was tapped: ask for the open requests (after unlock when locked).
@@ -52,9 +52,5 @@ class MainActivity : SecureActivity() {
     override fun onResume() {
         super.onResume()
         lifecycleScope.launch { runCatching { graph.repo.refreshIfStale() } }
-    }
-
-    companion object {
-        const val EXTRA_AUTOFILL_SETTINGS = "io.passauth.app.AUTOFILL_SETTINGS"
     }
 }

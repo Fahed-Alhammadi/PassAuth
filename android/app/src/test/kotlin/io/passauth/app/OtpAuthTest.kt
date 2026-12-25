@@ -79,12 +79,4 @@ class OtpAuthTest {
         assertArrayEquals("f".toByteArray(), OtpAuth.decodeBase32("MY"))
         assertNull(OtpAuth.decodeBase32(""))
     }
-
-    @Test
-    fun usableValues() {
-        assertTrue(OtpAuth.isUsable(null))
-        assertTrue(OtpAuth.isUsable(""))
-        assertTrue(OtpAuth.isUsable("JBSWY3DPEHPK3PXP"))
-        assertTrue(!OtpAuth.isUsable("hello world"))
-    }
 }

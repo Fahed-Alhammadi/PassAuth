@@ -32,19 +32,20 @@ class SendsTest {
         assertEquals("https://vault.example.com/send/x", Sends.maskedLink("https://vault.example.com/send/x"))
     }
 
+    /** What the server limits: version byte, 24-byte nonce, the text and 16-byte tag (one marker byte more in v2), in unpadded base64url. */
+    private fun encryptedFieldLength(plainBytes: Int, v2: Boolean = false): Int =
+        Math.ceil((1 + 24 + plainBytes + 16 + (if (v2) 1 else 0)) * 4 / 3.0).toInt()
+
     @Test
-    fun measuresTheEncryptedTextAsTheServerDoes() {
-        // 1 version byte, 24-byte nonce, the text, 16-byte tag, in unpadded base64url.
-        assertEquals(Math.ceil(41 * 4 / 3.0).toInt(), Sends.encryptedFieldLength(0))
-        assertEquals(Math.ceil(46 * 4 / 3.0).toInt(), Sends.encryptedFieldLength(5))
+    fun measuresTextInBytes() {
         assertEquals(6, Sends.utf8Length("héllo"))
     }
 
     @Test
     fun knowsTheMostTextThatFits() {
         val max = Sends.maxTextBytes(Sends.DEFAULT_MAX_BYTES)
-        assertTrue(Sends.encryptedFieldLength(max, v2 = true) <= Sends.DEFAULT_MAX_BYTES)
-        assertTrue(Sends.encryptedFieldLength(max + 1, v2 = true) > Sends.DEFAULT_MAX_BYTES)
+        assertTrue(encryptedFieldLength(max, v2 = true) <= Sends.DEFAULT_MAX_BYTES)
+        assertTrue(encryptedFieldLength(max + 1, v2 = true) > Sends.DEFAULT_MAX_BYTES)
         assertEquals(0, Sends.maxTextBytes(10))
     }
 

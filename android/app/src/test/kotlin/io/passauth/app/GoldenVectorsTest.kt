@@ -14,6 +14,8 @@ import io.passauth.app.data.UrlMatcher
 import io.passauth.app.data.VaultData
 import io.passauth.app.data.VaultInfo
 import io.passauth.core.EncryptedItem
+import io.passauth.core.SavedUrl
+import io.passauth.core.matchUrls
 import io.passauth.core.matchesUrl
 import io.passauth.core.normalizeHost
 import io.passauth.core.publicSuffix
@@ -101,10 +103,10 @@ class GoldenVectorsTest {
                 matchesUrl(c.s("page"), c.s("url"), c.s("match"), c.s("defaultMatch"), allowRegex)
             }
             check(failures, "${c.s("match")}/${c.s("defaultMatch")} ${if (allowRegex) "own" else "shared"} ${c.s("page")} vs ${c.s("url")} (${c.s("note")})", c.b("expected"), got)
-            // The same through matchesAny (one call for a login's websites).
+            // The same through the call for many saved websites at once, which autofill uses.
             if (m != null && d != null) {
-                val any = UrlMatcher.matchesAny(c.s("page"), Login(urls = listOf(LoginUrl(c.s("url"), m))), d, allowRegex)
-                check(failures, "matchesAny ${c.s("page")} vs ${c.s("url")} (${c.s("note")})", c.b("expected"), any)
+                val any = matchUrls(c.s("page"), d.wire, listOf(SavedUrl(c.s("url"), m.wire, allowRegex))).single()
+                check(failures, "matchUrls ${c.s("page")} vs ${c.s("url")} (${c.s("note")})", c.b("expected"), any)
             }
         }
         if (cases("urlMatch").none { !it.b("allowRegex") }) failures += "no shared-vault urlMatch cases"
