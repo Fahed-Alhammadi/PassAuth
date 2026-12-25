@@ -75,6 +75,8 @@ const v = vi.hoisted(() => {
     login: async () => ({ done: true }),
     verifyTwoFactor: nothing,
     sendTwoFactorEmail: nothing,
+    pendingSignIn: () => null,
+    dropPendingSignIn: () => {},
     unlock: nothing,
     sync: nothing,
     generate: async () => "generated",
@@ -199,6 +201,10 @@ test("S2: which requests restart the vault timeout (reading never does; unlockin
     "setServer",
     "email2fa",
     "twoStepKey:status",
+    "signIn:pending",
+    "signIn:window",
+    "signIn:cancel",
+    "generated:list",
     "twoStepKey:cancel",
     "signInRequests",
     "files:missing",
@@ -211,6 +217,7 @@ test("S2: which requests restart the vault timeout (reading never does; unlockin
     "fill",
     "copy",
     "copyField",
+    "copyGenerated",
     "generate",
     "createItem",
     "updateItem",
@@ -274,6 +281,9 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
     login: { email: "alex@example.com", password: "pw" },
     verify2fa: { token: "t", provider: "totp", code: "123456", remember: false },
     email2fa: { token: "t" },
+    "signIn:pending": {},
+    "signIn:window": { windowId: 1 },
+    "signIn:cancel": {},
     "twoStepKey:start": { email: "alex@example.com", challenge: { token: "t", providers: ["passkey"], keyPage: true }, remember: false },
     "twoStepKey:status": {},
     "twoStepKey:cancel": {},
@@ -296,6 +306,8 @@ const REQUESTS: Record<string, Record<string, Record<string, unknown>>> = {
     "neverSave:remove": { domain: "example.com" },
     copy: { text: "hello" },
     copyField: { id: "e1", field: "password" },
+    copyGenerated: { text: "generated" },
+    "generated:list": {},
     "account:add": {},
     "account:switch": { id: "a1" },
     "account:cancelAdd": {},
@@ -786,4 +798,28 @@ test('save prompt "Edit": edits never apply to "add this site to" (nothing typed
     expect(await fake.deliver({ type: "save:answer", nonce, accept: "save", target: "gmail", edits }, framed("save-prompt.html", 7))).toStrictEqual(NOT_ALLOWED);
     expect(updates).toHaveLength(0);
   });
+});
+
+test("\"Never for this site\" says so in the page, and the popup's list names what is off on the page's site", async () => {
+  expect((await fake.deliver({ type: "page:submitted", username: "alex", password: "pw" }, page(0))).data).toBe(true);
+  const nonce = (fake.session.data.get("save:1") as { nonce: string }).nonce;
+  expect((await fake.deliver({ type: "save:answer", nonce, accept: "never" }, framed("save-prompt.html", 7))).ok).toBe(true);
+  expect(fake.sentToTabs.filter((s) => s.message.type === "toast").at(-1)?.message.text).toBe("PassAuth won't ask to save on example.com. You can change this in PassAuth's settings.");
+  // The lists hold base domains; the page is on a subdomain.
+  await fake.local.set({ hiddenSites: ["example.com"] });
+  const off = async (url: string) => (await fake.deliver({ type: "items", url }, popup)).data.siteOff;
+  expect(await off("https://login.example.com/")).toStrictEqual({ domain: "example.com", hidden: true, neverSave: true });
+  expect(await off("https://example.org/")).toBeUndefined();
+  // With "Ask to save" off everywhere, one site more or less says nothing.
+  await fake.local.set({ settings: { askToSave: false }, hiddenSites: [] });
+  expect(await off("https://example.com/")).toBeUndefined();
+});
+
+test("a card's number and security code are copied by the worker; other fields of an item are refused", async () => {
+  const card = entry("c1", "https://example.com");
+  Object.assign(card.item, { login: null, card: { cardholder_name: "Alex", brand: "", number: "4242", exp_month: "", exp_year: "", code: "123" } });
+  v.data.entries = [card];
+  const copied = async (field: string) => (await fake.deliver({ type: "copyField", id: "c1", field }, popup)).ok;
+  expect([await copied("cardNumber"), await copied("cardCode"), await copied("password"), await copied("cardholder_name")]).toStrictEqual([true, true, false, false]);
+  expect(fake.runtimeMessages.filter((m) => (m as { type: string }).type === "offscreen:copy").map((m) => (m as { text: string }).text)).toStrictEqual(["4242", "123"]);
 });

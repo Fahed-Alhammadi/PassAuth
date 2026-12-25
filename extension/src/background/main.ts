@@ -18,6 +18,7 @@ import { initBadge, pageStateChanged, refreshBadge } from "./badge";
 import { onClipboardAlarm } from "./clipboard";
 import { onCommand } from "./commands";
 import { forgetFillProblem } from "./fill-problems";
+import { forgetGenerated } from "./generated";
 import { forgetTab as forgetMenus } from "./inline-menu";
 import { ensureLive, LIVE_ALARM, liveAccount, onLiveAlarm, stopLive } from "./live-sync";
 import { forgetContextField, onMenuClicked, refreshMenus } from "./menus";
@@ -45,6 +46,7 @@ void migrate();
 vault.setLockCheck(lockCheck);
 vault.setKeysDroppedHandler((id) => {
   dropSavesLogged();
+  void forgetGenerated(id).catch(logged("Forgetting generated passwords"));
   // Lock, sign-out, switch (or this account's session ended): the live-sync socket closes with the keys.
   if (!id || id === liveAccount()) stopLive();
   // Sign-in requests can only be answered while unlocked: they are listed again at the next unlock.

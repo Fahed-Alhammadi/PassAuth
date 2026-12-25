@@ -22,6 +22,9 @@ export const FILL_PROBLEM_PREFIX = "fillProblem:";
 /** chrome.storage.session: popup notices dismissed for this browser session, by kind (`policy`, `invitations`), each the key of the set dismissed. */
 export const DISMISSED_KEY = "popupDismissed";
 
+/** chrome.storage.local: the hint to unlock with a PIN was dismissed or followed (it never shows again in this browser). */
+export const PIN_HINT_KEY = "pinHintDone";
+
 /**
  * chrome.storage.session: an account's sign-ins on other devices waiting for its approval (`signInRequests:<account>`,
  * written by background/sign-in-requests.ts while it is unlocked); the toolbar badge and an open popup follow it.

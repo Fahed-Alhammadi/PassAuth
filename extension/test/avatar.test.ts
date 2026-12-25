@@ -240,7 +240,7 @@ test("an older server (no avatar_seq) never asks for a picture or offers one", a
   server.revision++;
   await vault.sync();
   expect(avatarGets()).toBe(0);
-  expect((await vault.state()).avatarEditable).toBeUndefined();
+  expect((await vault.state()).avatarEditable).toBe(false);
   expect(avatarSeqOf({})).toBeNull();
   expect(avatarSeqOf({ avatar_seq: -1 })).toBeNull();
   expect(avatarSeqOf({ avatar_seq: 4 })).toBe(4);

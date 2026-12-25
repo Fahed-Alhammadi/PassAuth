@@ -28,6 +28,11 @@ export const SIGNED_OUT = "signed_out";
 export const PASSWORD_REQUIRED = "password_required";
 /** The account needs its Secret Key and none is stored in this browser. */
 export const SECRET_KEY_REQUIRED = "secret_key_required";
+/**
+ * Signing in or unlocking failed with the Secret Key kept in this browser: it may have been changed on another device
+ * (or the master password is simply wrong). The popup then also offers a field for the current one.
+ */
+export const STORED_SECRET_KEY_REJECTED = "stored_secret_key_rejected";
 /** This sender may not make this request, or the request is malformed. */
 export const NOT_ALLOWED = "not_allowed";
 /** The inline menu or save prompt this request belongs to is gone (used up, timed out, another page). */
