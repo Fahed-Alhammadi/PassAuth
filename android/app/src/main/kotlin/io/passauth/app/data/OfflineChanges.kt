@@ -119,7 +119,6 @@ object OfflineChanges {
     const val TRASHED_OFFLINE = "This item is in the trash. Restoring it needs a connection."
     const val UNREADABLE = "PassAuth couldn't read the changes waiting on this device. Try again once you're online."
     const val SIGN_IN_STOPPED = "You weren't signed in. The waiting changes are still on this phone."
-    const val SAME_ACCOUNT_KEEPS = "They are kept only if you sign in to the same account again."
     const val FILES_STAY = "The attached files stay with the original item. The new item doesn't have them."
     const val FILES_GONE = "The attached files were deleted with the item. The new item doesn't have them."
     const val WAITING = "Waiting to sync"
@@ -155,6 +154,18 @@ object OfflineChanges {
         count == 1 -> "1 change hasn't been sent and will be lost."
         else -> "$count changes haven't been sent and will be lost."
     }
+
+    /** Change server on the sign-in page: nothing is deleted yet, and the same account finds its changes again. */
+    fun changeServerWarning(count: Int): String? = when {
+        count <= 0 -> null
+        count == 1 -> "1 change hasn't been sent. It's kept only if you sign in to the same account again."
+        else -> "$count changes haven't been sent. They're kept only if you sign in to the same account again."
+    }
+
+    /** Whose the changes are that signing in to another account would delete. */
+    fun othersChanges(count: Int): String =
+        if (count == 1) "It belongs to another account that was signed in on this phone. To send it, sign in to that account instead."
+        else "They belong to another account that was signed in on this phone. To send them, sign in to that account instead."
 
     /**
      * Does a write that failed with [e] wait in the list? Only when the server didn't answer (no

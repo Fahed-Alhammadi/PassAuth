@@ -339,6 +339,11 @@ class OfflineChangesTest {
         assertNull(OfflineChanges.lostWarning(0))
         assertEquals("1 change hasn't been sent and will be lost.", OfflineChanges.lostWarning(1))
         assertEquals("3 changes haven't been sent and will be lost.", OfflineChanges.lostWarning(3))
+        assertNull(OfflineChanges.changeServerWarning(0))
+        assertEquals("1 change hasn't been sent. It's kept only if you sign in to the same account again.", OfflineChanges.changeServerWarning(1))
+        assertTrue(OfflineChanges.changeServerWarning(3)!!.startsWith("3 changes haven't been sent. They're kept"))
+        assertTrue(OfflineChanges.othersChanges(1).startsWith("It belongs"))
+        assertTrue(OfflineChanges.othersChanges(2).startsWith("They belong"))
     }
 
     @Test

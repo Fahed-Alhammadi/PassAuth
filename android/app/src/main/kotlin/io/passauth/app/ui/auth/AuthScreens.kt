@@ -246,7 +246,7 @@ fun LoginScreen(ctx: UiCtx) {
     }
     if (changingServer) {
         // The list still belongs to the account: signing in to it again (the server only moved) keeps it.
-        val warning = OfflineChanges.lostWarning(state.pendingChanges)?.let { "$it ${OfflineChanges.SAME_ACCOUNT_KEEPS}" }
+        val warning = OfflineChanges.changeServerWarning(state.pendingChanges)
         return SetupScreen(ctx, initial = state.server, warning = warning, onCancel = { changingServer = false }, onConnected = { changingServer = false })
     }
     if (creating || vm.made != null) {
@@ -760,7 +760,7 @@ fun LostChangesSheet(ctx: UiCtx) {
         },
     ) {
         OfflineChanges.lostWarning(q.count)?.let { io.passauth.app.ui.components.WarningNote(it) }
-        PromptText("They belong to another account that was signed in on this phone. To send them, sign in to that account instead.")
+        PromptText(OfflineChanges.othersChanges(q.count))
     }
 }
 
