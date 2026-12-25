@@ -163,9 +163,13 @@ describe("device memory", () => {
     updateMemory(s, scope, { vaults: { v1: { roster: roster(3) } } });
     // The keys sealed to someone add up, the oldest drop, and another write keeps them.
     updateMemory(s, scope, { vaults: { v9: { given: ["k0"] } } });
-    updateMemory(s, scope, { vaults: { v9: { given: ["k0", ...Array.from({ length: 16 }, (_, i) => `k${i + 1}`)] } } });
+    updateMemory(s, scope, { vaults: { v9: { given: Array.from({ length: 64 }, (_, i) => `k${i + 1}`) } } });
     updateMemory(s, scope, { vaults: { v9: { signed: true } } });
-    expect(readMemory(s, scope).vaults.v9).toEqual({ signed: true, given: Array.from({ length: 16 }, (_, i) => `k${i + 1}`) });
+    expect(readMemory(s, scope).vaults.v9).toEqual({ signed: true, given: Array.from({ length: 64 }, (_, i) => `k${i + 1}`) });
+    // One given again is the newest: it doesn't drop next.
+    updateMemory(s, scope, { vaults: { v9: { given: ["k1"] } } });
+    updateMemory(s, scope, { vaults: { v9: { given: ["k65"] } } });
+    expect(readMemory(s, scope).vaults.v9.given).toEqual([...Array.from({ length: 62 }, (_, i) => `k${i + 3}`), "k1", "k65"]);
     expect(readMemory(s, scope).vaults.v1.roster).toBe(roster(3));
     expect(readMemory(s, trustScope("https://vault.example", "u2"))).toEqual({ on: false, own: null, vaults: {}, generated: [] });
   });

@@ -1377,6 +1377,112 @@ describe("emergency access after sharing (web, real core)", () => {
     }
   });
 
+  /** Confirming fails and nothing is wrapped, on the device that knows the vault and on a new one with the key pins. */
+  async function neverGiven(g: ReturnType<typeof routes>) {
+    for (const device of ["same", "new"]) {
+      if (device === "new") storage.clear();
+      await signIn("alice").catch(() => {});
+      await expect(confirmContact(g), device).rejects.toThrow();
+      expect([access.status, access.wraps.size], device).toEqual(["accepted", 0]);
+    }
+  }
+  /** The server drops everyone else from its members list. */
+  const onlyAlice = () => {
+    for (const u of w.vault.members.keys()) if (u !== id("alice")) w.vault.members.delete(u);
+    w.revision++;
+  };
+  const alicesKey = () => accounts.get("alice")!.account.openVaultKey(vid(), v.vault.wrappedKey, "account", 0, true);
+
+  it("a lying server: the old key and list, the old key with the new list, the new key with the old list, or no list", async () => {
+    type Vault = World["vault"];
+    const lies: Record<string, (old: Vault, now: Vault) => Vault> = {
+      "old state": (old) => old,
+      "old key, new list": (old, now) => ({ ...now, members: old.members, items: old.items, meta: old.meta }),
+      "new key, old list": (old, now) => ({ ...now, rosters: old.rosters }),
+      "old state, no list": (old) => ({ ...old, rosters: [] }),
+      "new key, no list": (_, now) => ({ ...now, rosters: [] }),
+      "history cut": (_, now) => ({ ...now, rosters: now.rosters.slice(1) }),
+    };
+    for (const [name, lie] of Object.entries(lies)) {
+      newWorld([]);
+      const g = routes();
+      await signIn("alice");
+      await share("carol");
+      await syncNow();
+      const copy = (): Vault => ({ ...w.vault, rosters: [...w.vault.rosters], members: new Map(w.vault.members), items: new Map(w.vault.items) });
+      const old = copy();
+      await removeMember(vid(), id("carol"));
+      await syncNow();
+      w.vault = lie(old, copy());
+      onlyAlice();
+      await neverGiven(g).catch((e: unknown) => {
+        throw new Error(`${name}: ${String(e)}`);
+      });
+    }
+  });
+
+  it("a lying server: a list signed by someone else, naming a foreign owner, or not signed", async () => {
+    const list = (signer: string, members: [string, string][], previous: string | null = null, epoch = 0) => {
+      const a = accounts.get(signer)!;
+      const s = a.account.openSigningIdentity(a.record);
+      const key = alicesKey();
+      const rows = members.map(([n, role]) => ({ ...pub(n), role, email: EMAIL[n] })) as core.RosterMemberInput[];
+      try {
+        return s.signRoster(key, vid(), previous, epoch, rows, core.rosterReview(vid(), previous, s.publicIdentity(), rows, null).digest);
+      } finally {
+        key.free();
+        s.free();
+      }
+    };
+    const both = list("alice", [["alice", "owner"], ["carol", "admin"]]);
+    const edit = (json: string, patch: Record<string, unknown>) => JSON.stringify({ ...(JSON.parse(json) as object), ...patch });
+    const onlyMe = (JSON.parse(both) as { members: { user_id: string }[] }).members.filter((m) => m.user_id === id("alice"));
+    const lies: Record<string, string[]> = {
+      "foreign owner": [list("carol", [["carol", "owner"], ["alice", "admin"]])],
+      "signed by the admin": [both, list("carol", [["alice", "owner"], ["carol", "admin"]], both)],
+      "carol cut out of the signed list": [edit(both, { members: onlyMe })],
+      "signature missing": [edit(both, { members: onlyMe, signature: "" })],
+      "the owner's list after a foreign one": [list("carol", [["carol", "owner"], ["alice", "admin"]]), edit(both, { version: 2, members: onlyMe })],
+    };
+    for (const [name, rosters] of Object.entries(lies)) {
+      newWorld([]);
+      const g = routes();
+      w.vault.rosters = rosters;
+      await neverGiven(g).catch((e: unknown) => {
+        throw new Error(`${name}: ${String(e)}`);
+      });
+    }
+  });
+
+  it("a replacement that sealed the new key to someone and was answered with an error: that key isn't given to a contact", async () => {
+    for (const parts of [false, true]) {
+      newWorld([]);
+      const g = routes();
+      if (parts) large();
+      legacyShare("carol", "read");
+      await signIn("alice");
+      const answer = h.handler!;
+      h.handler = async (path, opts) => {
+        const out = await answer(path, opts);
+        // Carried out, and Carol has the key; the answer says it failed.
+        if (path.endsWith(parts ? "/commit" : "/rotate")) throw err(400, "bad_request");
+        return out;
+      };
+      await expect(confirming((c) => rotateVaultKey(vid(), { confirmed: c }))).rejects.toThrow();
+      h.handler = answer;
+      expect([w.vault.epoch, w.vault.rosters.length]).toEqual([1, 1]);
+      // Then the server hides her and the list: the vault looks never shared.
+      w.vault.rosters = [];
+      onlyAlice();
+      await signIn("alice");
+      await expect(confirmContact(g)).rejects.toThrow("someone who was in it may still know its key");
+      expect(access.wraps.size).toBe(0);
+      await rotateVaultKey(vid());
+      await confirmContact(g);
+      expect(access.status).toBe("confirmed");
+    }
+  });
+
   it("a contact confirmed before gets the vault again at the next fill", async () => {
     const g = routes();
     await signIn("alice");

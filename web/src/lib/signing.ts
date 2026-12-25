@@ -241,8 +241,8 @@ export interface VaultMemory {
   roster?: string;
   signed?: boolean;
   /**
-   * Ids of the keys this device sealed to someone else, or tried to (newest last, at most 16): written before the
-   * request, so a share whose answer says it failed is remembered too. Emergency access never gives such a key out.
+   * Ids of the keys this device sealed to someone else, or tried to (newest last, at most 64): written before the
+   * request, so a share or a key replacement whose answer says it failed is remembered too. Emergency access never gives such a key out.
    */
   given?: string[];
 }
@@ -356,8 +356,8 @@ function newerRoster(a: string | undefined, b: string | undefined): string | und
   return (rosterNumbers(b)?.version ?? -1) > (rosterNumbers(a)?.version ?? -1) ? b : a;
 }
 
-/** Of a vault's keys only the one in use matters: the oldest ids drop. */
-const GIVEN_MAX = 16;
+/** Of a vault's keys only the one in use matters: the oldest ids drop. Key replacements that failed count too, so it is ample. */
+const GIVEN_MAX = 64;
 
 export interface MemoryPatch {
   on?: boolean;
@@ -387,7 +387,8 @@ export function updateMemory(store: KeyValueStore, scope: string, patch: MemoryP
   for (const [id, v] of Object.entries(patch.vaults ?? {})) {
     const have = m.vaults[id] ?? {};
     const roster = newerRoster(have.roster, v.roster);
-    const given = [...new Set([...(have.given ?? []), ...(v.given ?? [])])].slice(-GIVEN_MAX);
+    // One given again is the newest again.
+    const given = [...(have.given ?? []).filter((k) => !v.given?.includes(k)), ...new Set(v.given ?? [])].slice(-GIVEN_MAX);
     m.vaults[id] = { ...(roster ? { roster } : {}), ...(have.signed || v.signed ? { signed: true } : {}), ...(given.length ? { given } : {}) };
   }
   if (patch.generated && !m.generated.includes(patch.generated)) m.generated = [...m.generated, patch.generated].slice(-GENERATED_MAX);

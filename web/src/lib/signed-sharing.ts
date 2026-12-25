@@ -2122,6 +2122,8 @@ export function signedRotationKeys(
   newEpoch: number,
 ): { keys: { user_id: string; wrapped_key: string; key_kind: "account" | "sealed"; signature?: string }[]; roster: string } {
   const { s, identity } = signer();
+  // Before it is sent, like a share: a server that stored it could say it failed, then hide the others and the list.
+  if (plan.rows.some((m) => m.user_id !== s.accountId)) rememberGiven(vaultId, fresh);
   const keys = plan.rows.map((m) => {
     if (m.user_id === s.accountId) return { user_id: m.user_id, wrapped_key: ownWrap, key_kind: "account" as const };
     const share = identity.sealAndSignShare(fresh, vaultId, identityOf(m), m.role, newEpoch);
