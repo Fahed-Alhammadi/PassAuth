@@ -18,6 +18,7 @@ import {
   type OfflineChange,
   type Resolution,
 } from "../lib/offline-changes";
+import { readAttachments } from "../lib/attachments";
 import { isTrashed, type Item, type VaultEntry } from "../lib/types";
 import { conflictView, deleteOfflineChanges, discardChange, dismissOfflineNotice, getState, logout, offlineChangesOn, pendingChangeCount, resolveChange, useVault } from "../lib/vault";
 import { ConfirmDialog, ErrorText, Icon, Modal, SheetActions, toast } from "./ui";
@@ -241,10 +242,12 @@ export function ConflictSheet({ itemId, onClose }: { itemId: string; onClose: ()
     if (!changeOf(offlineChanges, itemId) && !busy) onClose();
   }, [offlineChanges, itemId, busy, onClose]);
   if (!view) return null;
-  const picked = answer ?? choices[0];
+  const picked = answer && choices.includes(answer) ? answer : choices[0];
   const mine = view.change.item;
   const other = view.other?.item ?? null;
   const name = mine?.name || other?.name || "Untitled";
+  // Attached files stay where they are: a new item can't take them along.
+  const filesStay = (picked === "keep-both" || picked === "save-new") && readAttachments(mine).length > 0;
   const subtitle =
     view.moved
       ? view.kind === "trash"
@@ -252,6 +255,8 @@ export function ConflictSheet({ itemId, onClose }: { itemId: string; onClose: ()
         : "Moved to another vault on another device while you changed it here."
       : view.kind === "deleted"
       ? "Deleted on another device while you changed it here."
+      : view.kind === "trashed"
+      ? "Moved to the trash on another device while you changed it here."
       : view.kind === "trash"
         ? "You moved it to the trash here. It was changed on another device."
         : "Changed here and on another device.";
@@ -270,12 +275,12 @@ export function ConflictSheet({ itemId, onClose }: { itemId: string; onClose: ()
   }
 
   return (
-    <Modal title={view.moved ? "Moved on another device" : "Changed on another device"} subtitle={`${name} · ${subtitle}`} icon="sync" onClose={() => !busy && onClose()}>
+    <Modal title={view.moved ? "Moved on another device" : view.kind === "trashed" ? "Moved to the trash on another device" : "Changed on another device"} subtitle={`${name} · ${subtitle}`} icon="sync" onClose={() => !busy && onClose()}>
       <div className="stack-s" data-conflict-sheet={view.kind}>
         <Compare
           mine={mine}
           other={other}
-          mineNote={view.kind === "trash" ? "Moved to the trash" : view.kind === "deleted" ? "Changed" : undefined}
+          mineNote={view.kind === "trash" ? "Moved to the trash" : view.kind === "deleted" || view.kind === "trashed" ? "Changed" : undefined}
           otherNote={view.moved ? "In another vault" : view.kind === "deleted" ? "Deleted" : view.other && isTrashed(view.other) ? "In the trash" : view.kind === "trash" ? "Changed" : undefined}
         />
         <div className="choices choices-plain" role="radiogroup" aria-label="Which version to keep">
@@ -289,6 +294,13 @@ export function ConflictSheet({ itemId, onClose }: { itemId: string; onClose: ()
             </label>
           ))}
         </div>
+        {filesStay && (
+          <p className="small muted" role="note">
+            {view.kind === "deleted" && !view.moved
+              ? "The attached files were deleted with the item. The new item doesn't have them."
+              : "The attached files stay with the original item. The new item doesn't have them."}
+          </p>
+        )}
         <ErrorText error={error} />
         <SheetActions
           quiet={
