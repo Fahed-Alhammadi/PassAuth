@@ -57,6 +57,9 @@ class ServerAccount(val id: String, email: String, var bundle: JsonObject) {
     val invitations = mutableListOf<JsonObject>()
     val rotations = mutableListOf<JsonObject>()
 
+    /** The rows of `GET /vaults/{id}/members` by vault; none: this account alone. */
+    val members = mutableMapOf<String, List<JsonObject>>()
+
     val vaults = mutableListOf<JsonObject>()
     val items = linkedMapOf<String, JsonObject>()
     var identity: JsonElement = JsonNull
@@ -239,7 +242,7 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
         val v = a.vaults[at]
         return when (parts.getOrNull(1)) {
             "members" -> buildJsonObject {
-                put("members", JsonArray(listOf(buildJsonObject { put("user_id", a.id); put("role", "owner"); put("email", a.email) })))
+                put("members", JsonArray(a.members[parts[0]] ?: listOf(buildJsonObject { put("user_id", a.id); put("role", "owner"); put("email", a.email) })))
                 put("key_epoch", v.long("key_epoch"))
                 put("member_roster_seq", 0)
             }

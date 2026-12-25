@@ -1,11 +1,19 @@
 package io.passauth.app.data
 
 import io.passauth.core.Account
+import io.passauth.core.SigningIdentity
+import io.passauth.core.newId
+import io.passauth.core.pinSet
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -367,5 +375,81 @@ class EmailChangeTest {
         assertEquals("To change your email address, use the web vault.", EmailChangeText.WHERE)
         assertEquals("https://vault.example.com/settings/account", EmailChangeText.page("https://vault.example.com"))
         assertEquals("https://example.com/pass/settings/account", EmailChangeText.page("https://example.com/pass/"))
+    }
+
+    // -------------------------------------------- other people's addresses
+
+    /** Someone else with keys of their own, as the server lists them. */
+    private fun person(name: String): Triple<ServerAccount, SigningIdentity, JsonObject> {
+        val (a, account, _) = server.addAccount("$name@old.example", PASSWORD)
+        val identity = account.newSigningIdentity().identity
+        return Triple(a, identity, AppJson.parseToJsonElement(identity.publicIdentityJson()).jsonObject)
+    }
+
+    private fun moveTo(identity: SigningIdentity, email: String) = AppJson.parseToJsonElement(identity.signEmailJson(email, 1u))
+
+    private fun JsonObject.with(vararg more: Pair<String, JsonElement>) = JsonObject(this + more)
+
+    private fun invitation(share: JsonElement, by: JsonElement) = buildJsonObject {
+        put("vault_id", newId()); put("role", "read"); put("wrapped_key", "k"); put("meta", "m"); put("key_epoch", 0); put("share", share); put("invited_by", by)
+    }
+
+    /**
+     * Bob knows Alice, who moved. A sync notes that before anyone's keys are checked: the stranger whom the server puts at
+     * her new address, listed first, is a conflict. A copy a locked refresh left moves nothing.
+     */
+    @Test
+    fun aSyncNotesTheSharersMovesBeforeItChecksAnyone() = phone().run {
+        val (alice, aliceKeys, aliceRow) = person("alice")
+        val (_, _, stranger) = person("stranger")
+        val (bob, account, _) = server.addAccount(OLD, PASSWORD)
+        bob.keyPins = account.sealKeyPins(pinSet(null, aliceRow.toString(), alice.email, true, 1), 1u)
+        bob.keyPinsSeq = 1
+        signIn(server, OLD, PASSWORD)
+        repo.sync()
+        repo.lock()
+        val moved = "alice@new.example"
+        bob.invitations += invitation(
+            buildJsonObject { put("signature", "x"); put("signer", stranger.with("email" to JsonPrimitive(moved))); put("signer_deleted", false) }, JsonNull,
+        )
+        bob.invitations += invitation(JsonNull, aliceRow.with("id" to JsonPrimitive(alice.id), "email" to JsonPrimitive(moved), "name" to JsonPrimitive("Alice"), "email_statement" to moveTo(aliceKeys, moved)))
+        bob.revision++
+        repo.refreshAllCaches()
+        server.on = { _, _ -> throw java.io.IOException("offline") }
+        repo.unlock(PASSWORD, null)
+        until("the refreshed copy is shown") { repo.vault.value?.let { it.offline && it.invitations.size == 2 } == true }
+        assertTrue(repo.sharing.value.changed.isEmpty())
+
+        server.on = { _, _ -> }
+        repo.sync()
+        val conflict = repo.sharing.value.changed.single()
+        assertTrue(conflict.conflict)
+        assertEquals(SignedSharing.text(stranger, "user_id"), conflict.userId)
+        val pins = account.openKeyPins(bob.keyPins!!, bob.keyPinsSeq.toULong())
+        assertEquals(moved, SignedSharing.text(SignedSharing.movedOf(SignedSharing.pinOf(pins, alice.id)), "email"))
+    }
+
+    /** The members of a vault that gets a new key: their moves are noted before the review, with no alarm. */
+    @Test
+    fun aKeyReplacementNotesTheMembersMovesBeforeTheReview() = phone().run {
+        val (alice, aliceKeys, aliceRow) = person("alice")
+        val (bob, account, _) = server.addAccount(OLD, PASSWORD)
+        bob.keyPins = account.sealKeyPins(pinSet(null, aliceRow.toString(), alice.email, true, 1), 1u)
+        bob.keyPinsSeq = 1
+        val team = server.addVault(bob, account, "Team")
+        signIn(server, OLD, PASSWORD)
+        repo.sync()
+        val moved = "alice@new.example"
+        val own = AppJson.parseToJsonElement(account.openSigningIdentity(bob.identity.toString()).publicIdentityJson()).jsonObject
+        bob.members[team] = listOf(
+            own.with("role" to JsonPrimitive("owner"), "email" to JsonPrimitive(OLD), "email_statement" to JsonNull),
+            aliceRow.with("role" to JsonPrimitive("read"), "email" to JsonPrimitive(moved), "email_statement" to moveTo(aliceKeys, moved)),
+        )
+        val member = repo.rotateVaultKeys(listOf(team)).reviews.single().members.single { it.userId == alice.id }
+        assertEquals(PinState.Match, member.pin)
+        assertEquals("alice@old.example", member.email)
+        assertEquals(moved, member.usesNow)
+        assertNull(member.listedEmail)
+        assertTrue(repo.sharing.value.changed.isEmpty())
     }
 }
