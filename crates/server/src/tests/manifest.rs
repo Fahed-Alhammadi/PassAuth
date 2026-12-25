@@ -49,14 +49,14 @@ fn manifest_keepers_are_known_apps_at_their_first_release() {
 }
 
 /// An account whose only session is an app that keeps manifests.
-async fn member(app: &Router, email: &str) -> (Client, String) {
+pub(super) async fn member(app: &Router, email: &str) -> (Client, String) {
     let pw = "pw-manifest-1";
     let c = register(app, email, pw).await;
     let t = session_as(app, email, pw, Some(NEW_APP)).await;
     (c, t)
 }
 
-fn entry(id: &str, trashed: bool, body: &Value) -> Entry {
+pub(super) fn entry(id: &str, trashed: bool, body: &Value) -> Entry {
     Entry::new(id, trashed, body["data"].as_str().unwrap())
 }
 
@@ -90,7 +90,7 @@ fn head<'a>(sync: &'a Value, vault: &str) -> Row<'a> {
 }
 
 /// The link of the manifest a sync answer shows (base64url).
-fn link_of(sync: &Value, vault: &str) -> String {
+pub(super) fn link_of(sync: &Value, vault: &str) -> String {
     let h = head(sync, vault);
     manifest::row_link(h.seq, h.prev.unwrap(), h.sealed.unwrap()).unwrap()
 }
@@ -145,7 +145,11 @@ fn accepted(sync: &Value, (vault, key): (&str, &SymmetricKey)) -> Option<Seen> {
 }
 
 /// What an app concludes about `vault` from one sync answer alone.
-fn verdict(sync: &Value, vault: (&str, &SymmetricKey), remembered: Option<&Seen>) -> Status {
+pub(super) fn verdict(
+    sync: &Value,
+    vault: (&str, &SymmetricKey),
+    remembered: Option<&Seen>,
+) -> Status {
     verdict_with(sync, vault, remembered, None)
 }
 
@@ -203,7 +207,7 @@ async fn logged_all(state: &crate::state::AppState, vault: &str) -> Vec<i64> {
         .unwrap()
 }
 
-fn sent(vault: &str, w: &manifest::Written) -> Value {
+pub(super) fn sent(vault: &str, w: &manifest::Written) -> Value {
     json!({ "vault_id": vault, "seq": w.seq, "prev": w.prev, "sealed": w.sealed })
 }
 
@@ -275,7 +279,7 @@ async fn start(app: &Router, t: &str, (vault, key): (&str, &SymmetricKey)) -> (S
     .await
 }
 
-async fn started(app: &Router, t: &str, vault: (&str, &SymmetricKey)) {
+pub(super) async fn started(app: &Router, t: &str, vault: (&str, &SymmetricKey)) {
     let (s, v) = start(app, t, vault).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 }

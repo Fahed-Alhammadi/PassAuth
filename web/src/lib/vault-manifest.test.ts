@@ -9,6 +9,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as core from "../wasm/passauth_core";
+import { FakeRekeys } from "./test-rekeys";
 import { loadCore, signedVectors, unb64, vectorAccounts, type SignedVectors } from "./test-core";
 
 type Opts = { method?: string; body?: unknown };
@@ -156,6 +157,7 @@ interface World {
   logPage: number;
   /** Baselines stored for each vault (the rate limit counts them). */
   baselines: Map<string, number>;
+  rekeys: FakeRekeys;
 }
 let w: World;
 const A = () => v.vault.id;
@@ -390,6 +392,12 @@ async function handle(path: string, opts: Opts): Promise<unknown> {
     setManifest(vault, b as unknown as Entry);
     return { revision: w.revision, vault_seq: seq, manifest_seq: vault.manifestSeq, manifest_link: linkOf(vault) };
   }
+  const staged = await w.rekeys.handle(method, path, b, (id) => ({
+    epoch: w.vaults.get(id)!.epoch,
+    items: rowsOf(id),
+    replace: (body) => handle(`/vaults/${id}/rotate`, { body }) as Promise<{ key_epoch: number }>,
+  }));
+  if (staged !== undefined) return staged;
   const rotate = /^\/vaults\/([^/]+)\/rotate$/.exec(path);
   if (rotate) {
     const vault = w.vaults.get(rotate[1])!;
@@ -465,6 +473,7 @@ function newWorld(opts: { manifests?: boolean; ok?: boolean } = {}) {
     bare: new Set(),
     logPage: 2000,
     baselines: new Map(),
+    rekeys: new FakeRekeys(),
   };
   first.free();
   second.free();
@@ -746,6 +755,60 @@ describe("writes carry the vault's next manifest", () => {
     // And the next write builds on it.
     await createItem(A(), login("Shop"));
     expect(serverCheck(A())).toMatchObject({ status: "ok", version: 4, live: 2, trashed: 1 });
+  });
+
+  it("a key replacement in parts meets other devices' writes: only those items go again, and the manifest fits what is stored", async () => {
+    h.config = { features: [...FEATURES, "staged_rekey"], limits: {} };
+    withKey(A(), (key) => {
+      for (const id of ["big-1", "big-2", "big-3"]) {
+        const enc = key.encryptItem({ ...login(id), notes: "n".repeat(2_200_000) }, id, A()) as { key: string; data: string };
+        w.items.set(id, { id, vault_id: A(), item_key: enc.key, data: enc.data, revision: 1, deleted_at: null, created_at: 1, updated_at: 1, at: w.clock });
+      }
+      const vault = w.vaults.get(A())!;
+      Object.assign(vault, { manifest: null, manifestSeq: 0, manifestPrev: null, log: [] });
+    });
+    otherStarts(A());
+    storage.clear();
+    await signIn();
+    expect(getState().items).toHaveLength(5);
+
+    /** Another device's write to `id`, its manifest included: null deletes it for good. */
+    const other = (id: string, to: { deleted_at?: number; name?: string } | null) =>
+      withKey(A(), (key, vault) => {
+        const have = w.items.get(id)!;
+        const enc = to?.name ? (key.encryptItem(login(to.name), id, A()) as { key: string; data: string }) : { key: have.item_key, data: have.data };
+        const row = (data: string, deleted_at: number | null) => ({ id, data, deleted_at });
+        setManifest(vault, key.manifestNext(A(), vault.epoch, vault.manifestSeq, vault.manifestPrev!, vault.manifest!, [row(have.data, have.deleted_at)], to ? [row(enc.data, to.deleted_at ?? null)] : []) as Built);
+        bump(A());
+        if (to) w.items.set(id, { ...have, item_key: enc.key, data: enc.data, deleted_at: to.deleted_at ?? null, revision: w.clock * 1000, at: w.clock });
+        else {
+          w.items.delete(id);
+          w.tombs.push({ id, vault_id: A(), at: w.clock });
+        }
+      });
+    const fresh: string[] = [];
+    w.next.push({
+      path: `/vaults/${A()}/rekeys/stage-1/items`,
+      run: () => {
+        other("item-1", { name: "Mail 2" });
+        other("item-2", { deleted_at: 5000 });
+        other("big-1", null);
+        fresh.push(otherCreates(A(), "New"));
+      },
+    });
+    // And one more between the sync and the commit.
+    w.next.push({ path: `/vaults/${A()}/rekeys/stage-1/commit`, run: () => other(fresh[0], { name: "New 2" }) });
+    await rotateVaultKey(A());
+
+    const sentAgain = w.rekeys.parts.map((p) => p.map((i) => i.id)).slice(-2);
+    expect(sentAgain).toEqual([[fresh[0], "item-1", "item-2"].sort((a, b) => sentAgain[0].indexOf(a) - sentAgain[0].indexOf(b)), [fresh[0]]]);
+    expect([w.rekeys.commits.length, w.rekeys.cancelled, w.vaults.get(A())!.epoch]).toEqual([2, 0, 1]);
+    expect(serverCheck(A())).toMatchObject({ status: "ok", version: 7, live: 4, trashed: 1 });
+    expect(names()).toEqual(["Bank", "Mail 2", "New 2", "big-2", "big-3"]);
+    expect([vaultState(A()).manifestWarning, remembered()[A()]]).toEqual([undefined, 7]);
+    // The next write builds on it.
+    await createItem(A(), login("Shop"));
+    expect(serverCheck(A())).toMatchObject({ status: "ok", version: 8 });
   });
 
   it("restoring an earlier version is an ordinary edit with its manifest", async () => {

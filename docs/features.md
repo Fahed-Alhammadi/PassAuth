@@ -108,6 +108,8 @@ The full design, with the limits it accepts on purpose, is in [Architecture](ARC
   outside the basic Latin alphabet aren't possible in the new address.
 - **English only.** The apps and the web vault aren't translated yet.
 - **Not in the phone apps:** creating and sharing vaults, and importing. The phone apps open the web vault for that.
+- **Very large vaults:** the web vault and the desktop app can give a vault of any size they can load a new key (tested with 100 MB of
+  items). The phone apps send people to them for a vault above about 60 MB.
 - **Web vault only:** the admin page, and adding a security key for two-step login (every app can use one).
 - **One server instance per database.** Sign-ins in progress, rate limits and live sync live in the server process, so PassAuth can't run
   behind a load balancer.

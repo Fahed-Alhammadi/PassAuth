@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as core from "../wasm/passauth_core";
 import { ROLLBACK_KEPT, ROLLBACK_SHOWN } from "./item-revs";
+import { FakeRekeys } from "./test-rekeys";
 import { loadCore, signedVectors, unb64, vectorAccounts, type SignedVectors } from "./test-core";
 
 type Opts = { method?: string; body?: unknown };
@@ -44,6 +45,8 @@ vi.stubGlobal("localStorage", {
   removeItem: (k: string) => void storage.delete(k),
 });
 
+import { asksBeforeClosing } from "./leave-guard";
+import { ONE_REQUEST_MAX, REKEY_CANCELLED, REKEY_LOCKED, REKEY_RUNNING, STAGE_ABOVE } from "./rekey";
 import { ApiError, SERVER_UPDATE_NEEDED, UnreachableError, serverTooOld } from "./api";
 
 /** Where the feature list this device got from the server is kept. */
@@ -58,10 +61,13 @@ import {
   getBundle,
   rotateVaultKeys,
   boot,
+  cancelRekey,
+  dismissRekeyNotice,
   getState,
   lock,
   login,
   logout,
+  onVaultChange,
   register,
   removalTooLarge,
   removeMember,
@@ -131,6 +137,7 @@ interface World {
   omitOnly?: boolean;
   /** `/sync` `user.account_wraps_v2` (undefined: left out, a server from before). */
   wrapsV2?: unknown;
+  rekeys: FakeRekeys;
 }
 let w: World;
 
@@ -336,6 +343,15 @@ async function handle(path: string, opts: Opts): Promise<unknown> {
     w.revision++;
     return { revision: w.revision, key_epoch: w.vault.epoch, vault_seq: 2, member_roster_seq: w.vault.rosters.length };
   }
+  const staged = await w.rekeys.handle(method, path, b, () => ({
+    epoch: w.vault.epoch,
+    items: [...w.vault.items.values()],
+    replace: (body, gone) => {
+      const to = gone ? `/vaults/${vid}/members/${gone}/remove` : `/vaults/${vid}/rotate`;
+      return handle(to, { body }).finally(() => w.calls.pop()) as Promise<{ key_epoch: number }>;
+    },
+  }));
+  if (staged !== undefined) return staged;
   if (path === `/vaults/${vid}/resign`) {
     if (b.key_epoch !== w.vault.epoch) throw err(409, "vault_key_changed");
     const keys = b.keys as { user_id: string; wrapped_key: string; signature: string }[];
@@ -398,6 +414,7 @@ function newWorld(features: string[]) {
     },
     calls: [],
     next: [],
+    rekeys: new FakeRekeys(),
   };
 }
 
@@ -674,6 +691,210 @@ describe("signed sharing in the vault", () => {
     await replace();
     expect(w.vault.epoch).toBe(1);
     expect(getState().pendingRotations).toEqual([]);
+  });
+
+  const encryptMeta = core.VaultKey.prototype.encryptMeta;
+  /** A server that replaces keys in parts, and a vault above the size sent in one request. */
+  function large(size = STAGE_ABOVE) {
+    h.config = { features: [...(h.config?.features ?? []), "staged_rekey"] };
+    const key = accounts.get("alice")!.account.openVaultKey(v.vault.id, v.vault.wrappedKey, "account", 0, true);
+    for (let i = 0; i < 3; i++) {
+      const id = `large-${i}`;
+      const item = key.encryptItem({ ...emptyItem("note"), name: id, notes: "n".repeat(size / 4), created_at: 1, updated_at: 1 }, id, vid()) as { key: string; data: string };
+      w.vault.items.set(id, { id, vault_id: vid(), item_key: item.key, data: item.data, revision: 1, deleted_at: null, created_at: 1, updated_at: 1 });
+    }
+    key.free();
+  }
+  const oneRequest = () => w.calls.filter((c) => c.path.endsWith("/rotate") || c.path.endsWith("/remove")).length;
+
+  it("a large vault: a member leaves with a key replacement in parts, signed as ever", async () => {
+    large();
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    await shareVault(vid(), found("carol"), "read");
+    const shown: string[] = [];
+    const off = onVaultChange(() => {
+      const r = getState().rekeying;
+      if (r) shown.push(`${r.vaultName} ${r.done}/${r.total} ${r.phase} ${r.removing}`);
+    });
+    await removeMember(vid(), id("bob"));
+    off();
+    expect([oneRequest(), w.rekeys.commits.length, w.rekeys.parts.flat().length, w.rekeys.cancelled]).toEqual([0, 1, 4, 0]);
+    expect(w.rekeys.commits[0]).toMatchObject({ key_epoch: 0, remove: id("bob") });
+    expect("items" in w.rekeys.commits[0]).toBe(false);
+    expect([...w.vault.members.keys()]).toEqual([id("alice"), id("carol")]);
+    expect([w.vault.epoch, w.vault.rosters.length]).toEqual([1, 3]);
+    expect([shown[0], shown.at(-1), getState().rekeying]).toEqual(["Team 0/4 items true", "Team 4/4 finishing true", null]);
+    // Everyone left reads everything with the new key.
+    for (const who of ["alice", "carol"]) {
+      await signIn(who);
+      if (who === "carol") {
+        await acceptInvitation(vid(), shownInvitation());
+        await signIn(who);
+      }
+      expect(getState().items.map((i) => i.item.name).sort()).toEqual(["Mail", "large-0", "large-1", "large-2"]);
+      expect([getState().warnings, getState().blockedVaults]).toEqual([[], []]);
+    }
+  });
+
+  it("in one request below that size, and without the feature", async () => {
+    large(400);
+    await signIn("alice");
+    await rotateVaultKey(vid());
+    expect([oneRequest(), w.rekeys.parts.length, w.vault.epoch]).toEqual([1, 0, 1]);
+    const features = ["vault_invitations", "signed_sharing"];
+    newWorld(features);
+    large();
+    h.config = { features };
+    await signIn("alice");
+    await rotateVaultKey(vid());
+    expect([oneRequest(), w.rekeys.parts.length, w.vault.epoch]).toEqual([1, 0, 1]);
+  });
+
+  it("a proxy that refuses the one request leads to parts", async () => {
+    large(400);
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    w.next.push({ path: `/vaults/${vid()}/members/${id("bob")}/remove`, error: err(413, "too_large") });
+    await removeMember(vid(), id("bob"));
+    expect([oneRequest(), w.rekeys.commits.length, w.vault.epoch, w.vault.members.has(id("bob"))]).toEqual([1, 1, 1, false]);
+  });
+
+  it("a vault above what a request holds is refused before it is sent, on a server without parts", async () => {
+    const features = h.config!.features;
+    large(ONE_REQUEST_MAX);
+    h.config = { features };
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    const refused = await removeMember(vid(), id("bob")).catch((e) => e);
+    expect(removalTooLarge(refused)).toBe(true);
+    await expect(rotateVaultKey(vid())).rejects.toThrow("too large for its key to be replaced");
+    expect([oneRequest(), w.vault.members.has(id("bob"))]).toEqual([0, true]);
+  }, 60_000);
+
+  it("someone added meanwhile is never sealed the key without the usual check", async () => {
+    large();
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    w.next.push({ path: `/vaults/${vid()}/rekeys/stage-1/items`, error: new UnreachableError(), before: () => w.vault.members.set(id("carol"), { role: "read", wrapped_key: "x", key_kind: "sealed", status: "active", share: null }) });
+    await expect(rotateVaultKey(vid())).rejects.toThrow(/carol@example\.com.*didn't change the key/);
+    expect([w.rekeys.commits.length, w.rekeys.cancelled, w.vault.epoch, getState().rekeying]).toEqual([0, 1, 0, null]);
+  });
+
+  it("wraps the own key again for the commit: an older app signed in meanwhile", async () => {
+    large();
+    w.wrapsV2 = true;
+    await signIn("alice");
+    const run = { path: `/vaults/${vid()}/rekeys/stage-1/items`, error: new UnreachableError(), before: () => { w.wrapsV2 = false; w.revision++; } };
+    w.next.push(run);
+    const v2 = vi.spyOn(core.VaultKey.prototype, "wrapForBound");
+    const v1 = vi.spyOn(core.VaultKey.prototype, "wrapFor");
+    await rotateVaultKey(vid());
+    expect([v2.mock.calls.length, v1.mock.calls.length, w.vault.epoch]).toEqual([0, 1, 1]);
+    v1.mockRestore();
+    v2.mockRestore();
+    await signIn("alice");
+    expect(getState().items).toHaveLength(4);
+  });
+
+  it("a lock during the upload: nothing is committed, the new key is freed, and it is said after unlocking", async () => {
+    large();
+    await signIn("alice");
+    const free = vi.spyOn(core.VaultKey.prototype, "free");
+    // The vault's own key and the new one, at the lock itself: the request it waits for may take minutes.
+    let freed = 0;
+    w.next.push({ path: `/vaults/${vid()}/rekeys/stage-1/items`, error: err(409, "x"), before: () => { const before = free.mock.calls.length; lock(); freed = free.mock.calls.length - before; } });
+    await expect(rotateVaultKey(vid())).rejects.toThrow(REKEY_LOCKED);
+    expect([getState().vaults.length, freed]).toEqual([0, 2]);
+    free.mockRestore();
+    expect([w.rekeys.commits.length, w.vault.epoch, getState().rekeying]).toEqual([0, 0, null]);
+    await boot();
+    await restoreUnlocked(id("alice"), unb64(v.accounts.find((x) => x.name === "alice")!.sessionBytes));
+    expect(getState().rekeyNotice).toBe(REKEY_LOCKED);
+    dismissRekeyNotice();
+    expect(getState().rekeyNotice).toBeNull();
+  });
+
+  it("what a lock ended isn't told to the next account", async () => {
+    large();
+    await signIn("alice");
+    let ended: (e: Error) => void = () => {};
+    const answer = h.handler!;
+    h.handler = (path, opts) => (path.endsWith("/stage-1/items") ? new Promise((_, no) => { ended = no; }) : answer(path, opts));
+    const run = rotateVaultKey(vid()).catch((e: Error) => e.message);
+    await vi.waitFor(() => expect(getState().rekeying?.phase).toBe("items"));
+    await vi.waitFor(() => expect(w.rekeys.stages.size).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    await signIn("bob");
+    ended(new UnreachableError());
+    expect(await run).toBe(REKEY_LOCKED);
+    expect([getState().userId, getState().rekeyNotice]).toEqual([id("bob"), null]);
+  });
+
+  it("someone who left after a refused commit gets no part of the key that comes", async () => {
+    large();
+    await signIn("alice");
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    await shareVault(vid(), found("carol"), "read");
+    const sealed: core.VaultKey[] = [];
+    const made = vi.spyOn(core.VaultKey.prototype, "encryptMeta").mockImplementation(function (this: core.VaultKey, ...a) {
+      sealed.push(this);
+      return encryptMeta.apply(this, a);
+    });
+    // Carol leaves just before the commit, and the list without her is signed again: nothing is left to ask about.
+    const answer = h.handler!;
+    let left = false;
+    h.handler = async (path, opts) => {
+      if (!left && path.endsWith("/stage-1/commit")) {
+        left = true;
+        w.vault.members.delete(id("carol"));
+        w.revision++;
+        await confirming((c) => resignVault(vid(), { confirmed: c }));
+      }
+      return answer(path, opts);
+    };
+    await rotateVaultKey(vid());
+    made.mockRestore();
+    expect(new Set(sealed).size).toBe(2);
+    expect([w.vault.epoch, w.vault.members.has(id("carol"))]).toEqual([1, false]);
+  });
+
+  it("only one at a time, and Stop ends it with nothing changed", async () => {
+    large();
+    await signIn("alice");
+    let second: Promise<unknown> = Promise.resolve();
+    w.next.push({
+      path: `/vaults/${vid()}/rekeys/stage-1/items`,
+      error: new UnreachableError(),
+      before: () => {
+        second = rotateVaultKey(vid()).catch((e) => e);
+        cancelRekey();
+      },
+    });
+    await expect(rotateVaultKey(vid())).rejects.toThrow(REKEY_CANCELLED);
+    expect(((await second) as Error).message).toBe(REKEY_RUNNING);
+    expect([w.rekeys.commits.length, w.rekeys.cancelled, w.vault.epoch, asksBeforeClosing()]).toEqual([0, 1, 0, false]);
+  });
+
+  it("sharing and emergency access show the same progress", async () => {
+    large();
+    await signIn("alice");
+    let seen: unknown = null;
+    const off = onVaultChange(() => {
+      seen ??= getState().rekeying;
+    });
+    await rotateVaultKeys([vid()], new Map([[vid(), [id("alice")]]]));
+    expect(seen).toMatchObject({ vaultId: vid(), removing: false });
+    seen = null;
+    const share = h.handler!;
+    h.handler = async (path, opts) => {
+      const a = (await share(path, opts)) as Record<string, unknown>;
+      return path === `/vaults/${vid()}/members` && opts.body ? { ...a, rotation_pending: true } : a;
+    };
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    off();
+    expect(seen).toMatchObject({ vaultId: vid(), total: 4 });
+    expect([w.vault.epoch, w.vault.members.get(id("bob"))!.share !== null]).toEqual([2, true]);
   });
 
   it("a change of access never invites someone again who was removed since the list was shown", async () => {

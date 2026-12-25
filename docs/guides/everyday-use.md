@@ -89,6 +89,10 @@ the server shows a different one.
 
 To change what someone may do, choose another access next to their name in the vault's member list.
 
+When you remove someone, PassAuth gives the vault a new key and encrypts every item again, so they can't read what is saved later. A
+large vault shows its progress: keep PassAuth open and unlocked until it is done. They keep access until then, and nothing changes if
+you stop it.
+
 ## Send a secret to anyone
 
 **Send** shares a text through an encrypted link that expires, also with people who don't use PassAuth. The key is in the part of the

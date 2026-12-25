@@ -286,7 +286,13 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
       sessionLost();
     }
   }
-  const text = await res.text();
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (e) {
+    // The connection broke in the middle of the answer: what the server did isn't known, as without one.
+    throw new UnreachableError(0, nativeFailure(e) ?? undefined);
+  }
   const json = parseBody(text) as { error?: string; message?: string; request_id?: unknown } | null | undefined;
   if (!res.ok) {
     const requestId = (typeof json?.request_id === "string" ? json.request_id : res.headers.get("x-request-id")) || undefined;

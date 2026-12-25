@@ -167,7 +167,7 @@ async fn serve() -> Result<()> {
 /// minutes the trash (admin setting `trash_days`), old tombstones
 /// (`tombstone_days`), old activity-log entries (`event_days`), Sends past their
 /// deletion date, attachment uploads left pending, vault memberships without an
-/// account, expired "remember this device"
+/// account, vault key replacements left unfinished, expired "remember this device"
 /// tokens and devices without a session that haven't been seen for
 /// [`FORGET_DEVICES_DAYS`]; every hour attachment files without an attachment.
 /// Each step runs on its own ([`sweep_step`]): one that fails or panics doesn't
@@ -234,6 +234,11 @@ async fn sweeper(state: AppState) {
             sweep_step(
                 "removing memberships of deleted accounts",
                 vault::drop_ghost_members(&state),
+            )
+            .await;
+            sweep_step(
+                "removing unfinished vault key replacements",
+                vault::sweep_rekeys(&state),
             )
             .await;
             sweep_step("forgetting old devices", forget_old_devices(&state.db)).await;
@@ -619,7 +624,8 @@ const API_VERSION: u32 = 2;
 /// whether every app signed in to the account reads epoch-bound account wraps;
 /// `send_v2`: Sends keep `owner_content_key`, so apps may encrypt a Send with its
 /// password; `vault_manifest`: vaults may carry a manifest, see `vault/manifest.rs`;
-/// `email_change`: an account can change its email address, see `email_change.rs`), plus
+/// `email_change`: an account can change its email address, see `email_change.rs`;
+/// `staged_rekey`: a vault key can be replaced in parts, see `vault/rekey.rs`), plus
 /// `breach_check` while the admin allows it, `item_history` while the admin
 /// keeps item versions (`item_versions_kept` above 0), `sends` while Send is on,
 /// `attachments` while attachments are on and have a folder, `emergency_access`
@@ -644,6 +650,7 @@ const FEATURES: &[&str] = &[
     "send_v2",
     "vault_manifest",
     "email_change",
+    "staged_rekey",
 ];
 
 async fn public_config(State(state): State<AppState>) -> Json<Value> {
