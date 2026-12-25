@@ -73,7 +73,7 @@ jobs:
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install wasm-bindgen CLI (version from Cargo.lock)
         run: |
           v="$(awk '$0 == "name = \"wasm-bindgen\"" { f = 1; next } f && /^version/ { gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
@@ -161,12 +161,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
+      # The extension uses web vault components, whose packages (such as qr) are found in web/node_modules.
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
       # pnpm package: a reproducible zip (fixed file times, sorted entries, zip -X; extension/package.mjs).
       - name: Build Chrome extension
         run: |
           # The extension reuses web vault components, which import the web copy of the core.
-          scripts/build-wasm.sh web/src/wasm
-          scripts/build-wasm.sh extension/src/wasm
+          scripts/build-wasm.sh web/src/wasm extension/src/wasm
           cd extension
           pnpm install --frozen-lockfile
           pnpm package
@@ -179,12 +181,14 @@ jobs:
           (cd extension && pnpm package:firefox && mv passauth-extension-firefox.zip "../passauth-extension-firefox-$v.zip")
           scripts/firefox-source.sh "passauth-extension-firefox-$v-source.zip" "$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: zips
         with:
           name: passauth-extension-${{ github.ref_name }}
           path: passauth-extension-*.zip
           if-no-files-found: error
       # Off until repo variable CWS_UPLOAD_ENABLED=true (plus CWS_PUBLISHER_ID, CWS_ITEM_ID and
       # secret CWS_SERVICE_ACCOUNT_JSON). Pre-releases (X.Y.Z-beta) are only built (zip on the run).
+      # The two stores don't wait for each other, and a rerun skips a store that already has this version.
       - name: Submit to the Chrome Web Store
         if: vars.CWS_UPLOAD_ENABLED == 'true'
         env:
@@ -200,14 +204,19 @@ jobs:
       # The first upload creates the listing from extension/amo-metadata.json. --approval-timeout 0:
       # return once AMO has validated the upload (review can take days); the listing updates after approval.
       - name: Submit to addons.mozilla.org
-        if: vars.AMO_UPLOAD_ENABLED == 'true'
+        if: ${{ !cancelled() && steps.zips.outcome == 'success' && vars.AMO_UPLOAD_ENABLED == 'true' }}
         env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         working-directory: extension
         run: |
           v="${GITHUB_REF_NAME#extension-}"
           if [[ "$v" == *-* ]]; then echo "Pre-release $v: not sent to addons.mozilla.org"; exit 0; fi
+          # Uploaded with its source: done. Without it: the script says what to do and the step fails.
+          rc=0; node ../scripts/amo-check.mjs --has "$v" || rc=$?
+          case "$rc" in 0) exit 0 ;; 3) ;; *) exit "$rc" ;; esac
           npm exec --yes -- web-ext@10.8.0 sign --source-dir dist-firefox --channel listed \
             --amo-metadata amo-metadata.json --upload-source-code "../passauth-extension-firefox-$v-source.zip" \
             --approval-timeout 0 --artifacts-dir "$RUNNER_TEMP/web-ext"

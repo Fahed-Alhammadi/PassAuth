@@ -9,7 +9,7 @@ PassAuth is made by one person. A question with the right details gets a good an
 | The apps can't connect to your server | The address must start with `https://`, and the certificate must be one your device trusts. Most reverse proxies get one for you ([how](docs/SELF_HOSTING.md#https)) |
 | The container stops right after the start | Read `docker compose logs passauth`. Usual reasons: a setting and its `_FILE` form are both set, a secret file is missing or empty, or an older version was started on a newer database |
 | The admin page is off | `PASSAUTH_ADMIN_PASSWORD` is still the example, or shorter than 12 characters. Change it in `.env`, then run `docker compose up -d` |
-| The admin page says "not allowed" | Your address isn't in `PASSAUTH_ADMIN_ALLOWED_NETWORKS`. Behind a proxy, also set `IP_HEADER` ([how](docs/SELF_HOSTING.md#https)) |
+| "The admin page can only be opened from the networks set in …" | Your address isn't in `PASSAUTH_ADMIN_ALLOWED_NETWORKS`. Behind a proxy, also set `IP_HEADER` ([how](docs/SELF_HOSTING.md#https)) |
 | Larger attachments fail to upload | nginx accepts only 1 MB by default. Raise `client_max_body_size` ([more](docs/SELF_HOSTING.md#https)) |
 | You can't add a security key | `DOMAIN` in `.env` must be exactly the address in your browser ([more](docs/SELF_HOSTING.md#configuration-reference)) |
 | An app says your server is too old | Update the server first: `docker compose pull && docker compose up -d` |

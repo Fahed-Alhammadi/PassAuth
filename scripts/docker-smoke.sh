@@ -2,6 +2,7 @@
 # Smoke test of the server image with only the settings .env.example asks for and the
 # hardened flags from docker-compose.yml:
 #   - starts as root, gives a fresh data volume to PUID:PGID and runs as that user
+#   - serves the web vault: its page, and that page's script compressed
 #   - admin sign-in with PASSAUTH_ADMIN_USERNAME/PASSWORD works over plain HTTP
 #   - an old compose file (`user:` and no cap_add) still runs
 #   - without the capabilities it stops with a clear error
@@ -55,6 +56,14 @@ ids="$(docker top "$run" -o pid,uid,gid | awk 'NR == 2 { print $2 ":" $3 }')"
 [ "$ids" = "1234:2345" ] || fail "server runs as $ids, expected 1234:2345"
 owner="$(docker run --rm -v "$run:/data" busybox:1.37 stat -c '%u:%g' /data /data/passauth.db | sort -u)"
 [ "$owner" = "1234:2345" ] || fail "data folder owned by $owner, expected 1234:2345"
+
+echo "== web vault"
+page="$(curl -fsS "$base/")" || fail "the web vault's page didn't load"
+script="$(grep -o '/assets/[^"]*\.js' <<<"$page" | sed -n 1p)"
+[ -n "$script" ] || fail "the web vault's page names no script"
+encoding="$(curl -fsS -o /dev/null -H 'accept-encoding: br' -w '%header{content-encoding}' "$base$script")" ||
+  fail "the web vault's script $script didn't load"
+[ "$encoding" = br ] || fail "$script isn't served compressed (content-encoding: ${encoding:-none})"
 
 # Admin sign-in with the given password; a wrong one must be refused.
 admin_sign_in() {

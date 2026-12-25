@@ -6,6 +6,8 @@
 #   CWS_PUBLISHER_ID          Developer Dashboard → Publisher → Settings
 #   CWS_ITEM_ID               the extension ID (end of the store listing URL)
 #
+# Safe to run again: a version that is already live or waiting for review is left alone.
+#
 # Usage: scripts/cws-publish.sh passauth-extension-X.Y.Z.zip
 #        scripts/cws-publish.sh --check   (sign in and print the store status only)
 set -euo pipefail
@@ -28,8 +30,10 @@ claims="$(jq -nc --arg iss "$(jq -r .client_email <<<"$CWS_SERVICE_ACCOUNT_JSON"
 sig="$(printf '%s.%s' "$header" "$claims" | openssl dgst -sha256 -sign "$key" | b64url)"
 token="$(curl -sS --fail-with-body https://oauth2.googleapis.com/token \
   -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer -d "assertion=$header.$claims.$sig" |
-  jq -r .access_token)"
-echo "::add-mask::$token"
+  jq -r '.access_token // empty')"
+[ -n "$token" ] || { echo "::error::Google sign-in gave no access token" >&2; exit 1; }
+# Only GitHub understands this line; anywhere else it would print the token.
+[ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$token"
 auth=(-H "Authorization: Bearer $token")
 
 status() { curl -sS --fail-with-body "${auth[@]}" "$api/v2/$item:fetchStatus"; }
@@ -44,8 +48,24 @@ if [ "$zip" = --check ]; then
   exit 0
 fi
 
+version="$(unzip -p "$zip" manifest.json | jq -r .version)"
+now="$(status)"
+revision() { jq -r ".$1 | \"\(.distributionChannels[0].crxVersion // \"\") \(.state // \"\")\"" <<<"$now"; }
+live="$(revision publishedItemRevisionStatus)"
+submitted="$(revision submittedItemRevisionStatus)"
+# A rerun after a later step failed: this version got there already.
+if [ "${live% *}" = "$version" ]; then
+  echo "Version $version is already in the store"
+  exit 0
+fi
+case "$submitted" in
+  "$version PENDING_REVIEW" | "$version STAGED")
+    echo "Version $version is already submitted (${submitted#* })"
+    exit 0 ;;
+esac
+
 # A newer release replaces a version still waiting for review.
-if [ "$(status | jq -r '.submittedItemRevisionStatus.state // empty')" = PENDING_REVIEW ]; then
+if [ "${submitted#* }" = PENDING_REVIEW ]; then
   echo "Cancelling the submission still pending review"
   curl -sS --fail-with-body "${auth[@]}" -X POST "$api/v2/$item:cancelSubmission" >/dev/null
 fi
@@ -57,7 +77,10 @@ echo "$res"
 state="$(jq -r .uploadState <<<"$res")"
 for _ in $(seq 30); do
   case "$state" in
-    IN_PROGRESS | UPLOAD_IN_PROGRESS) sleep 10; state="$(status | jq -r .lastAsyncUploadState)" ;;
+    IN_PROGRESS | UPLOAD_IN_PROGRESS) 
+      # One failed question doesn't end the upload; the next round asks again.
+      sleep "${CWS_POLL_SECONDS:-10}"
+      state="$(status | jq -r .lastAsyncUploadState)" || state=IN_PROGRESS ;;
     *) break ;;
   esac
 done

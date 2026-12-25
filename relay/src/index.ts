@@ -26,7 +26,7 @@ export interface Env {
 	FCM_SERVICE_ACCOUNT?: string;
 	/** Per device token. */
 	TOKEN_LIMIT: Limiter;
-	/** Per calling address (a PassAuth server). */
+	/** Per calling address (a PassAuth server; see `addressKey`). */
 	IP_LIMIT: Limiter;
 }
 
@@ -67,6 +67,40 @@ export function parseNotify(value: unknown): NotifyRequest | null {
 	return null;
 }
 
+/** Whom the address limit counts: an IPv4 address, or an IPv6 /64, since one machine usually has all of a /64. */
+export function addressKey(ip: string): string {
+	if (!ip.includes(":")) return ip;
+	const [head = "", tail] = ip.toLowerCase().split("::");
+	const groups = (part: string) => (part ? part.split(":") : []);
+	const left = groups(head);
+	const right = groups(tail ?? "");
+	const zeros = Array<string>(Math.max(0, 8 - left.length - right.length)).fill("0");
+	const all = tail === undefined ? left : [...left, ...zeros, ...right];
+	return `${all
+		.slice(0, 4)
+		.map((g) => g.replace(/^0+(?=.)/, ""))
+		.join(":")}::/64`;
+}
+
+/** The body as text, or null as soon as it is over the limit: the rest is never read, whatever its header said. */
+async function readBody(req: Request): Promise<string | null> {
+	if (!req.body) return "";
+	const reader = req.body.getReader();
+	const decoder = new TextDecoder();
+	let text = "";
+	let size = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return text + decoder.decode();
+		size += value.byteLength;
+		if (size > MAX_BODY) {
+			await reader.cancel();
+			return null;
+		}
+		text += decoder.decode(value, { stream: true });
+	}
+}
+
 export async function handle(
 	req: Request,
 	env: Env,
@@ -78,13 +112,13 @@ export async function handle(
 	if (req.method !== "POST") return error(405, "method_not_allowed", { allow: "POST" });
 
 	const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
-	if (!(await env.IP_LIMIT.limit({ key: ip })).success)
+	if (!(await env.IP_LIMIT.limit({ key: addressKey(ip) })).success)
 		return error(429, "rate_limited", { "retry-after": "60" });
 
 	const declared = Number(req.headers.get("content-length") ?? "0");
 	if (declared > MAX_BODY) return error(413, "too_large");
-	const text = await req.text();
-	if (text.length > MAX_BODY) return error(413, "too_large");
+	const text = await readBody(req);
+	if (text === null) return error(413, "too_large");
 	let body: unknown;
 	try {
 		body = JSON.parse(text);
