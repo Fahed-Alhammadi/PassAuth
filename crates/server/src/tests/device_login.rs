@@ -9,9 +9,10 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use passauth_core::crypto::{KeyPair, random_bytes, seal_to};
+use passauth_core::device_login::login_phrase_for;
 
 use super::*;
-use crate::auth_requests::{CHALLENGE_AAD, SERVER_LIMIT_KEY, fingerprint_phrase};
+use crate::auth_requests::{CHALLENGE_AAD, SERVER_LIMIT_KEY};
 
 /// The new device: a key pair made for one request, and the access code it polls with.
 struct NewDevice {
@@ -35,7 +36,7 @@ impl NewDevice {
 
     /// The words this device shows, derived from its own key.
     fn phrase(&self) -> String {
-        fingerprint_phrase(&self.keys.public_bytes())
+        login_phrase_for(&self.keys.public_bytes())
     }
 
     fn body(&self, email: &str) -> Value {
@@ -272,7 +273,7 @@ async fn a_new_device_signs_in_when_a_signed_in_one_approves() {
         .try_into()
         .unwrap();
     assert_eq!(
-        fingerprint_phrase(&pk),
+        login_phrase_for(&pk),
         nd.phrase(),
         "re-derived on the approving app"
     );
@@ -854,6 +855,7 @@ async fn emails_without_an_account_get_the_same_answer_and_nobody_sees_them() {
         admin_set(&app, json!({ "signups_verify": true })).await.0,
         StatusCode::OK
     );
+    admin_email::email_on(&state, 1);
 
     let emails = [
         real,

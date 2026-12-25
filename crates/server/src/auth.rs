@@ -182,15 +182,31 @@ impl FromRequestParts<AppState> for AuthUser {
 }
 
 pub async fn authenticate(state: &AppState, token: &str) -> ApiResult<AuthUser> {
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT s.id, s.user_id, u.email FROM sessions s JOIN users u ON u.id = s.user_id
+    let hash = hash_token(token);
+    let row: Option<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT s.id, s.user_id, u.email, s.refresh_retries FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.access_hash = $1 AND s.access_expires > $2 AND u.disabled = 0",
     )
-    .bind(hash_token(token))
+    .bind(&hash)
     .bind(now())
     .fetch_optional(&state.db)
     .await?;
-    let (session_id, user_id, email) = row.ok_or(ApiError::Unauthorized)?;
+    let (session_id, user_id, email, retries) = row.ok_or(ApiError::Unauthorized)?;
+    if retries > 0 {
+        // The first use of the tokens of a refresh: its answer arrived, so the token
+        // before them is now spent for good ([`refresh`]). No row: a retry replaced
+        // this access token since the read above.
+        let current = sqlx::query(
+            "UPDATE sessions SET refresh_retries = 0 WHERE id = $1 AND access_hash = $2",
+        )
+        .bind(&session_id)
+        .bind(&hash)
+        .execute(&state.db)
+        .await?;
+        if current.rows_affected() == 0 {
+            return Err(ApiError::Unauthorized);
+        }
+    }
     Ok(AuthUser {
         user_id,
         session_id,
@@ -217,8 +233,11 @@ pub const PEER_IP_HEADER: &str = "x-passauth-peer-ip";
 /// The `IP_HEADER` value is believed only when the TCP peer is a trusted proxy
 /// (`TRUSTED_PROXIES`, default loopback and private networks), and then the
 /// right-most address that isn't itself a trusted proxy is used: entries to
-/// its left were written by the client and can be anything. IPv6 addresses
-/// are bucketed by /64, since one host usually controls a whole /64.
+/// its left were written by the client and can be anything. Several lines of the
+/// header count as one list in their order (some proxies add a line of their own
+/// instead of extending the visitor's). When every address is a trusted proxy's,
+/// the right-most one is used, the only one the nearest proxy saw itself. IPv6
+/// addresses are bucketed by /64, since one host usually controls a whole /64.
 pub fn client_ip(state: &AppState, headers: &HeaderMap) -> String {
     client_addr(state, headers).map_or_else(|| "direct".into(), rate_key)
 }
@@ -243,14 +262,18 @@ pub fn client_addr(state: &AppState, headers: &HeaderMap) -> Option<IpAddr> {
         .ip_header
         .as_deref()
         .filter(|_| peer.is_some_and(trusted))
-        .and_then(|name| headers.get(name))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            let hops: Vec<IpAddr> = v.split(',').filter_map(|h| parse_hop(h.trim())).collect();
+        .and_then(|name| {
+            let hops: Vec<IpAddr> = headers
+                .get_all(name)
+                .iter()
+                // By bytes: a visitor's entry that isn't text must not hide the others.
+                .flat_map(|line| line.as_bytes().split(|b| *b == b','))
+                .filter_map(|h| parse_hop(std::str::from_utf8(h).ok()?.trim()))
+                .collect();
             hops.iter()
                 .rev()
                 .find(|ip| !trusted(**ip))
-                .or(hops.first())
+                .or(hops.last())
                 .copied()
         });
     forwarded.or(peer)
@@ -275,6 +298,20 @@ fn is_private(ip: IpAddr) -> bool {
     }
 }
 
+/// The visitor's rate-limit bucket where many addresses of one site must not count
+/// as many visitors (new sign-in requests, the admin sign-in): the IPv4 address, or
+/// the IPv6 /48 (one site often holds a whole /48: /64 buckets would give it 65,536).
+pub(crate) fn site_bucket(state: &AppState, headers: &HeaderMap) -> String {
+    match client_addr(state, headers).map(canonical) {
+        Some(IpAddr::V6(v6)) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2])
+        }
+        Some(ip) => ip.to_string(),
+        None => "direct".into(),
+    }
+}
+
 /// Rate-limit bucket for an address (IPv6 by /64).
 fn rate_key(ip: IpAddr) -> String {
     match canonical(ip) {
@@ -291,8 +328,9 @@ fn limit(state: &AppState, key: String, n: u32, window: i64) -> ApiResult<()> {
     state.limiter.limit(Class::Address, &key, n, window)
 }
 
-/// A limit of an account a sign-in in progress has proven exists ([`Class::Target`]).
-fn limit_account(state: &AppState, key: String, n: u32, window: i64) -> ApiResult<()> {
+/// A limit of an account that is signed in, or that a sign-in in progress has proven
+/// exists ([`Class::Target`]).
+pub(crate) fn limit_account(state: &AppState, key: String, n: u32, window: i64) -> ApiResult<()> {
     state.limiter.limit(Class::Target, &key, n, window)
 }
 
@@ -479,6 +517,16 @@ struct RegisterFinish {
     vault: NewVault,
 }
 
+/// A person's name as stored: trimmed, at most 100 characters (not bytes: letters
+/// outside the Latin alphabet take two or more).
+pub(crate) fn account_name(name: &str) -> ApiResult<&str> {
+    let name = name.trim();
+    if name.chars().count() > 100 {
+        return Err(ApiError::bad("name too long"));
+    }
+    Ok(name)
+}
+
 async fn register_finish(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -493,10 +541,7 @@ async fn register_finish(
     }
     b.bundle.kdf.validate()?;
     policies::check_new_keys(&state, &b.bundle)?;
-    let name = b.name.trim();
-    if name.chars().count() > 100 {
-        return Err(ApiError::bad("name too long"));
-    }
+    let name = account_name(&b.name)?;
     let upload = RegistrationUpload::<Suite>::deserialize(&unb64(&b.upload)?)
         .map_err(|_| ApiError::bad("bad upload"))?;
     let record = b64(&ServerRegistration::<Suite>::finish(upload).serialize());
@@ -552,7 +597,16 @@ async fn register_finish(
     ))
 }
 
+/// [`verification_email`] in the background.
 async fn send_verification(state: &AppState, user_id: &str, email: &str) -> ApiResult<()> {
+    let message = verification_email(state, user_id).await?;
+    state.mailer.send_later(email.to_owned(), message);
+    Ok(())
+}
+
+/// The email with a new confirmation link for the account's address (48 hours); the
+/// link sent before stops working.
+pub(crate) async fn verification_email(state: &AppState, user_id: &str) -> ApiResult<Email> {
     let token = random_token();
     sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'verify'")
         .bind(user_id)
@@ -565,17 +619,32 @@ async fn send_verification(state: &AppState, user_id: &str, email: &str) -> ApiR
         .bind(now() + 48 * 3600)
         .execute(&state.db)
         .await?;
-    state.mailer.send_later(
-        email.to_owned(),
-        Email {
-            subject: "Verify your PassAuth email".into(),
-            heading: "Confirm your email address".into(),
-            body: "Welcome to PassAuth! Confirm this address to finish setting up your account. The link expires in 48 hours.".into(),
-            action: Some(("Verify email".into(), format!("{}/verify-email?token={token}", state.config.domain))),
-            code: None,
-        },
-    );
-    Ok(())
+    Ok(Email {
+        subject: "Verify your PassAuth email".into(),
+        heading: "Confirm your email address".into(),
+        body: "Welcome to PassAuth! Confirm this address to finish setting up your account. The link expires in 48 hours.".into(),
+        action: Some(("Verify email".into(), format!("{}/verify-email?token={token}", state.config.domain))),
+        code: None,
+    })
+}
+
+/// Mark the account's address confirmed inside the caller's transaction; its
+/// confirmation links stop working. Returns the new sync revision for
+/// `notify_sync` (`/sync` reports `email_verified`).
+pub(crate) async fn confirm_email(
+    tx: &mut sqlx::AnyConnection,
+    user_id: &str,
+) -> ApiResult<Option<i64>> {
+    sqlx::query("UPDATE users SET email_verified = 1, updated_at = $1 WHERE id = $2")
+        .bind(now())
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'verify'")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    crate::vault::bump_user(tx, user_id).await
 }
 
 #[derive(Deserialize)]
@@ -596,17 +665,8 @@ async fn verify_email(
     .await?;
     let user_id = user_id.ok_or(ApiError::expired("invalid or expired link"))?;
     let mut tx = state.db.begin().await?;
-    sqlx::query("UPDATE users SET email_verified = 1, updated_at = $1 WHERE id = $2")
-        .bind(now())
-        .bind(&user_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'verify'")
-        .bind(&user_id)
-        .execute(&mut *tx)
-        .await?;
     // `/sync` reports `email_verified`: signed-in devices pick the change up.
-    let revision = crate::vault::bump_user(&mut tx, &user_id).await?;
+    let revision = confirm_email(&mut tx, &user_id).await?;
     tx.commit().await?;
     if let Some(revision) = revision {
         state.notify_sync(vec![(user_id, SyncNotice::new(revision, None))]);
@@ -667,11 +727,11 @@ async fn login_start(
             .bind(&email)
             .fetch_optional(&state.db)
             .await?;
-    let (user_id, record, credential_id) = match row {
-        Some((id, rec)) => {
-            let rec = ServerRegistration::<Suite>::deserialize(&unb64(&rec)?)
+    let (account, record, credential_id) = match row {
+        Some((id, stored)) => {
+            let record = ServerRegistration::<Suite>::deserialize(&unb64(&stored)?)
                 .map_err(|_| anyhow::anyhow!("corrupt OPAQUE record"))?;
-            (Some(id.clone()), Some(rec), id)
+            (Some((id.clone(), stored)), Some(record), id)
         }
         None => (None, None, fake_prelogin(&state, &email).account_id),
     };
@@ -688,7 +748,7 @@ async fn login_start(
     .map_err(|_| ApiError::bad("bad message"))?;
     let login_id = state.logins.insert(
         PendingLogin {
-            user_id,
+            account,
             state: start.state.serialize().to_vec(),
         },
         120,
@@ -811,10 +871,10 @@ async fn login_finish(
             .is_ok()
     });
     let reauth = b.purpose.as_deref() == Some("reauth");
-    let user_id = match (ok, pending.user_id) {
-        (true, Some(id)) => id,
+    let (user_id, record) = match (ok, pending.account) {
+        (true, Some(account)) => account,
         (_, known) => {
-            if let Some(id) = known {
+            if let Some((id, _)) = known {
                 let reason = if reauth { "reauth" } else { "password" };
                 failed(&state, &headers, &id, reason);
             }
@@ -832,7 +892,18 @@ async fn login_finish(
                 "re-authentication must use the signed-in account".into(),
             ));
         }
-        let token = state.reauth.insert(user_id, 5 * 60);
+        let token = state.reauth.insert(user_id.clone(), 5 * 60);
+        // The password may have changed since this proof began. Checked with the token
+        // in place: a change committed after this read drops it (`keys_finish`).
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT opaque_record FROM users WHERE id = $1")
+                .bind(&user_id)
+                .fetch_optional(&state.db)
+                .await?;
+        if stored.as_ref() != Some(&record) {
+            state.reauth.take(&token);
+            return Err(ApiError::InvalidCredentials);
+        }
         return Ok(Json(json!({ "reauth_token": token })));
     }
 
@@ -849,7 +920,7 @@ async fn login_finish(
             "this account is disabled",
         ));
     }
-    if verified == 0 && state.signups_verify() {
+    if state.must_confirm_email(verified) {
         failed(&state, &headers, &user_id, "email_not_verified");
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
@@ -866,7 +937,7 @@ async fn login_finish(
     };
     if !providers.is_empty() && !remembered {
         return Ok(Json(two_factor_challenge(
-            &state, user_id, device, providers,
+            &state, user_id, record, device, providers,
         )));
     }
     let two_step = remembered.then_some("remembered_device");
@@ -878,7 +949,7 @@ async fn login_finish(
             &device,
             None,
             two_step,
-            SignIn::Password,
+            SignIn::Password { record: &record },
         )
         .await?,
     ))
@@ -890,12 +961,14 @@ async fn login_finish(
 fn two_factor_challenge(
     state: &AppState,
     user_id: String,
+    record: String,
     device: DeviceInfo,
     providers: Vec<String>,
 ) -> Value {
     let token = state.two_factor.insert(
         PendingTwoFactor {
             user_id,
+            record,
             device,
             attempts: 0,
             passkey: None,
@@ -958,11 +1031,19 @@ async fn two_factor_verify(
         .two_factor
         .take(&b.two_factor_token)
         .ok_or(ApiError::expired("sign-in expired, start again"))?;
-    if let Some(left) = twofactor::lockout_left(&state.db, &pending.user_id).await? {
-        return Err(ApiError::TooManyRequests(left));
-    }
-    if !twofactor::verify(&state.db, &pending.user_id, &b.provider, &b.code).await? {
-        return Err(two_factor_failed(&state, &headers, b.two_factor_token, pending, exp).await?);
+    reserve_two_factor(&state, &pending.user_id).await?;
+    match twofactor::verify(&state.db, &pending.user_id, &b.provider, &b.code).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(
+                two_factor_failed(&state, &headers, b.two_factor_token, pending, exp).await?,
+            );
+        }
+        Err(e) => {
+            // Nothing was checked (a method unknown here, the database): not a wrong code.
+            twofactor::release_attempt(&state.db, &pending.user_id).await?;
+            return Err(e);
+        }
     }
     twofactor::clear_failures(&state.db, &pending.user_id).await?;
     let remember = b.remember.then(random_token);
@@ -979,15 +1060,27 @@ async fn two_factor_verify(
             &pending.device,
             remember,
             Some(method),
-            SignIn::Password,
+            SignIn::Password {
+                record: &pending.record,
+            },
         )
         .await?,
     ))
 }
 
-/// Count a wrong code or failed security-key assertion against the account
-/// (lockout after too many), keep the sign-in alive for a few more tries, and
-/// give the error to answer with.
+/// Count a try of the account's two-step login before it is checked, so tries made at
+/// the same moment can't get past the hourly limit together; 429 when none is left.
+async fn reserve_two_factor(state: &AppState, user_id: &str) -> ApiResult<()> {
+    let max = state.num(Num::TwoStepAttemptsPerHour);
+    match twofactor::reserve_attempt(&state.db, user_id, max).await? {
+        None => Ok(()),
+        Some(left) => Err(ApiError::TooManyRequests(left)),
+    }
+}
+
+/// The try counted by [`reserve_two_factor`] was a wrong code or a failed security-key
+/// assertion: pause two-step login when it was the last one allowed, keep the sign-in
+/// alive for a few more tries, and give the error to answer with.
 async fn two_factor_failed(
     state: &AppState,
     headers: &HeaderMap,
@@ -998,7 +1091,7 @@ async fn two_factor_failed(
     let max = state.num(Num::TwoStepAttemptsPerHour);
     failed(state, headers, &pending.user_id, "two_step");
     let mut tx = state.db.begin().await?;
-    let locked = twofactor::record_failure(&mut tx, &pending.user_id, max).await?;
+    let locked = twofactor::lock_if_spent(&mut tx, &pending.user_id, max).await?;
     if locked {
         Event::new("auth.two_step_locked")
             .target(&pending.user_id)
@@ -1159,6 +1252,7 @@ async fn two_factor_passkey_finish(
         return Err(ApiError::bad("ask for security key options first"));
     };
     let webauthn = passkeys::relying_party(&state)?;
+    reserve_two_factor(&state, &pending.user_id).await?;
     let result = match webauthn.finish_securitykey_authentication(&b.credential, &auth_state) {
         Ok(r) => r,
         Err(e) => {
@@ -1179,9 +1273,9 @@ async fn two_factor_passkey_finish(
             );
         }
     };
+    twofactor::clear_failures(&state.db, &pending.user_id).await?;
     let mut keys = passkeys::list(&state.db, &pending.user_id).await?;
     passkeys::record_use(&state.db, &pending.user_id, &mut keys, &result).await?;
-    twofactor::clear_failures(&state.db, &pending.user_id).await?;
     let remember = b.remember.then(random_token);
     Ok(Json(
         issue_session(
@@ -1191,7 +1285,9 @@ async fn two_factor_passkey_finish(
             &pending.device,
             remember,
             Some(twofactor::PASSKEY),
-            SignIn::Password,
+            SignIn::Password {
+                record: &pending.record,
+            },
         )
         .await?,
     ))
@@ -1254,16 +1350,18 @@ async fn two_factor_send_email(
     State(state): State<AppState>,
     Json(b): Json<TwoFactorEmail>,
 ) -> ApiResult<Json<Value>> {
-    let (exp, pending) = state
+    // Only looked at: a refused or failed request must not end the sign-in, nor may a
+    // code sent at the same moment find it gone.
+    let user_id = state
         .two_factor
-        .take(&b.two_factor_token)
+        .peek(&b.two_factor_token, |p| p.user_id.clone())
         .ok_or(ApiError::expired("sign-in expired, start again"))?;
-    limit_account(&state, format!("2fa-email:{}", pending.user_id), 5, 600)?;
-    let providers = twofactor::enabled_providers(&state.db, &pending.user_id).await?;
+    limit_account(&state, format!("2fa-email:{}", user_id), 5, 600)?;
+    let providers = twofactor::enabled_providers(&state.db, &user_id).await?;
     if providers.iter().any(|p| p == twofactor::EMAIL) {
-        let code = twofactor::issue_email_code(&state.db, &pending.user_id, "2fa").await?;
+        let code = twofactor::issue_email_code(&state.db, &user_id, "2fa").await?;
         let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
-            .bind(&pending.user_id)
+            .bind(&user_id)
             .fetch_one(&state.db)
             .await?;
         state.mailer.send_later(
@@ -1277,14 +1375,14 @@ async fn two_factor_send_email(
             },
         );
     }
-    state.two_factor.put_back(b.two_factor_token, pending, exp);
     Ok(Json(json!({ "sent": true })))
 }
 
 /// How an account proved who it is when a session starts.
 pub(crate) enum SignIn<'a> {
-    /// The master password (OPAQUE).
-    Password,
+    /// The master password (OPAQUE), proven against this stored record: no session once
+    /// the account has another one (the password changed meanwhile).
+    Password { record: &'a str },
     /// A sign-in request another device approved (`auth_requests.rs`). The account
     /// key sealed to the new device goes out with the session, never before it.
     Device(&'a DeviceLogin),
@@ -1314,23 +1412,40 @@ pub(crate) async fn issue_session(
             .bind(&device.id)
             .fetch_one(&state.db)
             .await?;
-    let has_devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE user_id = $1")
-        .bind(user_id)
-        .fetch_one(&state.db)
-        .await?;
     // The device, the session and the sign-in event: all or nothing. A write
     // first (SQLite then never has to upgrade a read transaction), on the account's
     // row: it waits for an admin disabling the account at the same moment and then
     // sees it, so an account disabled since this sign-in began gets no session (nor,
-    // for an approved device, the sealed key).
+    // for an approved device, the sealed key). A new master password likewise: a
+    // sign-in proven against the old one gets none.
     let mut tx = state.db.begin().await?;
-    let open =
-        sqlx::query("UPDATE users SET updated_at = updated_at WHERE id = $1 AND disabled = 0")
+    let open = match &via {
+        SignIn::Password { record } => {
+            sqlx::query(
+                "UPDATE users SET updated_at = updated_at WHERE id = $1 AND disabled = 0 AND opaque_record = $2",
+            )
             .bind(user_id)
+            .bind(*record)
             .execute(&mut *tx)
-            .await?;
+            .await?
+        }
+        SignIn::Device(_) => {
+            sqlx::query("UPDATE users SET updated_at = updated_at WHERE id = $1 AND disabled = 0")
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await?
+        }
+    };
     if open.rows_affected() == 0 {
+        let disabled: Option<i64> = sqlx::query_scalar("SELECT disabled FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
         drop(tx);
+        if disabled == Some(0) {
+            failed(state, headers, user_id, "password");
+            return Err(ApiError::InvalidCredentials);
+        }
         failed(state, headers, user_id, "account_disabled");
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
@@ -1338,6 +1453,17 @@ pub(crate) async fn issue_session(
             "this account is disabled",
         ));
     }
+    // The account's very first sign-in sends no new-device email. Kept with the account:
+    // its devices are forgotten in time, and its activity log is deleted.
+    let first = sqlx::query(
+        "UPDATE users SET first_sign_in_at = $1 WHERE id = $2 AND first_sign_in_at IS NULL",
+    )
+    .bind(t)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
     // Upsert: two sign-ins from one device at once must not hit the primary key.
     sqlx::query(
         "INSERT INTO devices (user_id, id, name, kind, created_at, last_seen) VALUES ($1, $2, $3, $4, $5, $5)
@@ -1401,7 +1527,7 @@ pub(crate) async fn issue_session(
             .bind(user_id)
             .fetch_one(&state.db)
             .await?;
-    if known == 0 && has_devices > 0 {
+    if known == 0 && !first {
         state.mailer.send_later(
             email.clone(),
             new_device_alert(&state.config.domain, device),
@@ -1447,9 +1573,33 @@ struct RefreshBody {
     refresh_token: String,
 }
 
-/// Rotate the refresh token. Presenting an already-rotated token means it
-/// leaked: the whole session is revoked. A session can't be refreshed past
-/// `session_days` (admin page) after sign-in.
+/// How long after a rotation its refresh token may be presented again, when the
+/// answer with the new tokens may have been lost.
+const REFRESH_RETRY_SECS: i64 = 60;
+/// How often within [`REFRESH_RETRY_SECS`].
+const REFRESH_RETRIES: i64 = 3;
+
+/// A session whose current refresh token replaced the one presented.
+#[derive(sqlx::FromRow)]
+struct Rotated {
+    id: String,
+    user_id: String,
+    created_at: i64,
+    refresh_hash: String,
+    refreshed_at: i64,
+    refresh_retries: i64,
+    disabled: i64,
+}
+
+/// Rotate the refresh token. Presenting an already-rotated token means it leaked:
+/// the whole session is revoked. One exception: the answer to a refresh can get lost
+/// (a phone changing networks), and the app then only has the old token. So for
+/// [`REFRESH_RETRY_SECS`] after the rotation, and only while neither of the new tokens
+/// has been used (`sessions.refresh_retries`, set to 0 by [`authenticate`]), the
+/// token just rotated is accepted again. The unused tokens are replaced and stop
+/// working; their refresh token is remembered as spent (`spent_refresh_tokens`), so
+/// whoever holds it revokes the session by using it, and so does any later use of the
+/// old one. A session can't be refreshed past `session_days` (admin page) after sign-in.
 async fn refresh(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1457,30 +1607,35 @@ async fn refresh(
 ) -> ApiResult<Json<Value>> {
     let h = hash_token(&b.refresh_token);
     let t = now();
-    let reused: Option<(String, String)> =
-        sqlx::query_as("SELECT id, user_id FROM sessions WHERE prev_refresh_hash = $1")
-            .bind(&h)
-            .fetch_optional(&state.db)
-            .await?;
-    if let Some((id, user_id)) = reused {
-        let mut tx = state.db.begin().await?;
-        let done = sqlx::query("DELETE FROM sessions WHERE id = $1")
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
-        crate::push::drop_orphans(&mut tx, &user_id).await?;
-        if done.rows_affected() > 0 {
-            Event::new("session.revoked")
-                .target(&user_id)
-                .from(client_app(&headers), visitor_ip(&state, &headers))
-                .data(json!({ "session": id, "reason": "refresh_token_reused" }))
-                .record(&mut tx, &state)
-                .await?;
+    // Again when another request changed the session between the read and the write.
+    for _ in 0..REFRESH_RETRIES + 1 {
+        let rotated: Option<Rotated> = sqlx::query_as(
+            "SELECT s.id, s.user_id, s.created_at, s.refresh_hash, s.refreshed_at, s.refresh_retries, u.disabled
+             FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.prev_refresh_hash = $1",
+        )
+        .bind(&h)
+        .fetch_optional(&state.db)
+        .await?;
+        let Some(s) = rotated else { break };
+        let retry = s.refresh_retries > 0
+            && (0..=REFRESH_RETRY_SECS).contains(&(t - s.refreshed_at))
+            && s.disabled == 0;
+        if !retry {
+            return Err(revoke_reused(&state, &headers, &s.id, &s.user_id).await?);
         }
-        tx.commit().await?;
-        tracing::warn!(user = %user_id, "refresh token reuse detected; session revoked");
-        state.notify_logout(&user_id, Sessions::Only(id));
-        return Err(ApiError::Unauthorized);
+        if let Some(answer) = refresh_again(&state, &headers, &h, &s, t).await? {
+            return Ok(Json(answer));
+        }
+    }
+    let spent: Option<(String, String)> = sqlx::query_as(
+        "SELECT s.id, s.user_id FROM spent_refresh_tokens x JOIN sessions s ON s.id = x.session_id
+         WHERE x.token_hash = $1",
+    )
+    .bind(&h)
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some((id, user_id)) = spent {
+        return Err(revoke_reused(&state, &headers, &id, &user_id).await?);
     }
     let row: Option<(String, i64, String, String)> = sqlx::query_as(
         "SELECT s.id, s.created_at, s.user_id, s.device_id FROM sessions s JOIN users u ON u.id = s.user_id
@@ -1505,7 +1660,8 @@ async fn refresh(
     // replacing the first one's tokens.
     let done = sqlx::query(
         "UPDATE sessions SET access_hash = $1, access_expires = $2, prev_refresh_hash = refresh_hash,
-         refresh_hash = $3, refresh_expires = $4, last_used = $5, client = COALESCE($6, client)
+         refresh_hash = $3, refresh_expires = $4, last_used = $5, client = COALESCE($6, client),
+         refreshed_at = $5, refresh_retries = $9
          WHERE id = $7 AND refresh_hash = $8",
     )
     .bind(hash_token(&access))
@@ -1516,6 +1672,7 @@ async fn refresh(
     .bind(client_app(&headers))
     .bind(&id)
     .bind(&h)
+    .bind(REFRESH_RETRIES)
     .execute(&state.db)
     .await?;
     if done.rows_affected() != 1 {
@@ -1541,6 +1698,90 @@ async fn refresh(
     Ok(Json(
         json!({ "access_token": access, "refresh_token": refresh, "expires_in": ACCESS_TTL.min(end - t) }),
     ))
+}
+
+/// [`refresh`] with the token rotated last, whose answer was lost: replace the unused
+/// tokens. `None` when the session changed since `s` was read (one of them was used
+/// after all, or another retry came first).
+async fn refresh_again(
+    state: &AppState,
+    headers: &HeaderMap,
+    presented: &str,
+    s: &Rotated,
+    t: i64,
+) -> ApiResult<Option<Value>> {
+    let end = s.created_at + days(state, Num::SessionDays);
+    if t >= end {
+        return Err(ApiError::coded(
+            StatusCode::UNAUTHORIZED,
+            code::SESSION_EXPIRED,
+            "authentication required",
+        ));
+    }
+    let (access, refresh) = (random_token(), random_token());
+    let client = client_app(headers);
+    let mut tx = state.db.begin().await?;
+    let done = sqlx::query(
+        "UPDATE sessions SET access_hash = $1, access_expires = $2, refresh_hash = $3, refresh_expires = $4,
+         last_used = $5, client = COALESCE($6, client), refresh_retries = refresh_retries - 1
+         WHERE id = $7 AND refresh_hash = $8 AND prev_refresh_hash = $9 AND refresh_retries > 0",
+    )
+    .bind(hash_token(&access))
+    .bind((t + ACCESS_TTL).min(end))
+    .bind(hash_token(&refresh))
+    .bind((t + days(state, Num::RefreshDays)).min(end))
+    .bind(t)
+    .bind(&client)
+    .bind(&s.id)
+    .bind(&s.refresh_hash)
+    .bind(presented)
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() != 1 {
+        return Ok(None);
+    }
+    sqlx::query("INSERT INTO spent_refresh_tokens (token_hash, session_id) VALUES ($1, $2)")
+        .bind(&s.refresh_hash)
+        .bind(&s.id)
+        .execute(&mut *tx)
+        .await?;
+    Event::new("session.refresh_retried")
+        .target(&s.user_id)
+        .from(client, visitor_ip(state, headers))
+        .data(json!({ "session": s.id }))
+        .record(&mut tx, state)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(
+        json!({ "access_token": access, "refresh_token": refresh, "expires_in": ACCESS_TTL.min(end - t) }),
+    ))
+}
+
+/// A spent refresh token was used: end its session, and give the error to answer with.
+async fn revoke_reused(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: &str,
+    user_id: &str,
+) -> ApiResult<ApiError> {
+    let mut tx = state.db.begin().await?;
+    let done = sqlx::query("DELETE FROM sessions WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    crate::push::drop_orphans(&mut tx, user_id).await?;
+    if done.rows_affected() > 0 {
+        Event::new("session.revoked")
+            .target(user_id)
+            .from(client_app(headers), visitor_ip(state, headers))
+            .data(json!({ "session": id, "reason": "refresh_token_reused" }))
+            .record(&mut tx, state)
+            .await?;
+    }
+    tx.commit().await?;
+    tracing::warn!(user = %user_id, "refresh token reuse detected; session revoked");
+    state.notify_logout(user_id, Sessions::Only(id.to_owned()));
+    Ok(ApiError::Unauthorized)
 }
 
 async fn logout(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {

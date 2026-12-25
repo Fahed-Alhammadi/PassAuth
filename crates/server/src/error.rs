@@ -23,6 +23,9 @@ pub mod code {
     pub const EXPIRED: &str = "expired";
     /// 400: a wrong two-step, setup or email code.
     pub const INVALID_CODE: &str = "invalid_code";
+    /// 403: codes from the admin page's authenticator app are paused after too many wrong
+    /// ones (`retry_after` seconds); a recovery code works meanwhile.
+    pub const TWO_STEP_PAUSED: &str = "two_step_paused";
     /// 401: the session reached its absolute lifetime; sign in again.
     pub const SESSION_EXPIRED: &str = "session_expired";
     /// 403: the account must confirm its email before signing in.

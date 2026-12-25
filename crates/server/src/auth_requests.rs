@@ -6,7 +6,7 @@
 //! keeps (only the code's SHA-256 is stored). The account's apps that are online hear
 //! about it on the live-sync socket (`{"type":"auth_request","id"}`) and list it
 //! (`GET /account/auth-requests`) with a fingerprint phrase derived from the public
-//! key ([`fingerprint_phrase`]); the new device shows the same words, derived on its
+//! key ([`login_phrase_for`]); the new device shows the same words, derived on its
 //! own. The user compares them and approves on an unlocked app: it seals the account
 //! key to the public key and opens the request's `challenge`, a random value the
 //! server sealed to the account's own public key, to prove it holds the account's
@@ -37,21 +37,20 @@
 //! there, because each app derives the phrase from the key it holds (never from the
 //! server's `fingerprint_phrase`, which is a convenience).
 
-use std::net::IpAddr;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
+use passauth_core::device_login::login_phrase_for;
 use passauth_core::item::{b64, unb64};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::AnyConnection;
 
-use crate::auth::{self, AuthUser, DeviceBody, SignIn, client_app, client_ip, visitor_ip};
-use crate::config::canonical;
+use crate::auth::{
+    self, AuthUser, DeviceBody, SignIn, client_app, client_ip, site_bucket, visitor_ip,
+};
 use crate::db::now;
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::Event;
@@ -65,7 +64,7 @@ use crate::twofactor;
 pub const TTL: i64 = 15 * 60;
 /// Rows are deleted this long after they expired.
 const KEEP: i64 = 86_400;
-/// New requests per address ([`address_bucket`]: IPv6 by /48) per [`PER_ADDRESS_WINDOW`].
+/// New requests per address ([`site_bucket`]: IPv6 by /48) per [`PER_ADDRESS_WINDOW`].
 const PER_ADDRESS: u32 = 10;
 const PER_ADDRESS_WINDOW: i64 = 600;
 /// New requests per email and address within [`TTL`] (429 after that): someone
@@ -111,41 +110,6 @@ const DENIED: &str = "denied";
 const EXPIRED: &str = "expired";
 const USED: &str = "used";
 
-/// Words in a fingerprint phrase (about 64.6 bits).
-pub const PHRASE_WORDS: usize = 5;
-/// Hashed in front of the public key for [`fingerprint_phrase`].
-pub const PHRASE_LABEL: &[u8] = b"passauth/login-with-device/phrase/v1";
-/// Words in the EFF large wordlist.
-const WORDLIST_LEN: u32 = 7776;
-
-/// The EFF large wordlist (one word per line, in file order; the core's passphrase list).
-static WORDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    include_str!("../../core/src/eff_large_wordlist.txt")
-        .lines()
-        .collect()
-});
-
-/// The words both screens show for a request. `d` = SHA-256([`PHRASE_LABEL`] ‖ the
-/// 32 raw bytes of the requester's X25519 public key); word `i` (0..5) is line
-/// `u32::from_be_bytes(d[4i..4i+4]) % 7776` of the EFF large wordlist (0-based);
-/// the words are joined by single spaces. Apps compute it themselves from the key
-/// they hold.
-pub fn fingerprint_phrase(public_key: &[u8; 32]) -> String {
-    let digest = Sha256::new()
-        .chain_update(PHRASE_LABEL)
-        .chain_update(public_key)
-        .finalize();
-    let words = &*WORDS;
-    digest[..]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .take(PHRASE_WORDS)
-        .map(|c| words[(u32::from_be_bytes(*c) % WORDLIST_LEN) as usize])
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// 403 `login_with_device_disabled` while the admin switch is off.
 pub(crate) fn enabled(state: &AppState) -> ApiResult<()> {
     if state.flag(Flag::LoginWithDevice) {
@@ -174,19 +138,6 @@ fn public_key(s: &str) -> ApiResult<[u8; 32]> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The visitor's rate-limit bucket for new requests: the IPv4 address, or the IPv6
-/// /48 (one site often holds a whole /48: /64 buckets would give it 65,536).
-fn address_bucket(state: &AppState, headers: &HeaderMap) -> String {
-    match auth::client_addr(state, headers).map(canonical) {
-        Some(IpAddr::V6(v6)) => {
-            let s = v6.segments();
-            format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2])
-        }
-        Some(ip) => ip.to_string(),
-        None => "direct".into(),
-    }
 }
 
 /// What the approving app must find in a request's `challenge`: 32 bytes that only
@@ -236,7 +187,7 @@ pub async fn create(
 ) -> ApiResult<Json<Value>> {
     enabled(&state)?;
     let started = tokio::time::Instant::now();
-    let address = address_bucket(&state, &headers);
+    let address = site_bucket(&state, &headers);
     state.limiter.limit(
         Class::Address,
         &format!("auth-request:{address}"),
@@ -298,7 +249,7 @@ pub async fn create(
             .await?;
     let user_id = account
         .and_then(|(id, disabled, verified)| {
-            (disabled == 0 && (verified != 0 || !state.signups_verify())).then_some(id)
+            (disabled == 0 && !state.must_confirm_email(verified)).then_some(id)
         })
         .filter(|_| room && shown_before < SHOWN_PER_EMAIL);
     let id = uuid::Uuid::new_v4().to_string();
@@ -347,7 +298,7 @@ pub async fn create(
     tokio::time::sleep_until(started + MIN_CREATE_TIME).await;
     Ok(Json(json!({
         "id": id,
-        "fingerprint_phrase": fingerprint_phrase(&key),
+        "fingerprint_phrase": login_phrase_for(&key),
         "expires_at": t + TTL,
     })))
 }
@@ -448,7 +399,7 @@ async fn exchange(state: &AppState, headers: &HeaderMap, row: Row) -> ApiResult<
             "this account is disabled",
         ));
     }
-    if verified == 0 && state.signups_verify() {
+    if state.must_confirm_email(verified) {
         auth::failed(state, headers, &user_id, "email_not_verified");
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
@@ -529,7 +480,7 @@ pub async fn list(State(state): State<AppState>, user: AuthUser) -> ApiResult<Js
         let phrase = unb64(&r.requester_public_key)
             .ok()
             .and_then(|k| <[u8; 32]>::try_from(k).ok())
-            .map(|k| fingerprint_phrase(&k));
+            .map(|k| login_phrase_for(&k));
         let aad = [CHALLENGE_AAD, r.id.as_bytes()].concat();
         let challenge =
             passauth_core::crypto::seal_to(&account_key, &approval_nonce(&state, &r.id), &aad)
@@ -709,34 +660,6 @@ pub async fn sweep(state: &App) -> ApiResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fingerprint_phrases_follow_the_documented_derivation() {
-        assert_eq!(WORDS.len(), WORDLIST_LEN as usize);
-        assert_eq!(
-            (WORDS[0], WORDS[7775]),
-            ("abacus", "zoom"),
-            "the EFF large wordlist, in file order"
-        );
-        // Vectors for the apps, computed by an independent implementation.
-        for (key, phrase) in [
-            (
-                "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
-                "lung spout ashen sudoku gloating",
-            ),
-            (
-                "__________________________________________8",
-                "granddad hate dangle spectrum dexterous",
-            ),
-            (
-                "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
-                "casket thwarting commodity blasphemy ramp",
-            ),
-        ] {
-            let key: [u8; 32] = unb64(key).unwrap().try_into().unwrap();
-            assert_eq!(fingerprint_phrase(&key), phrase);
-        }
-    }
 
     #[test]
     fn low_order_and_malformed_public_keys_are_refused() {

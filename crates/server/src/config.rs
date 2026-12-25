@@ -28,6 +28,9 @@ pub struct SmtpConfig {
 pub struct Config {
     /// Public base URL, e.g. `https://vault.example.com` (used in emails).
     pub domain: String,
+    /// Whether `DOMAIN` is set; if not, `domain` is [`DEFAULT_DOMAIN`], which opens
+    /// PassAuth only on the server's own computer.
+    pub domain_set: bool,
     pub bind: SocketAddr,
     pub database_url: String,
     /// `DATABASE_MAX_CONNECTIONS`: size of the database connection pool (default 10).
@@ -74,12 +77,38 @@ fn var(name: &str) -> Result<Option<String>> {
     if let Some(v) = crate::secrets::get(name) {
         return Ok(Some(v));
     }
-    // Only reached when `secrets::load` didn't run (tests).
+    // Only reached when `secrets::load` didn't run (tests) or, while still root, couldn't
+    // open the file.
     if let Ok(path) = std::env::var(format!("{name}_FILE")) {
-        let v = std::fs::read_to_string(&path).with_context(|| format!("reading {name}_FILE"))?;
-        return Ok(Some(v.trim().to_owned()));
+        return from_file(name, &path).map(Some);
     }
     Ok(std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
+}
+
+fn from_file(name: &str, path: &str) -> Result<String> {
+    let v = std::fs::read_to_string(path).with_context(|| format!("reading {name}_FILE"))?;
+    Ok(v.trim().to_owned())
+}
+
+/// A setting read while still root, which can't open a `_FILE` only `PUID` may read:
+/// that counts as not set here, and is read again after the switch to `PUID:PGID`.
+fn unless_closed(value: Result<Option<String>>) -> Result<Option<String>> {
+    match value {
+        Err(e)
+            if e.chain().any(|c| {
+                c.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
+            }) =>
+        {
+            Ok(None)
+        }
+        v => v,
+    }
+}
+
+/// The address the server listens on (`BIND`), for the health check.
+pub fn bind_setting() -> Result<Option<String>> {
+    var("BIND")
 }
 
 fn flag(name: &str, default: bool) -> Result<bool> {
@@ -124,6 +153,9 @@ fn networks(name: &str) -> Result<Option<Vec<IpNet>>> {
         .transpose()
 }
 
+/// Address used in links when `DOMAIN` is not set.
+const DEFAULT_DOMAIN: &str = "http://localhost:8080";
+
 /// Database used when `DATABASE_URL` is not set.
 pub const DEFAULT_DATABASE_URL: &str = "sqlite:///data/passauth.db?mode=rwc";
 
@@ -163,12 +195,44 @@ pub const ADMIN_PASSWORD_EXAMPLE: &str = "change-me-to-a-long-password";
 pub const ADMIN_PASSWORD_MIN_CHARS: usize = 12;
 
 /// Folders PassAuth itself writes (the SQLite database folder, the icon cache and
-/// the attachments), for the startup ownership fix. Only absolute paths below `/`.
+/// the attachments), for the startup ownership fix. Only absolute paths below `/`. The
+/// default folders stand in for a setting whose `_FILE` root can't read ([`unless_closed`]).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn data_dirs() -> Result<Vec<String>> {
-    let db = var("DATABASE_URL")?.unwrap_or_else(|| DEFAULT_DATABASE_URL.into());
-    let attachments = attachments_dir_from_env(&db)?;
-    Ok(data_dirs_for(&db, var("ICON_CACHE_DIR")?, attachments))
+    let db = database_url_as_root()?;
+    let attachments = attachments_dir_for(
+        &db,
+        unless_closed(var("ATTACHMENTS_DIR"))?,
+        std::path::Path::new(DATA_DIR).is_dir(),
+    );
+    let icons = unless_closed(var("ICON_CACHE_DIR"))?;
+    Ok(data_dirs_for(&db, icons, attachments))
+}
+
+fn database_url_as_root() -> Result<String> {
+    Ok(unless_closed(var("DATABASE_URL"))?.unwrap_or_else(|| DEFAULT_DATABASE_URL.into()))
+}
+
+/// The SQLite database's own files (its write-ahead log and index too), for the same
+/// ownership fix: a restored copy often belongs to root inside a folder that is right.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn database_files() -> Result<Vec<std::path::PathBuf>> {
+    Ok(database_files_for(&database_url_as_root()?))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn database_files_for(database_url: &str) -> Vec<std::path::PathBuf> {
+    let Some(file) = crate::db::sqlite_file(database_url).filter(|f| f.is_absolute()) else {
+        return Vec::new();
+    };
+    ["", "-wal", "-shm"]
+        .iter()
+        .map(|suffix| {
+            let mut path = file.clone().into_os_string();
+            path.push(suffix);
+            path.into()
+        })
+        .collect()
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -237,8 +301,10 @@ impl Config {
             None => sqlite_dir(&database_url).map(|d| format!("{d}/icons")),
         };
         let attachments_dir = attachments_dir_from_env(&database_url)?;
-        let domain = var("DOMAIN")?
-            .unwrap_or_else(|| "http://localhost:8080".into())
+        let domain = var("DOMAIN")?;
+        let domain_set = domain.is_some();
+        let domain = domain
+            .unwrap_or_else(|| DEFAULT_DOMAIN.into())
             .trim_end_matches('/')
             .to_owned();
         Ok(Self {
@@ -291,6 +357,7 @@ impl Config {
                 .transpose()?,
             smtp,
             domain,
+            domain_set,
         })
     }
 
@@ -306,6 +373,7 @@ impl Config {
     pub fn for_tests() -> Self {
         Self {
             domain: "http://localhost".into(),
+            domain_set: true,
             bind: "127.0.0.1:0".parse().unwrap(),
             database_url: "sqlite::memory:".into(),
             database_max_connections: crate::db::DEFAULT_MAX_CONNECTIONS,
@@ -452,6 +520,42 @@ mod tests {
             ["/cache/icons", "/files"]
         );
         assert!(data_dirs_for("postgres://db/passauth", None, None).is_empty());
+    }
+
+    #[test]
+    fn database_files_include_the_write_ahead_log() {
+        let files = |url: &str| -> Vec<String> {
+            database_files_for(url)
+                .into_iter()
+                .map(|p| p.to_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            files(DEFAULT_DATABASE_URL),
+            [
+                "/data/passauth.db",
+                "/data/passauth.db-wal",
+                "/data/passauth.db-shm"
+            ]
+        );
+        assert!(files("sqlite:passauth.db").is_empty(), "relative path");
+        assert!(files("sqlite::memory:").is_empty());
+        assert!(files("postgres://db/passauth").is_empty());
+    }
+
+    /// Root without `DAC_OVERRIDE` can't open a secret only `PUID` may read: the start
+    /// goes on with the defaults. Any other problem with a file still stops it.
+    #[test]
+    fn a_file_root_cant_open_counts_as_not_set() {
+        let closed = Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            .context("reading DATABASE_URL_FILE");
+        assert_eq!(unless_closed(closed).unwrap(), None);
+        let missing = from_file("DATABASE_URL", "/nowhere/secret").map(Some);
+        assert!(unless_closed(missing).is_err());
+        assert_eq!(
+            unless_closed(Ok(Some("x".into()))).unwrap().as_deref(),
+            Some("x")
+        );
     }
 
     #[test]
