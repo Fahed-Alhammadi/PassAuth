@@ -24,6 +24,7 @@ export function ItemEditor({
   extra,
   websiteNote,
   totpNote,
+  totpTools,
   vaultNote,
   startsDirty = false,
   focusName = false,
@@ -53,6 +54,8 @@ export function ItemEditor({
   websiteNote?: (url: string, match: LoginUrl["match"]) => PatternNote | null;
   /** What to show under the authenticator key while it isn't empty: its code, or why it can't make codes. Saving is never blocked. */
   totpNote?: (key: string) => ReactNode;
+  /** Another way to enter the authenticator key, under its field: read it from a QR code (components/QrRead.tsx). `set` puts it in. */
+  totpTools?: (set: (key: string) => void) => ReactNode;
   /** One line that names the vault the item is saved in ("Saves to Family, shared with others."). Left out: nothing is shown. */
   vaultNote?: (vaultId: string) => string | null;
   /** `initial` already holds something unsaved (a password from the generator, a code from a link). */
@@ -153,6 +156,7 @@ export function ItemEditor({
             <span id={`${ids}-totp-hint`} className="field-hint">
               Paste the setup key the website shows under its QR code, or its otpauth:// link.
             </span>
+            {totpTools?.((key) => sub("login", { totp: key }))}
             {item.login.totp?.trim() && totpNote?.(item.login.totp)}
           </div>
           {item.login.urls.map((u, n) => {

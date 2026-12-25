@@ -2,14 +2,16 @@
 // they always list the same fill scripts and permissions. Safari runs the background as a non-persistent event
 // page (background.scripts, with a DOM: background/clipboard.ts writes the clipboard itself). Left out: the passkey bridge and page shim (the desktop app's macOS AutoFill extension handles passkeys in
 // Safari; two providers would mean two prompts), the offscreen page, the optional `privacy` permission (Safari has none),
-// and Chrome-only keys. The right-click menu and the shortcuts stay; the fill shortcut gets its own key in Safari
+// `activeTab` ("Scan QR code"; with it Safari would open a page to the popup for a moment, and the popup could no longer
+// tell that PassAuth isn't allowed on that website: needsSiteAccess in src/shared/browser.ts), and Chrome-only keys. The
+// right-click menu and the shortcuts stay; the fill shortcut gets its own key in Safari
 // (SAFARI_KEYS). The version is the app's it ships in (build.mjs).
 
 /** Safari 17, on macOS 14 (desktop/macos/project.yml), the oldest macOS the extension is built for. */
 export const MIN_SAFARI = "17.0";
 
 const DROP_KEYS = ["minimum_chrome_version", "externally_connectable", "optional_permissions"];
-const DROP_PERMISSIONS = new Set(["offscreen"]);
+const DROP_PERMISSIONS = new Set(["offscreen", "activeTab"]);
 
 /**
  * Shortcuts that differ in Safari. Safari's own Shift+Command+L is View → Show Sidebar (and Shift+Command+A is Edit →

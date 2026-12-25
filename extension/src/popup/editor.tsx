@@ -18,12 +18,14 @@ import { patternNote } from "@web/lib/patterns";
 import { totpKeyProblem } from "@web/lib/totp-key";
 import { emptyItem, type Item, type ItemKind, KIND_LABEL, kindOf } from "@web/lib/types";
 import { useEffect, useRef, useState } from "react";
+import { browserFeatures } from "../shared/browser";
 import { codeOf, REVISION_CONFLICT } from "../shared/errors";
 import { callPopup } from "../shared/protocol";
 import type { ItemData } from "../shared/types";
 import { popupCore } from "./core";
 import { activeTab, type Ctx, msg, type Prefill, parseUrl } from "./ctx";
 import { generateWithSaved } from "./generator";
+import { ScanQr } from "./scan-qr";
 import { Page } from "./shell";
 import { type Draft, saveDraft } from "./view-state";
 
@@ -247,6 +249,7 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
             onChange={(item) => saveDraft({ key, item, ...(id ? { base: base.current } : { newId: newId.current }) })}
             {...(core ? { websiteNote: (url: string, match: Parameters<typeof patternNote>[2]) => patternNote(core, url, match, defaultMatch) } : {})}
             {...(core ? { totpNote: (key: string) => <TotpNote problem={totpKeyProblem(core.totpCode, key)} /> } : {})}
+            {...(browserFeatures().scanPage ? { totpTools: (set: (key: string) => void) => <ScanQr onKey={set} /> } : {})}
             onCancel={leave}
             onSave={async (item, vaultId) => {
               if (id) {
