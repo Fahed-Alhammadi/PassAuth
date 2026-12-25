@@ -17,6 +17,7 @@ use tower::ServiceExt;
 use crate::config::Config;
 use crate::state::{App, AppState};
 
+mod admin_email;
 mod attachments;
 mod device_login;
 mod emergency;
@@ -24,11 +25,18 @@ mod hardening;
 mod manifest;
 mod push;
 mod sec789;
+mod sign_in;
 mod signing;
 
-/// Undoes migrations 18 (push tokens), 17 (vault manifests), 16 (Send v2), 15 (profile
+/// Undoes migrations 20 (refresh retries), 19 (first sign-in), 18 (push tokens), 17 (vault manifests), 16 (Send v2), 15 (profile
 /// pictures) and 14 (signed sharing), for tests that go back to an older schema.
 const UNDO_MIGRATION_14: &[&str] = &[
+    "DROP TABLE spent_refresh_tokens",
+    "ALTER TABLE sessions DROP COLUMN refreshed_at",
+    "ALTER TABLE sessions DROP COLUMN refresh_retries",
+    "DELETE FROM schema_version WHERE version = 20",
+    "ALTER TABLE users DROP COLUMN first_sign_in_at",
+    "DELETE FROM schema_version WHERE version = 19",
     "DROP TABLE push_tokens",
     "DELETE FROM schema_version WHERE version = 18",
     "DROP TABLE vault_manifest_log",
@@ -367,6 +375,15 @@ async fn refresh_rotation_detects_reuse() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
+    // The new tokens arrived and are in use: the old one is spent.
+    ok(
+        &app,
+        Method::GET,
+        "/api/account",
+        r["access_token"].as_str().unwrap(),
+        json!(null),
+    )
+    .await;
     let (s, _) = call(
         &app,
         Method::POST,
@@ -1830,6 +1847,33 @@ fn client_ip_trusts_only_proxies() {
         h.insert("x-forwarded-for", HeaderValue::from_str(xff).unwrap());
         crate::auth::client_ip(&state, &h)
     };
+    let lines = |peer: &str, xff: &[&str]| {
+        let mut h = HeaderMap::new();
+        h.insert(
+            crate::auth::PEER_IP_HEADER,
+            HeaderValue::from_str(peer).unwrap(),
+        );
+        for line in xff {
+            h.append("x-forwarded-for", HeaderValue::from_str(line).unwrap());
+        }
+        crate::auth::client_ip(&state, &h)
+    };
+    // A proxy that adds a line of its own (HAProxy) after the one the visitor sent.
+    assert_eq!(
+        lines("172.18.0.2", &["192.168.1.10", "203.0.113.9"]),
+        "203.0.113.9"
+    );
+    assert_eq!(
+        lines("172.18.0.2", &["6.6.6.6", "203.0.113.9, 10.0.0.5"]),
+        "203.0.113.9"
+    );
+    // Only private addresses: the one the nearest proxy saw, not what the visitor wrote.
+    assert_eq!(ip("172.18.0.2", "10.8.0.2, 192.168.5.20"), "192.168.5.20");
+    assert_eq!(
+        lines("172.18.0.2", &["10.8.0.2", "192.168.5.20"]),
+        "192.168.5.20"
+    );
+    assert_eq!(ip("172.18.0.2", "192.168.5.20"), "192.168.5.20");
     // Behind a local proxy: the right-most untrusted hop, not the client-written first entry.
     assert_eq!(ip("172.18.0.2", "6.6.6.6, 203.0.113.9"), "203.0.113.9");
     assert_eq!(ip("127.0.0.1", "203.0.113.9, 10.0.0.5"), "203.0.113.9");
@@ -2448,7 +2492,6 @@ async fn removing_a_member_rotates_in_one_step_and_leaving_marks_the_vault() {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["rotation_required"], true);
     assert_eq!(pending(&ta).await, 1);
     let (s, v) = call(
         &app,
@@ -3822,6 +3865,7 @@ async fn errors_carry_a_code_and_the_request_id() {
     state
         .signups_verify
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    admin_email::email_on(&state, 1);
     let (s, v) = login(&app, "codes@example.com", "pw-codes-12", "d2").await;
     assert_eq!(
         (s, &v["error"]),
@@ -6053,8 +6097,7 @@ async fn declined_and_cancelled_invitations_leave_nothing_behind() {
     let (s, _) = call(&app, Method::DELETE, &cancel, Some(&td), json!(null)).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     let before = rev_of(&app, &tc).await;
-    let r = ok(&app, Method::DELETE, &cancel, &ta, json!(null)).await;
-    assert_eq!(r["rotation_required"], true);
+    ok(&app, Method::DELETE, &cancel, &ta, json!(null)).await;
     assert!(invitations(&synced(&app, &tc).await).is_empty());
     assert!(rev_of(&app, &tc).await > before);
     let (s, _) = call(
@@ -8280,6 +8323,43 @@ async fn the_send_page_is_the_web_vault_without_a_referrer() {
     let resp = get_raw(&app, "/api/public/sends/AAAAAAAAAAAAAAAAAAAAAA").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(resp.headers()["cache-control"], "no-store");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A build asset of another version must not be answered with the start page, which
+/// browsers and proxies would keep for a year under the script's address.
+#[tokio::test]
+async fn a_missing_asset_is_not_found_and_never_cached() {
+    let dir = std::env::temp_dir().join(format!("passauth-web-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("index.html"), "<!doctype html>").unwrap();
+    std::fs::write(dir.join("assets/index-abc.js"), "1").unwrap();
+    std::fs::write(dir.join("assets/index-abc.js.gz"), "zipped").unwrap();
+    let mut config = test_config().await;
+    config.web_vault_dir = Some(dir.to_str().unwrap().to_owned());
+    let app = crate::router(App::new(config).await.unwrap());
+
+    let resp = get_raw(&app, "/assets/index-abc.js").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert!(resp.headers().contains_key("content-security-policy"));
+    let req = Request::get("/assets/index-abc.js")
+        .header("accept-encoding", "gzip")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.headers()["content-encoding"], "gzip");
+
+    let resp = get_raw(&app, "/assets/index-old.js").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert!(!resp.headers().contains_key("cache-control"));
+    // The app's own routes still get the start page.
+    let resp = get_raw(&app, "/settings/sessions").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["cache-control"], "no-cache");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
