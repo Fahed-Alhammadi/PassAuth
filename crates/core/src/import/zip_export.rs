@@ -6,8 +6,9 @@ use std::io::{Cursor, Read};
 use super::{ImportResult, count, err, json, onepassword};
 use crate::Result;
 
-/// A zip bomb would otherwise expand without limit in the browser or app.
-const MAX_JSON: u64 = 256 * 1024 * 1024;
+/// A zip bomb would otherwise expand without limit in the browser or app. (KeePass files have
+/// the same limit, `kdbx.rs`.)
+pub(super) const MAX_JSON: u64 = 256 * 1024 * 1024;
 
 type Archive<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
 

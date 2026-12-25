@@ -10,7 +10,7 @@ use keepass::error::{CryptographyError, DatabaseKeyError, DatabaseOpenError};
 use keepass::{Database, DatabaseKey};
 use sha2::{Digest, Sha256};
 
-use super::{Format, ImportResult, count, err, field, login_item};
+use super::{Format, ImportResult, count, err, field, folder_name, kdbx, login_item};
 use crate::item::PasswordHistory;
 use crate::totp::Totp;
 use crate::{Error, Result};
@@ -40,24 +40,33 @@ pub fn parse(data: &[u8], password: Option<&str>, key_file: Option<&[u8]>) -> Re
         return Err(Error::PasswordRequired);
     }
     check_kdf_bounds(data)?;
-    let mut key = DatabaseKey::new();
-    if let Some(password) = password {
-        key = key.with_password(password);
-    }
-    if let Some(content) = key_file {
-        let hash;
-        let mut content = content;
-        if password.is_none() && is_version_1(data) && !is_plain_key(content) {
-            // KeePass 1 takes the hash of any other file. The crate would look for a key inside
-            // it (the XML key files of KeePass 2) and stop with a panic unless that has 32 bytes.
-            hash = Sha256::digest(content);
-            content = &hash;
+    let db = if is_version_1(data) {
+        let mut key = DatabaseKey::new();
+        if let Some(password) = password {
+            key = key.with_password(password);
         }
-        key = key
-            .with_keyfile(&mut content)
-            .map_err(|_| err("could not read the key file"))?;
-    }
-    let db = Database::open(&mut Cursor::new(data), key).map_err(|e| open_error(data, e))?;
+        if let Some(content) = key_file {
+            let hash;
+            let mut content = content;
+            if password.is_none() && !is_plain_key(content) {
+                // KeePass 1 takes the hash of any other file. The crate would look for a key
+                // inside it (the XML key files of KeePass 2) and stop with a panic unless that
+                // has 32 bytes.
+                hash = Sha256::digest(content);
+                content = &hash;
+            }
+            key = key
+                .with_keyfile(&mut content)
+                .map_err(|_| err("could not read the key file"))?;
+        }
+        // Nothing in this format is compressed.
+        Database::open(&mut Cursor::new(data), key).map_err(open_error)?
+    } else {
+        let checked = kdbx::checked(data, password, key_file)?;
+        let key = DatabaseKey::new().with_password(kdbx::HANDED_ON);
+        Database::open(&mut Cursor::new(checked), key)
+            .map_err(|e| err(format!("could not open the KeePass database: {e}")))?
+    };
 
     let bin = db
         .recycle_bin()
@@ -160,17 +169,12 @@ pub fn parse(data: &[u8], password: Option<&str>, key_file: Option<&[u8]>) -> Re
     })
 }
 
-fn open_error(data: &[u8], e: DatabaseOpenError) -> Error {
-    // KDBX 4 checks the key before it decrypts. The older formats find a wrong key only by
-    // what comes out, which is nearly always bad padding.
-    let checks_key_first = data.get(10..12) == Some(&[4, 0]) && !is_version_1(data);
+/// Why a KeePass 1 file didn't open. A wrong key shows only in what comes out, nearly always
+/// as bad padding.
+fn open_error(e: DatabaseOpenError) -> Error {
     match e {
         DatabaseOpenError::Key(DatabaseKeyError::IncorrectKey) => Error::Decrypt,
-        DatabaseOpenError::Cryptography(CryptographyError::InvalidPadding(_))
-            if !checks_key_first =>
-        {
-            Error::Decrypt
-        }
+        DatabaseOpenError::Cryptography(CryptographyError::InvalidPadding(_)) => Error::Decrypt,
         e => err(format!("could not open the KeePass database: {e}")),
     }
 }
@@ -331,7 +335,7 @@ fn is_version_1(data: &[u8]) -> bool {
 
 /// Read the KDF settings from the unencrypted KDBX header and reject values
 /// outside sane bounds. Unknown or unparsable headers are left to the parser.
-fn check_kdf_bounds(data: &[u8]) -> Result<()> {
+pub(super) fn check_kdf_bounds(data: &[u8]) -> Result<()> {
     let too_costly = || {
         err("this KeePass file asks for key-derivation settings that are too costly to open here")
     };
@@ -406,7 +410,7 @@ fn check_kdf_bounds(data: &[u8]) -> Result<()> {
 }
 
 /// `(key, value)` pairs of a KDBX 4 VariantDictionary (values as raw bytes).
-fn variant_dictionary(mut b: &[u8]) -> Vec<(&[u8], &[u8])> {
+pub(super) fn variant_dictionary(mut b: &[u8]) -> Vec<(&[u8], &[u8])> {
     let mut out = Vec::new();
     if b.len() < 2 {
         return out;
@@ -439,9 +443,9 @@ fn group_path(db: &Database, groups: &[GroupId]) -> Option<String> {
         .iter()
         .rev()
         .skip(1)
-        .filter_map(|id| Some(db.group(*id)?.name.clone()))
+        .filter_map(|id| Some(folder_name(&db.group(*id)?.name)))
         .collect();
-    (!names.is_empty()).then(|| names.join("/"))
+    (!names.is_empty()).then(|| folder_name(&names.join("/")))
 }
 
 #[cfg(test)]
@@ -573,6 +577,20 @@ mod tests {
         for key in [&long[..], &exact[..], &[7; 32], &[b'a'; 64], b""] {
             assert!(parse(&file, None, Some(key)).is_err());
         }
+    }
+
+    /// Every entry carries its whole path, however long the names in it are.
+    #[test]
+    fn long_group_names_are_cut() {
+        let r = import(|db| {
+            let mut root = db.root_mut();
+            let mut outer = root.add_group();
+            outer.name = "ä".repeat(100_000);
+            let mut inner = outer.add_group();
+            inner.name = "b".repeat(100_000);
+            set(&mut inner.add_entry(), &[("Title", "A")]);
+        });
+        assert_eq!(r.items[0].folder, Some("ä".repeat(500)));
     }
 
     #[test]

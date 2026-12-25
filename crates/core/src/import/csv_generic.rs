@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use super::bitwarden::is_secret;
-use super::{Format, ImportResult, drop_login, err, field, login_item, words};
+use super::{Format, ImportResult, drop_login, err, field, folder_name, login_item, words};
 use crate::Result;
 use crate::item::{Field, FieldType};
 
@@ -213,7 +213,8 @@ pub fn parse(text: &str) -> Result<ImportResult> {
         }
 
         let folder_v = get(folder);
-        item.folder = (!folder_v.is_empty()).then(|| normalize_folder(&folder_v, format));
+        item.folder =
+            (!folder_v.is_empty()).then(|| folder_name(&normalize_folder(&folder_v, format)));
         let tags_v = get(tags);
         if !tags_v.is_empty() {
             item.tags = tags_v
@@ -222,7 +223,7 @@ pub fn parse(text: &str) -> Result<ImportResult> {
                 .filter(|t| !t.is_empty())
                 .collect();
             if item.folder.is_none() {
-                item.folder = item.tags.first().cloned();
+                item.folder = item.tags.first().map(|t| folder_name(t));
             }
         }
         item.favorite = matches!(get(fav).to_ascii_lowercase().as_str(), "1" | "true" | "yes");
@@ -437,6 +438,13 @@ mod tests {
         let csv = format!("name,{}\nA,x\nB,y\n", "é".repeat(5_000));
         let r = parse(&csv).unwrap();
         assert_eq!(r.items[1].fields[0].name, "é".repeat(NAME_CHARS));
+    }
+
+    #[test]
+    fn long_folder_names_are_cut() {
+        let csv = format!("name,folder\nA,{}\n", "é".repeat(5_000));
+        let r = parse(&csv).unwrap();
+        assert_eq!(r.items[0].folder, Some("é".repeat(500)));
     }
 
     #[test]

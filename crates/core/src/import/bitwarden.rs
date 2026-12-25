@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
 use super::dates::iso_to_unix;
-use super::{Format, ImportResult, count, err, words};
+use super::{Format, ImportResult, count, err, folder_name, words};
 use crate::item::{
     Card, Field, FieldType, Identity, Item, Login, LoginUrl, Passkey, PasswordHistory, SshKey,
     UrlMatch,
@@ -56,7 +56,7 @@ fn parse_plain(v: &Value) -> Result<ImportResult> {
     let mut folders: HashMap<String, String> = HashMap::new();
     for key in ["folders", "collections"] {
         for f in v[key].as_array().into_iter().flatten() {
-            folders.insert(s(&f["id"]), s(&f["name"]));
+            folders.insert(s(&f["id"]), folder_name(&s(&f["name"])));
         }
     }
     let mut items = Vec::new();
@@ -607,5 +607,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.to_string().contains("Password protected"));
+    }
+
+    /// Every item gets a copy of its folder's name: a huge one must not multiply. (2,000 items
+    /// in a folder with a name of 1 MB took 2 GB.)
+    #[test]
+    fn long_folder_names_are_cut() {
+        let name = "é".repeat(50_000);
+        let json = format!(
+            r#"{{"encrypted":false,"folders":[{{"id":"f","name":"{name}"}}],
+              "collections":[{{"id":"c","name":"{name}"}}],"items":[
+              {{"type":2,"name":"A","folderId":"f"}},{{"type":2,"name":"B","collectionIds":["c"]}}]}}"#
+        );
+        let r = parse_json(&json, None).unwrap();
+        assert_eq!(r.items.len(), 2);
+        assert!(r.items.iter().all(|i| i.folder == Some("é".repeat(500))));
     }
 }

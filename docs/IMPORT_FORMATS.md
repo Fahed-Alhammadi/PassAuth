@@ -5,7 +5,7 @@ Every importer runs on the client, in `crates/core`, which is compiled to WASM. 
 Rules for every importer:
 - **Nothing is lost silently.** What has no place of its own in PassAuth becomes a custom field (hidden when it is a secret); what can't be kept at all (attached files, expiry dates, deleted entries) is a note in the preview. When an item isn't a login, its user name, password, websites and setup key are kept as custom fields.
 - **A wrong password is its own error** (`decrypt_failed`), never "broken file".
-- **Files can be hostile.** Sizes and key-derivation settings are limited before any work starts, and a value out of range is "no value". Groups nested more than 200 deep are refused, and a CSV column name is cut at 100 characters. Known gap: the `keepass` crate (0.18.9) stops with a panic on a date outside its range in a KDBX 4 file; the page then says that the file is damaged and asks for a reload.
+- **Files can be hostile.** Sizes and key-derivation settings are limited before any work starts, and a value out of range is "no value". Groups nested more than 200 deep are refused, a CSV column name is cut at 100 characters, and the name of a folder, group or vault (a whole path too) at 500, because every item carries a copy. What is compressed may be 256 MiB unpacked, in a zip file and in a KDBX file. Known gap: the `keepass` crate (0.18.9) stops with a panic on a date outside its range in a KDBX 4 file; the page then says that the file is damaged and asks for a reload.
 - Rows and entries without any content are skipped. An item without a name is named after its website, else "Untitled" (the JSON formats keep an empty name).
 
 ## Bitwarden / Vaultwarden
@@ -143,6 +143,7 @@ Folders: none. Use the vault name, falling back to `tags[0]`. Passkeys are **not
 ### KDBX (Passbolt, KeePass, KeePassXC)
 - KDBX4 written by kdbxweb. Root group `passbolt export`, with nested groups for folders.
 - Unlocked with a password and/or a key file; the import page takes both. A database without a password is not one with an empty password: with a key file, an empty password box means "no password". Read it with the Rust `keepass` crate (pin the version).
+- The crate unpacks without a limit, so `kdbx.rs` opens the outer layers itself first and unpacks in a stream, keeping nothing: at most 256 MiB of content, the same for the attachments compressed inside a KDBX 3 document together, 500,000 entries (earlier versions count) and groups, 8 million XML elements, 32 MiB of tags and 100,000 attachments in front of a KDBX 4 document. More is "too large to import". An attachment that is both compressed and protected is refused: no program writes that, and its size can't be told. What passes goes to the crate with the same content under a fixed key, so the slow key derivation runs once.
 - Entry fields: `Title, UserName, Password, URL, Notes`.
 - Extra URLs: `KP2A_URL`, `KP2A_URL_2`, …
 - Custom fields are other strings; Passbolt renames duplicates to `Name (1)`.
@@ -154,7 +155,7 @@ Folders: none. Use the vault name, falling back to `tags[0]`. Passkeys are **not
 - Entries in the recycle bin (the group `Meta` names, and groups inside it) are left out, with a note.
 - Tags and the last 20 different passwords of the history are kept, each dated with the time the next one was saved. Attached files are counted in a note.
 - Expiry: only `Times.Expires` = true counts (some programs write an `ExpiryTime` on every entry). It isn't kept; a note says how many entries have one.
-- KeePass 1 files (`.kdb`) start with the same four bytes and open too; the limit on key-derivation rounds covers them.
+- KeePass 1 files (`.kdb`) start with the same four bytes and open too; the limit on key-derivation rounds covers them, and nothing in them is compressed.
 
 ## Mapping to the PassAuth item model
 
