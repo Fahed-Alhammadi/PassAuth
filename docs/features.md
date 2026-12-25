@@ -7,6 +7,7 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 
 - Logins with several websites, verification codes and passkeys; secure notes, cards, identities and SSH keys
 - Custom fields, folders, favorites and trash
+- Move, restore or delete several items at once, and rename folders, in the web vault and the desktop app
 - File attachments, encrypted on your device before they are uploaded (up to 100 MB each, unless the admin changes it)
 - Item history: earlier versions of an item, 10 by default, to look back at an old password and restore it in the web vault
 - A generator for passwords and passphrases in every app, with the EFF word list
