@@ -20,6 +20,7 @@ import { copy } from "./clipboard";
 import { forgetFillProblem } from "./fill-problems";
 import { markUsed } from "./last-used";
 import { thisFrame } from "./nonces";
+import { forgetMistyped } from "./save-prompt";
 import { frameMayFill, type SenderInfo, senderOrigin, senderUrl } from "./senders";
 import { baseDomain, downgrade, matchesUrl, parse } from "./site";
 import { webFrame } from "./sites";
@@ -160,6 +161,7 @@ async function fillLogin(entry: vault.Entry, tabId: number, target: FillTarget |
     throw e;
   }
   if (!filled) throw new AppError(CANT_FILL, otp ? "PassAuth couldn't find the field for the code." : "PassAuth couldn't find a login form on this page.", true);
+  if (!otp && login.password) await forgetMistyped(tabId, url, entry.id, login.username).catch(logged("Forgetting a mistyped login"));
   if (!otp && code && settings.autoCopyTotp) {
     await copy(code);
     await notifyTab(tabId, pageText`Verification code copied. Paste it when the site asks.`);

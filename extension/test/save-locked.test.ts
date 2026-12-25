@@ -246,6 +246,55 @@ test("the same for one typed while locked: not offered while its page asks for a
   expect((await ask({ type: "saves:offer", tabId: 1 })).data).toBe(null);
 });
 
+test("typed wrong, then filled by PassAuth: the mistyped password is offered nowhere, not even once the sign-in worked", async () => {
+  server.items = [{ id: "i1", vault_id: "v-own", item_key: "own-1:1", data: JSON.stringify(saved("alex", "right")), revision: 1, deleted_at: null }];
+  let asks = true;
+  fake.setTabResponder((s) => (s.message.type === "save:asksAgain" ? asks : s.message.type === "fill" ? { filled: true } : null));
+  // Once while locked, once more after the unlock with a user name in other letters.
+  await submit("alex", "mistyped");
+  await vault.unlock("pw");
+  expect((await ask({ type: "fill", id: "i1", tabId: 1 })).ok).toBe(true);
+  asks = false;
+  expect((await ask({ type: "saves:offer", tabId: 1 })).data).toBe(null);
+  asks = true;
+  await submit("Alex", "mistyped");
+  expect(fake.session.data.has("save:1:example.com")).toBe(true);
+  expect((await ask({ type: "fill", id: "i1", tabId: 1 })).ok).toBe(true);
+  asks = false;
+  fake.sentToTabs.length = 0;
+  await onTabUpdated(1, { status: "complete" }, { url: "https://www.example.com/home" });
+  expect(fake.sentToTabs.filter((s) => s.message.type === "showSave")).toHaveLength(0);
+
+  // A page that only wants a code: the password typed before it was right, so it stays on offer. So does another user's.
+  await submit("alex", "changed");
+  await ask({ type: "fill", id: "i1", tabId: 1 });
+  expect(fake.session.data.has("save:1:example.com")).toBe(true);
+  await submit("kim", "kims");
+  asks = true;
+  await ask({ type: "fill", id: "i1", tabId: 1 });
+  expect(fake.session.data.has("save:1:example.com")).toBe(true);
+  // And a generated password, which nobody has otherwise.
+  await rememberGenerated(1, TAB.url, "alex", "generated-pw");
+  await ask({ type: "fill", id: "i1", tabId: 1 });
+  expect(fake.session.data.get("save:1:example.com")).toMatchObject({ password: "generated-pw" });
+});
+
+test("a page that doesn't answer (its own dialog is open) or still loads: not offered yet, and the popup doesn't wait for it", async () => {
+  let answer: () => unknown = () => new Promise(() => {});
+  fake.setTabResponder((s) => (s.message.type === "save:asksAgain" ? answer() : null));
+  await submit("alex", "mistyped");
+  await vault.unlock("pw");
+  expect((await ask({ type: "saves:offer", tabId: 1 })).data).toBe(null);
+  answer = () => {
+    throw new Error("Could not establish connection. Receiving end does not exist.");
+  };
+  fake.tabs.set(1, { ...TAB, status: "loading" });
+  expect((await ask({ type: "saves:offer", tabId: 1 })).data).toBe(null);
+  // Loaded, and no content script there: nothing says that the sign-in failed.
+  fake.tabs.set(1, { ...TAB, status: "complete" });
+  expect((await ask({ type: "saves:offer", tabId: 1 })).data).toMatchObject({ whileLocked: true, username: "alex" });
+});
+
 // ------------------------------------------------------------------ several sites in one tab
 
 const SHOP = "https://shop.test/signup";

@@ -161,16 +161,42 @@ function keepLocked(s: Typed & Pick<LockedSave, "password" | "tabId">) {
 }
 
 /**
- * The tab of a login typed while locked still shows its site, and that page asks for a password (again): the sign-in
- * most likely failed. Asked only once PassAuth is unlocked; the page itself learns nothing.
+ * Whether tab `tabId` still shows the site of `url` and its page asks for a password (again): the sign-in typed there
+ * most likely failed. Asked only once PassAuth is unlocked; the page itself learns nothing. A page still loading, or one
+ * that can't answer now (its own "Wrong password" dialog is open), may well ask: it counts as asking, and the time limit
+ * keeps such a page from holding up the popup's offer and the toolbar icon.
  */
-async function asksAgain(s: LockedSave): Promise<boolean> {
-  const tab = await chrome.tabs.get(s.tabId).catch(() => undefined);
-  if (!tab?.url || saveSite(tab.url) !== saveSite(s.url)) return false;
-  return toTab(s.tabId, { type: "save:asksAgain" }, TOP_FRAME).then(
+async function asksAgain(tabId: number, url: string): Promise<boolean> {
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (!tab?.url || saveSite(tab.url) !== saveSite(url)) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((r) => {
+    timer = setTimeout(() => r(true), ANSWER_MS);
+  });
+  const answer = toTab(tabId, { type: "save:asksAgain" }, TOP_FRAME).then(
     (r) => r === true,
-    () => false,
+    () => tab.status === "loading",
   );
+  return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+}
+const ANSWER_MS = 1000;
+
+/**
+ * PassAuth filled the saved login `itemId` (`username`) on the site of `url` in tab `tabId` (fill.ts). The page still
+ * asks for a password, so one typed there before for that user name was wrong: neither the next page nor the popup
+ * offers it over the saved one any more. Generated passwords stay (nobody has them otherwise).
+ */
+export async function forgetMistyped(tabId: number, url: string, itemId: string, username: string) {
+  const { activeId } = await local.get();
+  const user = username.trim().toLowerCase();
+  const same = (typed: string) => !typed || typed.trim().toLowerCase() === user;
+  const locked = (s: LockedSave) => s.tabId === tabId && s.accountId === activeId && saveSite(s.url) === saveSite(url) && same(s.username);
+  const p = await saves.get(saveId(tabId, url));
+  const pending = p && !p.generated && (p.target === itemId || same(p.username)) ? p : undefined;
+  // Not on a page that only wants a code: the password typed before it was right.
+  if ((!pending && !liveLocked().some(locked)) || !(await asksAgain(tabId, url))) return;
+  dropLocked(locked);
+  if (pending) await inTab(tabId, pending).remove();
 }
 
 /** The pending saves of the account active now that the popup offers for tab `tabId`, which shows `tabUrl`: the newest first. */
@@ -193,7 +219,7 @@ export async function saveWaiting(accountId: string, tab: { id?: number | undefi
   const typed = liveLocked().filter((s) => s.accountId === accountId && s.incognito === !!tab.incognito);
   if (typed.length) {
     const { neverSave } = await local.get();
-    for (const s of typed) if (!neverSave.includes(saveSite(s.url)) && !(tab.open && (await asksAgain(s)))) return true;
+    for (const s of typed) if (!neverSave.includes(saveSite(s.url)) && !(tab.open && (await asksAgain(s.tabId, s.url)))) return true;
   }
   const waiting = tab.id === undefined ? [] : (await forPopup(tab.id, tab.url)).filter((p) => p.accountId === accountId);
   if (!waiting.length) return false;
@@ -717,7 +743,7 @@ export async function popupOffer(tabId?: number): Promise<PopupSave | null> {
   const { activeId, neverSave } = await local.get();
   const incognito = await isPrivate(tabId);
   for (const s of [...liveLocked()].reverse()) {
-    if (s.accountId !== activeId || s.incognito !== incognito || neverSave.includes(saveSite(s.url)) || (await asksAgain(s))) continue;
+    if (s.accountId !== activeId || s.incognito !== incognito || neverSave.includes(saveSite(s.url)) || (await asksAgain(s.tabId, s.url))) continue;
     const plan = await planFor(s.url, s.username, s.password);
     if (plan) {
       s.plan = plan;
