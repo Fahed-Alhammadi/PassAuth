@@ -333,8 +333,15 @@ async fn confirm(
     }
 
     let mut tx = state.db.begin().await?;
-    // A write first (SQLite then never has to upgrade a read transaction). One row: of two
-    // confirmations at once, one makes the change.
+    // The account's row first, held from here on: sign-ins finishing now come before or
+    // after. In this order, as in a password change (which drops a started change too), or
+    // the two could wait for each other. (A write, so SQLite never has to upgrade a read
+    // transaction.)
+    sqlx::query("UPDATE users SET updated_at = updated_at WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    // One row: of two confirmations at once, one makes the change.
     let gone = sqlx::query("DELETE FROM email_changes WHERE id = $1")
         .bind(&change)
         .execute(&mut *tx)
@@ -342,11 +349,6 @@ async fn confirm(
     if gone.rows_affected() != 1 {
         return Err(start_again());
     }
-    // The account's row, held from here on: sign-ins finishing now come before or after.
-    sqlx::query("UPDATE users SET updated_at = updated_at WHERE id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
     let (old, was_confirmed, seq): (String, i64, i64) =
         sqlx::query_as("SELECT email, email_verified, email_seq FROM users WHERE id = $1")
             .bind(id)

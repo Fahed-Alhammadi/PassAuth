@@ -965,6 +965,72 @@ async fn an_address_left_at_the_same_moment_is_reserved() {
     assert_eq!(twice, 0);
 }
 
+/// The account's row comes first in the switch, as in a password change: the two never wait
+/// for each other, and a change started with the old password ends with it.
+#[tokio::test]
+async fn a_password_change_at_the_same_moment_ends_the_change() {
+    let (app, state) = app_with_state().await;
+    let a = user(&app, "lock1@example.com").await;
+    let (s, _) = start(&app, &a, "lock1@example.com", "lock2@example.com").await;
+    assert_eq!(s, StatusCode::OK);
+    // What `keys_finish` does, in its order.
+    let mut keys = state.db.begin().await.unwrap();
+    sqlx::query("UPDATE users SET updated_at = updated_at WHERE id = $1")
+        .bind(&a.id)
+        .execute(&mut *keys)
+        .await
+        .unwrap();
+    let (app2, t) = (app.clone(), a.t.clone());
+    let confirming =
+        tokio::spawn(async move { confirm(&app2, &t, json!(null), json!(null)).await });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    sqlx::query("DELETE FROM email_changes WHERE user_id = $1")
+        .bind(&a.id)
+        .execute(&mut *keys)
+        .await
+        .unwrap();
+    keys.commit().await.unwrap();
+    is(
+        &confirming.await.unwrap(),
+        StatusCode::BAD_REQUEST,
+        "expired",
+    );
+    assert_eq!(
+        synced(&app, &a.t).await["user"]["email"],
+        "lock1@example.com"
+    );
+}
+
+/// An account deleted while its address changes leaves no address reserved for nobody.
+#[tokio::test]
+async fn deleting_the_account_during_a_change_frees_the_address() {
+    let (app, state) = app_with_state().await;
+    let a = user(&app, "del1@example.com").await;
+    // The end of a switch, not committed yet.
+    let mut switching = state.db.begin().await.unwrap();
+    for stmt in [
+        "UPDATE users SET email = 'del2@example.com' WHERE id = $1",
+        "INSERT INTO former_emails (user_id, email, changed_at) VALUES ($1, 'del1@example.com', 1)",
+    ] {
+        sqlx::query(stmt)
+            .bind(&a.id)
+            .execute(&mut *switching)
+            .await
+            .unwrap();
+    }
+    let (state2, id) = (state.clone(), a.id.clone());
+    let deleting = tokio::spawn(async move {
+        let event = crate::events::Event::new("account.deleted");
+        crate::account::delete_user(&state2, &id, event).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    switching.commit().await.unwrap();
+    assert!(deleting.await.unwrap().is_ok());
+    assert_eq!(count(&state, "SELECT COUNT(*) FROM users").await, 0);
+    assert_eq!(count(&state, "SELECT COUNT(*) FROM former_emails").await, 0);
+    register(&app, "del1@example.com", PW).await;
+}
+
 #[tokio::test]
 async fn databases_from_versions_18_and_20_get_the_change() {
     for undo in [7, 13] {
