@@ -34,18 +34,64 @@ data class FieldInfo<T>(
     val maxLength: Int = 0,
 )
 
+/** One form of a page: a user name and the password fields that go with it (a page can show sign-in and sign-up side by side). */
+data class FormSection<T>(val username: FieldInfo<T>?, val passwords: List<FieldInfo<T>>) {
+    /**
+     * The fields a saved password goes into: never one for a new password. Fields say so
+     * themselves ([FieldClassifier.passwordMark]); of several unmarked ones the first is the current
+     * password and the others are a new one and its confirmation.
+     */
+    val current: List<FieldInfo<T>> get() = passwords.filterIndexed { i, f -> FieldClassifier.passwordMark(f)?.let { it == PasswordMark.Current } ?: (i == 0) }
+}
+
 /** The login fields found in one request, in document order. */
 data class LoginForm<T>(
+    /** The user-name field of the [active] form. */
     val username: FieldInfo<T>?,
+    /** Every password field of the page. */
     val passwords: List<FieldInfo<T>>,
     val otp: FieldInfo<T>?,
+    /** The one-character boxes a verification code is typed into, starting at [otp]; empty for a single field. */
+    val otpBoxes: List<FieldInfo<T>> = emptyList(),
+    val sections: List<FormSection<T>> = listOf(FormSection(username, passwords)),
+    /** The form the user is in: the one filled, and the one a save is watched for. */
+    val active: FormSection<T> = sections.first(),
 ) {
     val password: FieldInfo<T>? get() = passwords.firstOrNull()
     val isEmpty: Boolean get() = username == null && passwords.isEmpty() && otp == null
 
-    /** The fields PassAuth fills with a login (username and every password field). */
-    val fillIds: List<T> get() = listOfNotNull(username?.id) + passwords.map { it.id }
+    /** The fields PassAuth fills with a login (the active form's user name and current password). */
+    val fillIds: List<T> get() = listOfNotNull(username?.id) + active.current.map { it.id }
+
+    /** The fields of a verification code (every box). */
+    val codeIds: List<T> get() = otpBoxes.ifEmpty { listOfNotNull(otp) }.map { it.id }
+
+    /** Every field PassAuth shows an entry on. */
+    val ids: List<T> get() = (listOfNotNull(username?.id) + active.passwords.map { it.id } + codeIds).distinct()
+
+    /** Only a verification code is asked for. */
+    val codeOnly: Boolean get() = username == null && passwords.isEmpty() && otp != null
+
+    /** [code] as the values of the code's fields: a character per box when they fit, else all of it in the first field. */
+    fun codeValues(code: String): List<Pair<T, String>> =
+        if (otpBoxes.size == code.length) otpBoxes.mapIndexed { i, f -> f.id to code[i].toString() } else listOfNotNull(otp?.let { it.id to code })
+
+    /**
+     * The password field a save waits for: the focused one, else the active form's first. Android
+     * offers to save only when it has a value, so no other field may be required.
+     */
+    val savePassword: FieldInfo<T>? get() = active.passwords.let { p -> p.firstOrNull { it.focused } ?: p.firstOrNull() }
+
+    /** The user name and password that were submitted: of the active form, else of the first one with a password typed. */
+    fun submitted(): Pair<String, String>? {
+        val form = (listOf(active) + sections).firstOrNull { s -> s.passwords.any { !it.value.isNullOrEmpty() } } ?: return null
+        val password = FieldClassifier.submittedPassword(form.passwords) ?: return null
+        return form.username?.value.orEmpty().trim() to password
+    }
 }
+
+/** What a password field says it is for. */
+enum class PasswordMark { Current, New }
 
 /**
  * Login-field heuristics: autofill hints first, then the input type, then the
@@ -95,6 +141,27 @@ object FieldClassifier {
         }
     }
 
+    private fun hints(f: FieldInfo<*>): List<String> =
+        f.autofillHints.map(::norm).filter { it.isNotEmpty() } + autocomplete(f).split(' ').map(::norm).filter { it.isNotEmpty() }
+
+    /** What the autofill hints or the HTML autocomplete value of a password field say; null when they don't. */
+    fun passwordMark(f: FieldInfo<*>): PasswordMark? {
+        val h = hints(f)
+        return if ("newpassword" in h) PasswordMark.New else if ("currentpassword" in h) PasswordMark.Current else null
+    }
+
+    /**
+     * The password to save from a submitted form (the extension's `submittedPassword`): a field
+     * marked as a new password wins; of several filled ones, the last when it repeats the one
+     * before (new and confirm), else the last that isn't marked as the current password.
+     */
+    fun submittedPassword(passwords: List<FieldInfo<*>>): String? {
+        val filled = passwords.filter { !it.value.isNullOrEmpty() }
+        filled.lastOrNull { passwordMark(it) == PasswordMark.New }?.let { return it.value }
+        if (filled.size >= 2 && filled[filled.size - 1].value == filled[filled.size - 2].value) return filled.last().value
+        return (filled.lastOrNull { passwordMark(it) != PasswordMark.Current } ?: filled.lastOrNull())?.value
+    }
+
     private fun htmlType(f: FieldInfo<*>) = f.htmlAttrs["type"]?.lowercase(Locale.ROOT)
 
     private fun autocomplete(f: FieldInfo<*>) = f.htmlAttrs["autocomplete"]?.lowercase(Locale.ROOT).orEmpty()
@@ -142,7 +209,7 @@ object FieldClassifier {
     /** Classify one field on its own; [Username] here means "clearly a username field". */
     fun classify(f: FieldInfo<*>): FieldKind {
         if (f.htmlTag == null && f.idEntry != null && f.idEntry in URL_BAR_IDS) return FieldKind.Other
-        val hints = f.autofillHints.map(::norm).filter { it.isNotEmpty() } + autocomplete(f).split(' ').map(::norm).filter { it.isNotEmpty() }
+        val hints = hints(f)
         if (hints.any { it in OTP_HINTS || (it.contains("otp") && !it.startsWith("cc")) }) return FieldKind.Otp
         if (hints.any { it in PASSWORD_HINTS }) return FieldKind.Password
         if (hints.any { it in USERNAME_HINTS }) return FieldKind.Username
@@ -196,24 +263,62 @@ object FieldClassifier {
      * username is an explicit username field, else the closest text field before
      * the first password field (like the extension's `usernameFieldFor`). Without a
      * password field, only an explicit username field counts (identifier-first logins).
+     * An explicit username field between two password fields starts another form
+     * ([FormSection]): the one with the focused field is filled and saved, else the first.
      */
     fun <T> parse(fields: List<FieldInfo<T>>): LoginForm<T> {
-        val kinds = fields.map { it to classify(it) }
-        val passwords = kinds.filter { it.second == FieldKind.Password }.map { it.first }
-        val otp = kinds.firstOrNull { it.second == FieldKind.Otp }?.first
-        val explicit = kinds.filter { it.second == FieldKind.Username }.map { it.first }
-        val firstPw = passwords.firstOrNull()?.let { fields.indexOf(it) }
-        val username = when {
-            firstPw != null -> {
-                // Prefer the explicit username closest before the password field, then any explicit one,
-                // then the closest plain text field before it.
-                explicit.lastOrNull { fields.indexOf(it) < firstPw }
-                    ?: explicit.firstOrNull()
-                    ?: kinds.take(firstPw).lastOrNull { (f, k) -> k == FieldKind.Other && isTextLike(f) && plainCandidate(f) }?.first
-            }
-            else -> explicit.firstOrNull()
+        val kinds = fields.map(::classify)
+        val boxes = codeBoxes(fields, kinds)
+        val otp = boxes.firstOrNull() ?: kinds.indexOf(FieldKind.Otp).takeIf { it >= 0 }
+        val explicit = fields.indices.filter { kinds[it] == FieldKind.Username }
+        val groups = mutableListOf<MutableList<Int>>()
+        for (i in fields.indices.filter { kinds[it] == FieldKind.Password }) {
+            val last = groups.lastOrNull()
+            if (last == null || explicit.any { it > last.last() && it < i }) groups += mutableListOf(i) else last += i
         }
-        return LoginForm(username, passwords, otp)
+        fun section(username: Int?, passwords: List<Int>) = FormSection(username?.let { fields[it] }, passwords.map { fields[it] })
+        val sections = groups.mapIndexed { n, g ->
+            val from = if (n == 0) 0 else groups[n - 1].last() + 1
+            // Prefer the explicit username closest before the password field, then (one form only) any
+            // explicit one, then the closest plain text field before it.
+            val user = explicit.lastOrNull { it in from until g.first() }
+                ?: explicit.firstOrNull().takeIf { groups.size == 1 }
+                ?: (from until g.first()).lastOrNull { kinds[it] == FieldKind.Other && it !in boxes && isTextLike(fields[it]) && plainCandidate(fields[it]) }
+            section(user, g)
+        }.ifEmpty { listOf(section(explicit.firstOrNull(), emptyList())) }
+        val focus = fields.indexOfFirst { it.focused }
+        val active = sections[groups.indexOfFirst { focus >= 0 && focus <= it.last() }.coerceAtLeast(0)]
+        return LoginForm(
+            active.username, sections.flatMap { it.passwords }, otp?.let { fields[it] },
+            boxes.map { fields[it] }, sections, active,
+        )
+    }
+
+    /**
+     * The indices of the one-character boxes one verification code is typed into: neighbouring
+     * fields for a single character. Boxes that don't say what they are for count from four to
+     * eight in a row (the extension's `boxGroup`). Empty when the first code field is an ordinary one.
+     */
+    private fun codeBoxes(fields: List<FieldInfo<*>>, kinds: List<FieldKind>): List<Int> {
+        fun isBox(i: Int) = fields[i].maxLength == 1 && (kinds[i] == FieldKind.Otp || (kinds[i] == FieldKind.Other && takesDigits(fields[i])))
+        var i = 0
+        while (i < fields.size) {
+            if (!isBox(i)) {
+                if (kinds[i] == FieldKind.Otp) return emptyList()
+                i++
+                continue
+            }
+            val run = (i until fields.size).takeWhile(::isBox)
+            if (run.size >= 2 && (run.any { kinds[it] == FieldKind.Otp } || run.size in 4..8)) return run
+            i += run.size
+        }
+        return emptyList()
+    }
+
+    /** A text or number field: one a digit of a code can be typed into. */
+    private fun takesDigits(f: FieldInfo<*>): Boolean {
+        val type = f.inputType and InputType.TYPE_MASK_CLASS
+        return isTextLike(f) || (if (f.htmlTag != null) f.htmlTag.equals("input", ignoreCase = true) && htmlType(f) == "number" else type == InputType.TYPE_CLASS_NUMBER)
     }
 
     /** A text field without hints that rule it out as a username (search boxes, other hint types). */

@@ -37,12 +37,12 @@ object AddSite {
 
     /**
      * May the place be added to a login at all? A website target is trusted by construction
-     * ([FillTarget.resolve]). An app whose request carried a web domain is an app's WebView that
-     * its domain's asset links don't list: what it shows proves nothing, so nothing is offered.
+     * ([FillTarget.resolve]). An app showing a page ([FillTarget.App.page]) is an app's WebView
+     * that its domain's asset links don't list: what it shows proves nothing, so nothing is offered.
      */
-    fun allowed(target: FillTarget, webDomain: String?): Boolean = when (target) {
+    fun allowed(target: FillTarget): Boolean = when (target) {
         is FillTarget.Web -> true
-        is FillTarget.App -> webDomain.isNullOrBlank()
+        is FillTarget.App -> target.page == null
     }
 
     /** The fill entry that opens the picker: apps rarely have a login saved for them yet, so "Choose a login…". */
@@ -54,8 +54,7 @@ object AddSite {
      * for an app also a user-name-only first step. [hasTargets]: the vault has a login to pick.
      */
     fun offerEntry(allowed: Boolean, matched: Boolean, form: LoginForm<*>, app: Boolean, hasTargets: () -> Boolean): Boolean {
-        val otpOnly = form.fillIds.isEmpty() && form.otp != null
-        if (!allowed || matched || otpOnly) return false
+        if (!allowed || matched || form.codeOnly) return false
         if (form.password == null && !(app && form.username != null)) return false
         return hasTargets()
     }
@@ -91,11 +90,14 @@ object AddSite {
         logins: List<Triple<K, String, Login>>,
         defaultMatch: UrlMatch,
         place: (K) -> AutofillMatcher.Place,
-    ): List<Target<K>> = logins.mapNotNull { (id, name, login) ->
-        val p = place(id)
-        if (!p.writable || alreadyMatches(target, login, defaultMatch, p.personal)) return@mapNotNull null
-        Target(id, name, login.username, siteOf(login), p.personal, p.vault)
-    }.sortedByDescending { it.personal }
+    ): List<Target<K>> {
+        val places = logins.map { place(it.first) }
+        val matched = AutofillMatcher.matching(target, logins.map { it.third }, defaultMatch) { places[it].personal }.toSet()
+        return logins.mapIndexedNotNull { i, (id, name, login) ->
+            val p = places[i]
+            if (!p.writable || i in matched) null else Target(id, name, login.username, siteOf(login), p.personal, p.vault)
+        }.sortedByDescending { it.personal }
+    }
 
     /**
      * [targets] with the logins saved for one of [guesses] (base domains an app's package name

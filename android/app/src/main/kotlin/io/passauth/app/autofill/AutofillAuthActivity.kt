@@ -17,8 +17,10 @@ import android.view.inputmethod.InlineSuggestionsRequest
 import androidx.lifecycle.lifecycleScope
 import io.passauth.app.ServiceActivity
 import io.passauth.app.autofill.AutofillResponses.Companion.addAll
+import io.passauth.app.autofill.AutofillResponses.Companion.addSave
 import io.passauth.app.data.VaultData
 import io.passauth.app.ui.vault.currentTotp
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.launch
 
@@ -49,7 +51,9 @@ class AutofillAuthActivity : ServiceActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState != null) return
+        // Android restored this screen after the app's process ended: what it was doing is gone, and an
+        // empty see-through window would swallow every tap on the app below.
+        if (savedInstanceState != null) return cancel()
         when (intent.getStringExtra(EXTRA_MODE)) {
             MODE_OPEN -> {
                 openApp()
@@ -96,16 +100,12 @@ class AutofillAuthActivity : ServiceActivity() {
         val form = parsed.form
         val ui = AutofillResponses(this, inlineRequest())
         val settings = graph.repo.state.value.settings
-        val datasets = buildDatasets(this, ui, engine, vault, target, form, settings, AddSite.allowed(target, parsed.webDomain))
-        if (datasets.isEmpty()) {
-            toast("No logins in PassAuth match this ${if (target is FillTarget.App) "app" else "site"}.")
-            return cancel()
-        }
-        val b = FillResponse.Builder().addAll(datasets)
-        // This response replaces the locked one, so it needs the save prompt again.
-        if (engine.offerSave(target)) {
-            AutofillResponses.saveInfo(this, form, sender(this, MODE_NEVER, key = AutofillMatcher.neverSaveKey(target)), engine.saveHint(vault, target))?.let(b::setSaveInfo)
-        }
+        val shown = buildDatasets(this, ui, engine, vault, target, form, settings)
+        if (shown.datasets.isEmpty()) return cancel()
+        if (shown.logins == 0 && !shown.addSite) toast("No logins in PassAuth match this ${if (target is FillTarget.App) "app" else "site"}.")
+        val b = FillResponse.Builder().addAll(shown.datasets)
+        // This response replaces the locked one, so it needs its save prompt and carried state again.
+        b.addSave(this, engine, form, target, vault, intent.getStringExtra(EXTRA_KEY))
         finishWith(b.build())
     }
 
@@ -136,7 +136,7 @@ class AutofillAuthActivity : ServiceActivity() {
         val parsed = structure()?.let(StructureParser::parse) ?: return cancel()
         val target = engine.target(parsed)?.let { engine.linked(it, vault) } ?: return cancel()
         // Never for an app's WebView its domain doesn't vouch for (the entry isn't offered there either).
-        if (!AddSite.allowed(target, parsed.webDomain)) return cancel()
+        if (!AddSite.allowed(target)) return cancel()
         val place = engine.placeName(target, (target as? FillTarget.App)?.let { engine.appLabel(it.packageName) ?: parsed.windowTitle })
         pickLogin(parsed, target, place, vault, null)
     }
@@ -220,7 +220,7 @@ class AutofillAuthActivity : ServiceActivity() {
             toast("PassAuth didn't save this login: another account is active now. Sign in again to save it.")
             return cancel()
         }
-        if (!engine.offerSave(pending.target)) return saved(null)
+        if (!engine.savingOn(pending.target)) return saved(null)
         saveFlow(vault, pending)
     }
 
@@ -255,7 +255,9 @@ class AutofillAuthActivity : ServiceActivity() {
         // An app: also the logins of websites that vouch for it (asset links).
         val p = pending.copy(target = engine.linked(pending.target, vault))
         val candidates = engine.saveCandidates(vault, p.target)
-        val plan = SaveRule.plan(candidates, p.username, p.password)
+        // Typed on somebody else's page inside the app, and not a login that belongs there.
+        engine.notSaved(vault, p.target, p.username, p.password)?.let { return saved(it) }
+        val plan = engine.plan(candidates, p.target, p.username, p.password)
         val addTo = engine.sameAccountElsewhere(vault, p.target, p.username, p.password)
         // No login the user could choose instead: nothing to decide (a new login, or already saved).
         if (addTo.isEmpty() && (SaveRule.targets(candidates, p.username, p.password).isEmpty() || plan == SaveRule.Plan.Nothing)) {
@@ -304,7 +306,7 @@ class AutofillAuthActivity : ServiceActivity() {
                 ServiceActivity.Choice(c.id, c.name.ifEmpty { place }, if (c.personal) user else "$user · ${c.vault.ifEmpty { "Shared vault" }}")
             } + addTo.map { t ->
                 ServiceActivity.Choice(ADD_TO + t.id, t.name.ifEmpty { t.site.ifEmpty { "Login" } }, "Add this $addWord · ${t.site.ifEmpty { t.username.ifEmpty { "same account" } }}")
-            } + ServiceActivity.Choice(SAVE_NEW, "New login", place, ServiceActivity.Symbol.New),
+            } + listOfNotNull(ServiceActivity.Choice(SAVE_NEW, "New login", place, ServiceActivity.Symbol.New).takeIf { AutofillMatcher.mayCreate(p.target) }),
             initialChoice = (plan as? SaveRule.Plan.Update)?.id ?: SAVE_NEW,
             error = notice,
             // A login in a shared vault is only ever chosen here, by the user, with this warning.
@@ -325,7 +327,7 @@ class AutofillAuthActivity : ServiceActivity() {
                 if (!still) {
                     val now = engine.saveCandidates(current, p.target)
                     return@confirm askSave(
-                        p, now, SaveRule.plan(now, p.username, p.password),
+                        p, now, engine.plan(now, p.target, p.username, p.password),
                         engine.sameAccountElsewhere(current, p.target, p.username, p.password),
                         "That login changed. Check where to save, then try again.",
                     )
@@ -337,9 +339,9 @@ class AutofillAuthActivity : ServiceActivity() {
             val chosenPlan = SaveRule.planFor(now, chosen.takeIf { it != SAVE_NEW }, p.username, p.password)
             if (chosenPlan == null) {
                 // The login the sheet showed is no longer one this save may go to: ask again.
-                askSave(p, now, SaveRule.plan(now, p.username, p.password), engine.sameAccountElsewhere(current, p.target, p.username, p.password), "That login is no longer in your vault. Choose where to save.")
+                askSave(p, now, engine.plan(now, p.target, p.username, p.password), engine.sameAccountElsewhere(current, p.target, p.username, p.password), "That login is no longer in your vault. Choose where to save.")
             } else {
-                saved(engine.applySave(current, p.target, p.username, p.password, p.appLabel, chosenPlan, newItemId) ?: "This login is already saved in PassAuth.")
+                saved(engine.applySave(current, p.target, p.username, p.password, p.appLabel, chosenPlan, newItemId) ?: engine.notSaved(current, p.target, p.username, p.password) ?: "This login is already saved in PassAuth.")
             }
         }
     }
@@ -390,13 +392,19 @@ class AutofillAuthActivity : ServiceActivity() {
 
         private val requestCodes = AtomicInteger(1)
 
+        /** What [buildDatasets] made: how many of its rows are matching logins, and whether one opens the picker ([AddSite]). */
+        class Suggestions(val datasets: List<android.service.autofill.Dataset>, val logins: Int, val addSite: Boolean)
+
         /**
          * An IntentSender for this activity. Mutable where the framework must add the
-         * assist structure and inline request; explicit (component set) either way.
+         * assist structure and inline request; explicit (component set) either way. Each has an
+         * identifier of its own: request codes start again with every process, and Android would
+         * otherwise replace an entry another app still shows.
          */
         fun sender(context: Context, mode: String, entry: String? = null, key: String? = null): IntentSender {
             val intent = Intent(context, AutofillAuthActivity::class.java)
                 .putExtra(EXTRA_MODE, mode)
+                .setIdentifier(UUID.randomUUID().toString())
                 .apply { entry?.let { putExtra(EXTRA_ENTRY, it) }; key?.let { putExtra(EXTRA_KEY, it) } }
             val mutable = mode == MODE_UNLOCK || mode == MODE_DATASET || mode == MODE_ADD_SITE
             val flags = PendingIntent.FLAG_CANCEL_CURRENT or if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
@@ -405,7 +413,7 @@ class AutofillAuthActivity : ServiceActivity() {
 
         /** The `CreateEntry` of a Credential Manager password save: mutable (the framework adds the request), explicit. */
         fun credentialSave(context: Context): PendingIntent {
-            val intent = Intent(context, AutofillAuthActivity::class.java).putExtra(EXTRA_MODE, MODE_CREDENTIAL_SAVE)
+            val intent = Intent(context, AutofillAuthActivity::class.java).putExtra(EXTRA_MODE, MODE_CREDENTIAL_SAVE).setIdentifier(UUID.randomUUID().toString())
             return PendingIntent.getActivity(context, requestCodes.getAndIncrement(), intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
 
@@ -413,7 +421,7 @@ class AutofillAuthActivity : ServiceActivity() {
          * One dataset per matching login (filled directly, or through [MODE_DATASET] when it
          * has a verification code to copy or fill), plus "Open PassAuth". On a form with
          * only a one-time-code field, the logins that have a verification code. When no login
-         * matches a sign-in form and [addSite] ([AddSite.allowed]): "Add this site to a login…".
+         * matches a sign-in form and the place may be added ([AddSite.allowed]): "Add this site to a login…".
          */
         fun buildDatasets(
             context: Context,
@@ -423,22 +431,23 @@ class AutofillAuthActivity : ServiceActivity() {
             target: FillTarget,
             form: LoginForm<android.view.autofill.AutofillId>,
             settings: io.passauth.app.data.Settings,
-            addSite: Boolean,
-        ): List<android.service.autofill.Dataset> {
-            val otpOnly = form.fillIds.isEmpty() && form.otp != null
+        ): Suggestions {
+            val otpOnly = form.codeOnly
             val entries = engine.matches(vault, target).filter { !otpOnly || !it.item.login?.totp.isNullOrBlank() }
             val out = entries.mapNotNull { e ->
                 val auth = if (AutofillResponses.wantsTotpAuth(e, form, settings)) sender(context, MODE_DATASET, entry = e.id) else null
                 // A screen that only asks for the code: "Verification code" (from which login underneath).
                 ui.dataset(e, form, auth, codeOnly = otpOnly)
             }.toMutableList()
+            val logins = out.size
             // Nothing saved for this place: offer to add it to a login of the same account ([AddSite]).
-            if (AddSite.offerEntry(addSite, entries.isNotEmpty(), form, target is FillTarget.App) { engine.addSiteTargets(vault, target).isNotEmpty() }) {
+            if (AddSite.offerEntry(AddSite.allowed(target), entries.isNotEmpty(), form, target is FillTarget.App) { engine.addSiteTargets(vault, target).isNotEmpty() }) {
                 val place = engine.placeName(target, (target as? FillTarget.App)?.let { engine.appLabel(it.packageName) })
                 ui.addSiteDataset(form.fillIds, target is FillTarget.App, place, sender(context, MODE_ADD_SITE))?.let { out += it }
             }
-            ui.openDataset(form.fillIds + listOfNotNull(form.otp?.id), sender(context, MODE_OPEN))?.let { out += it }
-            return out
+            val addSite = out.size > logins
+            ui.openDataset(form.ids, sender(context, MODE_OPEN))?.let { out += it }
+            return Suggestions(out, logins, addSite)
         }
     }
 }

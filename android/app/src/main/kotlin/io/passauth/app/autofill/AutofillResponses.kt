@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import android.graphics.drawable.Icon
+import android.os.Bundle
 import android.service.autofill.BatchUpdates
 import android.service.autofill.CustomDescription
 import android.service.autofill.Dataset
@@ -27,6 +28,7 @@ import io.passauth.app.MainActivity
 import io.passauth.app.R
 import io.passauth.app.data.Entry
 import io.passauth.app.data.Settings
+import io.passauth.app.data.VaultData
 import java.util.regex.Pattern
 
 /** Builds autofill responses: datasets with drop-down and keyboard (inline) presentations. */
@@ -87,12 +89,12 @@ class AutofillResponses(private val context: Context, private val inline: Inline
         val b = Dataset.Builder(presentations(title, sub)).setId(e.id)
         var any = false
         if (auth != null) {
-            (form.fillIds + listOfNotNull(form.otp?.id)).forEach { b.setValue(it, null); any = true }
+            (form.fillIds + form.codeIds).distinct().forEach { b.setValue(it, null); any = true }
             b.setAuthentication(auth)
         } else {
             form.username?.let { f -> if (login.username.isNotEmpty()) { b.setField(f.id, text(login.username)); any = true } }
-            if (login.password.isNotEmpty()) form.passwords.forEach { f -> b.setField(f.id, text(login.password)); any = true }
-            if (otpCode != null) form.otp?.let { f -> b.setField(f.id, text(otpCode)); any = true }
+            if (login.password.isNotEmpty()) form.active.current.forEach { f -> b.setField(f.id, text(login.password)); any = true }
+            if (otpCode != null) form.codeValues(otpCode).forEach { (id, v) -> b.setField(id, text(v)); any = true }
         }
         return if (any) b.build() else null
     }
@@ -124,16 +126,19 @@ class AutofillResponses(private val context: Context, private val inline: Inline
 
     companion object {
         /**
-         * Login fields to save (password required, username optional), with "Never" adding the
+         * Login fields to save of the form the user is in ([LoginForm.savePassword] required, the
+         * others optional: Android offers to save only when every required field has a value), with "Never" adding the
          * site to the never-save list. With a [hint], Android's save dialog also says what
          * PassAuth will do with what was typed: update a saved login, or save a new one.
          */
-        fun saveInfo(context: Context, form: LoginForm<AutofillId>, never: IntentSender?, hint: SaveRule.Hint? = null, afterUsernameStep: Boolean = false): SaveInfo? {
-            val pw = form.password ?: return null
+        private fun saveInfo(context: Context, form: LoginForm<AutofillId>, never: IntentSender?, hint: SaveRule.Hint? = null, afterUsernameStep: Boolean = false): SaveInfo? {
+            val pw = form.savePassword ?: return null
+            // One call: a second one would replace the first.
+            val optional = listOfNotNull(form.username?.id) + form.active.passwords.map { it.id }.filter { it != pw.id }
             var type = SaveInfo.SAVE_DATA_TYPE_PASSWORD
             if (form.username != null || afterUsernameStep) type = type or SaveInfo.SAVE_DATA_TYPE_USERNAME
-            return SaveInfo.Builder(type, form.passwords.map { it.id }.toTypedArray())
-                .apply { form.username?.let { setOptionalIds(arrayOf(it.id)) } }
+            return SaveInfo.Builder(type, arrayOf(pw.id))
+                .apply { if (optional.isNotEmpty()) setOptionalIds(optional.toTypedArray()) }
                 // Many apps don't finish the activity after signing in; save when the form disappears.
                 .setFlags(SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE)
                 .apply { if (never != null) setNegativeAction(SaveInfo.NEGATIVE_BUTTON_STYLE_NEVER, never) }
@@ -146,12 +151,45 @@ class AutofillResponses(private val context: Context, private val inline: Inline
          * (`FLAG_DELAY_SAVE`), but Android keeps the screen and hands it to the save of the
          * password screen that follows.
          */
-        fun usernameStepSaveInfo(form: LoginForm<AutofillId>): SaveInfo? {
+        private fun usernameStepSaveInfo(form: LoginForm<AutofillId>): SaveInfo? {
             if (!IdentifierFirst.isUsernameStep(form)) return null
             val user = form.username ?: return null
             return SaveInfo.Builder(SaveInfo.SAVE_DATA_TYPE_USERNAME, arrayOf(user.id))
                 .setFlags(SaveInfo.FLAG_DELAY_SAVE)
                 .build()
+        }
+
+        /**
+         * The save prompt and the state carried to the next screen, for the response to a request
+         * and for the one that replaces it after an unlock. [vault] is null while locked;
+         * [carried]: the state that came with the request ([IdentifierFirst]).
+         */
+        fun FillResponse.Builder.addSave(
+            context: Context,
+            engine: AutofillEngine,
+            form: LoginForm<AutofillId>,
+            target: FillTarget,
+            vault: VaultData?,
+            carried: String?,
+        ): Boolean {
+            val offer = engine.offerSave(target, vault)
+            val place = AutofillMatcher.neverSaveKey(target)
+            val flow = IdentifierFirst.response(form, carried, place, offer)
+            flow.carry?.let { setClientState(Bundle().apply { putString(IdentifierFirst.STATE_KEY, it) }) }
+            val info = when {
+                !offer -> null
+                flow.usernameStep -> usernameStepSaveInfo(form)
+                else -> saveInfo(
+                    context, form,
+                    AutofillAuthActivity.sender(context, AutofillAuthActivity.MODE_NEVER, key = place),
+                    // With the vault open, Android's save dialog can say whether a saved login gets updated (not when
+                    // the user name was typed on an earlier screen: the line is chosen by this screen's fields).
+                    vault?.takeIf { !flow.afterUsername || form.username != null }?.let { engine.saveHint(it, target) },
+                    afterUsernameStep = flow.afterUsername,
+                )
+            } ?: return false
+            setSaveInfo(info)
+            return true
         }
 
         /**

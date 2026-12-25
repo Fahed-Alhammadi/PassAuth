@@ -1,5 +1,6 @@
 package io.passauth.app.autofill
 
+import io.passauth.app.credentials.PrivilegedApps
 import io.passauth.app.data.Entry
 import io.passauth.app.data.Item
 import io.passauth.app.data.Login
@@ -33,12 +34,76 @@ class AutofillMatcherTest {
         // A browser's own UI (address bar): the browser's package name is never used to match.
         assertNull(FillTarget.resolve("com.android.chrome", null, null, true, false, own))
         // An app's WebView: its web domain counts only when its asset links list the app.
-        assertEquals(FillTarget.App("com.evil"), FillTarget.resolve("com.evil", "bank.com", "https", false, false, own))
+        assertEquals(FillTarget.App("com.evil", page = FillTarget.Web("https", "bank.com")), FillTarget.resolve("com.evil", "bank.com", "https", false, false, own))
         assertEquals(FillTarget.Web("https", "bank.com"), FillTarget.resolve("com.bank", "bank.com", "https", false, true, own))
         // A native app.
         assertEquals(FillTarget.App("com.example.app"), FillTarget.resolve("com.example.app", null, null, false, false, own))
         // PassAuth itself.
         assertNull(FillTarget.resolve(own, null, null, false, false, own))
+    }
+
+    private fun fills(target: FillTarget?, vararg logins: Login) =
+        logins.map { target != null && AutofillMatcher.matches(target, it, UrlMatch.Domain, allowRegex = true) }
+
+    /** A link opened inside an honest app shows somebody else's page: the app's login stays out of it. */
+    @Test
+    fun anAppsLoginIsNotOfferedOnAForeignPageInsideIt() {
+        val site = login("https://social.com")
+        val byApp = login("androidapp://com.social.android")
+        val evil = login("https://evil.com")
+        val page = FillTarget.resolve("com.social.android", "evil.com", "https", false, false, own) as FillTarget.App
+        val linked = page.copy(linkedDomains = setOf("social.com"))
+        assertEquals(listOf(false, false, false), fills(linked, site, byApp, evil))
+        assertFalse(AutofillMatcher.mayCreate(linked))
+        assertTrue(AutofillMatcher.saveCandidates(linked, listOf(Triple("a", "A", byApp), Triple("b", "B", site)), UrlMatch.Domain) { AutofillMatcher.Place(true, true) }.isEmpty())
+        // The same on the app's own screens still works.
+        assertEquals(listOf(true, true, false), fills(linked.copy(page = null), site, byApp, evil))
+    }
+
+    @Test
+    fun anAppsLoginIsOfferedOnItsOwnWebsiteInsideIt() {
+        val site = login("https://social.com")
+        val byApp = login("androidapp://com.social.android")
+        // The page's website lists the app: a domain Android itself verifies (by website) ...
+        assertEquals(listOf(true, false), fills(FillTarget.resolve("com.social.android", "login.social.com", "https", false, true, own), site, byApp))
+        // ... or its base domain, found among the app's linked domains.
+        val page = FillTarget.resolve("com.social.android", "login.social.com", "https", false, false, own) as FillTarget.App
+        val linked = page.copy(linkedDomains = setOf("social.com"))
+        assertEquals(listOf(true, true), fills(linked, site, byApp))
+        assertTrue(AutofillMatcher.mayCreate(linked))
+        // Without any link, only a login saved for both the app and that website.
+        assertEquals(listOf(false, false, true), fills(page, site, byApp, login("androidapp://com.social.android", "https://social.com")))
+        // Anybody on the network can change a page that isn't https.
+        val plain = linked.copy(page = FillTarget.Web("http", "login.social.com"))
+        assertEquals(listOf(false, false), fills(plain, site, byApp))
+        assertFalse(AutofillMatcher.mayCreate(plain))
+    }
+
+    /** Hybrid apps (Capacitor, Cordova) show their own bundled pages in a WebView. */
+    @Test
+    fun bundledPagesAreTheAppItself() {
+        for (host in listOf("localhost", "appassets.androidplatform.net", "LocalHost", "tauri.localhost")) {
+            val t = FillTarget.resolve("com.example.app", host, "https", false, false, own)
+            assertEquals(host, app, t)
+            assertEquals(listOf(true), fills(t, login("androidapp://com.example.app")))
+        }
+        assertFalse(FillTarget.isBundledPage("localhost.evil.com"))
+        assertFalse(FillTarget.isBundledPage("evil-localhost"))
+        // In a browser, localhost is a website like any other.
+        assertEquals(FillTarget.Web("http", "localhost"), FillTarget.resolve("com.android.chrome", "localhost", "http", true, false, own))
+    }
+
+    /** The bundled browser list, a real browser's certificate, a page's sign-in form and a saved login, end to end. */
+    @Test
+    fun signInInARealBrowserIsStillFilled() {
+        val apps = PrivilegedApps.parse(java.io.File("src/main/res/raw/privileged_allowlist.json").readText())
+        val chrome = listOf("F0:FD:6C:5B:41:0F:25:CB:25:C3:B5:33:46:C8:97:2F:AE:30:F8:EE:74:11:DF:91:04:80:AD:6B:2D:60:DB:83")
+        fun target(pkg: String, prints: List<String>) =
+            FillTarget.resolve(pkg, "login.example.com", "https", PrivilegedApps.isTrusted(apps, pkg, prints), false, own)
+        assertEquals(web, target("com.android.chrome", chrome))
+        assertEquals(listOf(true), fills(target("com.android.chrome", chrome), login("https://example.com")))
+        // The same package name with another certificate isn't that browser.
+        assertEquals(listOf(false), fills(target("com.android.chrome", listOf("AA:BB")), login("https://example.com")))
     }
 
     @Test

@@ -110,6 +110,10 @@ move it to the Trash, download the new one once from the link above and sign in 
 Install PassAuth from [Google Play](https://play.google.com/store/apps/details?id=io.passauth.app&hl=en), sign in, then open
 **Settings → Autofill** in the app. It takes you to the system setting where you choose PassAuth. Updates come through Google Play.
 
+When an app shows a web page inside itself, PassAuth offers the app's login there only if the page is on the app's own website, or if the
+login is saved for that website too. On other pages it stays quiet, so a link opened in an app can't ask for that app's password. If
+PassAuth stays quiet on an app's real sign-in page, add the page's website to that login.
+
 ## iPhone and iPad
 
 The app isn't in the App Store yet. To use it now, [join the beta on TestFlight](https://testflight.apple.com/join/MGBhGbhp); updates
