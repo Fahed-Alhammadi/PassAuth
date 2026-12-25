@@ -262,6 +262,11 @@ public final class ApiClient {
         try await execute(URLRequest(url: url))
     }
 
+    /// [get], with the connection's own error (`ConnectProblem` says what it means).
+    func probe(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        try await transfer(URLRequest(url: url))
+    }
+
     /// Rotate the tokens after `rejected` (the access token sent) got a 401.
     func refresh(_ accountId: String, rejected: String) async -> RefreshResult {
         if let running = refreshing[accountId] { return await running.value }
@@ -322,13 +327,17 @@ public final class ApiClient {
         _ = await logout(fresh.access)
     }
 
-    private func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func transfer(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         var req = request
         req.setValue(Self.clientHeader, forHTTPHeaderField: Self.clientHeaderName)
+        let (data, res) = try await session.data(for: req)
+        guard let http = res as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return (data, http)
+    }
+
+    private func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
-            let (data, res) = try await session.data(for: req)
-            guard let http = res as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            return (data, http)
+            return try await transfer(request)
         } catch is CancellationError {
             throw CancellationError()
         } catch {

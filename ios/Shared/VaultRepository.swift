@@ -593,6 +593,9 @@ public final class VaultRepository {
     /// Called whenever the decrypted vault is dropped (lock, log out, switching or adding an
     /// account): what the app derived from it for this session (password health) goes too.
     @ObservationIgnored public var onVaultClosed: (@MainActor () -> Void)?
+    /// Called right before an account's keys go (lock, session ended, sign-out), while they are
+    /// still here: the app seals what an open editor holds (`sealForLock`). May come twice.
+    @ObservationIgnored public var onVaultClosing: (@MainActor (_ accountId: String) -> Void)?
 
     /// Keeps iOS's AutoFill identities (QuickType bar, passkey sheet) in step with the active account.
     @ObservationIgnored public let identities = CredentialIdentitySync()
@@ -681,15 +684,15 @@ public final class VaultRepository {
         let ok: Bool
         var read: PublicConfig?
         do {
-            let (data, res) = try await api.get(url)
+            let (data, res) = try await api.probe(url)
             let j = try? JSON.parse(data)
             ok = res.statusCode == 200 && j?.str("name") == "PassAuth"
             read = j.flatMap { PublicConfig(json: $0) }
         } catch {
-            throw UserError("No PassAuth server answered at that address.")
+            throw UserError(ConnectProblem.text(error))
         }
         // A server whose settings can't be read isn't connected to.
-        guard ok, let config = read else { throw UserError("No PassAuth server answered at that address.") }
+        guard ok, let config = read else { throw UserError(ConnectProblem.noServer) }
         // Part S: a PassAuth server from before signed sharing isn't connected to.
         if requiresSignedSharing && ServerSupport.refused(features: config.features) { throw UserError(ServerSupport.updateServer) }
         await lock.run {
@@ -713,14 +716,6 @@ public final class VaultRepository {
                 st.secrets.tokens[id] = nil
             }
         }
-    }
-
-    /// Whether the server allows sign-ups (from `/api/config`); nil if unknown.
-    public func signupsAllowed() async -> Bool? {
-        guard let server = store.get().active?.server, let url = URL(string: server + "/api/config"),
-              let (data, _) = try? await api.get(url), let j = try? JSON.parse(data), let v = j["signups_allowed"]
-        else { return nil }
-        return v.bool
     }
 
     // MARK: Login
@@ -1088,6 +1083,7 @@ public final class VaultRepository {
     }
 
     private func closeSession(_ id: String) {
+        if sessions[id] != nil { onVaultClosing?(id) }
         sessions[id] = nil
         sessionIds = Set(sessions.keys)
         store.update { $0.secrets.persistedKeys[id] = nil }
@@ -1122,6 +1118,7 @@ public final class VaultRepository {
             closing.remove(id)
             endWork?()
         }
+        onVaultClosing?(id)
         onVaultClosed?()
         await lock.run { closeSession(id) }
     }
@@ -1135,6 +1132,7 @@ public final class VaultRepository {
             closingAll -= 1
             endWork?()
         }
+        for id in sessions.keys { onVaultClosing?(id) }
         onVaultClosed?()
         await lock.run {
             for id in Array(sessions.keys) { closeSession(id) }
@@ -1253,7 +1251,7 @@ public final class VaultRepository {
         try await lock.run {
             let s = store.get()
             if s.file.accounts.values.filter(\.isListed).count >= maxAccounts {
-                throw UserError("PassAuth supports up to \(maxAccounts) accounts. Log out of one first.")
+                throw UserError("PassAuth supports up to \(maxAccounts) accounts. Sign out of one first.")
             }
             unloadVault()
             let id = UUID().uuidString.lowercased()
