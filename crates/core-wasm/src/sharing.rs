@@ -43,8 +43,8 @@ export interface EmailStatement { email: string; seq: number; signature: string 
 export interface KeyPin { user_id: string; email: string; public_key: string; signing_key?: string | null; identity: string; verified: boolean; first_seen: number; moved?: { seq: number; email: string }; [extra: string]: unknown }
 /** A vault the account left or deleted. */
 export interface Tombstone { pin: EpochPin | null; roster_version: number; left_at: number }
-/** An account's key pins. `epochs` keys = the vaults it accepted; `grandfathered` = `{vault id: key id}` written once at the first signed sync. */
-export interface KeyPins { version: number; pins: KeyPin[]; epochs?: Record<string, EpochPin>; own_identity?: string | null; grandfathered?: Record<string, string> | null; left?: Record<string, Tombstone>; [extra: string]: unknown }
+/** An account's key pins. `epochs` keys = the vaults it accepted; `grandfathered` = `{vault id: key id}` written once at the first signed sync; `own_email_seq` = the highest number this account signed an address change with (`pinsNoteOwnEmail`). */
+export interface KeyPins { version: number; pins: KeyPin[]; epochs?: Record<string, EpochPin>; own_identity?: string | null; grandfathered?: Record<string, string> | null; left?: Record<string, Tombstone>; own_email_seq?: number; [extra: string]: unknown }
 /** A shared vault for `pinsGrandfather`: its id and the key id (`VaultKey.keyId`) of the key it has now. */
 export interface GrandfatherCandidate { vault_id: string; key_id: string }
 /** A vault's key: `{key_epoch, key_id}` as `VaultKey.epochPin` gives it; as a pin also the retired key ids (12-byte prefixes), since which roster version the vault is signed, the highest trusted roster version with its hash (always together), the roster version a re-join (after leaving) accepted with the `left_at` of the tombstone it cleared, whether the account held it with its own wrap, and the highest epoch it opened from a v2 (epoch-bound) account wrap (`bound_since`: v1 wraps at or below it are refused). */
@@ -614,6 +614,25 @@ pub fn pins_note_email(
         return to_js(&pins);
     };
     to_js(&pins.note_email(&identity, &statement))
+}
+
+/// The pins with the change number of this account's own `statement` remembered
+/// (`own_email_seq`), if its own `identity` signed it and the number is above the
+/// remembered one; else the pins unchanged. Malformed input never throws.
+#[wasm_bindgen(js_name = pinsNoteOwnEmail, unchecked_return_type = "KeyPins")]
+pub fn pins_note_own_email(
+    #[wasm_bindgen(unchecked_param_type = "KeyPins | null | undefined")] pins: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "PublicIdentity")] identity: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "EmailStatement | null | undefined")] statement: JsValue,
+) -> R<JsValue> {
+    let pins = pins_or_empty(pins)?;
+    let (Ok(identity), Ok(statement)) = (
+        from_js::<PublicIdentity>(identity),
+        from_js::<EmailStatement>(statement),
+    ) else {
+        return to_js(&pins);
+    };
+    to_js(&pins.note_own_email(&identity, &statement))
 }
 
 /// Merge this device's **unsent** changes (`ours`) into the server's newest (`base`):

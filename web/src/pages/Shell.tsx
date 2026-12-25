@@ -12,7 +12,7 @@ import { ConfirmDialog, Icon, toast, type IconName } from "../components/ui";
 import { SERVER_UPDATE_NEEDED, api, friendlyError, hasFeature, usePolicies, usePublicConfig } from "../lib/api";
 import { clearDraft, keepDraftFor } from "../lib/drafts";
 import { dismissImport, useImportRun } from "../lib/import-run";
-import { askLeave } from "../lib/leave-guard";
+import { askEnd } from "../lib/leave-guard";
 import { filterPath, NEW_VAULT, VAULT_SETTINGS } from "../lib/routes";
 import { invitationNotice, invitationsKey } from "../lib/invitations";
 import { getDesktop, isDesktop } from "../lib/platform";
@@ -164,11 +164,11 @@ export function Shell() {
               </span>
             )}
           </NavLink>
-          <button type="button" onClick={() => askLeave(lock)}>
+          <button type="button" onClick={() => askEnd("lock", lock)}>
             <Icon name="lock" /> Lock
             {lockShortcut && <kbd className="nav-kbd">{lockShortcut}</kbd>}
           </button>
-          <button type="button" onClick={() => askLeave(() => void signOut())}>
+          <button type="button" onClick={() => askEnd("sign out", () => void signOut())}>
             <Icon name="logout" /> Sign out
           </button>
         </nav>

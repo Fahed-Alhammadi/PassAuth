@@ -44,6 +44,7 @@ import {
   keysChangedText,
   listedAs,
   membersDifferText,
+  readEmailStatement,
   readIdentityRecord,
   addSeen,
   localPinsState,
@@ -267,6 +268,8 @@ interface Session {
   missingNotice: string | null;
   /** Signed address changes (user id → address) the pins had no room for: shown in this session only. */
   moves: Map<string, { seq: number; email: string; identity: string }>;
+  /** The own address change's number (`ownEmailSeq`), also when the pins couldn't take it. */
+  ownEmailSeq: number;
   /** Bumped whenever the pinned people change (cached verdicts depend on them). */
   peopleVersion: number;
   peopleJson: string;
@@ -385,7 +388,7 @@ export function checksRemembered(
  */
 export async function prepareSigning(
   account: core.Account,
-  user: { id: string; identity?: unknown; key_pins_seq?: unknown },
+  user: { id: string; identity?: unknown; key_pins_seq?: unknown; email_statement?: unknown },
   refetchUser: () => Promise<unknown>,
   proven = true,
 ): Promise<boolean> {
@@ -424,6 +427,7 @@ export async function prepareSigning(
       notice: null,
       missingNotice: null,
       moves: new Map(),
+      ownEmailSeq: 0,
       peopleVersion: 0,
       peopleJson: "[]",
       cache: new Map(),
@@ -451,6 +455,7 @@ export async function prepareSigning(
     session = null;
     return false;
   }
+  noteOwnEmail(user.email_statement);
   return true;
 }
 
@@ -938,9 +943,35 @@ export function noteEmails(people: readonly (SignedEmail | null | undefined)[]) 
   }
 }
 
-/** Sign that this account's address is now `email` (as the server stores it), change number `seq`. */
+/**
+ * Sign that this account's address is now `email` (as the server stores it), change number `seq`. The number is
+ * remembered before anyone sees the statement: it counts for the contacts even if the change isn't finished.
+ */
 export function signEmail(email: string, seq: number): core.EmailStatement {
-  return signer().identity.signEmail(email, seq);
+  const statement = signer().identity.signEmail(email, seq);
+  noteOwnEmail(statement);
+  return statement;
+}
+
+/** The highest number this account signed an address change with, as far as this device knows (0: none). */
+export const ownEmailSeq = (): number => Math.max(session?.pins?.own_email_seq ?? 0, session?.ownEmailSeq ?? 0);
+
+/** Remember the number of this account's own signed address change (from `/sync`, or just signed); one it didn't sign changes nothing. */
+function noteOwnEmail(value: unknown) {
+  const s = session;
+  const statement = readEmailStatement(value);
+  if (!s?.identity || !statement || statement.seq <= ownEmailSeq()) return;
+  const noted = core.pinsNoteOwnEmail(s.pins, s.identity.publicIdentity(), statement) as KeyPins;
+  if (noted.own_email_seq !== statement.seq) return;
+  // Also when the pins can't be written now (full, paused, unreadable device memory).
+  s.ownEmailSeq = statement.seq;
+  if (!s.pins || !s.loaded || s.frozen) return;
+  try {
+    s.account.sealKeyPins({ ...noted, version: s.pinsSeq }, s.pinsSeq);
+    setPins(s, noted);
+  } catch {
+    /* kept for this session only */
+  }
 }
 
 const pinOf = (s: Session | null, userId: string) => s?.pins?.pins.find((p) => p.user_id === userId) ?? null;

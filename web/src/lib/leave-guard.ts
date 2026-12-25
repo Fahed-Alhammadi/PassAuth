@@ -14,6 +14,8 @@ export interface LeaveQuestion {
   action: string;
   /** The button that stays. */
   cancel: string;
+  /** Leaving ends work that is running: the button says "Stop and …". */
+  stops?: true;
 }
 
 export const DISCARD_EDIT: LeaveQuestion = {
@@ -44,14 +46,21 @@ export const blocksLeaving = (o: { currentLocation: { pathname: string }; nextLo
   o.currentLocation.pathname !== o.nextLocation.pathname && leaveQuestion() !== null;
 
 let working = 0;
-/** Work that ends with the tab has started (an import, a change to several items); call the result once when it ends. */
-export function holdPage(): () => void {
+/** What to ask before the running work is ended, on whatever page the user is now. */
+let workQuestion: LeaveQuestion | null = null;
+/**
+ * Work that ends with the tab has started (an import, a change to several items); call the result once when it ends.
+ * `question`: also asked before Lock, Sign out and Change server, which end it too.
+ */
+export function holdPage(question?: LeaveQuestion): () => void {
   let held = true;
   working++;
+  if (question) workQuestion = question;
   unsavedChanged();
   return () => {
     if (held) working--;
     held = false;
+    if (question && workQuestion === question) workQuestion = null;
     unsavedChanged();
   };
 }
@@ -59,13 +68,30 @@ export function holdPage(): () => void {
 /** Whether closing the tab now would lose something. */
 export const asksBeforeClosing = (): boolean => working > 0 || leaveQuestion() !== null;
 
-let asker: ((go: () => void) => void) | null = null;
-export const onAskLeave = (fn: ((go: () => void) => void) | null) => {
+/** What closes the vault: the words after "Stop and" on the button. */
+export type Ending = "lock" | "sign out" | "change server" | "quit" | "update";
+
+/** What to ask before the vault closes, which also ends running work; null: nothing would be lost. */
+export function endQuestion(ending: Ending): LeaveQuestion | null {
+  if (!workQuestion) return leaveQuestion();
+  const body = hasUnsavedEdit() ? `${workQuestion.body} What you typed in the open item isn't saved either.` : workQuestion.body;
+  return { ...workQuestion, body, action: `Stop and ${ending}`, stops: true };
+}
+
+type Asker = (go: () => void, ending?: Ending) => void;
+let asker: Asker | null = null;
+export const onAskLeave = (fn: Asker | null) => {
   asker = fn;
 };
 
-/** Do `go` (Lock, Sign out, Cancel) at once, or after the user agreed to lose what isn't saved. */
+/** Do `go` (the editor's Cancel) at once, or after the user agreed to lose what isn't saved. */
 export function askLeave(go: () => void) {
   if (leaveQuestion() && asker) asker(go);
+  else go();
+}
+
+/** The same for what closes the vault (Lock, Sign out, Change server): it also ends an import that is running, whatever page is open. */
+export function askEnd(ending: Ending, go: () => void) {
+  if (endQuestion(ending) && asker) asker(go, ending);
   else go();
 }

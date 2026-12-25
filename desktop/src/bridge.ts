@@ -2,9 +2,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { windowInFront } from "@web/lib/desktop-front";
-import { askLeave } from "@web/lib/leave-guard";
+import { askEnd } from "@web/lib/leave-guard";
 import { filterPath } from "@web/lib/routes";
 import { getState, holdsKeys, lock } from "@web/lib/vault";
+import { dialogOpen } from "@web/lib/dialogs";
 import { changeServer } from "./hooks";
 import { clearPersistedKeys } from "./timeout";
 import { checkForUpdates } from "./updater";
@@ -25,7 +26,7 @@ const lockNow = async () => {
  * would see the question: it locks at once.
  */
 const lockFromMenu = async () => {
-  if (await windowInFront(getCurrentWindow(), () => document.hasFocus())) askLeave(() => void lockNow());
+  if (await windowInFront(getCurrentWindow(), () => document.hasFocus())) askEnd("lock", () => void lockNow());
   else await lockNow();
 };
 
@@ -39,6 +40,9 @@ export function navigateTo(path: string) {
   dispatchEvent(new PopStateEvent("popstate"));
 }
 
+/** The vault isn't open, or a dialog is: it keeps the window to itself (what it shows may be shown only once). */
+const blocked = () => getState().status !== "unlocked" || dialogOpen();
+
 const usable = (el: HTMLElement | null) => (el?.offsetParent ? el : null);
 
 /**
@@ -47,7 +51,6 @@ const usable = (el: HTMLElement | null) => (el?.offsetParent ? el : null);
  * window to itself.
  */
 function withListControl(selector: string, act: (el: HTMLElement) => void) {
-  const blocked = () => getState().status !== "unlocked" || document.querySelector("dialog[open]") !== null;
   const find = () => usable(document.querySelector<HTMLElement>(selector));
   if (blocked()) return;
   const here = find();
@@ -66,8 +69,8 @@ function withListControl(selector: string, act: (el: HTMLElement) => void) {
 export function installBridge() {
   void listen("lock", lockFromMenu);
   // The app shows its window for this one.
-  void listen("change-server", () => askLeave(() => void changeServer()));
-  void listen("settings", () => getState().status === "unlocked" && navigateTo("/settings"));
+  void listen("change-server", () => askEnd("change server", () => void changeServer()));
+  void listen("settings", () => !blocked() && navigateTo("/settings"));
   void listen("find", () =>
     withListControl(".list-head input[type=search]", (el) => {
       el.focus();

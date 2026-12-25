@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useBlocker } from "react-router";
-import { asksBeforeClosing, blocksLeaving, DISCARD_EDIT, forgetUnsaved, leaveQuestion, onAskLeave } from "../lib/leave-guard";
+import { asksBeforeClosing, blocksLeaving, DISCARD_EDIT, endQuestion, forgetUnsaved, leaveQuestion, onAskLeave, type Ending } from "../lib/leave-guard";
 import { ConfirmDialog } from "./ui";
 
 /** Asks before what isn't saved is lost (rules in lib/leave-guard.ts). Mounted once, in Shell: the router takes one blocker. */
@@ -8,9 +8,9 @@ export function LeaveGuard() {
   const blocker = useBlocker(blocksLeaving);
   // The question as it was asked: what it is about may be saved or finished while it is open.
   const asked = useRef(DISCARD_EDIT);
-  const [waiting, setWaiting] = useState<{ go: () => void } | null>(null);
+  const [waiting, setWaiting] = useState<{ go: () => void; ending?: Ending } | null>(null);
   useEffect(() => {
-    onAskLeave((go) => setWaiting({ go }));
+    onAskLeave((go, ending) => setWaiting({ go, ending }));
     const beforeClosing = (e: BeforeUnloadEvent) => {
       if (asksBeforeClosing()) e.preventDefault();
     };
@@ -22,7 +22,7 @@ export function LeaveGuard() {
   }, []);
 
   if (!waiting && blocker.state !== "blocked") return null;
-  asked.current = leaveQuestion() ?? asked.current;
+  asked.current = (waiting?.ending ? endQuestion(waiting.ending) : leaveQuestion()) ?? asked.current;
   const q = asked.current;
   return (
     <ConfirmDialog

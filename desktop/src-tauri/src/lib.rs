@@ -754,16 +754,20 @@ fn hidden_arg(args: &[String]) -> bool {
 /// `ShellSettingsDto::show_next_launch`). Decided once per run, in `setup`.
 fn launched_hidden(app: &AppHandle) -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !hidden_arg(&args) {
-        return false;
-    }
     let mut dto = load_shell_settings(app);
-    if dto.show_next_launch {
-        dto.show_next_launch = false;
+    let (hidden, used) = starts_hidden(hidden_arg(&args), &mut dto);
+    if used {
         let _ = save_shell_settings(app, &dto);
-        return false;
     }
-    true
+    hidden
+}
+
+/// Whether this start stays in the tray, and whether it used up `show_next_launch` (then
+/// `dto` has to be saved). Every start uses it up: one opened by hand restarts without
+/// `--hidden` after an update, and the flag must not open the window at a later sign-in.
+fn starts_hidden(hidden_arg: bool, dto: &mut ShellSettingsDto) -> (bool, bool) {
+    let show = std::mem::take(&mut dto.show_next_launch);
+    (hidden_arg && !show, show)
 }
 
 fn build_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
@@ -1278,6 +1282,24 @@ pub(crate) mod tests {
             keyring::Error::PlatformFailure(refused()),
         ] {
             assert_eq!(keychain_error(error), "no-access");
+        }
+    }
+
+    #[test]
+    fn every_start_uses_up_the_window_an_update_asked_for() {
+        for (hidden_arg, show, hidden) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            // Opened by hand, then updated: used up here, so the next sign-in stays in the tray.
+            (false, true, false),
+        ] {
+            let mut dto = ShellSettingsDto {
+                show_next_launch: show,
+                ..Default::default()
+            };
+            assert_eq!(starts_hidden(hidden_arg, &mut dto), (hidden, show));
+            assert!(!dto.show_next_launch);
         }
     }
 

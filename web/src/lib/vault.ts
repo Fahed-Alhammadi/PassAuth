@@ -649,6 +649,14 @@ export interface EmailChange {
 /** The server answered a start with another address than the one asked for: it is never signed. */
 export const OTHER_ADDRESS = "Your server answered with a different address, so nothing was changed. Tell your server's admin.";
 
+/**
+ * The server answered a start with a change number that can't come next: it is never signed. Contacts only take a higher
+ * number than the last one they saw, for ever, so one huge number would end this account's address changes.
+ */
+export const WRONG_CHANGE_NUMBER = "Your server answered with a change number that can't be right, so nothing was changed. Tell your server's admin.";
+/** How far above the last signed number the next one may be: changes that weren't signed count too. */
+const EMAIL_SEQ_STEP = 1000;
+
 /** `account_exists` here is about the new address, not about signing up. */
 function addressTaken(e: unknown): never {
   if (hasErrorCode(e, "account_exists")) throw new Error("Another account on this server uses that address, or used it before.");
@@ -669,9 +677,12 @@ export function emailChangeProblem(config: PublicConfig | null): string | null {
  */
 export async function startEmailChange(email: string, password: string, secretKey: string | null): Promise<EmailChange> {
   const token = await reauth(password, secretKey);
-  const a = await api<Record<string, unknown> | null>("/account/email/start", { body: { email: email.trim() }, headers: { "x-reauth-token": token } }).catch(addressTaken);
+  // The server goes on from here if it counted less (its database was restored from a backup).
+  const last = signed.ownEmailSeq();
+  const a = await api<Record<string, unknown> | null>("/account/email/start", { body: { email: email.trim(), last_seq: last }, headers: { "x-reauth-token": token } }).catch(addressTaken);
   if (!a || typeof a.email !== "string" || !Number.isSafeInteger(a.seq) || typeof a.code_required !== "boolean") throw new Error(UNEXPECTED_RESPONSE);
   if (core.normalizeEmail(a.email) !== core.normalizeEmail(email)) throw new Error(OTHER_ADDRESS);
+  if ((a.seq as number) <= last || (a.seq as number) > last + EMAIL_SEQ_STEP) throw new Error(WRONG_CHANGE_NUMBER);
   return {
     email: a.email,
     seq: a.seq as number,
@@ -961,6 +972,12 @@ export const NEW_ACCOUNT_UNCONFIRMED =
 /** The same for a keys change that turned the Secret Key on. */
 export const NEW_KEY_UNCONFIRMED =
   "Your server didn't answer, so it isn't clear whether your Secret Key was turned on. PassAuth kept the new key and shows it here as soon as your server confirms it.";
+
+/** The same for a new master password, and for turning the Secret Key off. */
+export const NEW_PASSWORD_UNCONFIRMED =
+  "Your server didn't answer, so it isn't clear whether your master password was changed. If the old one no longer works, use the new one.";
+export const KEY_OFF_UNCONFIRMED =
+  "Your server didn't answer, so it isn't clear whether your Secret Key was turned off. Keep your Emergency Kit until you see it here as off.";
 
 /** The server itself said no, so nothing was changed. Anything else (no answer, a proxy's, one that can't be read) may follow a change that was made. */
 const refusedByServer = (e: unknown): boolean => e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408;
@@ -4659,6 +4676,7 @@ export async function changeKeys(currentPassword: string, newPassword: string, w
   // Looked up again after the requests: a lock meanwhile frees the keys.
   if (!account || !bundle) throw new Error("Vault is locked.");
   const existing = bundle.secret_key_enabled ? rememberedSecretKey(state.email) : null;
+  const turnsOff = bundle.secret_key_enabled && !withSecretKey;
   const next = account.rewrapWithKdf(bundle, newPassword, withSecretKey, existing ?? undefined, kdf.memory, kdf.iterations);
   const master = next.takeMaster();
   const [user, before] = [state.userId, state.email];
@@ -4685,7 +4703,12 @@ export async function changeKeys(currentPassword: string, newPassword: string, w
       // the next sync, start-up or sign-in tells (`settlePendingKey`).
       const made = await serverUsesBundle(wrapped);
       if (!made && created) watchPendingKey(here(), generation);
-      if (made === null && created) throw new Error(NEW_KEY_UNCONFIRMED);
+      if (made === null) {
+        const newPw = newPassword !== currentPassword;
+        if (created) throw new Error(newPw ? `${NEW_KEY_UNCONFIRMED} If your old master password no longer works, use the new one.` : NEW_KEY_UNCONFIRMED);
+        if (newPw) throw new Error(NEW_PASSWORD_UNCONFIRMED);
+        if (turnsOff) throw new Error(KEY_OFF_UNCONFIRMED);
+      }
       if (!made) throw e;
     }
     bundle = next.bundle as Bundle;
