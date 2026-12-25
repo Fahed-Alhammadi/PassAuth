@@ -69,11 +69,13 @@ in the apps.
 ## Share a vault
 
 You share a whole vault, not a single item. Create a vault with **+** next to **Vaults** in the sidebar and invite people in
-**Settings → Vaults & sharing**, in the web vault or the desktop app. **Share** on an item moves it to such a vault. The phone apps show
+**Settings → Vaults**, in the web vault or the desktop app. **Share** on an item moves it to such a vault. The phone apps show
 invitations and shared vaults, but open the web vault to create and share them.
 
 Compare fingerprints with the other person once, over the phone or in person. After that, the apps remember their key and warn you if
 the server shows a different one.
+
+To change what someone may do, choose another access next to their name in the vault's member list.
 
 ## Send a secret to anyone
 
@@ -88,7 +90,7 @@ known data breaches at Have I Been Pwned: only the first five characters of each
 ## The Emergency Kit
 
 The Emergency Kit is a page with your server's address, your email and your Secret Key, and room to write your master password. In the
-web vault it is in **Settings → Account → Emergency Kit**. Print it or save it as a PDF, and keep it offline together with the recovery
+web vault it is in **Settings → Password and keys → Emergency Kit**. Print it or save it as a PDF, and keep it offline together with the recovery
 codes of your two-step login.
 
 When you turn on a Secret Key, PassAuth keeps showing the new key until you confirm that you saved it, also if the connection dropped
@@ -97,13 +99,21 @@ in the middle or the vault locked first.
 ## Emergency access
 
 You can let someone you trust, with an account on the same server, ask for view-only access to your personal vaults. You choose how
-many days they wait (1 to 90), and you can say no in that time. You get an email when someone asks, if your
-server is set up to send email. The waiting period is kept by the server, not by encryption.
+many days they wait (1 to 90), and you can say no in that time. When someone asks, the web vault shows it above your items, and you get
+an email if your server is set up to send email. Without email, open the web vault more often than the waiting period is long. The
+waiting period is kept by the server, not by encryption.
+
+Before you confirm a contact, compare fingerprints: they read you **Your key fingerprint** from their own **Emergency access** page. The
+fingerprint on their Account page is a different one.
 
 ## Lock and unlock
 
 Unlock with the master password, or with Touch ID, Face ID, a fingerprint or a PIN where the app offers it. How long the vault stays
-open is in each app's settings.
+open is in each app's settings. In the web vault it is in **Settings → Preferences**: 1, 5 or 15 minutes without activity, or less if
+the server's admin set a shorter limit.
+
+**You can't sign in?** Choose **Can't sign in?** on the web vault's sign-in page. It lists what still helps when you forgot the master
+password, don't have the Secret Key, lost your second step, or never got the confirmation email.
 
 ## When the server is out of reach
 

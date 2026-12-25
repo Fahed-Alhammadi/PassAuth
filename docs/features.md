@@ -33,7 +33,8 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - Every share is signed by the person who made it and checked by your apps
 - Fingerprints to confirm who you share with
 - **Send:** a text through an encrypted link that expires, with a password if you like
-- **Emergency access:** view-only access to your personal vaults for a person you trust, after a waiting period you choose
+- **Emergency access:** view-only access to your personal vaults for a person you trust, after a waiting period you choose. The web
+  vault shows a waiting request above your items; the phone apps don't yet
 
 ## Checking and getting back in
 
@@ -99,6 +100,8 @@ The full design, with the limits it accepts on purpose, is in [Architecture](ARC
   purpose.
 - **iPhone and iPad:** beta on TestFlight, not in the App Store yet.
 - **Windows:** the installer isn't code-signed, so SmartScreen warns on the first run ("More info", then "Run anyway").
+- **The email address of an account can't be changed yet.** To move to another address, create a new account, then export and import your
+  vault and share your vaults again.
 - **English only.** The apps and the web vault aren't translated yet.
 - **Not in the phone apps:** creating and sharing vaults, and importing. The phone apps open the web vault for that.
 - **Web vault only:** the admin page, and adding a security key for two-step login (every app can use one).
