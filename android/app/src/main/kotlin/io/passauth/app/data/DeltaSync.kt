@@ -361,29 +361,46 @@ object SyncDecision {
  * [scope], so a caller that goes away doesn't cancel it for the others.
  */
 class SyncQueue(private val scope: CoroutineScope) {
-    private var running: Deferred<Unit>? = null
-    private var waiting: Deferred<Unit>? = null
+    /** [work] can still change until it starts; [optional]: it may find nothing to do ([run]). */
+    private class Run(var work: suspend () -> Unit, var optional: Boolean) {
+        lateinit var job: Deferred<Unit>
+    }
 
-    suspend fun run(work: suspend () -> Unit) {
-        val job = synchronized(this) { waiting ?: enqueue(work) }
+    private var running: Run? = null
+    private var waiting: Run? = null
+
+    /**
+     * [optional]: [work] does nothing when it finds it isn't needed any more. A request that needs its sync in any case and
+     * joins such a waiting one brings its own work along, or nobody would ask the server.
+     */
+    suspend fun run(optional: Boolean = false, work: suspend () -> Unit) {
+        val job = synchronized(this) {
+            val next = waiting ?: enqueue(work, optional)
+            if (next.optional && !optional) {
+                next.work = work
+                next.optional = false
+            }
+            next.job
+        }
         job.start()
         job.await()
     }
 
     /** A new run after the one in flight (or at once when idle). Called with the lock held. */
-    private fun enqueue(work: suspend () -> Unit): Deferred<Unit> {
+    private fun enqueue(work: suspend () -> Unit, optional: Boolean): Run {
         val before = running
-        lateinit var self: Deferred<Unit>
-        self = scope.async(start = CoroutineStart.LAZY) {
-            before?.join()
-            synchronized(this@SyncQueue) {
+        val self = Run(work, optional)
+        self.job = scope.async(start = CoroutineStart.LAZY) {
+            before?.job?.join()
+            val mine = synchronized(this@SyncQueue) {
                 if (waiting === self) {
                     waiting = null
                     running = self
                 }
+                self.work
             }
             try {
-                work()
+                mine()
             } finally {
                 synchronized(this@SyncQueue) { if (running === self) running = null }
             }

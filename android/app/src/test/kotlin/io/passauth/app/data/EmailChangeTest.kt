@@ -171,6 +171,27 @@ class EmailChangeTest {
         assertEquals(LoginResult.Done, repo.login(NEW, PASSWORD, null))
     }
 
+    /** The screens that open with an unlock ask too, before the copy is shown. The unlock's own sync must not get lost among them. */
+    @Test
+    fun anUnlockAsksTheServerWhateverTheScreensAskMeanwhile() = phone().run {
+        val (a, _, key) = server.addAccount(OLD, PASSWORD, secretKey = true)
+        signIn(server, OLD, PASSWORD, key)
+        repo.sync()
+        repo.lock()
+        a.changeEmail(NEW)
+        coroutineScope {
+            repeat(3) {
+                launch {
+                    repo.state.first { it.status == Status.Unlocked }
+                    assertNull(repo.vault.value)
+                    repo.refreshIfStale()
+                }
+            }
+            repo.unlock(PASSWORD, null)
+        }
+        until("the new address") { store.get().active!!.email == NEW }
+    }
+
     /** The server answers a sign-in with the address typed, and its sync says the current one. */
     @Test
     fun signingInWithTheFormerAddressFindsTheKeyAfterALock() {

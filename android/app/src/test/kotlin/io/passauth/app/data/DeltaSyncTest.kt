@@ -424,6 +424,38 @@ class DeltaSyncTest {
         }
     }
 
+    /** A sync somebody needs joins a waiting one that would only sync when nothing is shown yet: it must still ask the server. */
+    @Test
+    fun aNeededSyncIsNotLostInAnOptionalOne(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val queue = SyncQueue(scope)
+            val gate = CompletableDeferred<Unit>()
+            val started = CompletableDeferred<Unit>()
+            val done = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val first = async(Dispatchers.Default) {
+                queue.run(optional = true) {
+                    started.complete(Unit)
+                    gate.await()
+                }
+            }
+            started.await()
+            val joined = mutableListOf(async(Dispatchers.Default) { queue.run(optional = true) { done += "optional" } })
+            delay(50)
+            joined += async(Dispatchers.Default) { queue.run { done += "needed" } }
+            delay(50)
+            // One more that isn't needed changes nothing.
+            joined += async(Dispatchers.Default) { queue.run(optional = true) { done += "optional" } }
+            delay(50)
+            gate.complete(Unit)
+            first.await()
+            joined.awaitAll()
+            assertEquals(listOf("needed"), done)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     // ------------------------------------------------------------------ quotas
 
     @Test

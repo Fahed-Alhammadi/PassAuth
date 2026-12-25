@@ -1779,7 +1779,7 @@ class VaultRepository(
     /** The first sync again, for an unlocked account without a vault to show (not while the server wants two-step login first). */
     private suspend fun syncMissing() {
         val id = activeId()
-        if (isOpen(id) && id !in gated.value) syncQueue.run { syncFetched(upkeep = true, ifMissing = true) }
+        if (isOpen(id) && id !in gated.value) syncQueue.run(optional = true) { syncFetched(upkeep = true, ifMissing = true) }
     }
 
     /**
