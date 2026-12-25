@@ -152,6 +152,11 @@ struct Client {
 }
 
 async fn register(app: &Router, email: &str, pw: &str) -> Client {
+    register_answer(app, email, pw).await.0
+}
+
+/// [`register`] with the server's answer to `register/finish`.
+async fn register_answer(app: &Router, email: &str, pw: &str) -> (Client, Value) {
     let (s, init) = call(
         app,
         Method::POST,
@@ -189,11 +194,12 @@ async fn register(app: &Router, email: &str, pw: &str) -> Client {
         "vault": { "id": vault_id, "meta": meta, "wrapped_key": wrapped },
     })).await;
     assert_eq!(s, StatusCode::OK, "{done}");
-    Client {
+    let client = Client {
         unlocked: acct.unlocked,
         vault_id,
         vault_key,
-    }
+    };
+    (client, done)
 }
 
 /// Runs prelogin + OPAQUE login; returns the login/finish response.

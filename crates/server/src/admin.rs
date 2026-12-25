@@ -762,8 +762,9 @@ async fn smtp_test(
         .await;
     if let Err(e) = sent {
         let check = state.mailer.check_connection().await.unwrap_or_default();
+        let why = crate::mail::reason(&e);
         return Err(ApiError::bad(
-            format!("SMTP error: {e:#}. {check}").trim_end().to_string(),
+            format!("SMTP error: {why}. {check}").trim_end().to_string(),
         ));
     }
     Ok(Json(json!({ "sent": true })))

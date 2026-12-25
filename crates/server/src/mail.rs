@@ -140,7 +140,7 @@ impl Mailer {
         }
         let error = match tokio::time::timeout(DELIVER_TIMEOUT, self.send(to, email)).await {
             Ok(Ok(())) => return (true, None),
-            Ok(Err(e)) => format!("{e:#}"),
+            Ok(Err(e)) => reason(&e),
             Err(_) => "the mail server didn't answer in time".to_owned(),
         };
         tracing::warn!(%error, "email delivery failed");
@@ -274,6 +274,22 @@ fn render_html(e: &Email, domain: &str) -> String {
         action = action.unwrap_or_default(),
         domain = escape(domain),
     )
+}
+
+/// An error with its causes. The mail library's messages already end with their cause, so
+/// `{:#}` would say it twice.
+pub(crate) fn reason(e: &anyhow::Error) -> String {
+    let mut text = String::new();
+    for cause in e.chain().map(ToString::to_string) {
+        if text.ends_with(&cause) {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str(": ");
+        }
+        text.push_str(&cause);
+    }
+    text
 }
 
 #[cfg(test)]
