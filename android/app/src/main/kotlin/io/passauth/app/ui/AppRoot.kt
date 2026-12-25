@@ -132,10 +132,9 @@ class UiCtx(
 
     /** Android's share sheet for [text]; false when nothing can take it. */
     fun share(text: String, title: String): Boolean {
-        // The vault stays open while the share sheet is in front, also with "Immediately".
-        graph.lock.expectSystemScreen()
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-        return runCatching { activity.startActivity(Intent.createChooser(send, title)) }.isSuccess
+        // The vault stays open while the share sheet is in front, also with "Immediately".
+        return runCatching { graph.lock.openSystemScreen { activity.startActivity(Intent.createChooser(send, title)) } }.isSuccess
     }
 }
 

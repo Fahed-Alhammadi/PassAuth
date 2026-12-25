@@ -34,8 +34,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import okio.buffer
 
 /** One account of [FakeVaultServer]: what a PassAuth server keeps of it. */
 class ServerAccount(val id: String, email: String, var bundle: JsonObject) {
@@ -92,6 +92,9 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
     /** The server's refusal of a request, before it did anything ([refuse]) or although it did ([refuseAfter]). */
     @Volatile var refuse: (path: String) -> Refusal? = { null }
     @Volatile var refuseAfter: (path: String) -> Refusal? = { null }
+
+    /** The connection breaks while the answer's body is on its way: called when the app reads it, may block first; false: the body arrives. */
+    @Volatile var cut: (method: String, path: String) -> Boolean = { _, _ -> false }
     private var registering: Pair<String, String>? = null
     private var twoStep: ServerAccount? = null
 
@@ -123,8 +126,29 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
             r.status to buildJsonObject { put("error", r.code); put("message", r.message) }
         }
         after(req.method, path)
+        val text = html ?: body.toString()
         return Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("x")
-            .body((html ?: body.toString()).toResponseBody("application/json".toMediaType())).build()
+            .body(Breaking(text) { cut(req.method, path) }).build()
+    }
+
+    /** An answer's body; [cut]: half of it comes, then the connection is gone. */
+    private class Breaking(private val text: String, private val cut: () -> Boolean) : okhttp3.ResponseBody() {
+        override fun contentType() = "application/json".toMediaType()
+        override fun contentLength() = -1L
+        private val source by lazy {
+            object : okio.Source {
+                private val left = Buffer().writeUtf8(text)
+                private var broken: Boolean? = null
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    if (broken == null) broken = cut().also { if (it) left.readByteArray(left.size / 2) }
+                    if (broken == true && left.exhausted()) throw java.net.ProtocolException("unexpected end of stream")
+                    return left.read(sink, byteCount)
+                }
+                override fun timeout() = okio.Timeout.NONE
+                override fun close() = Unit
+            }.buffer()
+        }
+        override fun source() = source
     }
 
     private fun session(req: Request): ServerAccount {
@@ -205,6 +229,14 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
             }
             "GET /sync" -> sync(session(req))
             "GET /account" -> session(req).let { buildJsonObject { put("email", it.email) } }
+            "DELETE /account" -> session(req).let { a ->
+                accounts -= a
+                buildJsonObject { put("ok", true) }
+            }
+            "POST /account/devices/this/forget" -> session(req).let { a ->
+                a.sessions = 0
+                buildJsonObject { put("signed_out", 1); put("current", true) }
+            }
             "PUT /account/identity" -> session(req).let { a ->
                 a.identity = body
                 buildJsonObject { put("created", true) }

@@ -486,11 +486,10 @@ private fun RecoveryCodesDialog(ctx: UiCtx, once: ShowOnce<List<String>>, update
             QuietActions {
                 QuietButton("Copy all", { error = null; note = ctx.copied(once.value.joinToString("\n"), "Recovery codes") }, icon = Icons.Outlined.ContentCopy)
                 QuietButton("Share", {
-                    ctx.graph.lock.expectSystemScreen()
                     val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_SUBJECT, "PassAuth recovery codes")
                         .putExtra(Intent.EXTRA_TEXT, text)
-                    runCatching { ctx.activity.startActivity(Intent.createChooser(send, "Share recovery codes")) }
+                    runCatching { ctx.graph.lock.openSystemScreen { ctx.activity.startActivity(Intent.createChooser(send, "Share recovery codes")) } }
                         .onFailure { error = "No app can share these codes. Copy them instead." }
                 }, icon = Icons.Outlined.Share)
                 QuietButton("Save", {
@@ -924,6 +923,8 @@ private fun ForgetSheet(ctx: UiCtx, vm: SecurityViewModel, session: SessionInfo,
         },
     ) {
         PromptText(SessionText.forgetBody(count, here))
+        // Forgetting this phone signs it out, like Sign out.
+        if (here) io.passauth.app.data.OfflineChanges.lostWarning(ctx.state.pendingChanges)?.let { io.passauth.app.ui.components.WarningNote(it) }
     }
 }
 

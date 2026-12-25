@@ -399,7 +399,12 @@ class ApiClient(private val store: SecureStore, scope: CoroutineScope, base: OkH
 
     private suspend fun parse(res: Response): JsonElement = withContext(Dispatchers.IO) {
         res.use {
-            val text = it.body.string()
+            val text = try {
+                it.body.string()
+            } catch (e: IOException) {
+                // The connection broke while the answer was on its way: as good as none, whatever its status said.
+                throw UnreachableException(Unreachable.of(e))
+            }
             if (!it.isSuccessful) throw failedResponse(it.code, text, it.header("Retry-After"), it.header("x-request-id"))
             try {
                 if (text.isEmpty()) JsonNull else AppJson.parseToJsonElement(text)

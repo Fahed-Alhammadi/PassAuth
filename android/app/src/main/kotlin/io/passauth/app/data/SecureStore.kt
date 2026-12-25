@@ -111,14 +111,18 @@ class SecureStore internal constructor(
     /** Account [id]'s offline changes ([OfflineChanges]): the list as the core sealed it with the account key, sealed again with the store key. */
     fun offlineChanges(id: String): SealedFile = memory(id, "offline")
 
-    /** Deletes account [id]'s offline copy (with its item edit counters, manifest memory and trash times) and its profile picture (log out, account removed). */
+    /** Deletes account [id]'s offline copy (with its item edit counters, manifest memory and trash times) and its profile picture (sign-out, account removed). Its offline changes stay: [deleteOfflineChanges]. */
     fun deleteCache(id: String) {
         copies.delete(id)
         revs(id).delete()
         manifests(id).delete()
         trashSeen(id).delete()
-        offlineChanges(id).delete()
         avatars.delete(id)
+    }
+
+    /** Account [id]'s changes that were never sent, gone for good: only when the user was told so. */
+    fun deleteOfflineChanges(id: String) {
+        offlineChanges(id).delete()
     }
 
     // ------------------------------------------------------- profile pictures

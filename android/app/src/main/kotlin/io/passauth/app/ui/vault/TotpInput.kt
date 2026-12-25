@@ -135,11 +135,12 @@ fun TotpInput(ctx: UiCtx, value: String, onChange: (String) -> Unit) {
                 PrimaryButton("Open Android settings", {
                     denied = false
                     // Comes back to the item being edited, also with "Immediately".
-                    ctx.graph.lock.expectSystemScreen()
                     runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
-                        )
+                        ctx.graph.lock.openSystemScreen {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+                            )
+                        }
                     }
                 })
                 QuietActions { QuietButton("Type the key instead", { denied = false }) }

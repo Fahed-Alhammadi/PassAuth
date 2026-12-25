@@ -202,11 +202,11 @@ object OfflineChanges {
             return list.copy(changes = list.changes + next)
         }
         val old = list.changes[at]
-        val merged: OfflineChange? = when (old.kind) {
+        val one: OfflineChange? = when (old.kind) {
             ChangeKind.Create -> when (next.kind) {
                 ChangeKind.Create, ChangeKind.Edit -> old.copy(item = next.item, state = ChangeState.Waiting, reason = null)
                 // Nothing reached the server: nothing to send. Maybe it did: a trash of what may be there.
-                ChangeKind.Trash -> if (old.sent == null) null else old.copy(kind = ChangeKind.Trash, baseRevision = null, item = null, state = ChangeState.Waiting, reason = null)
+                ChangeKind.Trash -> if (old.sent == null && old.earlier.isEmpty()) null else old.copy(kind = ChangeKind.Trash, baseRevision = null, item = null, state = ChangeState.Waiting, reason = null)
             }
             ChangeKind.Edit -> when (next.kind) {
                 // A decision that stands stays to be made; anything else is decided again.
@@ -218,6 +218,8 @@ object OfflineChanges {
                 else -> throw UserException(TRASHED_OFFLINE)
             }
         }
+        // Tries sent before either of them stay known.
+        val merged = one?.copy(earlier = one.earlier + next.earlier)
         return list.copy(changes = if (merged == null) list.changes.filterIndexed { i, _ -> i != at } else list.changes.mapIndexed { i, c -> if (i == at) merged else c })
     }
 

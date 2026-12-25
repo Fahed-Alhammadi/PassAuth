@@ -315,8 +315,7 @@ private fun FileSheet(
                         try {
                             // With "Immediately" the vault would lock at once and delete the copy before the
                             // other app reads it: it gets the two minutes every system screen gets.
-                            ctx.graph.lock.expectSystemScreen()
-                            ctx.activity.startActivity(intent)
+                            ctx.graph.lock.openSystemScreen { ctx.activity.startActivity(intent) }
                             close()
                         } catch (_: ActivityNotFoundException) {
                             files.discard(got)

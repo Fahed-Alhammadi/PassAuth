@@ -421,6 +421,31 @@ class RepositoryTest {
         }
     }
 
+    /** The same when the sync's answer had begun and its body stops coming. */
+    @Test
+    fun aSaveBesideASyncCutInTheMiddleIsSentLater() = phone().run {
+        val (a, _, _) = server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        until("the vault") { repo.vault.value?.offline == false }
+        server.cut = { _, p -> (p == "/sync" || p.startsWith("/sync?")).also { if (it) blocked.await() } }
+        coroutineScope {
+            val asked = server.log.size
+            val sync = async { runCatching { repo.sync() } }
+            until("asked") { server.log.size > asked }
+            repo.createItem(login("Mail"), null)
+            assertEquals(1, repo.vault.value!!.changes.waiting)
+            blocked.countDown()
+            assertEquals(UNREACHABLE, sync.await().exceptionOrNull()?.message)
+        }
+        assertTrue("known to be offline", repo.vault.value!!.offline)
+        server.cut = { _, _ -> false }
+        coroutineScope {
+            val retry = launch { repo.retryWhileOffline { delay(20) } }
+            until("sent") { a.items.size == 1 && repo.vault.value!!.changes.changes.isEmpty() }
+            retry.cancel()
+        }
+    }
+
     /** An edit that joins a change held back earlier goes out while the server answers; a refusal that needs a sync doesn't send for ever. */
     @Test
     fun anEditOfAHeldChangeIsSentAtOnceAndAHeldOneDoesNotGoRound() = phone().run {
@@ -525,7 +550,15 @@ class RepositoryTest {
 
     /** The unlock page asks for a fingerprint when it opens: signing out must not pass by it. */
     @Test
-    fun signingOutNeverShowsTheUnlockPage() = phone().run {
+    fun signingOutNeverShowsTheUnlockPage() = leavingWithoutTheUnlockPage { repo.logout() }
+
+    @Test
+    fun deletingTheAccountNeverShowsTheUnlockPage() = leavingWithoutTheUnlockPage { repo.deleteAccount(PASSWORD, null) }
+
+    @Test
+    fun forgettingThisDeviceNeverShowsTheUnlockPage() = leavingWithoutTheUnlockPage { repo.forgetDevice("this") }
+
+    private fun leavingWithoutTheUnlockPage(leave: suspend TestPhone.() -> Unit) = phone().run {
         server.addAccount(EMAIL, PASSWORD)
         signIn(server, EMAIL, PASSWORD)
         until("open") { repo.state.value.status == Status.Unlocked }
@@ -533,7 +566,7 @@ class RepositoryTest {
         coroutineScope {
             // On a thread of its own: it sees every state, as the screen does.
             val watch = launch(kotlinx.coroutines.Dispatchers.Unconfined) { repo.state.collect { seen += it.status } }
-            repo.logout()
+            leave()
             until("signed out") { repo.state.value.status == Status.LoggedOut }
             delay(100)
             watch.cancel()
@@ -571,6 +604,42 @@ class RepositoryTest {
     }
 
     // ------------------------------------------------------------------------- token renewal (and-data-6)
+
+    /** Account A signs out while a request holds the lock, and the sign-in typed for it meanwhile must not land on account B. */
+    @Test
+    fun aSignInForAnAccountThatIsLeavingNeverTakesAnothersPlace() {
+        val work = FakeVaultServer("https://work.example.com")
+        phone(work).run {
+            server.addAccount(EMAIL, PASSWORD)
+            val (b, _, _) = work.addAccount("b@example.com", PASSWORD)
+            signIn(work, "b@example.com", PASSWORD)
+            val other = repo.state.value.activeId
+            repo.addAccount()
+            signIn(server, EMAIL, PASSWORD)
+            val gate = CountDownLatch(1)
+            server.on = { m, p -> if (m == "POST" && p == "/items") gate.await() }
+            coroutineScope {
+                val save = launch { runCatching { repo.createItem(login("Bank"), null) } }
+                until("the save is on its way") { server.count("POST /items") == 1 }
+                val out = launch { repo.logout() }
+                until("the sign-in page") { repo.state.value.status == Status.LoggedOut }
+                val asked = work.log.size
+                val signIn = async { runCatching { repo.login(EMAIL, PASSWORD, null) } }
+                val unlock = async { runCatching { repo.unlock(PASSWORD, null) } }
+                until("both wait") { repo.unlocking }
+                delay(50)
+                gate.countDown()
+                save.join()
+                out.join()
+                assertEquals(VaultRepository.OTHER_ACCOUNT, signIn.await().exceptionOrNull()?.message)
+                assertEquals(VaultRepository.OTHER_ACCOUNT, unlock.await().exceptionOrNull()?.message)
+                assertEquals("nothing of it went to the other server", emptyList<String>(), work.log.drop(asked).filter { it.startsWith("POST /auth") })
+            }
+            assertEquals(setOf(other), store.get().accounts.keys)
+            assertEquals("b@example.com", store.get().active!!.email)
+            assertEquals(1, b.sessions)
+        }
+    }
 
     @Test
     fun leavingDuringARenewalKeepsTheNewTokens() = phone().run {
@@ -682,6 +751,32 @@ class RepositoryTest {
             assertEquals(Status.Unlocked, repo.state.value.status)
             assertNotNull(repo.vault.value)
         }
+    }
+
+    /** "When time is up: Sign out" asks nobody, so it keeps what was never sent; "Sign out", which asks, doesn't. */
+    @Test
+    fun theAutomaticSignOutKeepsWhatWasNotSent() = phone().run {
+        val (a, account, _) = server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        val id = repo.state.value.activeId
+        repo.networkAvailable = { false }
+        repo.createItem(login("Offline"), null)
+        repo.logoutAll()
+        until("signed out") { repo.state.value.status == Status.LoggedOut }
+        assertEquals(1, repo.state.value.pendingChanges)
+        assertNull("the vault is gone", store.readCache(id))
+        repo.networkAvailable = { true }
+        assertEquals(LoginResult.Done, repo.login(EMAIL, PASSWORD, null))
+        until("the change is sent") { a.items.size == 1 }
+        assertEquals("Offline", server.item(a, account, a.items.keys.single())!!.name)
+        until("nothing waits") { repo.state.value.pendingChanges == 0 }
+
+        repo.networkAvailable = { false }
+        repo.createItem(login("Never"), null)
+        repo.logout()
+        until("signed out by hand") { repo.state.value.status == Status.LoggedOut }
+        assertEquals(SealedFile.Read.Missing, store.offlineChanges(id).read())
+        assertEquals(0, repo.state.value.pendingChanges)
     }
 
     /** One change made offline, then the server ends the session. */

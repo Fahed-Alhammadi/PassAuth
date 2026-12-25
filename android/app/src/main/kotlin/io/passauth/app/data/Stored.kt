@@ -267,9 +267,12 @@ data class Stored(
     /** The Secret Key kept for exactly [email] on [server], never one kept by the email alone. */
     fun ownSecretKey(server: String, email: String): String? = secretKeys[secretKeyName(server, email)]
 
-    /** No Secret Key kept for [email] on [server] any more, nor one on its way (turned off, or the account deleted). */
+    /**
+     * No Secret Key kept for [email] on [server] any more, nor one on its way (turned off, or the account deleted). One
+     * still kept by the email alone never opened this account (that takes the entry away), so it may be another server's: it stays.
+     */
     fun withoutSecretKey(server: String, email: String): Stored =
-        secretKeyName(server, email).let { copy(secretKeys = withoutBare(secretKeys[it]) - it, pendingSecretKeys = pendingSecretKeys - it) }
+        secretKeyName(server, email).let { copy(secretKeys = secretKeys - it, pendingSecretKeys = pendingSecretKeys - it) }
 
     /** [secretKeys] without [key] where it is kept by an email alone (another key kept that way may be another server's). */
     private fun withoutBare(key: String?): Map<String, String> = secretKeys.filterNot { (name, k) -> k == key && isBare(name) }
@@ -367,7 +370,8 @@ data class Stored(
         if (forgetKey(id) != ForgetKey.Offered) return this
         val a = accounts.getValue(id)
         // Other records with the email get their own copy of a key kept by the email alone, before that entry goes with this one.
-        return migratedSecretKeys().withoutSecretKey(a.server, a.email)
+        val s = migratedSecretKeys()
+        return s.copy(secretKeys = s.withoutBare(s.ownSecretKey(a.server, a.email))).withoutSecretKey(a.server, a.email)
     }
 
     /** Another record is for the same server and email, so it uses the same Secret Key. */

@@ -165,6 +165,67 @@ class LostAnswerTest {
         assertEquals("elsewhere", server.item(a, account, id)!!.login!!.password)
     }
 
+    /** A save was told to have failed although it arrived; then the phone is offline and the form is saved again. */
+    @Test
+    fun savingAgainOfflineAfterAFailureThatWasNone() = phone().run {
+        val (a, account, ids) = signedIn("Mail", "Old")
+        val (mail, old) = ids
+        fun failing(on: Boolean) {
+            server.refuseAfter = { p -> if (on && p.startsWith("/items")) Refusal(500, "internal") else null }
+        }
+        val new = newId()
+        val opened = repo.vault.value!!.get(mail)!!
+        val gone = repo.vault.value!!.get(old)!!
+        failing(true)
+        assertTrue(runCatching { repo.createItem(login("Shop", "one"), null, new) }.isFailure)
+        assertTrue(runCatching { repo.updateItem(opened, typed(opened, "one")) }.isFailure)
+        assertTrue(runCatching { repo.updateItem(gone, typed(gone, "one")) }.isFailure)
+        failing(false)
+        repo.networkAvailable = { false }
+        repo.createItem(login("Shop", "two"), null, new)
+        repo.updateItem(opened, typed(opened, "two"))
+        repo.trashItem(gone)
+        assertEquals(3, repo.vault.value!!.changes.waiting)
+        repo.networkAvailable = { true }
+        repo.sync()
+        settled()
+        assertEquals("nothing twice", setOf(mail, old, new), a.items.keys)
+        assertEquals("two", server.item(a, account, new)!!.login!!.password)
+        assertEquals("two", server.item(a, account, mail)!!.login!!.password)
+        assertEquals(1_700_000_000, a.items.getValue(old).long("deleted_at"))
+    }
+
+    /** The same for a new item that is thrown away again: what may have arrived goes to the trash. */
+    @Test
+    fun aNewItemThatMayHaveArrivedIsTrashedThere() = phone().run {
+        val (a, _, _) = signedIn()
+        val id = newId()
+        server.refuseAfter = { p -> if (p == "/items") Refusal(500, "internal") else null }
+        assertTrue(runCatching { repo.createItem(login("Shop"), null, id) }.isFailure)
+        server.refuseAfter = { null }
+        repo.networkAvailable = { false }
+        repo.createItem(login("Shop"), null, id)
+        repo.trashItem(repo.vault.value!!.get(id)!!)
+        repo.networkAvailable = { true }
+        repo.sync()
+        settled()
+        assertEquals(1_700_000_000, a.items.getValue(id).long("deleted_at"))
+    }
+
+    /** The change arrived and the connection broke in the middle of its answer: it waits, like one without any answer. */
+    @Test
+    fun anAnswerCutInTheMiddleIsNoAnswer() = phone().run {
+        val (a, account, ids) = signedIn("Mail")
+        val id = ids.single()
+        server.cut = { m, p -> (m == "PUT" && p.startsWith("/items")).also { if (it) server.cut = { _, _ -> false } } }
+        edit(id, "new")
+        assertEquals(1, repo.vault.value!!.changes.waiting)
+        repo.sync()
+        settled()
+        assertEquals("new", server.item(a, account, id)!!.login!!.password)
+        assertEquals("not sent again", 1, server.count("PUT /items/$id"))
+    }
+
     /** The connection broke and the same request went out twice: the second one is refused because of the first. */
     @Test
     fun aRequestThatArrivedTwiceIsNoConflict() = phone().run {

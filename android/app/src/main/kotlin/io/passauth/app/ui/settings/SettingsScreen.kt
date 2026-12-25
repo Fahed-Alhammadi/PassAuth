@@ -542,7 +542,7 @@ private fun ColumnScope.Security(ctx: UiCtx) {
     SelectField("When time is up", listOf(TimeoutAction.Lock to "Lock", TimeoutAction.Logout to "Sign out"), s.timeoutAction, { v -> ctx.update { it.copy(timeoutAction = v) } })
     Muted(
         if (s.timeoutAction == TimeoutAction.Lock) "Locking keeps your encrypted vault here; unlock with your master password or biometrics."
-        else "Signing out removes the vault from this phone; sign in again (with two-step login) to use it.",
+        else "Signing out removes the vault from this phone; sign in again (with two-step login) to use it. Changes that haven't been sent stay here, encrypted, until you sign in to the same account again.",
     )
     HorizontalDivider(color = PassAuthTheme.colors.line)
     val available = biometricsAvailable(ctx.activity)

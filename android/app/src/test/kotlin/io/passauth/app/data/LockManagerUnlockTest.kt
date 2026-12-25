@@ -53,6 +53,44 @@ class LockManagerUnlockTest {
         }
     }
 
+    /** The share sheet only pauses PassAuth: closing it, or a start that failed, must end the two minutes. */
+    @Test
+    fun theTimeForASystemScreenEndsWhenPassAuthIsInFrontAgain() {
+        val server = FakeVaultServer()
+        val phone = TestPhone(server)
+        try {
+            phone.run {
+                server.addAccount("alex@example.com", "correct horse battery")
+                signIn(server, "alex@example.com", "correct horse battery")
+                repo.updateSettings { it.copy(vaultTimeout = VaultTimeout.Immediately) }
+                until("the setting counts") { repo.state.value.settings.vaultTimeout == VaultTimeout.Immediately }
+                val scope = CoroutineScope(main)
+                val manager = LockManager(repo, scope)
+                // Another app picked: PassAuth stops without having been in front.
+                manager.openSystemScreen { }
+                manager.onStop(owner)
+                delay(200)
+                assertEquals(Status.Unlocked, repo.state.value.status)
+                manager.onStart(owner)
+                manager.inFront()
+                // The sheet closed, then PassAuth left.
+                manager.openSystemScreen { }
+                manager.inFront()
+                manager.onStop(owner)
+                until("locked") { repo.state.value.status == Status.Locked }
+                repo.unlock("correct horse battery", null)
+                until("open") { repo.state.value.status == Status.Unlocked }
+                // Nothing could be opened.
+                assertEquals("none", runCatching { manager.openSystemScreen { throw IllegalStateException("none") } }.exceptionOrNull()?.message)
+                manager.onStop(owner)
+                until("locked again") { repo.state.value.status == Status.Locked }
+                scope.cancel()
+            }
+        } finally {
+            phone.stop()
+        }
+    }
+
     @Test
     fun leavingDuringAnUnlockLeavesTheVaultLocked() {
         val server = FakeVaultServer()

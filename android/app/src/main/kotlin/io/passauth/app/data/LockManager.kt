@@ -72,9 +72,27 @@ class LockManager(private val repo: VaultRepository, private val scope: Coroutin
      * picker for an export), so leaving the screen shouldn't trigger "Immediately".
      * If the user doesn't come back within two minutes, the vault locks anyway.
      * Every other timeout goes on as if PassAuth was left in any other way ([lockAfterLeaving]).
+     * [inFront] ends the time, also when the screen never opened.
      */
     fun expectSystemScreen() {
         systemScreen.expect(SYSTEM_SCREEN_GRACE_MS)
+    }
+
+    /**
+     * PassAuth is in front of everything again (its activity resumed), or the system screen didn't open: the time for it is
+     * over. The share sheet only pauses PassAuth, so closing it brings no [onStart].
+     */
+    fun inFront() = systemScreen.back()
+
+    /** [start] opens a system screen, with the time for it ([expectSystemScreen]); when it can't be opened, the time goes again. */
+    fun openSystemScreen(start: () -> Unit) {
+        expectSystemScreen()
+        try {
+            start()
+        } catch (e: Throwable) {
+            inFront()
+            throw e
+        }
     }
 
     /**

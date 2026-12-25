@@ -171,7 +171,9 @@ class ScreenRulesTest {
     fun theTrashSaysWhenItIsEmptied() {
         val plain = listOf(VaultInfo("a", "A", Role.Owner))
         val watched = listOf(VaultInfo("a", "A", Role.Owner, manifest = ManifestState.Ok))
-        for (days in listOf(null, 0L)) assertTrue(Trash.rule(days, plain).contains("until you"))
+        assertTrue(Trash.rule(0, plain).contains("until you"))
+        // The server hasn't said, and an older one never does although it may empty its trash: no promise.
+        assertEquals("Your server decides how long items stay in the trash.", Trash.rule(null, plain))
         assertEquals("Items are deleted forever after about 30 days in the trash.", Trash.rule(30, watched))
         assertEquals("Items are deleted forever after about 1 day in the trash.", Trash.rule(1, plain))
         assertEquals("the apps watch an item for a week first", "Items are deleted forever after about 7 days in the trash.", Trash.rule(1, watched))

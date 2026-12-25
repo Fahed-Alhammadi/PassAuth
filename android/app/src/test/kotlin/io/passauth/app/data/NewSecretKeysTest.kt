@@ -41,9 +41,16 @@ class NewSecretKeysTest {
         assertEquals(listOf("HOME", "KEY", "KEY"), listOf(typed.secretKey(home, mail), typed.secretKey(work, mail), typed.secretKey("https://third.example.com", mail)))
         assertEquals("OTHER", s.secretKey(work, "gone@example.com"))
         // Again: a key turned off since then doesn't come back, one replaced stays replaced.
-        val later = s.withoutSecretKey(home, mail).withSecretKey(work, mail, "NEW").migrated()
+        // (Turning it off proves the key first, as every sensitive change does; an entry nobody proved stays, see below.)
+        val later = s.withSecretKey(home, mail, "KEY").withoutSecretKey(home, mail).withSecretKey(work, mail, "NEW").migrated()
         assertNull(later.secretKey(home, mail))
         assertEquals("NEW", later.secretKey(work, mail))
+        // The account here has no Secret Key of its own: changing its password or deleting it leaves the key, which is another server's.
+        val changed = s.afterKeyChange("1", KeyChange(bundle("new"), secretKey = null, secretKeyEnabled = false))
+        assertEquals("KEY", changed.secretKeys[mail])
+        assertEquals("KEY", s.withoutSecretKey(home, mail).secretKeys[mail])
+        // "Also forget the Secret Key" means the key, however it is kept.
+        s.forgettingSecretKey("1").secretKeys.let { assertEquals(setOf("$work|$mail", "gone@example.com"), it.keys) }
         // A kept fallback that worked is kept for that server only.
         assertEquals(mapOf("$work|gone@example.com" to "OTHER"), Stored(secretKeys = mapOf("gone@example.com" to "OTHER")).withSecretKey(work, "gone@example.com", "OTHER").secretKeys)
     }

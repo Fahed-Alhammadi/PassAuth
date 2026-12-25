@@ -51,6 +51,7 @@ class MainActivity : SecureActivity() {
 
     override fun onResume() {
         super.onResume()
+        graph.lock.inFront()
         lifecycleScope.launch { runCatching { graph.repo.refreshIfStale() } }
     }
 }

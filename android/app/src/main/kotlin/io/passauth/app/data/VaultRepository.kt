@@ -776,6 +776,7 @@ class VaultRepository(
         put("kind", "mobile")
     }
 
+    /** On the account that is active when it is asked for, never on one that became active while it waited ([opening]). */
     suspend fun login(email: String, password: String, secretKey: String?): LoginResult = opening {
         // A password sign-in replaces any device sign-in in progress.
         dropPendingDeviceLogin()
@@ -1291,7 +1292,12 @@ class VaultRepository(
     private suspend fun <T> opening(block: suspend () -> T): T {
         unlocks.incrementAndGet()
         return try {
-            mutex.withLock { block() }
+            val asked = activeId()
+            mutex.withLock {
+                // A sign-out that was still waiting made another account the active one: this isn't meant for it.
+                if (activeId() != asked) throw UserException(OTHER_ACCOUNT)
+                block()
+            }
         } finally {
             unlocks.decrementAndGet()
         }
@@ -1555,7 +1561,10 @@ class VaultRepository(
     /** Account [id]'s server's `/api/config` features, asked now (the admin can turn push off at any time); what was kept when unreachable. */
     suspend fun featuresNow(id: String): List<String>? = refreshConfig(id)?.features ?: store.get().accounts[id]?.features
 
-    /** Vault timeout with the "log out" action: sign every account out (they stay listed). */
+    /**
+     * Vault timeout with the "log out" action: sign every account out (they stay listed). Nobody is there to be asked, so
+     * changes that wait to be sent stay, sealed with the account's key: the next sign-in takes them ([finishSession]).
+     */
     suspend fun logoutAll() {
         val ids = knownIds()
         leaving.update { it + ids }
@@ -1571,7 +1580,7 @@ class VaultRepository(
                     unloadVault()
                     (left.keys + late.keys).forEach { id ->
                         Keystore.deleteBiometricKey(id)
-                        deleteLocalCopy(id)
+                        deleteLocalCopy(id, keepChanges = true)
                         forgetSessionState(id)
                     }
                 }
@@ -1610,6 +1619,18 @@ class VaultRepository(
                 endSessions(left)
             }
         }.await()
+    }
+
+    /** [block], which signs account [id] out here: it counts as signed out from now on, so the unlock page (which asks for a fingerprint) never shows in between. */
+    private suspend fun whileLeaving(id: String, block: suspend () -> Unit) {
+        leaving.update { it + id }
+        try {
+            // Its session is over on the server already. Known to the record before the rest goes, as when signing out ([logout]).
+            forgetTokens { it == id }
+            block()
+        } finally {
+            leaving.update { it - id }
+        }
     }
 
     /** The sessions of the accounts [which] picks leave this phone at once; returned to be ended on their servers. */
@@ -3332,7 +3353,7 @@ class VaultRepository(
             if (silent || knownOffline(v) || pendingChange(id) != null) {
                 val target = vaultId?.let { want -> v.vaults.firstOrNull { it.id == want } } ?: writableVault(v)
                 if (target.role == Role.Read) throw UserException("You can't add items to ${target.name}.")
-                queue(OfflineChange(core { newId() }, ChangeKind.Create, target.id, id, null, ItemCodec.encodeJson(stamped), null, System.currentTimeMillis()))
+                queue(OfflineChange(core { newId() }, ChangeKind.Create, target.id, id, null, ItemCodec.encodeJson(stamped), null, System.currentTimeMillis(), earlier = unanswered[id].orEmpty()))
                 return id
             }
         }
@@ -3446,7 +3467,7 @@ class VaultRepository(
                 if (knownOffline(v)) throw UserException(OfflineChanges.NEEDS_CONNECTION)
             } else if (silent || pending != null || knownOffline(v)) {
                 if (!v.canWrite(start)) throw UserException("You can only view items in this vault.")
-                queue(OfflineChange(core { newId() }, ChangeKind.Edit, start.vaultId, start.id, start.revision.takeIf { it >= 0 }, ItemCodec.encodeJson(next), null, System.currentTimeMillis()))
+                queue(OfflineChange(core { newId() }, ChangeKind.Edit, start.vaultId, start.id, start.revision.takeIf { it >= 0 }, ItemCodec.encodeJson(next), null, System.currentTimeMillis(), earlier = unanswered[start.id].orEmpty()))
                 return
             }
             // An entry shown from a change that was sent meanwhile: the item as the server has it now.
@@ -3560,7 +3581,7 @@ class VaultRepository(
             val v = requireVault()
             if (serverSilent() || pendingChange(entry.id) != null || knownOffline(v)) {
                 if (!v.canWrite(entry)) throw UserException("You can only view items in this vault.")
-                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision.takeIf { it >= 0 }, null, null, System.currentTimeMillis()))
+                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision.takeIf { it >= 0 }, null, null, System.currentTimeMillis(), earlier = unanswered[entry.id].orEmpty()))
                 return@withLock
             }
             try {
@@ -3570,7 +3591,7 @@ class VaultRepository(
             } catch (e: Exception) {
                 if (!OfflineChanges.shouldWait(e)) throw e
                 markUnreached()
-                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision, null, null, System.currentTimeMillis()))
+                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision, null, null, System.currentTimeMillis(), earlier = unanswered[entry.id].orEmpty()))
             }
         }
     }
@@ -4020,15 +4041,18 @@ class VaultRepository(
 
     // --------------------------------------------------------- profile picture
 
-    /** Account [id]'s offline copy and profile picture deleted from this device (log out, account removed). */
-    private suspend fun deleteLocalCopy(id: String) {
-        withContext(Dispatchers.IO) { store.deleteCache(id) }
+    /** Account [id]'s offline copy, profile picture and changes that weren't sent deleted from this device (sign-out, account removed). [keepChanges]: the changes stay. */
+    private suspend fun deleteLocalCopy(id: String, keepChanges: Boolean = false) {
+        withContext(Dispatchers.IO) {
+            store.deleteCache(id)
+            if (!keepChanges) store.deleteOfflineChanges(id)
+        }
         if (itemRevs?.first == id) itemRevs = null
         if (manifestMemory?.first == id) manifestMemory = null
         if (trashSeen?.first == id) trashSeen = null
         if (offlineList?.first == id) offlineList = null
         if (offlineUnreadable == id) offlineUnreadable = null
-        store.updateAccount(id) { it.copy(pendingChanges = 0) }
+        if (!keepChanges) store.updateAccount(id) { it.copy(pendingChanges = 0) }
         _avatars.update { it - id }
     }
 
@@ -4182,7 +4206,7 @@ class VaultRepository(
     private suspend fun keysLanded(id: String, made: KeyChange, e: Exception): Boolean {
         val wrapped = Stored.bundleField(made.bundleJson, "wrapped_account_key")
         val served = try {
-            (api.call(id, "/sync") as? JsonObject)?.get("bundle")?.let { Stored.bundleField(it.toString(), "wrapped_account_key") }
+            DeltaSync.account(api.stream(id, "/sync")).bundle?.let { Stored.bundleField(it.toString(), "wrapped_account_key") }
         } catch (c: kotlinx.coroutines.CancellationException) {
             throw c
         } catch (_: Exception) {
@@ -4276,7 +4300,7 @@ class VaultRepository(
         if (r.current) {
             mutex.withLock {
                 store.update { it.withoutRememberToken(id) }
-                signOutLocally(id)
+                whileLeaving(id) { signOutLocally(id) }
             }
         }
         return r
@@ -4495,27 +4519,29 @@ class VaultRepository(
             val token = reauthToken(id, password, secretKey)
             api.call(id, "/account", method = "DELETE", headers = mapOf("x-reauth-token" to token))
             // The server has ended every session of this account: no remote logout.
-            closeSession(id)
-            forgetSessionState(id)
-            pendingProof?.close()
-            pendingProof = null
-            Keystore.deleteBiometricKey(id)
-            deleteLocalCopy(id)
-            val deletedUser = Stored.bundleUserId(a.bundle)
-            store.update { st ->
-                // The account is gone from the server: its roster memory goes too.
-                (if (deletedUser != null) st.forgettingRoster(a.server, deletedUser) else st).withoutSecretKey(a.server, a.email)
-                    .copy(rememberTokens = st.rememberTokens - "${a.server}|${a.email.lowercase()}")
-            }
-            val listed = s.accounts.filterValues(::isListed)
-            if (listed.size > 1 || !listed.containsKey(id)) {
-                removeAccount(id)
-            } else {
-                // Keep only the server address, so the sign-in screen still knows where to go, with what is
-                // known about that server: forgetting its feature list would let it be signed in to again
-                // without the check that it signs shares.
-                store.updateAccount(id) {
-                    AccountData(server = it.server, features = it.features, featuresAt = it.featuresAt, api = it.api, policies = it.policies, maxImportItems = it.maxImportItems)
+            whileLeaving(id) {
+                closeSession(id)
+                forgetSessionState(id)
+                pendingProof?.close()
+                pendingProof = null
+                Keystore.deleteBiometricKey(id)
+                deleteLocalCopy(id)
+                val deletedUser = Stored.bundleUserId(a.bundle)
+                store.update { st ->
+                    // The account is gone from the server: its roster memory goes too.
+                    (if (deletedUser != null) st.forgettingRoster(a.server, deletedUser) else st).withoutSecretKey(a.server, a.email)
+                        .copy(rememberTokens = st.rememberTokens - "${a.server}|${a.email.lowercase()}")
+                }
+                val listed = s.accounts.filterValues(::isListed)
+                if (listed.size > 1 || !listed.containsKey(id)) {
+                    removeAccount(id)
+                } else {
+                    // Keep only the server address, so the sign-in screen still knows where to go, with what is
+                    // known about that server: forgetting its feature list would let it be signed in to again
+                    // without the check that it signs shares.
+                    store.updateAccount(id) {
+                        AccountData(server = it.server, features = it.features, featuresAt = it.featuresAt, api = it.api, policies = it.policies, maxImportItems = it.maxImportItems)
+                    }
                 }
             }
         }
@@ -5040,6 +5066,8 @@ class VaultRepository(
         }
 
         private fun bundleAccountId(bundle: String) = AppJson.parseToJsonElement(bundle).jsonObject.str("account_id")
+
+        const val OTHER_ACCOUNT = "Another account became active in the meantime. Check the email address and try again."
 
         /** Rust core calls are CPU-bound (Argon2id, decryption): keep them off the main thread. */
         private suspend fun <T> core(block: () -> T): T = withContext(Dispatchers.Default) { MemoryRoom.fitting(block) }
