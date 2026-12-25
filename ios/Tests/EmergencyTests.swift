@@ -105,7 +105,7 @@ final class EmergencyTests: XCTestCase {
     func testTellsTheContactWhatEachStepMeans() {
         XCTAssertTrue(Emergency.granteeStatus(grant(.invited), when: when).text.contains("Sam Lee named you as their emergency contact"))
         XCTAssertEqual(Emergency.granteeStatus(grant(.accepted), when: when).text, "Waiting for Sam Lee to confirm you.")
-        XCTAssertTrue(Emergency.granteeStatus(grant(.confirmed), when: when).text.contains("Sam Lee is told at once and has 7 days to say no"))
+        XCTAssertTrue(Emergency.granteeStatus(grant(.confirmed), when: when).text.contains("Sam Lee then has 7 days to say no"))
         XCTAssertTrue(Emergency.granteeStatus(grant(.requested, ["auto_approve_at": 5000]), when: when).text.contains("you can view their vaults from t5000"))
         let approved = Emergency.granteeStatus(grant(.approved), when: when)
         XCTAssertEqual(approved.label, "Access granted")
@@ -133,9 +133,21 @@ final class EmergencyTests: XCTestCase {
         XCTAssertEqual(Emergency.granteeActions(grant(.rejected)), [.request, .remove])
     }
 
-    func testCountsWhatWaitsForAnAnswer() {
-        XCTAssertEqual(Emergency.needsAnswer(asGrantor: [grant(.accepted), grant(.requested), grant(.approved)], asGrantee: [grant(.invited), grant(.confirmed)]), 3)
-        XCTAssertEqual(Emergency.needsAnswer(asGrantor: [], asGrantee: []), 0)
+    func testCountsOnlyRequestsForAccess() {
+        XCTAssertEqual(Emergency.requestsWaiting([grant(.accepted), grant(.requested), grant(.approved), grant(.invited), grant(.requested)]), 2)
+        XCTAssertNil(Emergency.waitingNotice(0))
+        XCTAssertTrue(try XCTUnwrap(Emergency.waitingNotice(1)).hasPrefix("An emergency contact asked for access to your vaults."))
+        XCTAssertTrue(try XCTUnwrap(Emergency.waitingNotice(2)).hasPrefix("2 emergency contacts asked"))
+    }
+
+    /// The texts promise an email only when the server says it sends one.
+    func testPromisesAnEmailOnlyWhenTheServerSendsOne() {
+        XCTAssertTrue(Emergency.requestMeaning("Alex", days: 7, email: true).hasPrefix("Alex gets an email about it"))
+        XCTAssertTrue(Emergency.requestMeaning("Alex", days: 7, email: false).hasPrefix("This server doesn't send email"))
+        XCTAssertFalse(Emergency.requestMeaning("Alex", days: 7, email: nil).contains("email"))
+        XCTAssertTrue(Emergency.requestSent("Alex", emailed: true).contains("gets an email"))
+        XCTAssertTrue(Emergency.requestSent("Alex", emailed: false).contains("doesn't send email"))
+        XCTAssertEqual(Emergency.requestSent("Alex", emailed: nil), "Request sent.")
     }
 
     // MARK: what is said about the keys

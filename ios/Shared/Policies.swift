@@ -261,6 +261,8 @@ public struct PublicConfig: Equatable, Sendable {
     /// `limits` as sent (Send and attachment sizes, …; nil from servers without it). Read through
     /// the feature's own rules (`SendRules.limits`, `AttachmentList.limitMb`).
     public var limits: JSON?
+    /// The server sends email (`email_enabled`); nil when it doesn't say.
+    public var emailEnabled: Bool?
 
     public init(signupsAllowed: Bool? = nil, features: [String] = [], policies: Policies = Policies(), api: Int? = nil, limits: JSON? = nil) {
         self.signupsAllowed = signupsAllowed
@@ -274,6 +276,7 @@ public struct PublicConfig: Equatable, Sendable {
     public init?(json j: JSON) {
         guard case .object = j else { return nil }
         features = (j["features"]?.array ?? []).compactMap(\.string)
+        emailEnabled = j["email_enabled"]?.bool
         if case .bool(let b)? = j["signups_allowed"] { signupsAllowed = b } else { signupsAllowed = nil }
         policies = Policies(json: j["policies"])
         switch j["api"] {

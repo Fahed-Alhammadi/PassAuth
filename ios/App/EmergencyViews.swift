@@ -60,7 +60,7 @@ struct EmergencyPage: View {
     @Environment(AppModel.self) private var model
     @State private var lists: GrantLists?
     @State private var roster: RosterState?
-    @State private var config: (enabled: Bool, keys: Bool)?
+    @State private var config: (enabled: Bool, keys: Bool, email: Bool?)?
     @State private var loadError: String?
     /// The server's settings couldn't be read: nothing says whether emergency access is on.
     @State private var configFailed = false
@@ -83,7 +83,7 @@ struct EmergencyPage: View {
     var body: some View {
         List {
             Section {
-                Text("Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You're told at once and have the waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.")
+                Text("Name someone you trust who can ask to view your personal vaults if you can't, say after an accident. You then have the waiting period to say no. After that they can view your personal vaults, not the ones you share and not your Sends, and can't change anything.")
                     .foregroundStyle(Color.paInk)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("The waiting period is a rule of your server, not of the encryption. Once someone has had access, they keep what they saw. If you stop trusting them, remove them: PassAuth then changes the keys of your personal vaults, so they can't read anything you add afterwards, unless your server is later compromised. Change the passwords that matter too.")
@@ -117,9 +117,13 @@ struct EmergencyPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .task { await load() }
+        // A request that arrives, or is answered on another device, while the page is open.
+        .onChange(of: model.repo.emergencyRequests) { _, n in
+            if let lists, Emergency.requestsWaiting(lists.asGrantor) != n { Task { await load() } }
+        }
         .refreshable { await load() }
         .sheet(item: $ask, onDismiss: { Task { await load() } }) { a in
-            EmergencySheet(ask: a)
+            EmergencySheet(ask: a, serverEmail: config?.email)
         }
         .navigationDestination(isPresented: Binding(get: { viewing != nil }, set: { if !$0 { viewing = nil } })) {
             if let g = viewing { GrantorVaultPage(grant: g) }
@@ -158,6 +162,14 @@ struct EmergencyPage: View {
             .paRow()
         } else if config == nil, configFailed {
             ServerSettingsUnknown { Task { await load() } }
+        }
+        if enabled, config?.email == false {
+            Section {
+                Notice(text: Emergency.noEmailOwner, kind: .error)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    .accessibilityIdentifier("emergency.noEmail")
+            }
+            .paRow()
         }
         if let problem = roster?.problem {
             Section {
@@ -412,6 +424,8 @@ private struct EmergencySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let ask: EmergencyAsk
+    /// Whether the server sends email (nil: not known).
+    let serverEmail: Bool?
     @State private var email = ""
     @State private var days = Emergency.defaultWaitDays
     @State private var password = ""
@@ -464,6 +478,7 @@ private struct EmergencySheet: View {
             }
             .paRow()
             Section { Notice(text: Emergency.confirmMeaning("Your contact")) }.promptPlainRow()
+            noEmailWarning
         case .confirm(let g, let again):
             let who = Emergency.personName(g.grantee)
             header(again ? "Confirm \(who) again?" : "Confirm \(who)?", g.grantee.email)
@@ -476,6 +491,7 @@ private struct EmergencySheet: View {
             }
             .paRow()
             if !again { Section { Notice(text: Emergency.confirmMeaning(who, v1Exposed: g.v1Exposed), kind: .error) }.promptPlainRow() }
+            noEmailWarning
             Section {
                 if let fp = safeFingerprint(g.grantee.publicKey) {
                     FingerprintRow(label: "\(who)'s key fingerprint", fingerprint: fp)
@@ -527,7 +543,7 @@ private struct EmergencySheet: View {
             let who = Emergency.personName(g.grantor)
             header("Ask for access to \(who)'s vaults?", g.grantor.email)
             Section {
-                Text("\(who) is emailed at once. Unless they reject it, you can view their own vaults in \(Emergency.daysText(g.waitDays)). Ask only if they really can't reach their vaults themselves.")
+                Text(Emergency.requestMeaning(who, days: g.waitDays, email: serverEmail))
                     .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
             }
             .paRow()
@@ -580,6 +596,12 @@ private struct EmergencySheet: View {
             .paRow()
             passwordSection
         }
+    }
+
+    /// Without email the owner hears of a request only by opening PassAuth.
+    @ViewBuilder
+    private var noEmailWarning: some View {
+        if serverEmail == false { Section { Notice(text: Emergency.noEmailOwner, kind: .error) }.promptPlainRow() }
     }
 
     @ViewBuilder
@@ -700,8 +722,8 @@ private struct EmergencySheet: View {
                                  : done.shared.map { "\(who) was removed. \($0)" }
                                  ?? (done.rotated > 0 ? "Emergency contact removed and vault keys changed." : "Emergency contact removed."))
                 case .request(let g):
-                    try await client.requestAccess(g.id)
-                    model.notify("\(Emergency.personName(g.grantor)) was told about your request.")
+                    let sent = try await client.requestAccess(g.id)
+                    model.notify(Emergency.requestSent(Emergency.personName(g.grantor), emailed: sent.ownerEmailed))
                 case .leave(let g, let decline):
                     try await client.leave(g.id)
                     model.notify(decline ? "Invitation declined." : "You're no longer their emergency contact.")

@@ -65,13 +65,16 @@ public struct EmergencyEnvironment {
     /// The active account's id: an operation pins it when it starts, and its later steps are
     /// refused once another account is active (`EmergencyPin`).
     public var account: () -> String
+    /// How many requests for access wait for this account's answer, after every reading of the list.
+    public var waiting: (Int) -> Void
 
     public init(api: @escaping (String, JSON?, String?, [String: String]) async throws -> JSON, keys: @escaping () -> EmergencyAccountKeys?,
                 me: @escaping () -> String, vaults: @escaping () -> [(vault: Emergency.OwnVault, epoch: Int64?)],
                 features: @escaping () async -> [String]?, reauth: @escaping (String, String?) async throws -> String,
                 rotate: @escaping ([String]) async throws -> KeyReplacement, sync: @escaping () async throws -> Void,
                 memory: RosterMemory, notice: @escaping (String?) -> Void, account: @escaping () -> String = { "" },
-                signedHistory: @escaping (String) -> Bool = { _ in false }) {
+                signedHistory: @escaping (String) -> Bool = { _ in false }, waiting: @escaping (Int) -> Void = { _ in }) {
+        self.waiting = waiting
         self.signedHistory = signedHistory
         self.api = api
         self.keys = keys
@@ -218,7 +221,10 @@ public final class EmergencyClient {
     }
 
     public func listGrants() async throws -> GrantLists {
-        Emergency.readGrants(try await call("/emergency-access"))
+        let account = env.account()
+        let lists = Emergency.readGrants(try await call("/emergency-access"))
+        if env.account() == account { env.waiting(Emergency.requestsWaiting(lists.asGrantor)) }
+        return lists
     }
 
     /// Throws unless the server gives contacts emergency keys (v2).
@@ -574,8 +580,13 @@ public final class EmergencyClient {
     @discardableResult
     public func accept(_ id: String) async throws -> Grant { try grantOf(try await call(Self.path(id, "/accept"), method: "POST")) }
 
+    /// Ask for access. `ownerEmailed`: whether the server sends the owner an email about it (nil:
+    /// an older server, which doesn't say).
     @discardableResult
-    public func requestAccess(_ id: String) async throws -> Grant { try grantOf(try await call(Self.path(id, "/request"), method: "POST")) }
+    public func requestAccess(_ id: String) async throws -> (grant: Grant, ownerEmailed: Bool?) {
+        let answer = try await call(Self.path(id, "/request"), method: "POST")
+        return (try grantOf(answer), answer["owner_emailed"]?.bool)
+    }
 
     /// Approve a request now; needs the master password.
     @discardableResult
@@ -735,17 +746,29 @@ extension VaultRepository {
             memory: memory,
             notice: { [weak self] text in self?.emergencyNotice = text },
             account: { [weak self] in self?.activeId ?? "" },
-            signedHistory: { [weak self] vid in self?.hasSignedHistory(vid) ?? true }
+            signedHistory: { [weak self] vid in self?.hasSignedHistory(vid) ?? true },
+            waiting: { [weak self] n in self?.noteEmergencyRequests(n) }
         )
         let c = EmergencyClient(env)
         emergencyClient = c
         return c
     }
 
-    /// Whether the active account's server offers emergency access, and with emergency keys.
-    public func emergencyConfig() async -> (enabled: Bool, keys: Bool)? {
-        guard let f = await fetchConfig(activeId)?.features else { return nil }
-        return (f.contains(emergencyAccessFeature), f.contains(emergencyVaultKeysFeature))
+    /// The list was just read: its number of waiting requests is newer than the last sync's.
+    func noteEmergencyRequests(_ n: Int) {
+        guard vault != nil else { return }
+        if emergencyListed != n { emergencyListed = n }
+        guard let known = served?.emergencyWaiting, known != n else { return }
+        served?.emergencyWaiting = n
+        // What the next local change starts from.
+        if copy?.account == activeId { copy?.snapshot.emergencyWaiting = n }
+    }
+
+    /// Whether the active account's server offers emergency access, and with emergency keys;
+    /// `email`: whether it sends email (nil: it doesn't say).
+    public func emergencyConfig() async -> (enabled: Bool, keys: Bool, email: Bool?)? {
+        guard let c = await fetchConfig(activeId) else { return nil }
+        return (c.features.contains(emergencyAccessFeature), c.features.contains(emergencyVaultKeysFeature), c.emailEnabled)
     }
 
     /// Fetch and decrypt the personal vaults a grantor shared through an approved access: the

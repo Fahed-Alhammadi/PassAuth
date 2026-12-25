@@ -409,6 +409,20 @@ final class EmergencyClientTests: XCTestCase {
         XCTAssertEqual(done.shared, "Family is shared, so replace its key in the web vault or the desktop app.")
     }
 
+    /// The answer to a request says whether the owner gets an email; older servers don't say.
+    func testAskingForAccessSaysWhetherTheOwnerGetsAnEmail() async throws {
+        for (extra, expected) in [(["owner_emailed": true], true), (["owner_emailed": false], false), ([:], nil)] as [([String: JSON], Bool?)] {
+            let answer = JSON.object(grantJson("g1", ["status": "requested"]).merging(extra) { _, new in new })
+            let c = EmergencyClient(EmergencyEnvironment(
+                api: { _, _, _, _ in answer }, keys: { nil }, me: { "me" }, vaults: { [] }, features: { nil },
+                reauth: { _, _ in "t" }, rotate: { _ in KeyReplacement() }, sync: {}, memory: memory, notice: { _ in }
+            ))
+            let sent = try await c.requestAccess("g1")
+            XCTAssertEqual(sent.grant.status, .requested)
+            XCTAssertEqual(sent.ownerEmailed, expected)
+        }
+    }
+
     func testOlderServersCantConfirmOrOpenVaults() async throws {
         let server = self.server
         let account = self.account

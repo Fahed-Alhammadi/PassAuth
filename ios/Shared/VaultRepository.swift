@@ -225,6 +225,9 @@ public struct VaultData: Sendable {
     /// Shared vaults signed sharing's checks refused: not in `vaults`, their items nowhere (no
     /// fill, save, passkey or display); the app says why.
     public var refused: [RefusedVault] = []
+    /// Emergency access requests waiting for this account's answer, as the last `/sync` said; nil
+    /// when it didn't (servers up to 0.22.1, or the copy on the device).
+    public var emergencyWaiting: Int?
     /// Items the server sent older versions of (rollback detection); nil when none.
     public var rollback: ItemRollback?
     /// Rows of usable vaults that don't open with their vault's key (or came without their key):
@@ -597,6 +600,12 @@ public final class VaultRepository {
     /// Keeps iOS's AutoFill identities (QuickType bar, passkey sheet) in step with the active account.
     @ObservationIgnored public let identities = CredentialIdentitySync()
     /// AutoFill extension: open the vault from the on-device copy first (fast, no network;
+    /// The waiting requests in the emergency access list as last read (after unlocking, and on the
+    /// Emergency access page): all there is with servers whose `/sync` doesn't count them.
+    var emergencyListed = 0
+    /// Emergency contacts who asked for access and get it when the waiting period ends, unless the
+    /// user rejects it: the vault list and Settings show it.
+    public var emergencyRequests: Int { vault.map { $0.emergencyWaiting ?? emergencyListed } ?? 0 }
     /// shown as offline until a sync with the server succeeded).
     @ObservationIgnored public var preferCache = false
     /// Tests only: how an item row is decrypted (nil: the core). Lets a test serve a row that
@@ -1234,6 +1243,8 @@ public final class VaultRepository {
     public func switchAccount(_ id: String) async throws {
         try await lock.run {
             let s = store.get()
+        emergencyListed = 0
+        firstSyncError = nil
             guard let target = s.file.accounts[id], !target.server.isEmpty else { throw UserError("That account isn't on this device any more.") }
             if id == s.activeId { return }
             unloadVault()
@@ -2085,6 +2096,7 @@ public final class VaultRepository {
             // Unlocked and shown meanwhile: its own sync writes the copy.
             guard !(sessions[id] != nil && activeId == id) else { return }
             // What it was based on moved on meanwhile (the AutoFill extension synced or saved
+        v.emergencyWaiting = snapshot.emergencyWaiting
             // something, another refresh ran): this answer is based on the older one.
             let current = fromKept ? await readRefreshed(id) : await readSnapshot(id)
             guard current?.revision == cached?.revision, current?.cursor == cached?.cursor, current?.position == cached?.position else { return }

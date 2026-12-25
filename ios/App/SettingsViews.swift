@@ -101,6 +101,19 @@ extension TileLabel where Trailing == EmptyView {
     }
 }
 
+/// How many wait for the user, at the end of a row.
+private struct CountBadge: View {
+    let count: Int
+    let tint: Color
+    var body: some View {
+        Text("\(count)")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8).padding(.vertical, 2)
+            .background(tint, in: Capsule())
+    }
+}
+
 /// "Needs attention" mark at the end of a row.
 private struct AttentionMark: View {
     var body: some View {
@@ -129,11 +142,7 @@ struct SettingsTab: View {
                         } label: {
                             TileLabel(title: InvitationText.pageTitle, symbol: "envelope.badge.fill", tint: Color.Tile.blue) {
                                 if waiting > 0 {
-                                    Text("\(waiting)")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 8).padding(.vertical, 2)
-                                        .background(Color.paAccentFill, in: Capsule())
+                                    CountBadge(count: waiting, tint: Color.paAccentFill)
                                 }
                             }
                             .accessibilityElement(children: .ignore)
@@ -162,8 +171,14 @@ struct SettingsTab: View {
                         .accessibilityIdentifier("settings.sharedVaults")
                     }
                     NavigationLink { EmergencyPage() } label: {
+                        let requests = model.repo.emergencyRequests
                         TileLabel(title: "Emergency access", symbol: "lifepreserver.fill", tint: Color.Tile.red) {
-                            if model.repo.emergencyNotice != nil { AttentionMark() }
+                            if requests > 0 {
+                                CountBadge(count: requests, tint: Color.paDanger)
+                                    .accessibilityLabel(requests == 1 ? "1 request waiting for your answer" : "\(requests) requests waiting for your answer")
+                            } else if model.repo.emergencyNotice != nil {
+                                AttentionMark()
+                            }
                         }
                     }
                     .accessibilityIdentifier("settings.emergency")
