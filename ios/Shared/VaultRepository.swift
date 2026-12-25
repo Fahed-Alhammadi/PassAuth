@@ -1144,7 +1144,7 @@ public final class VaultRepository {
             let keys = try Self.secretKeysToTry(typed: secretKey, required: skEnabled, s.secrets, server: a.server, email: a.email)
             guard let opened = try await openBundle(bundle, password: password, keys: keys.values, required: skEnabled) else {
                 if keys.stored { rejectedSecretKeys.insert(id) }
-                throw UserError(keys.stored ? storedSecretKeyRejectedMessage : "Wrong master password or Secret Key.")
+                throw UserError(keys.stored ? storedSecretKeyRejectedMessage : skEnabled ? "Wrong master password or Secret Key." : "Wrong master password.")
             }
             let account = opened.account
             if let sk = opened.secretKey { secretKeyWorked(id, sk, server: a.server, email: a.email) }
@@ -3842,7 +3842,7 @@ public final class VaultRepository {
         let keys = try Self.secretKeysToTry(typed: secretKey, required: skRequired, s.secrets, server: a.server, email: a.email)
         guard let proof = try await opaqueProof(id, email: a.email, password: password, prelogin: pre, keys: keys.values, required: skRequired) else {
             if keys.stored { rejectedSecretKeys.insert(id) }
-            throw UserError(keys.stored ? storedSecretKeyRejectedMessage : "Wrong master password or Secret Key.")
+            throw UserError(keys.stored ? storedSecretKeyRejectedMessage : skRequired ? "Wrong master password or Secret Key." : "Wrong master password.")
         }
         let result = try await api.call(id, "/auth/login/finish", body: [
             "login_id": .string(proof.loginId), "message": .string(proof.message), "device": deviceInfo, "purpose": "reauth",

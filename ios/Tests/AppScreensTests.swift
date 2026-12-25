@@ -205,6 +205,10 @@ final class AppScreensTests: XCTestCase {
         }
     }
 
+    func testKindInATitle() {
+        XCTAssertEqual(ItemKind.allCases.map(\.inSentence), ["login", "secure note", "card", "identity", "SSH key"])
+    }
+
     // MARK: Attachments
 
     func testPreviewDeletesItsFileHoweverItCloses() async throws {

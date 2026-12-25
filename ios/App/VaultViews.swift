@@ -118,6 +118,8 @@ extension VaultTab {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        // Until the first tab switch the columns start below the tab bar: no white band above them.
+        .background(Color.paBackground.ignoresSafeArea())
     }
 }
 
@@ -256,7 +258,6 @@ private struct VaultList: View {
                         .accessibilityIdentifier("vault.tryAgain")
                 }
                 .listRowBackground(Color.clear)
-                .accessibilityIdentifier("vault.loadError")
             } else {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             }
@@ -272,7 +273,8 @@ private struct VaultList: View {
         }
         .task(id: filter.codes) { if filter.codes { await clock.run() } }
         .background {
-            ShortcutButton(title: "Search vault", key: "f") { searching = true }
+            // Not behind an open editor: the typing would go to the search field.
+            ShortcutButton(title: "Search vault", key: "f") { if editing == nil && !model.drafts.editing { searching = true } }
             ShortcutButton(title: "New login", key: "n") { editing = EditTarget.next(editing, .new(.login), editing: model.drafts.editing) }
         }
         .sheet(item: $noticeTarget) { VaultNoticeSheet(target: $0) }

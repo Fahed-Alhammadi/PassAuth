@@ -199,8 +199,8 @@ private struct SendRow: View {
         facts.append("Kept until \(whenText(send.deleteAt))")
         if send.hasPassword { facts.append("Password") }
         if send.hideEmail { facts.append("Your email hidden") }
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "paperplane").foregroundStyle(Color.paAccent).frame(width: 28).accessibilityHidden(true)
+        return WrapRow(alignment: .top) {
+            Image(systemName: "paperplane").foregroundStyle(Color.paAccent).frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(name ?? "Send that can't be opened").foregroundStyle(Color.paInk).lineLimit(2)
                 ForEach(facts, id: \.self) { Text($0).font(.footnote).foregroundStyle(Color.paMuted) }

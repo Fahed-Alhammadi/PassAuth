@@ -85,8 +85,8 @@ private struct InvitationSection: View {
         let inv = invitation
         let fp = sharerFingerprint(inv)
         Section {
-            HStack(alignment: .top, spacing: PA.Space.m) {
-                Image(systemName: "person.2.fill").foregroundStyle(Color.paAccent).frame(width: 28).accessibilityHidden(true)
+            WrapRow(alignment: .top) {
+                Image(systemName: "person.2.fill").foregroundStyle(Color.paAccent).frame(minWidth: 28).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(inv.name ?? InvitationText.cantOpenTitle).font(.headline).foregroundStyle(Color.paInk)
                         .accessibilityAddTraits(.isHeader)
@@ -367,7 +367,7 @@ private struct NoticeRow: View {
                 Text(text).font(.subheadline).foregroundStyle(ink)
                     .fixedSize(horizontal: false, vertical: true)
                 if let action {
-                    Button(action, action: run)
+                    Button(action: run) { Text(action).multilineTextAlignment(.leading) }
                         .font(.subheadline.weight(.semibold))
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("\(identifier).open")

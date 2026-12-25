@@ -174,7 +174,7 @@ struct NoticeView: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(Color(white: 0.12).opacity(0.94), in: Capsule())
+                .background(Color(white: 0.12).opacity(0.94), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .padding(.horizontal, 24)
                 .padding(.bottom, 64)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))

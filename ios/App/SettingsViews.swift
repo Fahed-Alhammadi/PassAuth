@@ -107,6 +107,21 @@ private struct AttentionMark: View {
     }
 }
 
+/// A row that stands its parts under each other at the largest text sizes, where an icon, a name and
+/// a badge don't fit side by side.
+struct WrapRow<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var alignment: VerticalAlignment = .center
+    var spacing: CGFloat = PA.Space.m
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PA.Space.s)) : AnyLayout(HStackLayout(alignment: alignment, spacing: spacing))
+        layout { content }
+    }
+}
+
 /// Settings: the account on top, then one group per job without header labels (like the Settings app): what you do
 /// with the vault, how it's protected and filled, how the app looks and what it may use, and About. Everything about
 /// the account itself (switching, adding, locking, signing out, deleting) is on the Account page behind the card.
@@ -220,17 +235,19 @@ struct SettingsTab: View {
 /// The account card at the top of Settings: avatar, name, email and server.
 private struct AccountCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let s = model.state
-        HStack(spacing: 14) {
+        let lines: Int? = typeSize.isAccessibilitySize ? nil : 1
+        WrapRow(spacing: 14) {
             AccountAvatar(id: s.activeId, name: s.name, email: s.email, size: 52)
             VStack(alignment: .leading, spacing: 2) {
-                Text(s.name.isEmpty ? s.email : s.name).font(.title3.weight(.semibold)).foregroundStyle(Color.paInk).lineLimit(1)
-                if !s.name.isEmpty { Text(s.email).font(.subheadline).foregroundStyle(Color.paMuted).lineLimit(1) }
+                Text(s.name.isEmpty ? s.email : s.name).font(.title3.weight(.semibold)).foregroundStyle(Color.paInk).lineLimit(lines)
+                if !s.name.isEmpty { Text(s.email).font(.subheadline).foregroundStyle(Color.paMuted).lineLimit(lines) }
                 HStack(spacing: 4) {
                     Image(systemName: "server.rack").imageScale(.small)
-                    Text(hostOf(s.server)).lineLimit(1)
+                    Text(hostOf(s.server)).lineLimit(lines)
                 }
                 .font(.footnote).foregroundStyle(Color.paMuted)
             }

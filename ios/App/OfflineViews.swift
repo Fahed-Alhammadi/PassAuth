@@ -115,6 +115,9 @@ struct OfflineItemSection: View {
             Notice(text: explanation, kind: mark.state == .waiting ? .info : .error)
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .accessibilityIdentifier("offline.itemNotice")
+                // On one row, not on the section: a list gives a section's sheet to each of its
+                // rows, and with more than one of them it never opens.
+                .sheet(isPresented: $deciding) { OfflineConflictSheet(changeId: mark.changeId) }
             if mark.state == .conflict {
                 Button { deciding = true } label: { Label("Decide which version to keep", systemImage: "arrow.left.arrow.right") }
                     .paRow()
@@ -123,21 +126,20 @@ struct OfflineItemSection: View {
             Button(role: .destructive) { confirmDiscard = true } label: { Label(OfflineText.discard, systemImage: "arrow.uturn.backward").foregroundStyle(Color.paDanger) }
                 .paRow()
                 .accessibilityIdentifier("offline.discard")
-        }
-        .confirmationDialog(OfflineText.discardTitle, isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button(OfflineText.discard, role: .destructive) {
-                let created = mark.kind == .create
-                model.run {
-                    try await model.repo.discardOfflineChange(entry.id)
-                    model.notify("Change discarded.")
-                    if created { dismiss() }
+                .confirmationDialog(OfflineText.discardTitle, isPresented: $confirmDiscard, titleVisibility: .visible) {
+                    Button(OfflineText.discard, role: .destructive) {
+                        let created = mark.kind == .create
+                        model.run {
+                            try await model.repo.discardOfflineChange(entry.id)
+                            model.notify("Change discarded.")
+                            if created { dismiss() }
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(OfflineText.discardMessage)
                 }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(OfflineText.discardMessage)
         }
-        .sheet(isPresented: $deciding) { OfflineConflictSheet(changeId: mark.changeId) }
     }
 
     private var explanation: String {

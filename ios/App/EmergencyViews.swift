@@ -372,8 +372,8 @@ private struct GrantHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(name).font(.headline).foregroundStyle(Color.paInk).lineLimit(2)
+            WrapRow(alignment: .firstTextBaseline, spacing: PA.Space.s) {
+                Text(name).font(.headline).foregroundStyle(Color.paInk)
                 Spacer(minLength: 8)
                 Text(label)
                     .font(.footnote.weight(.semibold))
@@ -477,7 +477,7 @@ private struct EmergencySheet: View {
                 Text("They need an account on this server. They accept, then you confirm them by checking their fingerprint together.")
             }
             .paRow()
-            Section { Notice(text: Emergency.confirmMeaning("Your contact")) }.promptPlainRow()
+            Section { Notice(text: Emergency.confirmMeaning("your contact")) }.promptPlainRow()
             noEmailWarning
         case .confirm(let g, let again):
             let who = Emergency.personName(g.grantee)

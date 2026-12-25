@@ -159,6 +159,17 @@ final class DataLayerFixesTests: XCTestCase {
         try await repo.unlock(password: password, secretKey: nil)
     }
 
+    /// An account without a Secret Key isn't told about one.
+    func testAWrongPasswordNamesTheSecretKeyOnlyWhenThereIsOne() async throws {
+        let f = try fixture(secretKey: false)
+        let repo = repo { s in
+            s.file.accounts["acc"] = self.record(f)
+            s.file.activeId = "acc"
+            s.secrets.tokens["acc"] = Tokens(access: "A", refresh: "R")
+        }
+        await assertFails("Wrong master password.") { try await repo.unlock(password: "wrong", secretKey: nil) }
+    }
+
     /// Signing in with an out-of-date key says so (the field appears); every kept key is tried.
     func testSignInRejectedWithTheKeptKeyAsksForIt() async throws {
         let f = try fixture(secretKey: true)

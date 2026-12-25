@@ -191,7 +191,7 @@ struct ItemView: View {
         }
         .listStyle(.insetGrouped)
         .paList()
-        .navigationTitle("View \(i.kind.label.lowercased())")
+        .navigationTitle("View \(i.kind.inSentence)")
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()
         .toolbar {
@@ -361,15 +361,17 @@ struct FieldRow: View {
     /// An extra "open" action (websites).
     var extra: (() -> Void)? = nil
     @State private var reveal = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 14) {
+        // Largest text: the buttons go under the value, which then shows in full.
+        WrapRow(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(.caption).foregroundStyle(Color.paMuted)
                 Text(secret && !reveal ? "••••••••" : value)
                     .font(mono ? .body.monospaced() : .body)
                     .foregroundStyle(Color.paInk)
-                    .lineLimit(secret && !reveal ? 1 : (reveal ? nil : lines))
+                    .lineLimit(secret && !reveal ? 1 : (reveal || typeSize.isAccessibilitySize ? nil : lines))
                     .selectable(!secret)
                     .accessibilityLabel(secret && !reveal ? "hidden" : secret ? spelled(value) : value)
             }

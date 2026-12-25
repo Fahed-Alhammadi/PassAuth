@@ -116,7 +116,9 @@ extension View {
     /// Lists and forms on the brand background, at a readable width on iPad.
     func paList() -> some View {
         #if os(iOS)
-        scrollContentBackground(.hidden).modifier(ReadableWidth()).background(Color.paBackground)
+        scrollContentBackground(.hidden).modifier(ReadableWidth())
+            // Also behind the keyboard: what it covered stayed white after it went.
+            .background { Color.paBackground.ignoresSafeArea() }
         #else
         scrollContentBackground(.hidden).background(Color.paBackground)
         #endif

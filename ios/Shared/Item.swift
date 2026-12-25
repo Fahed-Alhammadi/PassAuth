@@ -143,6 +143,9 @@ public enum ItemKind: String, CaseIterable, Sendable, Identifiable {
         }
     }
 
+    /// Inside a title: "View login", "New SSH key".
+    public var inSentence: String { self == .sshKey ? label : label.lowercased() }
+
     /// SF Symbol for the kind.
     public var symbol: String {
         switch self {

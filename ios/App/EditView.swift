@@ -99,7 +99,7 @@ struct EditView: View {
 
     var body: some View {
         let v = model.repo.vault
-        let label = item.kind.label.lowercased()
+        let label = item.kind.inSentence
         NavigationStack {
             Form {
                 Section {

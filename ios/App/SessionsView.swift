@@ -112,8 +112,8 @@ private struct SessionRow: View {
     var forget: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: sessionSymbol(session)).foregroundStyle(Color.paAccent).frame(width: 28).accessibilityHidden(true)
+        WrapRow {
+            Image(systemName: sessionSymbol(session)).foregroundStyle(Color.paAccent).frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.deviceName.isEmpty ? "Unknown device" : session.deviceName).foregroundStyle(Color.paInk)
                 Text(SessionText.app(session)).font(.subheadline).foregroundStyle(Color.paInk)

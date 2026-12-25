@@ -694,7 +694,7 @@ private struct MethodRow: View {
     let symbol: String
 
     var body: some View {
-        HStack(spacing: 12) {
+        WrapRow {
             Image(systemName: symbol).foregroundStyle(Color.paAccent).accessibilityHidden(true)
             Text(title).font(.headline).foregroundStyle(Color.paInk)
             Spacer()

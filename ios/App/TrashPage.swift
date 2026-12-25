@@ -52,14 +52,14 @@ struct TrashPage: View {
                     Button("Empty trash", role: .destructive) { confirmEmpty = true }
                         .disabled(purgeable.isEmpty)
                         .accessibilityIdentifier("trash.empty")
+                        .confirmationDialog("Empty trash?", isPresented: $confirmEmpty, titleVisibility: .visible) {
+                            Button(purgeable.count == 1 ? "Delete 1 item" : "Delete \(purgeable.count) items", role: .destructive) { empty(purgeable) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text(TrashText.confirm(purgeable.count, skipped: trash.count - purgeable.count))
+                        }
                 }
             }
-        }
-        .confirmationDialog("Empty trash?", isPresented: $confirmEmpty, titleVisibility: .visible) {
-            Button(purgeable.count == 1 ? "Delete 1 item" : "Delete \(purgeable.count) items", role: .destructive) { empty(purgeable) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(TrashText.confirm(purgeable.count, skipped: trash.count - purgeable.count))
         }
         .confirmationDialog("Delete forever?", isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }), titleVisibility: .visible, presenting: purging) { e in
             Button("Delete forever", role: .destructive) {
