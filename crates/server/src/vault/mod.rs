@@ -684,11 +684,11 @@ impl VaultWrite {
     /// attachment limit: a vault's owners for what the write adds to the vault, an
     /// uploader for the uploads they started. Only growth counts: a write that keeps
     /// or lowers someone's usage always passes, also above a limit that was lowered
-    /// later. An edit that doesn't make its item larger, and the trash, pass as well
-    /// although they keep a version: when that version takes the owner past the storage
-    /// limit, the item's oldest versions go until it fits (or until the owner uses no
-    /// more than before, when they were past the limit already). So a password can
-    /// still be changed at the limit, and history can't grow past it. Run after
+    /// later. The version an edit or the trash keeps never refuses it: when only that
+    /// version takes the owner past the storage limit, the item's oldest versions go
+    /// until it fits (or until the owner uses no more than before, when they were past
+    /// the limit already). So a password can still be changed when history fills the
+    /// storage, and history can't grow past the limit. Run after
     /// [`Self::bump`], which locked every member's row.
     async fn check_quota(&mut self, state: &AppState) -> ApiResult<()> {
         let charges = std::mem::take(&mut self.charges);
@@ -739,7 +739,9 @@ impl VaultWrite {
             };
             if more_items || more_bytes || versions > 0 {
                 let (count, size) = usage(&mut self.tx, &owner).await?;
-                if (more_items && count > max_items) || (more_bytes && size > max_bytes) {
+                // What must fit is the item itself; its new version can make room.
+                if (more_items && count > max_items) || (more_bytes && size - versions > max_bytes)
+                {
                     return Err(ApiError::quota_exceeded());
                 }
                 let before = size - versions - c.bytes;

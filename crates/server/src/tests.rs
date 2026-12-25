@@ -7321,7 +7321,8 @@ async fn versions_count_toward_the_owners_storage() {
         .clone();
     assert_eq!(row["storage_bytes"], size(&b0) + size(&b1));
 
-    // At the limit, growing is refused (history included), editing still works.
+    // An edit that doesn't fit by itself is refused; one that only doesn't fit together
+    // with its history passes, and the oldest versions make room.
     assert_eq!(
         admin_set(&app, json!({ "max_storage_mb_per_user": 1 }))
             .await
@@ -7333,13 +7334,17 @@ async fn versions_count_toward_the_owners_storage() {
         Method::PUT,
         &format!("/api/items/{x}"),
         Some(&t),
-        item_body(&x, v, &"z".repeat(700_000)),
+        item_body(&x, v, &"z".repeat(900_000)),
     )
     .await;
     assert_eq!(
         (s, &r["error"]),
         (StatusCode::FORBIDDEN, &json!("quota_exceeded"))
     );
+    assert_eq!(versions(&app, &t, &x).await.len(), 1, "nothing was deleted");
+    let b2 = edit_item(&app, &t, &x, v, &"z".repeat(700_000)).await;
+    let usage = ok(&app, Method::GET, "/api/account", &t, json!(null)).await["usage"].clone();
+    assert_eq!(usage["storage_bytes"], size(&b2));
     edit_item(&app, &t, &x, v, &"z".repeat(500_000)).await;
 }
 

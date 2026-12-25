@@ -238,9 +238,11 @@ async fn history_makes_room_at_the_storage_limit() {
     // About 270 KB encrypted: the item and two versions fit into 1 MB.
     let (x, body) = new_item(v, &"0".repeat(200_000));
     ok(&app, Method::POST, "/api/items", &t, body).await;
+    // Each edit a little larger, like a longer password.
     let mut sent = Vec::new();
     for n in 1..=6 {
-        sent.push(edit_item(&app, &t, &x, v, &n.to_string().repeat(200_000)).await);
+        let text = n.to_string().repeat(200_000 + 10 * n);
+        sent.push(edit_item(&app, &t, &x, v, &text).await);
         assert!(used().await <= 1024 * 1024, "edit {n}");
     }
     let kept = versions(&app, &t, &x).await;
