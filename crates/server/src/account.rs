@@ -616,6 +616,13 @@ async fn two_factor_disable(
             .await?;
     }
     if done.rows_affected() > 0 {
+        if provider == twofactor::EMAIL {
+            // A sign-in code sent before this is no longer good.
+            sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = '2fa'")
+                .bind(&user.user_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         policies::keep_last_method(&mut tx, &state, &user.user_id).await?;
         Event::new("account.two_step_disabled")
             .by(&user)
@@ -625,6 +632,7 @@ async fn two_factor_disable(
     }
     tx.commit().await?;
     if done.rows_affected() > 0 {
+        state.forget_pending_sign_ins(&user.user_id);
         two_step_changed(&state, &user, TwoStepChange::Disabled(&provider));
     }
     Ok(Json(json!({ "ok": true })))
@@ -732,6 +740,7 @@ async fn passkey_remove(
         .record(&mut tx, &state)
         .await?;
     tx.commit().await?;
+    state.forget_pending_sign_ins(&user.user_id);
     two_step_changed(&state, &user, TwoStepChange::SecurityKeyRemoved);
     Ok(Json(json!({ "ok": true })))
 }

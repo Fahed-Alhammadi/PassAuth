@@ -507,7 +507,7 @@ impl App {
 
     /// Drop the account's password sign-ins waiting for their two-step login: their
     /// token stops working. For a new master password, a disabled or deleted account,
-    /// and signing everyone else out.
+    /// signing everyone else out, and a two-step method or security key taken away.
     pub fn forget_pending_sign_ins(&self, user_id: &str) {
         self.two_factor.retain(|p| p.user_id != user_id);
     }

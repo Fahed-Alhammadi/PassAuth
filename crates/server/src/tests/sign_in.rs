@@ -735,6 +735,75 @@ async fn admin_code_guessing_is_emailed_and_limited_per_site() {
     );
 }
 
+/// Removing a security key.
+async fn remove_key(app: &Router, email: &str, pw: &str, t: &str, id: &str) {
+    let ra = reauth_token(app, email, pw, t).await;
+    let path = format!("/api/account/2fa/passkey/{id}");
+    let headers = [("x-reauth-token", ra.as_str())];
+    let (s, v) = call_with(app, Method::DELETE, &path, Some(t), &headers, json!(null)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// A key taken off the account ends the sign-ins waiting for it, and one that slips past
+/// that is refused like a wrong key.
+#[tokio::test]
+async fn a_removed_security_key_finishes_no_sign_in() {
+    let (app, state) = app_with_state().await;
+    let (email, pw) = ("lost-key@example.com", "pw-lostkey-1");
+    register(&app, email, pw).await;
+    let t = token(&app, email, pw).await;
+    add_totp(&app, email, pw, &t).await;
+    for slips in [false, true] {
+        let key = add_security_key(&app, email, pw, &t).await;
+        let (s, tf, options) = passkey_challenge(&app, email, pw).await;
+        assert_eq!(s, StatusCode::OK, "{options}");
+        let tf = tf.as_str().unwrap();
+        if slips {
+            // On its way while the key is removed.
+            let (exp, pending) = state.two_factor.take(tf).unwrap();
+            remove_key(&app, email, pw, &t, &key.id()).await;
+            state.two_factor.put_back(tf.into(), pending, exp);
+        } else {
+            remove_key(&app, email, pw, &t, &key.id()).await;
+        }
+        let body = json!({
+            "two_factor_token": tf, "credential": key.assert(&options, true), "remember": true,
+        });
+        let path = "/api/auth/2fa/passkey/finish";
+        let (s, v) = call(&app, Method::POST, path, None, body).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        let why = if slips { "invalid_code" } else { "expired" };
+        assert_eq!(v["error"], why, "{v}");
+    }
+}
+
+/// Email codes turned off: one sent before is no longer good.
+#[tokio::test]
+async fn an_emailed_code_ends_with_its_method() {
+    let (app, state) = app_with_state().await;
+    let (email, pw) = ("no-mail@example.com", "pw-nomail-12");
+    register(&app, email, pw).await;
+    let t = token(&app, email, pw).await;
+    let id = user_id(&app, &t).await;
+    add_totp(&app, email, pw, &t).await;
+    let mut tx = state.db.begin().await.unwrap();
+    twofactor::upsert(&mut tx, &id, twofactor::EMAIL, "{}", true)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let code = twofactor::issue_email_code(&state.db, &id, "2fa")
+        .await
+        .unwrap();
+    let ra = reauth_token(&app, email, pw, &t).await;
+    let path = "/api/account/2fa/email";
+    let headers = [("x-reauth-token", ra.as_str())];
+    let (s, v) = call_with(&app, Method::DELETE, path, Some(&t), &headers, json!(null)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let waiting = waiting(&state, email, 1).await;
+    let (s, v) = verify(&app, &waiting[0], "email", &code).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+}
+
 /// What works once is used up with the session it makes: when that can't be written, the
 /// same code, key answer or approval works afterwards.
 #[tokio::test]
