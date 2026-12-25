@@ -152,16 +152,11 @@ export function SignOutDialog({ state, onClose, onDone }: { state: PopupState; o
   );
 }
 
-/** Lock screen, sign-in and setup share one centred header: the mark, what to do, and for which account or server. */
-function AuthHead({
-  title,
-  sub,
-  onWindow,
-}: {
-  title: string;
-  sub?: string /** "Open in a window", in the toolbar popup's corner (it closes when the user looks something up elsewhere). */;
-  onWindow?: () => void;
-}) {
+/**
+ * Lock screen, sign-in and setup share one centred header: the mark, what to do, and for which account or server.
+ * `onWindow`: "Open in a window", in the toolbar popup's corner (it closes when the user looks something up elsewhere).
+ */
+function AuthHead({ title, sub, onWindow }: { title: string; sub?: string; onWindow?: () => void }) {
   return (
     <div className="auth-head">
       {onWindow && (
@@ -178,9 +173,12 @@ function AuthHead({
 
 // ------------------------------------------------------------------ setup
 
-/** `initial`, `lost`, `onBack`: "Change server" on the sign-in form (the server now, its unsent offline changes, the way back). */
-function Setup({ onDone, initial = "", lost, onBack }: { onDone: () => void; initial?: string; lost?: number | undefined; onBack?: () => void }) {
-  const [url, setUrl] = useState(initial);
+/**
+ * `initial`, `lost`, `onBack`: "Change server" on the sign-in form (the server now, its unsent offline changes, the way
+ * back). `typed`: the address typed before "Open in a window".
+ */
+function Setup({ onDone, initial = "", typed, lost, onBack }: { onDone: () => void; initial?: string; typed?: string; lost?: number | undefined; onBack?: () => void }) {
+  const [url, setUrl] = useState(() => (typed ?? windowStart().server) || initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Safari: the server the PassAuth app on this device uses (shared/app-handoff.ts).
@@ -201,7 +199,7 @@ function Setup({ onDone, initial = "", lost, onBack }: { onDone: () => void; ini
   }
   return (
     <form className="pop-auth" onSubmit={submit}>
-      <AuthHead title="Connect to your server" sub="PassAuth keeps your vault on a server you run." onWindow={() => void openPopOut()} />
+      <AuthHead title="Connect to your server" sub="PassAuth keeps your vault on a server you run." onWindow={() => void openPopOut(url.trim() ? { server: url.trim() } : {})} />
       <label className="field">
         <span>Server address</span>
         <input
@@ -243,16 +241,16 @@ function Setup({ onDone, initial = "", lost, onBack }: { onDone: () => void; ini
 // ------------------------------------------------------------------ login
 
 /**
- * What a sign-in form opened with "Open in a window" had (the email, whether the Secret Key was asked for), and whether
- * the window goes on with a two-step sign-in (`step`). Read once: the address keeps nothing of it, so signing out in
+ * What a form opened with "Open in a window" had (the email, whether the Secret Key was asked for, or the server
+ * address on "Connect to your server"), and whether the window goes on with a two-step sign-in (`step`). Read once: the address keeps nothing of it, so signing out in
  * this window later starts with an empty form.
  */
-function signInStart(): { email: string; key: boolean; step: boolean } {
+function windowStart(): { email: string; key: boolean; step: boolean; server: string } {
   const q = new URLSearchParams(location.search);
-  const start = { email: "", key: false, step: false };
+  const start = { email: "", key: false, step: false, server: "" };
   if (!isPopOut() || q.get("device") === "1") return start;
-  Object.assign(start, { email: q.get("email") ?? "", key: q.get("key") === "1", step: q.get("step") === "1" });
-  if (q.has("email") || q.has("key") || q.has("step")) history.replaceState(null, "", `${location.pathname}?popout=1`);
+  Object.assign(start, { email: q.get("email") ?? "", key: q.get("key") === "1", step: q.get("step") === "1", server: q.get("server") ?? "" });
+  if (["email", "key", "step", "server"].some((k) => q.has(k))) history.replaceState(null, "", `${location.pathname}?popout=1`);
   return start;
 }
 
@@ -260,8 +258,10 @@ const NOT_NEW_HERE = "Your server isn't taking new accounts. Ask its admin for o
 const DEVICE_OFF = "Your server's admin has turned off signing in with another device.";
 
 function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote) => void }) {
-  const [start] = useState(signInStart);
-  const [changingServer, setChangingServer] = useState(false);
+  const [start] = useState(windowStart);
+  const [changingServer, setChangingServer] = useState(!!start.server);
+  /** The address typed on "Change server" before it moved into this window (once). */
+  const [typedServer, setTypedServer] = useState(start.server);
   // PassAuth's own window opened for "Sign in with another device" starts there, for the email it was opened with.
   const [device, setDevice] = useState<string | null>(() => deviceSignInEmail() || null);
   const [email, setEmail] = useState(device ?? (start.email || state.email));
@@ -422,11 +422,16 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote
   if (changingServer) {
     // The status stays "logged-out" after a server change, so this screen isn't remounted: leave the form here.
     const changed = () => {
+      setTypedServer("");
       setChangingServer(false);
       onDone();
     };
     // Offline changes of this account that weren't sent are deleted with the change: said before Connect.
-    return <Setup initial={state.server} onDone={changed} lost={state.offlineChanges} onBack={() => setChangingServer(false)} />;
+    const back = () => {
+      setTypedServer("");
+      setChangingServer(false);
+    };
+    return <Setup initial={state.server} typed={typedServer} onDone={changed} lost={state.offlineChanges} onBack={back} />;
   }
   if (challenge && waitingKey) {
     return (

@@ -75,10 +75,13 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: loads once per item or new kind (ctx and prefill change with every state reload)
   useEffect(() => {
+    // Left before it was loaded: the draft is another page's by now.
+    let live = true;
     (async () => {
       const info = await callPopup("editorInfo");
       if (id) {
         const r = await callPopup("item", { id });
+        if (!live) return;
         if (!r.canWrite) {
           saveDraft(null);
           setDirty(false);
@@ -87,10 +90,14 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
         return setInit({ item: structuredClone(draft?.item ?? r.item), vaults: [], vaultId: r.vaultId, folders: info.folders });
       }
       const item = draft ? structuredClone(draft.item) : await newItem(kind ?? "login", prefill);
+      if (!live) return;
       // Kept from the start: the password would be lost with the popup, and it isn't part of the stored route.
       if (!draft && prefill?.password) saveDraft({ key, item, newId: newId.current });
       setInit({ item, vaults: info.vaults, vaultId: info.defaultVault, folders: info.folders });
-    })().catch((e) => ctx.notify(msg(e), "error"));
+    })().catch((e) => live && ctx.notify(msg(e), "error"));
+    return () => {
+      live = false;
+    };
   }, [id, kind]);
 
   // Closing the pop-out window with unsaved changes: the browser asks (a toolbar popup closes without asking).

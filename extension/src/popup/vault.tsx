@@ -2,8 +2,8 @@
  * Vault tab: the item list. It stays mounted while an item is open (Main hides it), so the search, the filters and
  * the scroll position are still there on the way back; the data is reloaded then. Keyboard: ↓ from the search field
  * enters the list (Enter there acts on the first result), ↑/↓ move between rows (one tab stop for the list), Enter
- * fills on the page (or opens the item),
- * → opens it, Ctrl/⌘+C copies the password, with Shift the user name, with Alt the verification code.
+ * fills on the page (or opens the item), → opens it, Ctrl/⌘+C copies the password, with Shift the user name, with
+ * Alt the verification code.
  */
 
 import { Icon, type IconName, SiteIcon } from "@web/components/ui";
@@ -94,7 +94,8 @@ export function VaultList({
   const [activeKey, setActiveKey] = useState<string | null>(null);
   /** Logins the page's site can be added to (`addSite:targets`), loaded when a search starts on a web page. */
   const [addable, setAddable] = useState<Set<string> | null>(null);
-  const [adding, setAdding] = useState<ItemSummary | null>(null);
+  /** "Fill" on a login not saved for the page: the question, about the page it was asked for (the list may follow the tab meanwhile). */
+  const [adding, setAdding] = useState<{ item: ItemSummary; page: WebPage } | null>(null);
   const bodyRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -426,11 +427,11 @@ export function VaultList({
       )}
       <Notices ctx={ctx} data={data} tabId={page?.tabId} />
       {data?.siteOff && <SiteOff off={data.siteOff} ctx={ctx} />}
-      {adding && pageUrl && (
+      {adding && (
         <AddSiteConfirm
-          item={adding}
-          url={pageUrl}
-          page={page}
+          item={adding.item}
+          url={adding.page.url}
+          page={adding.page}
           ctx={ctx}
           onClose={() => setAdding(null)}
           onDone={() => {
@@ -455,7 +456,14 @@ export function VaultList({
             {s.rows.length ? (
               <div className="list">
                 {s.rows.map((r) => (
-                  <ItemRow key={r.key} row={r} ctx={ctx} tabStop={r.key === tabStop} onFocusRow={setActiveKey} onFill={() => (r.canFill ? fill(r.item.id) : setAdding(r.item))} />
+                  <ItemRow
+                    key={r.key}
+                    row={r}
+                    ctx={ctx}
+                    tabStop={r.key === tabStop}
+                    onFocusRow={setActiveKey}
+                    onFill={() => (r.canFill ? fill(r.item.id) : page && setAdding({ item: r.item, page }))}
+                  />
                 ))}
               </div>
             ) : s.collapsed ? null : (

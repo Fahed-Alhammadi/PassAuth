@@ -253,6 +253,24 @@ test("Change server: a way back, and no warning about lost changes while the add
   expect(sent("setServer")).toHaveLength(0);
 });
 
+test("Change server moved into a window keeps the typed address", async () => {
+  signedOut();
+  const create = vi.spyOn(fake.chrome.windows, "create");
+  await open();
+  await click("Change server");
+  await type(document.querySelector("input")!, "https://other.test");
+  await click("Open in a window");
+  const url = new URL(String(create.mock.calls[0]?.[0]?.url));
+  await act(async () => root.unmount());
+  root = createRoot(host());
+  await open(url.search);
+  expect(document.querySelector("input")!.value).toBe("https://other.test");
+  expect(location.search).toBe("?popout=1");
+  await click("Back to sign-in");
+  await click("Change server");
+  expect(document.querySelector("input")!.value).toBe("https://vault.test");
+});
+
 test("after a master-password unlock a hint leads to the PIN, once", async () => {
   state.status = "locked";
   answers.unlock = () => {
@@ -370,6 +388,25 @@ test("PassAuth's own window follows the tab, stays open after a fill, and never 
   expect(button(/^Fill /)).toBeUndefined();
 });
 
+test("adding a site asks about the page it was asked for, also when the tab moves on meanwhile", async () => {
+  list([row("Bank")]);
+  answers["addSite:targets"] = () => [{ id: "Bank" }];
+  answers.addSite = () => true;
+  await open("?popout=1");
+  await type(document.querySelector('input[type="search"]') as HTMLInputElement, "bank");
+  await wait();
+  await click("Fill Bank (alex) and add this site to it");
+  onPage("https://evil.test/", 1);
+  await act(async () => void fake.chrome.tabs.onActivated.dispatch());
+  await wait(200);
+  expect(text()).toContain("Add example.com to Bank?");
+  await act(async () => all("dialog .btn-primary")[0]!.click());
+  await wait();
+  expect(sent("addSite")).toStrictEqual([{ type: "addSite", id: "Bank", url: "https://example.com/login" }]);
+  expect(sent("fill")).toHaveLength(0);
+  expect(text()).toContain("couldn't be filled");
+});
+
 test("a set filter shows on the button, and All and Clear filters also reset the folder but keep the search", async () => {
   list([row("Bank", { folder: "Work" }), row("Game")]);
   await open();
@@ -447,6 +484,20 @@ test("the generator: copying goes under Recent, and a password can start a new l
   const view = fake.session.data.get("popupView") as { route: unknown; draft: { item: Item } };
   expect(JSON.stringify(view.route)).not.toContain("made-by-the-core");
   expect(view.draft.item.login?.password).toBe("made-by-the-core");
+});
+
+test("an editor left before it was loaded keeps no draft", async () => {
+  await open();
+  await click("Generator");
+  await wait(200);
+  let loaded = (_: unknown) => {};
+  answers.editorInfo = () => new Promise((r) => (loaded = r));
+  await click("Save as new login");
+  await click("Back");
+  await click("Discard changes");
+  await act(async () => loaded({ vaults: [], defaultVault: "v1", folders: [] }));
+  await wait(350);
+  expect(fake.session.data.get("popupView")).not.toHaveProperty("draft");
 });
 
 const settingsPage = async (title: string) => {
