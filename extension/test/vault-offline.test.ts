@@ -287,6 +287,17 @@ test("502/503/504 wait like no answer; 500 doesn't", async () => {
   await expectReject(vault.createItem(login("Now")), () => true);
 });
 
+test("a server busy with a large change (503 busy): the save waits and is sent when it answers", async () => {
+  await signedIn();
+  server.handlers["POST /items"] = () => ({ status: 503, body: { error: "busy", message: "later" }, headers: { "retry-after": "5" } });
+  const id = await vault.createItem(login("Busy"));
+  expect(vault.offlineSummary()?.text).toBe("1 change waiting to sync");
+  delete server.handlers["POST /items"];
+  await backOnline();
+  expect(vault.offlineSummary()).toBeNull();
+  expect(server.items.find((i) => i.id === id)).toBeTruthy();
+});
+
 test("at most 500 changes", async () => {
   await signedIn();
   down();

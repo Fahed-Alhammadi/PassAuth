@@ -6,7 +6,7 @@ vi.hoisted(() => {
   Object.assign(globalThis, { location: new URL("https://vault.example.com/"), localStorage: none, sessionStorage: none });
 });
 
-import { ApiError, SERVER_UPDATE_NEEDED, UnreachableError } from "../lib/api";
+import { ApiError, BusyError, SERVER_UPDATE_NEEDED, UnreachableError } from "../lib/api";
 import { UNEXPECTED_RESPONSE, emptyItem, kindOf, type ItemKind } from "../lib/types";
 import { WRONG_CREDENTIALS, WRONG_UNLOCK } from "../lib/vault";
 import { exportedItems, leftOutText, unopenedText } from "./Export";
@@ -55,6 +55,9 @@ describe("a Send that can't be opened", () => {
 
   it("stays on the form after a network failure while opening, and says that the try may have counted", () => {
     for (const e of [new UnreachableError(), html502(), new Error(UNEXPECTED_RESPONSE)]) expect(openProblem(e)).toMatch(/may have counted/);
+    // A busy server wrote nothing, so nothing counted.
+    expect(openProblem(new BusyError())).toMatch(/is busy saving a large change\. Try again in a moment\.$/);
+    expect(problem(new BusyError())).toMatchObject({ title: "The server is busy", retry: true });
     expect(openProblem(new ApiError(401, "wrong_password", "x"))).toMatch(/password isn't right/);
     expect(openProblem(new ApiError(429, "rate_limited", "x"))).toMatch(/Too many attempts/);
     // Used up, or the wrong key: the whole page says so.

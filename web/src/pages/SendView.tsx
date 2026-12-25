@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import * as core from "../wasm/passauth_core";
 import { LogoMark } from "../components/Logo";
 import { copyText, ErrorText, PasswordInput, SheetActions } from "../components/ui";
-import { ApiError, UnreachableError, api, errorMessage, friendlyError } from "../lib/api";
+import { ApiError, BusyError, UnreachableError, api, errorMessage, friendlyError } from "../lib/api";
 import { UNEXPECTED_RESPONSE } from "../lib/types";
 import { sendKeys } from "../lib/send-kdf";
 import { parseSendLocation, readOpenedSend, readPublicSend, visitorError, type PublicSend } from "../lib/sends";
@@ -39,6 +39,7 @@ function noAnswer(e: unknown): boolean {
 export function problem(e: unknown): { title: string; text: string; retry?: boolean } {
   if (e instanceof ApiError && e.status === 404) return { title: GONE_TITLE, text: visitorError(404, e.code) };
   if (e instanceof ApiError && e.status === 429) return { title: "Too many attempts", text: friendlyError(e), retry: true };
+  if (e instanceof BusyError) return { title: "The server is busy", text: errorMessage(e), retry: true };
   if (e instanceof UnreachableError) return { title: "Can't reach the server", text: errorMessage(e), retry: true };
   if (e instanceof Error && e.message === "decrypt_failed") return WRONG_KEY;
   return { title: "PassAuth couldn't open this Send", text: friendlyError(e), ...(noAnswer(e) ? { retry: true } : {}) };
@@ -51,6 +52,7 @@ export function problem(e: unknown): { title: string; text: string; retry?: bool
 export function openProblem(err: unknown): string | null {
   if (err instanceof ApiError && (err.status === 401 || err.code === "wrong_password")) return visitorError(401, err.code);
   if (err instanceof ApiError && err.status === 429) return friendlyError(err);
+  if (err instanceof BusyError) return friendlyError(err);
   if (noAnswer(err)) return `${friendlyError(err)} If the sender limited how often it can be opened, this try may have counted.`;
   // A salt outside what the core accepts: the Send's settings aren't ones this page will run.
   if (err instanceof Error && /salt|kdf|parameter/i.test(err.message)) return "This Send's password settings aren't ones PassAuth accepts. Ask the sender to make a new one.";

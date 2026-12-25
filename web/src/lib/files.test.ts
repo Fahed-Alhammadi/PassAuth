@@ -4,7 +4,7 @@
  * unchanged and the step order is in transfer.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, UnreachableError, renewSession, setTokens } from "./api";
+import { ApiError, BusyError, UnreachableError, renewSession, setTokens } from "./api";
 import { filesSupported, getNative, putNative, saveBlob } from "./files";
 import { registerDesktop, type DesktopHooks } from "./platform";
 import { configureServer, type NativeAnswer, type NativeTransfers } from "./server";
@@ -203,6 +203,13 @@ describe("putNative", () => {
     await expect(putNative(offline.t, "/attachments/a1", { blob: new Blob([bytes(1)]) }, 1, () => {}, new AbortController().signal)).rejects.toBeInstanceOf(
       UnreachableError,
     );
+  });
+
+  it("says that the server is busy, for the upload and for the renewal it needed", async () => {
+    const put = (t: NativeTransfers) => putNative(t, "/attachments/a1", { blob: new Blob([bytes(1)]) }, 1, () => {}, new AbortController().signal);
+    await expect(put(fakeNative({ uploads: [answer(503, { error: "busy", message: "later" })] }).t)).rejects.toBeInstanceOf(BusyError);
+    renew.mockResolvedValue("busy");
+    await expect(put(fakeNative({ uploads: [answer(401)] }).t)).rejects.toBeInstanceOf(BusyError);
   });
 
   it("waits for an earlier try that is still running on the server, then sends again", async () => {

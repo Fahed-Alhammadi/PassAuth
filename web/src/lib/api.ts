@@ -50,13 +50,27 @@ export class UnreachableError extends Error {
     public status = 0,
     /**
      * The desktop app's own words for what went wrong (its native client's error: a certificate this computer doesn't
-     * trust, an answer too large, a timeout), shown instead of the general sentence. Never the server's text.
+     * trust, an answer too large, a timeout) or `BusyError`'s, shown instead of the general sentence. Never the
+     * server's text.
      */
     public detail?: string,
   ) {
     super("unreachable");
   }
 }
+
+/**
+ * 503 `busy`: the server is saving a large change and wrote nothing (`crates/server/src/pool.rs`). Like a server that
+ * can't be reached (the session stays, saves wait or can be tried again), but it says so.
+ */
+export class BusyError extends UnreachableError {
+  constructor() {
+    super(503, "Your PassAuth server is busy saving a large change. Try again in a moment.");
+  }
+}
+
+/** Whether an error answer (its status and parsed body) is the server's `busy`. */
+export const isBusy = (status: number, body: unknown): boolean => status === 503 && (body as { error?: unknown } | null | undefined)?.error === "busy";
 
 /**
  * The desktop app's description of a request that failed in its native client: its commands fail with a sentence of
@@ -153,7 +167,11 @@ export function deviceInfo() {
   return { id: deviceId(), name: `${client}${os ? ` on ${os}` : ""}`, kind: "web" };
 }
 
-export type RefreshResult = "refreshed" | "rejected" | "unavailable";
+/** "unavailable", "busy" (`BusyError`): no new tokens now, and the session stays. */
+export type RefreshResult = "refreshed" | "rejected" | "unavailable" | "busy";
+
+/** The error of a request whose session couldn't be renewed because the server didn't do it now; else null. */
+export const renewalError = (r: RefreshResult): UnreachableError | null => (r === "busy" ? new BusyError() : r === "unavailable" ? new UnreachableError() : null);
 
 /** Run `fn` while holding a lock shared by every tab of this origin (navigator.locks needs a secure context). */
 async function withTabLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
@@ -188,6 +206,7 @@ async function refresh(): Promise<RefreshResult> {
       // it neither brings the old one back nor ends the new one.
       if (tokens?.refresh !== sent) return "unavailable";
       if (r.status === 400 || r.status === 401 || r.status === 403) return "rejected";
+      if (r.status === 503) return isBusy(503, parseBody(await r.text())) ? "busy" : "unavailable";
       if (!r.ok) return "unavailable";
       const j = (await r.json()) as { access_token: string; refresh_token: string };
       if (tokens?.refresh !== sent) return "unavailable";
@@ -204,7 +223,7 @@ async function refresh(): Promise<RefreshResult> {
 
 /**
  * For requests made outside `api()` (file transfers, which stream their bodies): renew the session after a 401. "rejected"
- * signs out as `api()` does; "unavailable" means the server couldn't be reached.
+ * signs out as `api()` does; the others keep the session (`renewalError`).
  */
 export async function renewSession(): Promise<RefreshResult> {
   const r = await refresh();
@@ -279,8 +298,9 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
   let res = await send();
   if (res.status === 401 && auth && getTokens()) {
     const r = await refresh();
+    const off = renewalError(r);
+    if (off) throw off;
     if (r === "refreshed") res = await send();
-    else if (r === "unavailable") throw new UnreachableError();
     else {
       setTokens(null);
       sessionLost();
@@ -298,6 +318,7 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
     const requestId = (typeof json?.request_id === "string" ? json.request_id : res.headers.get("x-request-id")) || undefined;
     if (json === undefined && (res.status >= 500 || res.status === 404))
       throw new ApiError(res.status, "bad_response", unexpectedResponse(res.status), undefined, requestId);
+    if (isBusy(res.status, json)) throw new BusyError();
     if (res.status >= 502 && res.status <= 504) throw new UnreachableError(res.status);
     if (twoStepGate && isTwoStepRequired(res.status, json?.error)) twoStepListeners.forEach((fn) => fn());
     const fields = json && typeof json === "object" && !Array.isArray(json) ? (json as Record<string, unknown>) : undefined;
@@ -333,7 +354,6 @@ const CODE_TEXT = new Map<string, string>([
   ["revision_conflict", "This was changed on another device or by someone you share the vault with just now, so nothing was saved. Try again."],
   ["quota_exceeded", QUOTA_EXCEEDED],
   ["insufficient_storage", OUT_OF_STORAGE],
-  ["busy", "Your PassAuth server is busy saving a large change. Try again in a moment."],
   ["expired", "This took too long and expired. Start again."],
   ["invalid_code", "That code didn't work. Enter the newest code and try again."],
   ["invalid_credentials", "That master password is wrong. Check it and try again."],

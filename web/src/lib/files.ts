@@ -14,7 +14,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import * as core from "../wasm/passauth_core";
 import { toast } from "../components/ui";
-import { ApiError, UnreachableError, api, friendlyError, getTokens, hasErrorCode, isOutOfStorage, renewSession } from "./api";
+import { ApiError, BusyError, UnreachableError, api, friendlyError, getTokens, hasErrorCode, isBusy, isOutOfStorage, renewSession, renewalError } from "./api";
 import { MANIFEST_HELD, manifestRaced } from "./manifest";
 import { addAttachments, cleanFileName, readStoredAttachments, removeAttachment as withoutAttachment, type StoredAttachment } from "./attachments";
 import { clientId, getDesktop, isDesktop } from "./platform";
@@ -84,13 +84,14 @@ function canStreamUploads(): boolean {
 
 /** An error answer as the rest of the app knows it (`ApiError`, or unreachable for gateway errors). */
 function answerError(status: number, text: string, retryAfter: string | null, requestId: string | null): Error {
-  if (status >= 502 && status <= 504) return new UnreachableError(status);
   let body: { error?: unknown; message?: unknown } | null = null;
   try {
     body = text ? JSON.parse(text) : null;
   } catch {
     body = null;
   }
+  if (isBusy(status, body)) return new BusyError();
+  if (status >= 502 && status <= 504) return new UnreachableError(status);
   const code = typeof body?.error === "string" ? body.error : "error";
   const message = typeof body?.message === "string" ? body.message : `Request failed (${status})`;
   const seconds = retryAfter !== null && Number.isFinite(Number(retryAfter)) ? Number(retryAfter) : undefined;
@@ -131,7 +132,8 @@ async function putBlob(path: string, blob: Blob, sent: (bytes: number) => void, 
     if (res.status === 401 && attempt === 1) {
       const r = await renewSession();
       if (r === "refreshed") continue;
-      if (r === "unavailable") throw new UnreachableError();
+      const off = renewalError(r);
+      if (off) throw off;
     }
     // Another try of this upload hasn't ended on the server yet (a stream the connection dropped): wait for it.
     if (res.status === 409 && res.text.includes("upload_in_progress") && attempt < 3) {
@@ -166,6 +168,8 @@ async function putStream(path: string, body: { stream: ReadableStream<Uint8Array
     // A stream can't be sent twice: renew the session, and the Blob try sends the file again.
     const r = await renewSession();
     if (r === "refreshed") throw new StreamRefused();
+    const off = renewalError(r);
+    if (off) throw off;
   }
   throw answerError(res.status, text, res.headers.get("retry-after"), res.headers.get("x-request-id"));
 }
@@ -188,7 +192,8 @@ async function getFile(path: string, signal: AbortSignal): Promise<{ status: num
     if (res.status === 401 && attempt === 1) {
       const r = await renewSession();
       if (r === "refreshed") continue;
-      if (r === "unavailable") throw new UnreachableError();
+      const off = renewalError(r);
+      if (off) throw off;
     }
     if (res.ok || res.status === 404) return { status: res.status, body: res.body };
     throw answerError(res.status, await res.text().catch(() => ""), res.headers.get("retry-after"), res.headers.get("x-request-id"));
@@ -299,7 +304,8 @@ export async function putNative(
         if ("stream" in body) throw new StreamRefused();
         continue;
       }
-      if (r === "unavailable") throw new UnreachableError();
+      const off = renewalError(r);
+      if (off) throw off;
     }
     if (res.status === 409 && res.body.includes("upload_in_progress") && "blob" in body && attempt < 3) {
       await pause(2000 * attempt, signal);
@@ -360,7 +366,8 @@ export async function getNative(t: NativeTransfers, path: string, signal: AbortS
     if (res.status === 401 && attempt === 1) {
       const r = await renewSession();
       if (r === "refreshed") continue;
-      if (r === "unavailable") throw new UnreachableError();
+      const off = renewalError(r);
+      if (off) throw off;
     }
     if (res.status === 404) return { status: 404, body: null };
     throw nativeAnswerError(res);

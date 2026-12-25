@@ -298,6 +298,16 @@ test("refresh contract: rotation, temporary failure, malformed success, revocati
   }
 });
 
+test("a busy server (503 busy) during a renewal: the session stays, the error says why, and the next try works", async () => {
+  server.handlers["GET /account"] = (req) => (req.headers.authorization === "Bearer access-2" ? { body: { ok: true } } : { status: 401, body: { error: "unauthorized" } });
+  server.handlers["POST /auth/refresh"] = () => ({ status: 503, body: { error: "busy", message: "from the server" }, headers: { "retry-after": "5" } });
+  const e = await api("/account").catch((e) => e);
+  expect(e).toMatchObject({ status: 503, code: "busy", retryAfter: 5, message: "Your PassAuth server is busy saving a large change. Try again in a moment." });
+  expect((await local.account("a1")).data?.tokens).toStrictEqual({ access: "access-1", refresh: "refresh-1" });
+  server.handlers["POST /auth/refresh"] = () => ({ body: { access_token: "access-2", refresh_token: "refresh-2" } });
+  expect(await api("/account")).toStrictEqual({ ok: true });
+});
+
 test("ending a session with an access token that ran out: refreshed once, then signed out with the new one (ext-bg-4)", async () => {
   server.handlers["POST /auth/logout"] = (req) => (req.headers.authorization === "Bearer access-2" ? { body: {} } : { status: 401, body: { error: "unauthorized" } });
   server.handlers["POST /auth/refresh"] = (req) => (req.body.refresh_token === "refresh-1" ? { body: { access_token: "access-2", refresh_token: "refresh-2" } } : { status: 401, body: {} });

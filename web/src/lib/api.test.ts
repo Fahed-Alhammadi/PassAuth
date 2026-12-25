@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ATTACHMENT_QUOTA_EXCEEDED,
   ApiError,
+  BusyError,
   OUT_OF_STORAGE,
   QUOTA_EXCEEDED,
   UnreachableError,
@@ -116,6 +117,42 @@ describe("a token refresh that outlives its session", () => {
         expect(getTokens()).toEqual(next);
       }
     });
+});
+
+describe("a server that is busy with a large change (503 busy)", () => {
+  const real = server.fetch;
+  afterEach(() => {
+    server.fetch = real;
+    setTokens(null);
+  });
+  const busy = () => new Response(JSON.stringify({ error: "busy", message: "from the server" }), { status: 503, headers: { "retry-after": "5" } });
+  const TEXT = "Your PassAuth server is busy saving a large change. Try again in a moment.";
+  const signedIn = { access: "a1", refresh: "r1" };
+
+  it("a request says so, and counts as one that can be tried again", async () => {
+    server.fetch = (async () => busy()) as typeof fetch;
+    const e = await api("/auth/login", { body: {}, auth: false }).catch((e: unknown) => e);
+    expect(e).toBeInstanceOf(BusyError);
+    expect(e).toMatchObject({ status: 503 });
+    expect(friendlyError(e)).toBe(TEXT);
+    // Only the server's own answer: a proxy's 503 still is a server that can't be reached.
+    server.fetch = (async () => new Response("{}", { status: 503 })) as typeof fetch;
+    expect(await api("/auth/login", { body: {}, auth: false }).catch((e: unknown) => e)).not.toBeInstanceOf(BusyError);
+  });
+
+  it("a renewal keeps the session and its tokens, and the next one works", async () => {
+    setTokens(signedIn);
+    let renewals = 0;
+    server.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).endsWith("/auth/refresh")) return ++renewals < 3 ? busy() : new Response(JSON.stringify({ access_token: "a2", refresh_token: "r2" }));
+      return new Response("{}", { status: new Headers(init?.headers).get("authorization") === "Bearer a2" ? 200 : 401 });
+    }) as typeof fetch;
+    expect(friendlyError(await api("/account").catch((e: unknown) => e))).toBe(TEXT);
+    expect(await renewSession()).toBe("busy");
+    expect(getTokens()).toEqual(signedIn);
+    await api("/account");
+    expect(getTokens()).toEqual({ access: "a2", refresh: "r2" });
+  });
 });
 
 describe("ending a session on the server", () => {

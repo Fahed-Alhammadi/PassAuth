@@ -73,6 +73,8 @@ const FRIENDLY: Record<string, string> = {
   login_with_device_disabled: "Your server's admin has turned off signing in with another device.",
   [QUOTA_EXCEEDED]: QUOTA_TEXT,
   [INSUFFICIENT_STORAGE]: STORAGE_TEXT,
+  // 503: a large change is being saved; nothing was written.
+  busy: "Your PassAuth server is busy saving a large change. Try again in a moment.",
   [TWO_STEP_REQUIRED]: TWO_STEP_TEXT,
 };
 
@@ -119,9 +121,10 @@ export function apiError(status: number, json: unknown, retryAfter?: number): Ap
 
 /**
  * "rejected": the server refused the refresh token (sign in again).
- * "unavailable": network error, timeout, 5xx or 429 — keep the tokens and retry later.
+ * "unavailable": network error, timeout, 5xx or 429: keep the tokens and retry later. An `ApiError`: the same, and
+ * the server said that it is busy (503 `busy`).
  */
-type RefreshResult = "refreshed" | "rejected" | "unavailable";
+type RefreshResult = "refreshed" | "rejected" | "unavailable" | ApiError;
 
 // One refresh at a time per account.
 const refreshing = new Map<string, Promise<RefreshResult>>();
@@ -157,6 +160,10 @@ async function refresh(accountId: string): Promise<RefreshResult> {
         // Refused for the tokens this started from: a new sign-in into the same record meanwhile isn't signed out by it.
         const current = (await local.account(accountId)).data?.tokens;
         return current && current.refresh !== tokens.refresh ? "refreshed" : "rejected";
+      }
+      if (r.status === 503) {
+        const e = apiError(503, await r.json().catch(() => null), retryAfterSeconds(r.headers.get("retry-after")));
+        return e.code === "busy" ? e : "unavailable";
       }
       if (!r.ok) return "unavailable";
       const j = (await r.json()) as { access_token?: unknown; refresh_token?: unknown };
@@ -197,6 +204,7 @@ export async function renewAccess(accountId: string): Promise<void> {
   const r = await refresh(accountId);
   if (r === "refreshed") return;
   if (r === "unavailable") throw unreachable();
+  if (r instanceof ApiError) throw r;
   await sessionLost(accountId);
   throw signedOutError();
 }
@@ -265,6 +273,7 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
     const r = await refresh(accountId);
     if (r === "refreshed") res = await reach();
     else if (r === "unavailable") throw unreachable();
+    else if (r instanceof ApiError) throw r;
     else {
       await sessionLost(accountId);
       // Signed out elsewhere (or every other session was revoked): the popup goes back to the sign-in screen.
