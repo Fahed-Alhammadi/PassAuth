@@ -13,11 +13,17 @@ export const isSafari = (): boolean => chrome.runtime.getURL("").startsWith("saf
 /** The browser's name for user-facing text. */
 export const browserName = (): string => (isFirefox() ? "Firefox" : isSafari() ? "Safari" : globalThis.navigator?.userAgent.includes("Edg/") ? "Edge" : "Chrome");
 
-/** The settings that only some browsers have (Safari has no `privacy` API; shortcuts and the menu follow their APIs). */
+/**
+ * What only some browsers have (Safari has no `privacy` API and no optional permissions; shortcuts and the menu follow
+ * their APIs). `systemLock`: the browser says when the computer locks. Firefox's idle API knows only "active" and "idle",
+ * Safari has none. `clipboardCheck`: the clipboard can be read (with the user's permission) before it is cleared.
+ */
 export const browserFeatures = () => ({
   shortcuts: typeof chrome.commands?.getAll === "function",
   rightClickMenu: !!chrome.contextMenus,
   defaultPasswordManager: !isSafari(),
+  systemLock: !isFirefox() && !isSafari(),
+  clipboardCheck: !isSafari(),
 });
 
 /** The site-access text the popup shows in Safari (needsSiteAccess). */

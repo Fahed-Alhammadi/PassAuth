@@ -118,3 +118,14 @@ export function OnlyChoice({ label, choice }: { label: string; choice: Choice })
     </div>
   );
 }
+
+/** Signing in or unlocking failed with the Secret Key this browser keeps: a field for the current one, empty when it didn't change. */
+export function OtherSecretKey({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="field">
+      <span>Secret Key (only if it changed)</span>
+      <input className="input mono" value={value} onChange={(e) => onChange(e.target.value)} placeholder="PA1-XXXXXX-…" spellCheck={false} />
+      <span className="field-hint">If you changed your Secret Key, enter the new one. Otherwise leave this empty.</span>
+    </label>
+  );
+}

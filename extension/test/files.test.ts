@@ -17,6 +17,9 @@ const { forgetServerFeatures } = await import("../src/background/api");
 const popup = { id: EXTENSION_ID, url: `chrome-extension://${EXTENSION_ID}/popup.html` };
 const ask = (msg: Record<string, unknown>) => dispatch(msg, popup as chrome.runtime.MessageSender);
 
+/** The version of the item an editor starts from. */
+const stamp = async () => ((await ask({ type: "item", id: "i1" })) as { data: { stamp: string } }).data.stamp;
+
 const A = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
 const B = "6fa459ea-ee8a-3ca4-894e-db77e160355e";
 const file = (id: string, name: string) => ({ id, name, size: 1200, key: `key-${name}` });
@@ -81,14 +84,16 @@ test("a save from the popup keeps the file list as last synced: files attached e
   // Another device attached a second file after the editor opened (the draft still has only the first) …
   server.editElsewhere("i1", { attachments: [file(A, "a.pdf"), file(B, "b.pdf")] });
   await vault.sync();
+  const base = await stamp();
   const draft = { ...withFiles([file(A, "a.pdf")]), name: "Tax return 2025" };
-  expect(await ask({ type: "updateItem", id: "i1", item: draft })).toMatchObject({ ok: true });
+  expect(await ask({ type: "updateItem", id: "i1", item: draft, base })).toMatchObject({ ok: true });
   const put = server.requests.findLast((r) => r.method === "PUT" && r.path === "/items/i1");
   const saved = JSON.parse(put?.body.data) as Item;
   expect(saved.name).toBe("Tax return 2025");
   expect(saved.attachments?.map((a) => a.id)).toStrictEqual([A, B]);
   // … and a draft that names other files (or none) changes nothing about the list either.
-  expect(await ask({ type: "updateItem", id: "i1", item: { ...withFiles([file("00000000-0000-4000-8000-000000000000", "x")]), favorite: true } })).toMatchObject({ ok: true });
+  const next = await stamp();
+  expect(await ask({ type: "updateItem", id: "i1", item: { ...withFiles([file("00000000-0000-4000-8000-000000000000", "x")]), favorite: true }, base: next })).toMatchObject({ ok: true });
   const again = JSON.parse(server.requests.findLast((r) => r.method === "PUT")?.body.data) as Item;
   expect([again.favorite, again.attachments?.map((a) => a.id)]).toStrictEqual([true, [A, B]]);
 });

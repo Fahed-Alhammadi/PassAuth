@@ -208,3 +208,85 @@ test("unlocking asks the server for its features and policies again (a lowered v
   await vault.state();
   expect(configs()).toBe(before + 1);
 });
+
+const accountsNow = () => fake.local.data.get("accounts") as Record<string, { tokens: { access: string } | null; email: string }>;
+
+test("adding an account that is here already: its record gets the new session and keeps its offline changes; nothing is listed twice (ext-bg-8)", async () => {
+  const { a } = servers();
+  await fake.local.set({
+    // The older record doesn't know its account id: it is found by server and email.
+    accounts: { a1: accountRecord(A, "Alex@Example.com"), b1: accountRecord(B, EMAIL) },
+    active: "b1",
+    secretKeys: { [`${A}|${EMAIL}`]: "SK-A" },
+    "offlineChanges:a1": { sealed: "offline:u-1:[]", count: 1 },
+  });
+  await vault.addAccount();
+  await local.set({ server: A });
+  await vault.login(EMAIL, "pw", "SK-A");
+  expect(Object.keys(accountsNow()).sort()).toStrictEqual(["a1", "b1"]);
+  expect(fake.local.data.get("active")).toBe("a1");
+  expect(accountsNow().a1?.tokens?.access).toBe("a");
+  expect(fake.session.data.has("unlocked:a1")).toBe(true);
+  expect(stored("secretKeys")).toStrictEqual({ [`${A}|${EMAIL}`]: "SK-A" });
+  expect(fake.local.data.has("offlineChanges:a1")).toBe(true);
+  // The session it had before ends on the server.
+  await vi.waitFor(() => expect(a.requests.find((r) => r.path === "/auth/logout")?.headers.authorization).toBe("Bearer access-1"));
+});
+
+test("the same by the account id, after the email changed; another account's signed-out record is left as it is", async () => {
+  servers();
+  await fake.local.set({
+    accounts: { a1: { ...accountRecord(A, "before@example.com"), userId: "u-1", tokens: null }, k1: { ...accountRecord(A, "kim@example.com"), userId: "u-9", tokens: null } },
+    active: "k1",
+  });
+  await vault.login(EMAIL, "pw", "SK-A");
+  expect(fake.local.data.get("active")).toBe("a1");
+  expect(accountsNow()).toMatchObject({ a1: { email: EMAIL, tokens: { access: "a" } }, k1: { email: "kim@example.com", tokens: null } });
+});
+
+test("an approved device sign-in goes into the account's record too", async () => {
+  const { a } = servers();
+  await fake.local.set({ accounts: { a1: { ...accountRecord(A, EMAIL), userId: "u-1" } }, active: "a1" });
+  await vault.addAccount();
+  await local.set({ server: A });
+  const added = fake.local.data.get("active") as string;
+  await vault.finishDeviceSignIn(added, { email: EMAIL, accessToken: "a", refreshToken: "r", bundle: a.bundle as never, accountId: "acc-1", keys: "AQID" });
+  expect(Object.keys(accountsNow())).toStrictEqual(["a1"]);
+  expect(accountsNow().a1?.tokens?.access).toBe("a");
+});
+
+test("an account that is in the list twice from before: signing out of one keeps what the other still needs (ext-bg-8)", async () => {
+  const { trustMemory, deviceMemory } = await import("../src/background/storage");
+  servers();
+  const twice = { a1: { ...accountRecord(A, EMAIL), userId: "u-1" }, a2: { ...accountRecord(A, EMAIL), userId: "u-1" } };
+  await fake.local.set({ accounts: twice, active: "a1", secretKeys: { [`${A}|${EMAIL}`]: "SK-A" }, rememberTokens: { [`${A}|${EMAIL}`]: "rt-A" } });
+  await trustMemory.update(A, "u-1", () => "trust");
+  await deviceMemory.update(A, "u-1", () => "device");
+  await vault.logout();
+  expect(Object.keys(accountsNow())).toStrictEqual(["a2"]);
+  expect([stored("secretKeys"), stored("rememberTokens")]).toStrictEqual([{ [`${A}|${EMAIL}`]: "SK-A" }, { [`${A}|${EMAIL}`]: "rt-A" }]);
+  expect([await trustMemory.read(A, "u-1"), await deviceMemory.read(A, "u-1")]).toStrictEqual(["trust", "device"]);
+  // The last one takes everything with it.
+  await local.removeAccount("a2");
+  expect(stored("secretKeys")).toStrictEqual({});
+  expect([await trustMemory.read(A, "u-1"), await deviceMemory.read(A, "u-1")]).toStrictEqual([undefined, undefined]);
+});
+
+test("the timeout's sign-out: signed out here at once, every session ended on its server, also with an expired access token (ext-bg-4)", async () => {
+  const { a, b } = servers();
+  for (const s of [a, b]) {
+    s.handlers["POST /auth/logout"] = (req) => (req.headers.authorization === "Bearer fresh" ? { body: {} } : { status: 401, body: { error: "unauthorized" } });
+    s.handlers["POST /auth/refresh"] = () => ({ body: { access_token: "fresh", refresh_token: "r2" } });
+  }
+  await fake.local.set({ accounts: { a1: accountRecord(A, EMAIL), b1: accountRecord(B, EMAIL) }, active: "a1" });
+  await vault.logoutAll();
+  expect([accountsNow().a1?.tokens, accountsNow().b1?.tokens]).toStrictEqual([null, null]);
+  for (const s of [a, b]) await vi.waitFor(() => expect(s.requests.at(-1)).toMatchObject({ path: "/auth/logout", headers: { authorization: "Bearer fresh" } }));
+  expect([accountsNow().a1?.tokens, accountsNow().b1?.tokens]).toStrictEqual([null, null]);
+
+  // A server that never answers doesn't hold the sign-out up.
+  await fake.local.set({ accounts: { a1: accountRecord(A, EMAIL) }, active: "a1" });
+  vi.stubGlobal("fetch", () => new Promise(() => {}));
+  await vault.logoutAll();
+  expect(accountsNow().a1?.tokens).toBe(null);
+});

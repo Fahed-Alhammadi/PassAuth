@@ -7,15 +7,20 @@
  * runs as a regular expression (spec §2; the web vault's `patternNote`, with this page's own core) the editor says why
  * the core refuses it (it would never match a page) or that it isn't tied to one website, so it could match other
  * sites (saving isn't blocked); a plain address under a "regex" default matches by domain and gets no note.
+ *
+ * An item that was changed somewhere else since the editor loaded it is not saved over: the background refuses
+ * (`revision_conflict`), what is typed stays, and the user chooses between the newer version and saving theirs over it.
  */
 
 import { ItemEditor } from "@web/components/ItemEditor";
-import { ConfirmDialog } from "@web/components/ui";
+import { ConfirmDialog, ErrorText, Modal, SheetActions } from "@web/components/ui";
 import { patternNote } from "@web/lib/patterns";
 import { totpKeyProblem } from "@web/lib/totp-key";
 import { emptyItem, type Item, type ItemKind, KIND_LABEL, kindOf } from "@web/lib/types";
 import { useEffect, useRef, useState } from "react";
+import { codeOf, REVISION_CONFLICT } from "../shared/errors";
 import { callPopup } from "../shared/protocol";
+import type { ItemData } from "../shared/types";
 import { popupCore } from "./core";
 import { activeTab, type Ctx, msg, type Prefill, parseUrl } from "./ctx";
 import { generateWithSaved } from "./generator";
@@ -49,6 +54,80 @@ function TotpNote({ problem }: { problem: string | null }) {
   ) : null;
 }
 
+const FIELDS: [label: string, of: (i: Item) => unknown][] = [
+  ["name", (i) => i.name],
+  ["user name", (i) => i.login?.username],
+  ["password", (i) => i.login?.password],
+  ["websites", (i) => i.login?.urls.filter((u) => u.url.trim())],
+  ["verification code", (i) => i.login?.totp],
+  ["passkeys", (i) => i.login?.passkeys.map((p) => p.credential_id)],
+  ["card", (i) => i.card],
+  ["identity", (i) => i.identity],
+  ["SSH key", (i) => i.ssh_key],
+  ["notes", (i) => i.notes],
+  ["custom fields", (i) => i.fields],
+  ["folder", (i) => i.folder],
+  ["tags", (i) => i.tags],
+  ["favorite", (i) => i.favorite],
+];
+
+/** What differs between two versions of an item, by name only (never a value): "password, notes". */
+export function differing(mine: Item, theirs: Item): string {
+  // Nothing, however it is written: missing, empty text, an empty list.
+  const text = (v: unknown) => (v === "" || (Array.isArray(v) && !v.length) ? "null" : JSON.stringify(v ?? null));
+  return FIELDS.filter(([, of]) => text(of(mine)) !== text(of(theirs)))
+    .map(([label]) => label)
+    .join(", ");
+}
+
+/** "This item changed on another device": the newer version, or the user's own over it. Closing it goes on editing. */
+function ChangedDialog({ mine, theirs, onLoad, onSave, onClose }: { mine: Item; theirs: Item; onLoad: () => void; onSave: () => Promise<void>; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fields = differing(mine, theirs);
+  return (
+    <Modal title="This item changed on another device" subtitle={theirs.name} icon="sync" onClose={() => !busy && onClose()}>
+      <p className="card-text">
+        It was changed while you were editing, so nothing is saved yet.{fields ? " The two versions differ in: " : ""}
+        {fields && <strong>{fields}</strong>}
+        {fields ? "." : ""}
+      </p>
+      <p className="card-text">Load the newer version to drop what you typed. Or save yours over it: a password it replaces stays in the password history.</p>
+      <ErrorText error={error} />
+      <SheetActions
+        quiet={
+          <>
+            <button
+              type="button"
+              className="btn btn-text"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(null);
+                try {
+                  await onSave();
+                } catch (e) {
+                  setError(msg(e));
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? "Saving…" : "Save mine as the newest"}
+            </button>
+            <button type="button" className="btn btn-text" disabled={busy} onClick={onClose}>
+              Keep editing
+            </button>
+          </>
+        }
+      >
+        <button type="button" className="btn btn-primary btn-block" data-autofocus="" disabled={busy} onClick={onLoad}>
+          Load the newer version
+        </button>
+      </SheetActions>
+    </Modal>
+  );
+}
+
 export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?: ItemKind; prefill?: Prefill; draft?: Draft | undefined; ctx: Ctx }) {
   const [init, setInit] = useState<{ item: Item; vaults: { id: string; name: string }[]; vaultId: string; folders: string[] } | null>(null);
   // This page's core, for the notes under websites that run as regular expressions (none until it has loaded).
@@ -71,6 +150,12 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
   /** The item is in a vault the user may only view: why, instead of a form that could never be saved. */
   const [viewOnly, setViewOnly] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  /** The version this editor started from (a draft without one: unknown, so any other content is asked about). */
+  const base = useRef(draft?.base ?? "");
+  /** Refused because the item has other content by now: what was to be saved, and the item as it is. */
+  const [changed, setChanged] = useState<{ mine: Item; theirs: ItemData } | null>(null);
+  /** Another version was loaded into the editor: it starts anew. */
+  const [loads, setLoads] = useState(0);
   // The new item's id, kept for this editor (and its draft): saving again after a failure or a timeout can't create it twice.
   const newId = useRef(draft?.newId ?? crypto.randomUUID());
   const key = id ? `edit:${id}` : `new:${kind ?? "login"}`;
@@ -97,6 +182,7 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
           setDirty(false);
           return setViewOnly(r.vaultName);
         }
+        if (!draft) base.current = r.stamp;
         return setInit({ item: structuredClone(draft?.item ?? r.item), vaults: [], vaultId: r.vaultId, folders: info.folders });
       }
       const item = draft ? structuredClone(draft.item) : await newItem(kind ?? "login", prefill);
@@ -118,6 +204,22 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
     return () => removeEventListener("beforeunload", ask);
   }, [dirty]);
 
+  /** Save over the version `stamp`; when the item is another one by now, ask instead (nothing is saved, the draft stays). */
+  async function save(itemId: string, item: Item, stamp: string) {
+    try {
+      await callPopup("updateItem", { id: itemId, item, base: stamp });
+    } catch (e) {
+      if (codeOf(e) !== REVISION_CONFLICT) throw e;
+      setChanged({ mine: item, theirs: await callPopup("item", { id: itemId }) });
+      // Said in the editor too, whose Save works again after "Keep editing".
+      throw new Error("Not saved: this item changed on another device.");
+    }
+    setChanged(null);
+    setDirty(false);
+    ctx.notify("Changes saved.");
+    done(itemId);
+  }
+
   const label = KIND_LABEL[init ? kindOf(init.item) : (kind ?? "login")].toLowerCase();
   return (
     <Page title={id ? `Edit ${label}` : `New ${label}`} onBack={leave}>
@@ -134,23 +236,21 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
       {init && (
         <div className="pop-editor">
           <ItemEditor
+            key={loads}
             initial={init.item}
             isNew={!id}
             vaults={init.vaults}
             defaultVault={init.vaultId}
             folders={init.folders}
             generate={generateWithSaved}
-            onDirtyChange={(d) => setDirty(d || unsaved)}
-            onChange={(item) => saveDraft({ key, item, ...(id ? {} : { newId: newId.current }) })}
+            onDirtyChange={(d) => setDirty(d || (unsaved && loads === 0))}
+            onChange={(item) => saveDraft({ key, item, ...(id ? { base: base.current } : { newId: newId.current }) })}
             {...(core ? { websiteNote: (url: string, match: Parameters<typeof patternNote>[2]) => patternNote(core, url, match, defaultMatch) } : {})}
             {...(core ? { totpNote: (key: string) => <TotpNote problem={totpKeyProblem(core.totpCode, key)} /> } : {})}
             onCancel={leave}
             onSave={async (item, vaultId) => {
               if (id) {
-                await callPopup("updateItem", { id, item });
-                setDirty(false);
-                ctx.notify("Changes saved.");
-                done(id);
+                await save(id, item, base.current);
               } else {
                 const saved = await callPopup("createItem", { item, vaultId, id: newId.current });
                 setDirty(false);
@@ -160,6 +260,24 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
             }}
           />
         </div>
+      )}
+      {changed && id && (
+        <ChangedDialog
+          key={changed.theirs.stamp}
+          mine={changed.mine}
+          theirs={changed.theirs.item}
+          onClose={() => setChanged(null)}
+          onLoad={() => {
+            base.current = changed.theirs.stamp;
+            saveDraft(null);
+            setInit((i) => i && { ...i, item: structuredClone(changed.theirs.item) });
+            setLoads((n) => n + 1);
+            setDirty(false);
+            setChanged(null);
+          }}
+          // Over exactly the version named here: changed again meanwhile, it asks again.
+          onSave={() => save(id, changed.mine, changed.theirs.stamp)}
+        />
       )}
       {leaving && (
         <ConfirmDialog

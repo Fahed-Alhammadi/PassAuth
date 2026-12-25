@@ -23,7 +23,7 @@ import { POPUP_ROUTE_KEY } from "../shared/storage-keys";
 import type { InlineInfo, InlineItems, InlineKind, ItemSummary, PopupRouteRequest } from "../shared/types";
 import { touch } from "./activity";
 import { iconsShown } from "./api";
-import { openPopup } from "./commands";
+import { fillAfterUnlock, openPopup } from "./commands";
 import { cardBrand, fill } from "./fill";
 import { noteFillProblem } from "./fill-problems";
 import { noteGenerated } from "./generated";
@@ -267,8 +267,24 @@ export async function touched(sender: Sender, nonce: string) {
   await toTabQuietly(m.tabId, { type: "inline:touch", nonce }, fieldTarget(m));
 }
 
-/** inline:unlock: "Unlock PassAuth" or "Open PassAuth" in the menu, only from the menu frame that owns a live nonce (used up). */
+/**
+ * inline:unlock: "Unlock PassAuth" in the locked menu, only from the menu frame that owns a live nonce (used up). On a
+ * login field the fill waits for the unlock, like the right-click menu's "Unlock to fill…": one login for the page is
+ * filled into the field's frame, several are shown in the popup. Other fields (cards, identities, codes, new passwords)
+ * only open PassAuth: that rule fills logins, which don't belong there.
+ */
 export async function unlockFromMenu(sender: Sender, nonce: string) {
+  const m = await menuFor(nonce, sender, true);
+  await closeMenu(m);
+  const pageUrl = sender.tab?.url ?? "";
+  // Unlocked elsewhere since the menu was drawn: nothing to wait for.
+  const locked = !(await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault for the inline menu")));
+  if ((m.kind ?? "login") !== "login" || !pageUrl || !locked) return openPopup();
+  await fillAfterUnlock({ kind: "menu", tabId: m.tabId, pageUrl, frameId: m.frameId, frameUrl: m.url });
+}
+
+/** inline:open: "⋯ → Open PassAuth", only from the menu frame that owns a live nonce (used up). */
+export async function openFromMenu(sender: Sender, nonce: string) {
   await closeMenu(await menuFor(nonce, sender, true));
   await openPopup();
 }

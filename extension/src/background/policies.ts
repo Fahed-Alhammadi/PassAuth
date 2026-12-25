@@ -6,15 +6,22 @@
  *   then shows "Your server requires two-step login" instead of the vault.
  * - `max_vault_timeout_minutes`: the longest vault timeout. The setting is shared by every account, so the shortest
  *   limit of the signed-in accounts' servers applies; a saved choice above it ("Never", "On browser restart" and "On
- *   system lock" are above every limit) is lowered to it, and Settings says so (`timeoutLowered`).
+ *   system lock" are above every limit) is lowered to it, and Settings says so (`timeoutLowered`). The last limit read
+ *   from each server is kept, so it applies at once and also while the server can't be reached.
+ * - Not a policy, but the same setting: "On system lock" where the browser can't tell when the computer locks (Firefox,
+ *   Safari) would never lock the vault. A saved choice becomes 15 minutes (or the lower limit) at worker start, and the
+ *   popup says so (`timeoutReplaced`); the choice isn't accepted there any more.
  * - `GET /account` `policy_violations`: what the account still has to change, shown as a dismissible notice in the
  *   popup that links to the web vault (kept 10 minutes per account, `violations:<account>`).
  */
 import type { PublicConfig } from "@web/lib/api";
 import { policyNotices, readPolicies, readViolations, timeoutWithin, violationsKey } from "@web/lib/policies";
+import { browserFeatures, browserName } from "../shared/browser";
+import { AppError, NOT_ALLOWED } from "../shared/errors";
 import { logged } from "../shared/log";
+import { TIMEOUT_REPLACED_KEY } from "../shared/storage-keys";
 import type { PolicyNotices, PopupState, VaultTimeout } from "../shared/types";
-import { api, serverInfo } from "./api";
+import { api, knownServerInfo, latestServerInfo, type ServerInfo, serverInfo } from "./api";
 import { local, scratch } from "./storage";
 
 const twoStepKey = (id: string) => `twoStep:${id}`;
@@ -44,19 +51,26 @@ export async function forgetPolicyState(ids: string[]) {
   await scratch.remove(ids.flatMap((id) => [twoStepKey(id), violationsStoreKey(id)]));
 }
 
-/** The policies of `server` (`@web/lib/policies` `Policies`), from its cached `/api/config`; the defaults while unknown. */
-async function policiesOf(server: string) {
-  const info = await serverInfo(server);
+/**
+ * Where a server's policies come from: "ask" = its `/api/config` (cached for an hour; the last one read while it can't
+ * be reached), "known" = the last one read, without a request (the popup never waits for a server with these).
+ */
+export type PolicySource = "ask" | "known";
+const SOURCES: Record<PolicySource, (server: string) => Promise<ServerInfo | null>> = { ask: latestServerInfo, known: knownServerInfo };
+
+/** The policies of `server` (`@web/lib/policies` `Policies`); the defaults while unknown. */
+async function policiesOf(server: string, source: PolicySource) {
+  const info = await SOURCES[source](server);
   return readPolicies(info ? ({ policies: info.policies } as PublicConfig) : null);
 }
 
 /** The longest vault timeout the signed-in accounts' servers allow, in minutes (0 = no limit). */
-export async function timeoutLimit(): Promise<number> {
+export async function timeoutLimit(source: PolicySource = "ask"): Promise<number> {
   const { accounts } = await local.get();
   const servers = [...new Set(Object.values(accounts).flatMap((a) => (a.server && a.tokens ? [a.server] : [])))];
   let limit = 0;
-  for (const server of servers) {
-    const max = (await policiesOf(server)).maxVaultTimeoutMinutes;
+  // Together: a server that doesn't answer never adds its wait to another one's.
+  for (const { maxVaultTimeoutMinutes: max } of await Promise.all(servers.map((s) => policiesOf(s, source)))) {
     if (max > 0) limit = limit ? Math.min(limit, max) : max;
   }
   return limit;
@@ -66,8 +80,8 @@ export async function timeoutLimit(): Promise<number> {
  * Lower a saved vault timeout above the servers' limit to the limit (and remember what it was, for Settings). True
  * when it changed: the caller restarts the timer and drops keys kept on disk for "Never".
  */
-export async function enforceTimeoutPolicy(): Promise<boolean> {
-  const limit = await timeoutLimit();
+export async function enforceTimeoutPolicy(source: PolicySource = "ask"): Promise<boolean> {
+  const limit = await timeoutLimit(source);
   if (!limit) return false;
   let from: VaultTimeout | null = null;
   await local.update((l) => {
@@ -80,23 +94,38 @@ export async function enforceTimeoutPolicy(): Promise<boolean> {
   return true;
 }
 
-/** A timeout the user picks: within the limit (a value above it, e.g. from an older popup, becomes the limit). */
+/** What an "On system lock" that can't work here becomes, in minutes. */
+const SAFE_TIMEOUT = 15;
+
+/**
+ * At worker start: "On system lock" saved in a browser that never tells when the computer locks (it would leave the
+ * vault open) becomes a timed lock. True when it changed: the caller starts the timer.
+ */
+export async function replaceSystemLock(): Promise<boolean> {
+  if (browserFeatures().systemLock) return false;
+  const limit = await timeoutLimit("known");
+  const written = await local.update((l) => (l.settings.vaultTimeout === "system-lock" ? { settings: { ...l.settings, vaultTimeout: limit ? Math.min(SAFE_TIMEOUT, limit) : SAFE_TIMEOUT } } : null));
+  if (!written) return false;
+  await chrome.storage.local.set({ [TIMEOUT_REPLACED_KEY]: true });
+  return true;
+}
+
+/** A timeout the user picks: within the limit (a value above it, e.g. from an older popup, becomes the limit), and one this browser can keep. */
 export async function allowedTimeout(value: VaultTimeout): Promise<VaultTimeout> {
+  if (value === "system-lock" && !browserFeatures().systemLock) throw new AppError(NOT_ALLOWED, `${browserName()} doesn't tell extensions when the computer locks. Choose a time instead.`);
   const limit = await timeoutLimit();
   return limit && !timeoutWithin(value, limit) ? limit : value;
 }
 
-/** What the popup's state carries about policies for the active account `id`. */
-export async function policyState(id: string): Promise<Pick<PopupState, "twoStepRequired" | "timeoutLimit" | "timeoutLowered">> {
-  const [flag, limit, lowered] = await Promise.all([
-    scratch.get<boolean>(twoStepKey(id)),
-    timeoutLimit(),
-    chrome.storage.local.get(TIMEOUT_LOWERED_KEY).then((r) => r[TIMEOUT_LOWERED_KEY] as { from?: VaultTimeout } | undefined),
-  ]);
+/** What the popup's state carries about policies for the active account `id` (nothing is asked of a server). */
+export async function policyState(id: string): Promise<Pick<PopupState, "twoStepRequired" | "timeoutLimit" | "timeoutLowered" | "timeoutReplaced">> {
+  const [flag, limit, notes] = await Promise.all([scratch.get<boolean>(twoStepKey(id)), timeoutLimit("known"), chrome.storage.local.get([TIMEOUT_LOWERED_KEY, TIMEOUT_REPLACED_KEY])]);
+  const lowered = notes[TIMEOUT_LOWERED_KEY] as { from?: VaultTimeout } | undefined;
   return {
     ...(flag === true ? { twoStepRequired: true } : {}),
     ...(limit ? { timeoutLimit: limit } : {}),
     ...(limit && lowered?.from !== undefined ? { timeoutLowered: lowered.from } : {}),
+    ...(notes[TIMEOUT_REPLACED_KEY] === true ? { timeoutReplaced: true } : {}),
   };
 }
 

@@ -17,6 +17,7 @@ import { activeTab, type CopyField, type Ctx, hostOf, msg } from "./ctx";
 import { Notices } from "./notices";
 import { OfflineBadge } from "./offline";
 import { fillPage, fillsOn, useTabChanges, type WebPage, webPage } from "./page";
+import { SaveOffer } from "./save-offer";
 import { searchItems } from "./search";
 import { Account, Menu, MenuItem, Page, PopOut } from "./shell";
 import { type ListFilter, NO_FILTER } from "./view-state";
@@ -84,6 +85,8 @@ export function VaultList({
   const [data, setData] = useState<ItemList | null>(null);
   /** The website the user is on (null: none, e.g. a browser page). PassAuth's own window follows the user's tab. */
   const [page, setPage] = useState<WebPage | null>(null);
+  /** The tab the user is on, a website or not: a login typed there may still wait to be saved. */
+  const [tabId, setTabId] = useState<number | undefined>(undefined);
   const tabChanges = useTabChanges();
   const host = page ? hostOf(page.url) : "";
   const pageUrl = page?.url ?? "";
@@ -111,13 +114,14 @@ export function VaultList({
       .then((tab) => {
         const now = webPage(tab);
         if (alive) setSiteAccess(needsSiteAccess(tab));
-        return callPopup("items", now ? { url: now.url, tabId: now.tabId } : {}).then((d) => ({ d, now }));
+        return callPopup("items", now ? { url: now.url, tabId: now.tabId } : {}).then((d) => ({ d, now, tab: tab?.id }));
       })
       .then(
-        ({ d, now }) => {
+        ({ d, now, tab }) => {
           if (!alive) return;
           // Together: the rows offered for a page are always that page's.
           setPage(now);
+          setTabId(tab);
           setData(d);
           setError(null);
         },
@@ -425,6 +429,17 @@ export function VaultList({
           {SITE_ACCESS_TEXT}
         </div>
       )}
+      {data && (
+        <SaveOffer
+          tabId={tabId}
+          notify={ctx.notify}
+          onNever={() => {
+            // The line about this site below, and the settings page's list.
+            ctx.reload();
+            ctx.go({ tab: "vault", page: "list" });
+          }}
+        />
+      )}
       <Notices ctx={ctx} data={data} tabId={page?.tabId} />
       {data?.siteOff && <SiteOff off={data.siteOff} ctx={ctx} />}
       {adding && (
@@ -665,8 +680,7 @@ function ItemRow({ row, ctx, tabStop, onFocusRow, onFill }: { row: Row; ctx: Ctx
             <MenuItem
               onClick={async () => {
                 try {
-                  const r = await callPopup("item", { id: i.id });
-                  await callPopup("updateItem", { id: i.id, item: { ...r.item, favorite: !i.favorite } });
+                  await callPopup("favorite", { id: i.id, favorite: !i.favorite });
                   ctx.notify(i.favorite ? "Removed from favorites." : "Added to favorites.");
                   ctx.go({ tab: "vault", page: "list" });
                 } catch (e) {

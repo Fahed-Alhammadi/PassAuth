@@ -12,6 +12,7 @@ vi.mock("../src/wasm/passauth_core", async () => (await import("./fake-core")).m
 const core = await import("../src/wasm/passauth_core");
 const vault = await import("../src/background/vault");
 const { forgetServerFeatures } = await import("../src/background/api");
+const { popupHandlers } = await import("../src/background/handlers/popup");
 
 const EMAIL = "alex@example.com";
 let server: FakeServer;
@@ -115,16 +116,22 @@ test("the server address: a page of the web vault leads to its server, a sub-pat
 });
 
 test("the sign-in screen learns whether the server offers a feature, or that it isn't known", async () => {
+  // The state itself never asks (vault.state); while signed out the popup's request asks the server afterwards ("wait": first).
+  const state = () => popupHandlers.state.run({ check: "wait" });
   server.features.push("login_with_device");
   server.handlers["GET /config"] = () => ({ body: { name: "PassAuth", features: [...server.features, "signed_sharing"], signups_allowed: false } });
-  expect(await vault.state()).toMatchObject({ status: "logged-out", deviceSignIn: true, signUps: false });
+  expect("deviceSignIn" in (await vault.state())).toBe(false);
+  expect(await state()).toMatchObject({ status: "logged-out", deviceSignIn: true, signUps: false });
   forgetServerFeatures();
   server.handlers["GET /config"] = () => ({ body: { name: "PassAuth", features: ["signed_sharing"], signups_allowed: true } });
-  expect(await vault.state()).toMatchObject({ deviceSignIn: false, signUps: true });
+  expect(await state()).toMatchObject({ deviceSignIn: false, signUps: true });
   forgetServerFeatures();
   vi.stubGlobal("fetch", async () => {
     throw new TypeError("Failed to fetch");
   });
-  const unknown = await vault.state();
+  // What was stored of an earlier answer still counts; a server never read is "not known".
+  expect(await state()).toMatchObject({ deviceSignIn: false });
+  await fake.local.remove("serverFeatures");
+  const unknown = await state();
   expect("deviceSignIn" in unknown || "signUps" in unknown).toBe(false);
 });

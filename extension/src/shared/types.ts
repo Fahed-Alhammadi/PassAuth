@@ -72,6 +72,8 @@ export interface PopupState {
   timeoutLimit?: number;
   /** The vault timeout the user had chosen before a policy lowered it (until they choose again). */
   timeoutLowered?: VaultTimeout;
+  /** "On system lock" was replaced by the timed vault timeout, because this browser can't do it (until the user chooses again or dismisses it). */
+  timeoutReplaced?: boolean;
   /** Website icons from the server: the "Show website icons" setting, and the server offers them (api.ts `siteIconsShown`). */
   iconsShown?: boolean;
   /** Whether the server offers website icons at all, whatever the setting says (absent: not known, it can't be reached). */
@@ -392,6 +394,8 @@ export interface FileAccess {
 /** One item for the item page and the editor. */
 export interface ItemData {
   item: Item;
+  /** What an editor sends back with its save (`updateItem` `base`): the content it started from (background/item-stamp.ts). */
+  stamp: string;
   vaultName: string;
   vaultId: string;
   canWrite: boolean;
@@ -532,6 +536,16 @@ export type SaveAnswer =
   /** The login that was shown as the target is gone or read-only now: show these choices and ask again. */
   | { again: SaveOffer; notice: string };
 
+/** A login waiting to be saved, as the popup offers it: `host` is always the site it was typed on. */
+export interface PopupSave extends Omit<SaveOffer, "theme"> {
+  id: string;
+  /** It was typed while PassAuth was locked. */
+  whileLocked?: boolean;
+}
+
+/** Answered (`done`: "none" = nothing was saved), or why not; `again`: the choices changed meanwhile, ask with these. */
+export type PopupSaveAnswer = { done: "saved" | "updated" | "added" | "none" } | { error: string; retry: boolean } | { again: PopupSave; notice: string };
+
 export interface InlineInfo {
   mode: Settings["inlineMenu"];
   status: "locked" | "unlocked";
@@ -561,6 +575,12 @@ export interface InlineItems {
 
 /** A passkey request as the confirmation window shows it (background/passkey-handler.ts). */
 export interface PasskeyRequestInfo {
+  /**
+   * PassAuth is locked: the window asks to unlock first, and nothing else here says anything about the vault (no
+   * candidates, no icon, not whether there is a passkey). `pin`: a PIN is set for this browser session; `secretKey`: the
+   * account's Secret Key isn't kept here and is asked for too.
+   */
+  unlock?: { email: string; pin: boolean; secretKey: boolean };
   kind: "create" | "get";
   origin: string;
   rpId: string;

@@ -196,11 +196,12 @@ export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
   const site = l?.urls.map((u) => u.url).find((u) => /^https?:\/\//i.test(u)) ?? "";
 
   async function toggleFavorite(item: Item) {
-    const next = { ...item, favorite: !item.favorite };
+    const favorite = !item.favorite;
     try {
-      await callPopup("updateItem", { id, item: next });
-      setData((d) => (d ? { ...d, item: next } : d));
-      ctx.notify(next.favorite ? "Added to favorites." : "Removed from favorites.");
+      // Only the flag: the item may have changed on another device since this page loaded it.
+      await callPopup("favorite", { id, favorite });
+      setData((d) => (d ? { ...d, item: { ...d.item, favorite } } : d));
+      ctx.notify(favorite ? "Added to favorites." : "Removed from favorites.");
     } catch (e) {
       ctx.notify(msg(e), "error");
     }

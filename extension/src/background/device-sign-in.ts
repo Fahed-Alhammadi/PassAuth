@@ -10,7 +10,7 @@ import { ACCESS_CODE_HEADER, type NewRequestBody, type PollOutcome } from "@web/
 import type { LoginFinishResponse } from "@web/lib/types";
 import { AppError, EXPIRED, UNREACHABLE } from "../shared/errors";
 import type { DeviceSignInStart } from "../shared/types";
-import { ApiError, api, logoutRemote } from "./api";
+import { ApiError, api, forgetFailure, logoutRemote } from "./api";
 import { accountKey, local } from "./storage";
 import { openKeyPage } from "./two-step-key";
 import * as vault from "./vault";
@@ -28,6 +28,8 @@ export async function startDeviceSignIn(email: string): Promise<DeviceSignInStar
   const l = await local.get();
   const account = l.activeId;
   await signedOut(account);
+  // The user is signing in: the server is asked now, also if it didn't answer a moment ago.
+  forgetFailure(l.server);
   return { account, device: await vault.deviceInfo(), rememberToken: l.rememberTokens[accountKey(l.server, email)] ?? null };
 }
 

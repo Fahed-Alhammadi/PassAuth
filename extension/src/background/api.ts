@@ -1,12 +1,14 @@
 /** HTTP client for the configured PassAuth server, with refresh-token rotation. */
 
+import type { PublicConfig } from "@web/lib/api";
+import { readPolicies } from "@web/lib/policies";
 import { oneLine } from "@web/lib/text";
 import { AppError, INSUFFICIENT_STORAGE, QUOTA_EXCEEDED, signedOutError, TWO_STEP_REQUIRED, UNREACHABLE } from "../shared/errors";
 
 /** No server address set for the account yet. */
 const NO_SERVER = "no_server";
 
-import { knownFeatures, local } from "./storage";
+import { knownFeatures, knownLimits, local } from "./storage";
 
 /**
  * A failed API request. `code` is the server's error code (`{error,
@@ -151,12 +153,25 @@ async function refresh(accountId: string): Promise<RefreshResult> {
         body: JSON.stringify({ refresh_token: tokens.refresh }),
         signal: timeoutSignal(),
       });
-      if (r.status === 400 || r.status === 401 || r.status === 403) return "rejected";
+      if (r.status === 400 || r.status === 401 || r.status === 403) {
+        // Refused for the tokens this started from: a new sign-in into the same record meanwhile isn't signed out by it.
+        const current = (await local.account(accountId)).data?.tokens;
+        return current && current.refresh !== tokens.refresh ? "refreshed" : "rejected";
+      }
       if (!r.ok) return "unavailable";
       const j = (await r.json()) as { access_token?: unknown; refresh_token?: unknown };
       if (typeof j.access_token !== "string" || typeof j.refresh_token !== "string" || !j.access_token || !j.refresh_token) return "unavailable";
-      await local.set({ tokens: { access: j.access_token, refresh: j.refresh_token } }, accountId);
-      return "refreshed";
+      const fresh = { access: j.access_token, refresh: j.refresh_token };
+      let now: { access: string; refresh: string } | null | undefined;
+      // Only in place of the tokens this rotation started from: a sign-out (or a new sign-in) meanwhile stays as it is.
+      const written = await local.update((l) => {
+        now = l.accounts[accountId]?.tokens;
+        return now?.refresh === tokens.refresh ? { tokens: fresh } : null;
+      }, accountId);
+      if (written) return "refreshed";
+      // Nobody uses the pair that just arrived: its session ends.
+      void logoutRemote(server, fresh);
+      return now ? "refreshed" : "rejected";
     } catch {
       return "unavailable";
     } finally {
@@ -205,8 +220,10 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
   const accountId = opts.accountId ?? (await local.account()).id;
   // A server too old for this app is never asked for anything (signing out here still ends the session there).
   if (path !== "/auth/logout") await refuseOutdated((await local.account(accountId)).data?.server ?? "");
+  let asked = "";
   const send = async () => {
     const { server, tokens } = (await local.account(accountId)).data ?? { server: "", tokens: null };
+    asked = server;
     if (!server) throw new AppError(NO_SERVER, "Set your PassAuth server address first.", true);
     return fetch(`${server}/api${path}`, {
       ...NO_REDIRECT,
@@ -231,7 +248,10 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
       throw unreachable();
     }
     // 502/503/504: a proxy answered, the server didn't (offline changes wait for these too).
-    reachHook(accountId, res.status < 502 || res.status > 504);
+    const reached = res.status < 502 || res.status > 504;
+    // It answers: its config is asked for again with the next question about it.
+    if (reached) forgetFailure(asked);
+    reachHook(accountId, reached);
     return res;
   };
   let res = await reach();
@@ -262,11 +282,25 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
   return json as T;
 }
 
-/** Best-effort sign-out of an account that isn't active (its own server and tokens). */
-export async function logoutRemote(server: string, tokens: { access: string } | null) {
+/** How long ending a session on the server may take, per request (the account is signed out here already). */
+const LOGOUT_MS = 5_000;
+
+/**
+ * End a session on the server with its own tokens, best effort and never rejecting: the account may be signed out here
+ * already, so nothing is read from storage. An access token lives 15 minutes, so the server often answers 401: then the
+ * refresh token (when given) gets a new one, once, and the sign-out is sent again. Without that the session would stay
+ * listed until its refresh token runs out.
+ */
+export async function logoutRemote(server: string, tokens: { access: string; refresh?: string } | null): Promise<void> {
   if (!server || !tokens) return;
-  // Best effort: the account is signed out here either way; the server ends the session when the token expires.
-  await fetch(`${server}/api/auth/logout`, { ...NO_REDIRECT, method: "POST", headers: { authorization: `Bearer ${tokens.access}`, ...clientHeaders() }, signal: timeoutSignal() }).catch(() => {});
+  const post = (path: string, init: RequestInit & { headers?: Record<string, string> }) =>
+    fetch(`${server}/api${path}`, { ...NO_REDIRECT, method: "POST", ...init, headers: { ...init.headers, ...clientHeaders() }, signal: timeoutSignal(LOGOUT_MS) }).catch(() => null);
+  const logout = (access: string) => post("/auth/logout", { headers: { authorization: `Bearer ${access}` } });
+  const first = await logout(tokens.access);
+  if (first?.status !== 401 || !tokens.refresh) return;
+  const r = await post("/auth/refresh", { headers: { "content-type": "application/json" }, body: JSON.stringify({ refresh_token: tokens.refresh }) });
+  const fresh = r?.ok ? ((await r.json().catch(() => null)) as { access_token?: unknown } | null) : null;
+  if (typeof fresh?.access_token === "string" && fresh.access_token) await logout(fresh.access_token);
 }
 
 /** `GET /api/config` as far as the extension reads it. */
@@ -343,21 +377,24 @@ export async function refuseOutdated(server: string): Promise<void> {
   if (!known?.includes(REQUIRED_FEATURE)) throw unreachable();
 }
 
-/** Whether the active account's server is one this app refuses, as far as known (for the popup's notice). */
-export async function outdatedServer(server: string): Promise<boolean> {
-  return !!server && serverOutdated(await serverInfo(server).catch(() => null));
-}
+/** Whether the active account's server is one this app refuses, as far as its answers to this worker say (for the popup's notice; no request). */
+export const outdatedServer = (server: string): boolean => serverOutdated(lastRead.get(server) ?? null);
 
-/** The feature lists already stored in this worker's lifetime (so a config read doesn't write the same list again). */
+/** What was last read from each server in this worker, whatever its age (`knownServerInfo`). */
+const lastRead = new Map<string, ServerInfo>();
+/** What is already stored per server in this worker's lifetime (so a config read doesn't write the same again). */
 const storedLists = new Map<string, string>();
 
-/** Keep the feature list just read for `server` (`knownFeatures`); a failure is only logged by the caller's chain. */
-async function noteFeatures(server: string, info: ServerInfo): Promise<ServerInfo> {
+/** Keep what was just read for `server`: its feature list (`knownFeatures`) and its longest vault timeout (`knownLimits`). */
+async function noteInfo(server: string, info: ServerInfo): Promise<ServerInfo> {
+  lastRead.set(server, info);
   const list = [...info.features].sort();
-  const text = JSON.stringify(list);
+  const limit = readPolicies({ policies: info.policies } as PublicConfig).maxVaultTimeoutMinutes;
+  const text = JSON.stringify([list, limit]);
   if (storedLists.get(server) !== text) {
     try {
       await knownFeatures.set(server, list);
+      await knownLimits.set(server, limit);
       storedLists.set(server, text);
     } catch {
       /* not stored: asked again with the next config answer */
@@ -365,6 +402,24 @@ async function noteFeatures(server: string, info: ServerInfo): Promise<ServerInf
   }
   return info;
 }
+
+/**
+ * What this browser knows about `server` without asking it: the last answer in this worker, else what an earlier one
+ * stored (the features, and of the policies only the longest vault timeout). Null when it never read one. For what must
+ * show at once (the popup's state, the inline menu); anything that decides whether a server is used asks `serverInfo`.
+ */
+export async function knownServerInfo(server: string): Promise<ServerInfo | null> {
+  if (!server) return null;
+  const last = lastRead.get(server);
+  if (last) return last;
+  const features = await knownFeatures.get(server).catch(() => null);
+  if (!features) return null;
+  const limit = await knownLimits.get(server).catch(() => 0);
+  return { features: new Set(features), policies: { max_vault_timeout_minutes: limit } };
+}
+
+/** What `server` said about itself now, or the last time it answered. */
+export const latestServerInfo = async (server: string): Promise<ServerInfo | null> => (await serverInfo(server)) ?? (await knownServerInfo(server));
 
 const readInfo = (cfg: ServerConfig): ServerInfo => ({
   features: new Set(Array.isArray(cfg.features) ? cfg.features.filter((f): f is string => typeof f === "string") : []),
@@ -379,18 +434,51 @@ const readInfo = (cfg: ServerConfig): ServerInfo => ({
 const INFO_MS = 60 * 60_000;
 const infos = new Map<string, { at: number; p: Promise<ServerInfo | null> }>();
 
+/**
+ * How long a server that didn't answer isn't asked for its config again: a home server without the VPN drops the
+ * packets, so every question would wait the whole timeout. Over sooner when the browser comes online, when the server
+ * answers anything, and at an unlock, a sign-in, a sync by hand or a server change (`forgetFailure`).
+ */
+export const FAILED_MS = 45_000;
+const failures = new Map<string, number>();
+/** Raised by every `forgetFailure`: a request that was on its way then and fails afterwards isn't remembered. */
+let failureEpoch = 0;
+
+/** Ask `server` (default: every one) for its config again with the next question, also if it didn't answer just now. */
+export function forgetFailure(server?: string) {
+  failureEpoch++;
+  if (server === undefined) failures.clear();
+  else failures.delete(server);
+}
+
+const noteFailure = (server: string, epoch: number) => {
+  if (epoch === failureEpoch) failures.set(server, Date.now());
+};
+
+function failedJustNow(server: string): boolean {
+  const at = failures.get(server);
+  if (at === undefined) return false;
+  const age = Date.now() - at;
+  if (age >= 0 && age < FAILED_MS) return true;
+  failures.delete(server);
+  return false;
+}
+
 /** The server's features and policies (cached per server address), or null while no PassAuth server answers there. */
 export function serverInfo(server: string): Promise<ServerInfo | null> {
   const cached = infos.get(server);
   const now = Date.now();
   if (cached && now - cached.at < INFO_MS && now >= cached.at) return cached.p;
+  if (failedJustNow(server)) return Promise.resolve(null);
+  const epoch = failureEpoch;
   const p = serverConfig(server).then((cfg) => {
     if (!cfg) {
-      // Not reachable right now: ask again next time instead of remembering "no features".
+      // Not reachable right now: asked again after a while instead of remembering "no features".
       if (infos.get(server)?.p === p) infos.delete(server);
+      noteFailure(server, epoch);
       return null;
     }
-    return noteFeatures(server, readInfo(cfg));
+    return noteInfo(server, readInfo(cfg));
   });
   infos.set(server, { at: now, p });
   return p;
@@ -405,8 +493,11 @@ export function refreshServerInfo(server: string): Promise<ServerInfo | null> {
   if (!server) return Promise.resolve(null);
   const before = infos.get(server);
   const now = Date.now();
+  forgetFailure(server);
+  const epoch = failureEpoch;
   const p: Promise<ServerInfo | null> = serverConfig(server).then(async (cfg) => {
-    if (cfg) return noteFeatures(server, readInfo(cfg));
+    if (cfg) return noteInfo(server, readInfo(cfg));
+    noteFailure(server, epoch);
     const old = before ? await before.p : null;
     // Unreachable: keep the earlier answer (with its own age), or ask again next time when there was none.
     if (infos.get(server)?.p === p) {
@@ -431,10 +522,10 @@ export function siteIconsShown(wanted: boolean, info: Pick<ServerInfo, "features
   return info.features.has("icons");
 }
 
-/** `siteIconsShown` for `server`, from its cached features. */
+/** `siteIconsShown` for `server`, from what is known of it: the inline menu and the popup never wait for the server here. */
 export async function iconsShown(server: string, wanted: boolean): Promise<boolean> {
   if (!wanted || !server) return false;
-  return siteIconsShown(wanted, await serverInfo(server));
+  return siteIconsShown(wanted, await knownServerInfo(server));
 }
 
 /** The server's API features (none for one that can't be reached right now). */
@@ -444,11 +535,6 @@ export async function serverFeatures(server: string): Promise<ReadonlySet<string
 
 /** Forget what a server supports (its address changed, or it may have been upgraded). */
 export function forgetServerFeatures(server?: string) {
-  if (server) {
-    infos.delete(server);
-    storedLists.delete(server);
-  } else {
-    infos.clear();
-    storedLists.clear();
-  }
+  forgetFailure(server);
+  for (const known of [infos, storedLists, lastRead]) server ? known.delete(server) : known.clear();
 }

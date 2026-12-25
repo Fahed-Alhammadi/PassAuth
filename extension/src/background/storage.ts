@@ -18,7 +18,8 @@
  * - deviceMemory: what this browser remembers per account to notice a rollback (item edit counters, vault manifest
  *   versions and links, when it first saw items in the trash), in the same IndexedDB store under its own key. It is
  *   NOT part of the offline copy: a vault timeout that signs out removes the copy, never this memory.
- * - knownFeatures: per server address, the feature list of the last `/api/config` this browser read.
+ * - knownFeatures, knownLimits: per server address, the feature list and the longest vault timeout of the last
+ *   `/api/config` this browser read.
  */
 import type { Bundle, SyncResponse } from "@web/lib/types";
 import { isSafari } from "../shared/browser";
@@ -162,6 +163,14 @@ const setEntry = (field: "secretKeys" | "rememberTokens", key: string, value: st
     await chrome.storage.local.set({ [field]: map });
   });
 
+/** Whether one of `others` is the account `a` too, as far as its Secret Key and remember-device token go (added twice). */
+export const sharesDevice = (others: Record<string, AccountData>, a: Pick<AccountData, "server" | "email">): boolean =>
+  Object.values(others).some((o) => !!o.server && !!o.email && accountKey(o.server, o.email) === accountKey(a.server, a.email));
+
+/** The same for what is kept by account id (trust and device memory); a record without an id (never opened since 0.12) goes by its email. */
+const sharesMemory = (others: Record<string, AccountData>, a: AccountData): boolean =>
+  Object.values(others).some((o) => o.server === a.server && (o.userId ? o.userId === a.userId : !!o.email && accountKey(o.server, o.email) === accountKey(a.server, a.email)));
+
 export const local = {
   async get(): Promise<LocalData> {
     await migrating;
@@ -225,7 +234,10 @@ export const local = {
       await chrome.storage.local.set({ secretKeys, rememberTokens });
     }),
 
-  /** Remove an account (with what this browser remembers for it); the next remaining one becomes active. */
+  /**
+   * Remove an account (with what this browser remembers for it); the next remaining one becomes active. What another
+   * record of the same account still uses (it was added twice) stays.
+   */
   removeAccount: (id: string) =>
     serial(async () => {
       const raw = (await chrome.storage.local.get(["accounts", "active", "secretKeys", "rememberTokens"])) as Stored;
@@ -233,7 +245,7 @@ export const local = {
       const active = raw.active ?? "";
       const next = active === id ? (Object.keys(rest).find((k) => rest[k]?.tokens) ?? Object.keys(rest)[0] ?? "") : active;
       const patch: Record<string, unknown> = { accounts: rest, active: next };
-      if (gone?.server && gone.email) {
+      if (gone?.server && gone.email && !sharesDevice(rest, gone)) {
         const key = accountKey(gone.server, gone.email);
         const { [key]: _sk, ...secretKeys } = raw.secretKeys ?? {};
         const { [key]: _rt, ...rememberTokens } = raw.rememberTokens ?? {};
@@ -244,7 +256,7 @@ export const local = {
       await chrome.storage.session.remove([`unlocked:${id}`, pinKey(id), `${AVATAR_OPEN_PREFIX}${id}`]);
       await forgetLastUsed(id);
       await syncCache.clear(id);
-      if (gone?.server && gone.userId) {
+      if (gone?.server && gone.userId && !sharesMemory(rest, gone)) {
         await trustMemory.clear(gone.server, gone.userId);
         // What this browser remembered to notice a rollback goes only here: with the account, never at a sign-out.
         await deviceMemory.clear(gone.server, gone.userId);
@@ -291,9 +303,12 @@ export const session = {
   async clear(id?: string) {
     const aid = id ?? (await activeId());
     // With the keys goes what they opened for the popup: the profile picture (a locked account shows its initials).
-    await chrome.storage.session.remove([`unlocked:${aid}`, earlierKey(aid), `${AVATAR_OPEN_PREFIX}${aid}`]);
+    await chrome.storage.session.remove(sessionKeysOf(aid));
   },
 };
+
+/** Every key in the session that belongs to the unlocked account `id`. */
+export const sessionKeysOf = (id: string): string[] => [`unlocked:${id}`, earlierKey(id), `${AVATAR_OPEN_PREFIX}${id}`];
 
 const earlierKey = (id: string) => `earlier:${id}`;
 
@@ -615,5 +630,25 @@ export const knownFeatures = {
     serial(async () => {
       const all = (((await chrome.storage.local.get(FEATURES_KEY)) as Record<string, unknown>)[FEATURES_KEY] as Record<string, string[]> | undefined) ?? {};
       await chrome.storage.local.set({ [FEATURES_KEY]: { ...all, [server]: features } });
+    }),
+};
+
+const LIMITS_KEY = "serverTimeoutLimits";
+
+/**
+ * Per server address, the longest vault timeout (minutes, 0 = none) of the last `/api/config` this browser read: the
+ * popup applies it without waiting for the server.
+ */
+export const knownLimits = {
+  async get(server: string): Promise<number> {
+    const all = ((await chrome.storage.local.get(LIMITS_KEY)) as Record<string, unknown>)[LIMITS_KEY] as Record<string, unknown> | undefined;
+    const limit = all && typeof all === "object" ? all[server] : undefined;
+    return typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : 0;
+  },
+  set: (server: string, minutes: number): Promise<void> =>
+    serial(async () => {
+      const all = (((await chrome.storage.local.get(LIMITS_KEY)) as Record<string, unknown>)[LIMITS_KEY] as Record<string, number> | undefined) ?? {};
+      if ((all[server] ?? 0) === minutes) return;
+      await chrome.storage.local.set({ [LIMITS_KEY]: { ...all, [server]: minutes } });
     }),
 };

@@ -19,6 +19,18 @@ export const GENERATOR_OPTIONS_KEY = "generatorOptions";
  */
 export const FILL_PROBLEM_PREFIX = "fillProblem:";
 
+/**
+ * chrome.storage.local: `true` after "On system lock" was replaced by a timed vault timeout, because this browser never
+ * says when the computer locks (background/policies.ts); gone when the user picks a timeout or dismisses the notice.
+ */
+export const TIMEOUT_REPLACED_KEY = "timeoutReplaced";
+
+/**
+ * chrome.storage.session: the popup's state (`state`) is out of date (a time): the background asked the server after it
+ * had answered from what it knew, and something changed. An open popup loads its state again.
+ */
+export const STATE_CHANGED_KEY = "stateChanged";
+
 /** chrome.storage.session: popup notices dismissed for this browser session, by kind (`policy`, `invitations`), each the key of the set dismissed. */
 export const DISMISSED_KEY = "popupDismissed";
 

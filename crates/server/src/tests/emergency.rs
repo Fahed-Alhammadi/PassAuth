@@ -2197,18 +2197,7 @@ async fn the_contact_learns_whether_the_owner_was_emailed() {
     let ta = token(&app, "oe-a@example.com", "pw-alice-123").await;
     let tb = token(&app, "oe-b@example.com", "pw-bobby-123").await;
     let id = confirmed(&app, &alice, &ta, "oe-b@example.com", &tb).await;
-    state
-        .mailer
-        .configure(Some(&crate::config::SmtpConfig {
-            host: "127.0.0.1".into(),
-            port: 1,
-            username: None,
-            password: None,
-            from: "pa@example.com".into(),
-            from_name: "PassAuth".into(),
-            security: crate::config::SmtpSecurity::Off,
-        }))
-        .unwrap();
+    super::admin_email::email_on(&state, 1);
     let path = format!("/{id}/request");
     let g = ea_ok(&app, &tb, Method::POST, &path, json!(null)).await;
     assert_eq!(g["owner_emailed"], true);

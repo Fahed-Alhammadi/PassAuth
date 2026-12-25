@@ -27,6 +27,8 @@ export interface Draft {
   /** Which editor: `editorKey(route)`. */
   key: string;
   item: Item;
+  /** The version of the item the draft started from (`ItemData.stamp`): what changed since is never overwritten unseen. */
+  base?: string;
   /** A new item's id (kept, so a save tried again after reopening can't add it twice). */
   newId?: string;
 }
@@ -74,7 +76,7 @@ const MAX_DRAFT_CHARS = 512 * 1024;
 function validDraft(d: unknown): Draft | null {
   const x = d as Partial<Draft> | null;
   if (!x || typeof x !== "object" || typeof x.key !== "string" || !x.item || typeof x.item !== "object" || typeof x.item.name !== "string") return null;
-  return { key: x.key, item: x.item, ...(typeof x.newId === "string" && /^[0-9a-f-]{36}$/i.test(x.newId) ? { newId: x.newId } : {}) };
+  return { key: x.key, item: x.item, ...(typeof x.base === "string" ? { base: x.base } : {}), ...(typeof x.newId === "string" && /^[0-9a-f-]{36}$/i.test(x.newId) ? { newId: x.newId } : {}) };
 }
 
 const KINDS = new Set<ItemKind>(["login", "note", "card", "identity", "ssh_key"]);

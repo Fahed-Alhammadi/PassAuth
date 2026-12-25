@@ -7,7 +7,7 @@ import { type FakeChrome, installChrome } from "./chrome";
 import { accountRecord, type FakeServer, fakeServer } from "./fake-server";
 
 const { allowedTimeout, enforceTimeoutPolicy, policyState, timeoutLimit, accountNotices, noteTwoStepRequired, noteTwoStepDone, forgetPolicyState } = await import("../src/background/policies");
-const { apiError, forgetServerFeatures, iconsShown, QUOTA_TEXT, refreshServerInfo, siteIconsShown } = await import("../src/background/api");
+const { apiError, forgetServerFeatures, iconsShown, QUOTA_TEXT, refreshServerInfo, serverInfo, siteIconsShown } = await import("../src/background/api");
 const { getSettings } = await import("../src/background/storage");
 
 let fake: FakeChrome;
@@ -134,11 +134,13 @@ test("website icons: the setting and the server together (servers list `icons` w
   expect(siteIconsShown(true, { features: new Set(["icons"]) })).toBe(true);
   expect(siteIconsShown(true, { features: new Set() }), "the admin turned the icon service off").toBe(false);
   expect(siteIconsShown(false, { features: new Set(["icons"]) })).toBe(false);
-  // From the server's cached features.
+  // From what is known of the server.
   server.features = [...server.features, "icons"];
+  await serverInfo("https://vault.test");
   expect(await iconsShown("https://vault.test", true)).toBe(true);
   expect(await iconsShown("https://vault.test", false)).toBe(false);
   server.features = server.features.filter((f) => f !== "icons");
   forgetServerFeatures();
+  await serverInfo("https://vault.test");
   expect(await iconsShown("https://vault.test", true)).toBe(false);
 });

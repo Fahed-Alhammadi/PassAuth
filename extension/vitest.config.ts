@@ -9,7 +9,7 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
   },
   test: {
-    include: ["test/**/*.test.ts"],
+    include: ["test/**/*.test.{ts,tsx}"],
     environment: "node",
     setupFiles: ["test/setup.ts"],
     restoreMocks: true,

@@ -47,8 +47,10 @@ import * as core from "../wasm/passauth_core";
 import {
   ApiError,
   api,
+  forgetFailure,
   forgetServerFeatures,
   iconsShown,
+  knownServerInfo,
   logoutRemote,
   outdatedServer,
   REDIRECT_TEXT,
@@ -63,6 +65,7 @@ import { AVATAR_FEATURE, avatarSeqOf, avatars, deleteAvatar, refreshAvatar, show
 import { initCore } from "./core";
 import { type DeviceMemory, mergedDeviceMemory, readDeviceMemory } from "./device-memory";
 import { capRevMemory, emptyRevMemory, forgetRev, itemRevOf, noteServed, type RevMemory, readRevMemory, rollbackNotice } from "./item-revs";
+import { stableJson } from "./item-stamp";
 import { forgetLastUsed } from "./last-used";
 import {
   acceptedEntry,
@@ -221,6 +224,8 @@ import {
   type SessionData,
   scratch,
   session,
+  sessionKeysOf,
+  sharesDevice,
   syncCache,
   trustMemory,
 } from "./storage";
@@ -487,11 +492,15 @@ async function secretKeyRequired(l: { activeId: string; secretKeyEnabled?: boole
   return !!b?.secret_key_enabled;
 }
 
+/** The popup's state, from what this browser knows: never a request, so the popup shows at once whatever the server does. */
 export async function state(): Promise<PopupState> {
+  await lockCheck();
   const l = await local.get();
   const s = await session.get();
-  const status = !l.server ? "setup" : !l.tokens ? "logged-out" : s || (account && currentId === l.activeId) ? "unlocked" : "locked";
   const never = l.settings.vaultTimeout === "never";
+  // With "never" the keys may still be on disk only (a browser start): that is unlocked too, the first request loads them.
+  const open = !!s || (!!account && currentId === l.activeId) || (never && !!l.persistedKeys);
+  const status = !l.server ? "setup" : !l.tokens ? "logged-out" : open ? "unlocked" : "locked";
   const accounts: AccountSummary[] = [];
   const pictures = await avatars.many(Object.keys(l.accounts));
   for (const [id, a] of Object.entries(l.accounts)) {
@@ -502,8 +511,8 @@ export async function state(): Promise<PopupState> {
     accounts.push({ id, email: a.email, name: a.name, server: a.server, status: st, ...(avatar ? { avatar } : {}) });
   }
   const avatar = status === "unlocked" ? pictures[l.activeId] : undefined;
+  const info = await knownServerInfo(l.server);
   const waiting = l.activeId ? ((await offlineChanges.get(l.activeId).catch(() => null))?.count ?? 0) : 0;
-  const info = status === "unlocked" || status === "logged-out" ? await serverInfo(l.server) : null;
   const offlineText = status === "unlocked" && account && currentId === l.activeId && offlineGen === generation ? offlineStatus(offline).text : null;
   return {
     status,
@@ -624,6 +633,8 @@ export async function login(email: string, password: string, secretKey?: string)
   await initCore();
   const l = await local.get();
   const server = l.server;
+  // The user is signing in: the server is asked now, also if it didn't answer a moment ago.
+  forgetFailure(server);
   const typed = secretKey?.trim();
   const sk = typed || l.secretKeys[accountKey(server, email)];
   const pre = await prelogin(email);
@@ -706,15 +717,43 @@ export async function sendTwoFactorEmail(token: string) {
   if (pendingStep?.challenge.token === token) pendingStep.emailed = true;
 }
 
+/**
+ * Store the session of a sign-in that just worked, made from the active record `id`, for the account `userId` (as the
+ * core authenticated it), and answer the record it is in: usually `id`. When the account is in this browser already,
+ * under another record, it is never added a second time: the tokens go into that record, which becomes the active one
+ * and keeps its offline copy and offline changes, its older session ends on the server, and the record "Add account"
+ * had just made goes. (Records of one account that are in the list twice from before stay as they are.)
+ */
+async function storeSession(id: string, server: string, userId: string, email: string, tokens: { access: string; refresh: string }): Promise<string> {
+  const { accounts } = await local.get();
+  const own = accounts[id];
+  // Older records may not name their account id: those go by the email.
+  const same = (a: AccountData | undefined) => !!a && a.server === server && (a.userId ? a.userId === userId : !!a.email && accountKey(server, a.email) === accountKey(server, email));
+  const target = same(own) ? id : (Object.keys(accounts).find((o) => o !== id && same(accounts[o])) ?? id);
+  const before = accounts[target]?.tokens ?? null;
+  await local.set({ tokens, email }, target);
+  if (target === id) return id || (await activeId());
+  await local.setActive(target);
+  // Never signed in to: nothing in it is anyone's.
+  if (!own?.email) await local.removeAccount(id);
+  if (before) void logoutRemote(server, before);
+  return target;
+}
+
 async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse, who: { server: string; email: string; secretKey?: string }) {
   let id: string;
   try {
     if (typeof result.access_token !== "string" || typeof result.refresh_token !== "string" || typeof result.email !== "string" || !result.bundle) {
       throw new AppError(FAILED, UNEXPECTED_ANSWER);
     }
-    await local.set({ tokens: { access: result.access_token, refresh: result.refresh_token }, email: result.email });
-    id = await activeId();
-    install(master.unlock(result.bundle), result.bundle, id);
+    const acct = master.unlock(result.bundle);
+    try {
+      id = await storeSession(await activeId(), who.server, meOf(acct), result.email, { access: result.access_token, refresh: result.refresh_token });
+    } catch (e) {
+      acct.free();
+      throw e;
+    }
+    install(acct, result.bundle, id);
   } finally {
     master.free();
   }
@@ -749,14 +788,15 @@ export async function finishDeviceSignIn(account: string, s: DeviceSignIn, typed
   // Only keys the core authenticates against the approval's bundle (round 5: "me" is always an authenticated id).
   const acct = sessionAccount({ accountId: s.accountId, keys: s.keys, bundle: s.bundle });
   if (!acct) throw new Error("The approved sign-in couldn't be opened. Start again.");
+  let id: string;
   try {
-    await local.set({ tokens: { access: s.accessToken, refresh: s.refreshToken }, email: s.email }, account);
+    id = await storeSession(account, l.server, meOf(acct), s.email, { access: s.accessToken, refresh: s.refreshToken });
   } catch (e) {
     acct.free();
     throw e;
   }
-  install(acct, s.bundle, account);
-  noteSecretKey(account, s.bundle);
+  install(acct, s.bundle, id);
+  noteSecretKey(id, s.bundle);
   unlocked(l.server);
   // The Secret Key the approving app sent, kept like one typed here (for unlocking with the master password later):
   // only for the email typed here, and never in place of a different one kept for it (the web vault's rule).
@@ -795,6 +835,7 @@ function openBundle(b: Bundle, password: string, sk: string | undefined): core.A
 export async function unlock(password: string, secretKey?: string) {
   await initCore();
   const l = await local.get();
+  forgetFailure(l.server);
   const id = l.activeId;
   const cached = await syncCache.get(id);
   let fresh: SyncResponse | null = null;
@@ -1225,9 +1266,12 @@ function openVault(id: string, cached?: StoredSync): Promise<void> {
  * to the unlocked account, like a typed login waiting to be saved, goes too.
  * Not called when the service worker merely reloads the keys from the session.
  */
-let keysDropped: (accountId?: string) => void = () => {};
-/** `fn(accountId)`: the keys of that one account went (a lost session); without it, the active account's or every account's. */
-export function setKeysDroppedHandler(fn: (accountId?: string) => void) {
+let keysDropped: (accountId?: string, why?: "lock") => void = () => {};
+/**
+ * `fn(accountId, why)`: the keys of that one account went (a lost session); without it, the active account's or every
+ * account's. `why` "lock": the accounts stay signed in and active (else: signed out, switched, another server).
+ */
+export function setKeysDroppedHandler(fn: (accountId?: string, why?: "lock") => void) {
   keysDropped = fn;
 }
 
@@ -1271,8 +1315,10 @@ export async function logout() {
   await offlineChanges.clear(id);
   await forgetLastUsed(id);
   await avatars.remove([id]);
-  // Signing out forgets this browser for the account: its Secret Key and two-step "remember" token go too.
-  if (server && email) await local.forgetDevice(server, email);
+  // Signing out forgets this browser for the account: its Secret Key and two-step "remember" token go too, unless the
+  // same account is in the list a second time and still needs them.
+  const { [id]: _gone, ...others } = accounts;
+  if (server && email && !sharesDevice(others, { server, email })) await local.forgetDevice(server, email);
   if (Object.values(accounts).filter((a) => a.server).length > 1) await local.removeAccount(id);
   else await local.set({ tokens: null }, id);
 }
@@ -1363,22 +1409,27 @@ export async function cancelAddAccount() {
   await local.removeAccount(activeId);
 }
 
-/** Vault timeout and Lock: lock every account. */
+/**
+ * Vault timeout and Lock: lock every account. The keys leave the session in one call, and the memory is emptied again
+ * once nothing is left to restore from: a restore that started while this ran (it holds the new generation, so it
+ * doesn't notice the lock itself) either finds no keys or is undone here. A lock always wins.
+ */
 export async function lockAll() {
-  keysDropped();
+  keysDropped(undefined, "lock");
   // Before anything else (and before the first await): a restore still on its way sees the new generation and gives up.
   unload();
   restoring = null;
   const { accounts } = await local.get();
   const ids = Object.keys(accounts);
-  for (const id of ids) {
-    await session.clear(id);
-    await scratch.remove(verifiedKey(id));
-  }
   // Where the popup was (an open item, the search) goes with the keys. PIN copies stay: they are what a PIN unlocks.
-  await scratch.remove(POPUP_VIEW_KEY);
-  await matchIndex.clear(ids);
+  const keys = [...ids.flatMap((id) => [...sessionKeysOf(id), verifiedKey(id)]), POPUP_VIEW_KEY];
+  await scratch.remove(keys);
   for (const [id, a] of Object.entries(accounts)) if (a.persistedKeys) await local.set({ persistedKeys: null }, id);
+  unload();
+  restoring = null;
+  // With the timeout "never" such a restore may have put the keys from disk back into the session.
+  await scratch.remove(keys);
+  await matchIndex.clear(ids);
 }
 
 /** Whether any account is unlocked right now (keys in memory or in the session). */
@@ -1396,15 +1447,17 @@ export async function anyUnlocked() {
 export async function logoutAll() {
   const { accounts } = await local.get();
   await lockAll();
+  keysDropped();
+  // Signed out here first; the sessions then end on the servers with the tokens as they were (in the background, all at
+  // once: a server that doesn't answer never holds up the sign-out).
+  for (const [id, a] of Object.entries(accounts)) if (a.tokens) await local.set({ tokens: null }, id);
+  for (const a of Object.values(accounts)) void logoutRemote(a.server, a.tokens);
   await pinCopies.remove(Object.keys(accounts));
   await forgetPolicyState(Object.keys(accounts));
-  for (const [id, a] of Object.entries(accounts)) {
+  for (const id of Object.keys(accounts)) {
     await syncCache.clear(id);
     await forgetLastUsed(id);
     await avatars.remove([id]);
-    if (!a.tokens) continue;
-    await logoutRemote(a.server, a.tokens);
-    await local.set({ tokens: null }, id);
   }
 }
 
@@ -2111,7 +2164,9 @@ async function checkSharing(snap: Snapshot, id: string, mode: "sync" | "open", s
     const server = data?.server ?? "";
     const place: MemoryPlace = { server, userId: legacy.user_id };
     // Unknown (the server can't be reached): never read as "off" for an account that has signed state here.
-    const features = server ? (await serverInfo(server))?.features : undefined;
+    // Opening the offline copy doesn't wait for the server when its features were read before: the next sync checks again.
+    const known = mode === "open" ? await knownServerInfo(server) : null;
+    const features = server ? (known ?? (await serverInfo(server)))?.features : undefined;
     const user = snap.user as SharingUser;
     const rows = snap.vaults as SignedVaultRow[];
     const invitations = snap.invitations as SignedInvitation[];
@@ -3792,18 +3847,6 @@ function withEpoch<T extends object>(body: T, vault: Vault, known: boolean): T &
 }
 
 const isCode = (e: unknown, code: string) => e instanceof ApiError && e.status === 409 && e.code === code;
-
-/** JSON with object keys in a fixed order, so two decryptions of the same item compare equal. */
-function stableJson(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(stableJson).join(",")}]`;
-  if (v && typeof v === "object") {
-    return `{${Object.keys(v)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(v) ?? "null";
-}
 
 /** Same item content, apart from what re-encrypting may change (the format stamp) and the times a create sets. */
 export function sameContent(a: Item, b: Item, ignoreTimes = false): boolean {

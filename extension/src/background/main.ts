@@ -13,7 +13,8 @@
  *   core.ts         the Rust core (WASM), loaded once; site.ts its site logic (matching, the save rule, passkey targets)
  */
 import { DEBUG_KEY, logged, setDebug } from "../shared/log";
-import { setReachHandler, setSessionLostHandler, setTwoStepHandler } from "./api";
+import { touch } from "./activity";
+import { forgetFailure, setReachHandler, setSessionLostHandler, setTwoStepHandler } from "./api";
 import { initBadge, pageStateChanged, refreshBadge } from "./badge";
 import { onClipboardAlarm } from "./clipboard";
 import { onCommand } from "./commands";
@@ -24,9 +25,9 @@ import { ensureLive, LIVE_ALARM, liveAccount, onLiveAlarm, stopLive } from "./li
 import { forgetContextField, onMenuClicked, refreshMenus } from "./menus";
 import { migrate } from "./migrations";
 import { cancelPasskeysInTab } from "./passkey-handler";
-import { noteTwoStepRequired } from "./policies";
+import { noteTwoStepRequired, replaceSystemLock } from "./policies";
 import { onMessage } from "./router";
-import { dropSavesLogged, forgetTab as forgetSaves, onTabUpdated as showPendingSave } from "./save-prompt";
+import { dropSavesLogged, forgetTab as forgetSaves, setSavesChangedHandler, onTabUpdated as showPendingSave } from "./save-prompt";
 import { forgetSignInRequests, refreshSignInRequests } from "./sign-in-requests";
 import { lockCheck, onAlarm, onBrowserStart, onConnect, onIdleState } from "./timeout";
 import { onKeyTabUpdated, onKeyWindowGone, setKeySignInFinisher } from "./two-step-key";
@@ -43,9 +44,14 @@ restrictLocal();
 // Data stored by older versions is moved once (reads wait for it); after that this is one read per worker start.
 void migrate();
 
+// "On system lock" in a browser that never says so: a timed lock instead, with its timer (policies.ts).
+void replaceSystemLock().then((changed) => (changed ? touch(true) : undefined), logged("Replacing the vault timeout on system lock"));
+
 vault.setLockCheck(lockCheck);
-vault.setKeysDroppedHandler((id) => {
-  dropSavesLogged();
+// A login waiting to be saved: the toolbar icon shows a dot.
+setSavesChangedHandler(refreshBadge);
+vault.setKeysDroppedHandler((id, why) => {
+  dropSavesLogged(why);
   void forgetGenerated(id).catch(logged("Forgetting generated passwords"));
   // Lock, sign-out, switch (or this account's session ended): the live-sync socket closes with the keys.
   if (!id || id === liveAccount()) stopLive();
@@ -98,8 +104,11 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   // Offline changes waiting to sync: try again (a sync first, while unlocked).
   if (vault.isOfflineAlarm(alarm.name)) void vault.connectionBack().catch(logged("Sending changes waiting to sync"));
 });
-// Back online: the same.
-(globalThis as { addEventListener?: (type: string, fn: () => void) => void }).addEventListener?.("online", () => void vault.connectionBack().catch(logged("Sending changes waiting to sync")));
+// Back online: the same, and servers that didn't answer are asked again.
+(globalThis as { addEventListener?: (type: string, fn: () => void) => void }).addEventListener?.("online", () => {
+  forgetFailure();
+  void vault.connectionBack().catch(logged("Sending changes waiting to sync"));
+});
 chrome.idle?.onStateChanged.addListener((state) => void onIdleState(state).catch(logged("The vault timeout on system lock")));
 chrome.commands?.onCommand.addListener(onCommand);
 chrome.contextMenus?.onClicked.addListener(onMenuClicked);

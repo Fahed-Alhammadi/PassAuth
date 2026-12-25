@@ -3,9 +3,16 @@
  * (offscreen.html), which also keeps the timer for the clear. Firefox has no offscreen API, but its background is an
  * event page with a DOM: it writes the clipboard itself, and the clear is an alarm (the page can be unloaded while
  * idle, which drops a plain timer).
+ *
+ * With the optional `clipboardRead` permission (Settings → Account security; Chrome and Firefox) the clear first looks whether
+ * the clipboard still holds what PassAuth copied: something the user copied since stays. Without it, or when reading
+ * fails, the clipboard is cleared in any case (the safe side for a password). Chrome's offscreen page keeps the copied
+ * value in its memory for that; Firefox's event page only a salted hash in session storage, for a clear after an unload.
  */
+import { isSafari } from "../shared/browser";
+import { logged } from "../shared/log";
 import type { Message, OffscreenApi } from "../shared/protocol";
-import { getSettings } from "./storage";
+import { getSettings, scratch } from "./storage";
 
 export const CLIPBOARD_ALARM = "clipboard-clear";
 
@@ -62,25 +69,70 @@ function writeHere(text: string) {
   ta.remove();
 }
 
+/** Whether PassAuth may read the clipboard (the user turned it on). Safari has no such permission. */
+const mayRead = async (): Promise<boolean> => !isSafari() && (await chrome.permissions.contains({ permissions: ["clipboardRead"] }).catch(() => false));
+
+const COPIED_KEY = "clipboardCopied";
+/** Counts the copies made here: a clear that was still reading the clipboard then belongs to an older one. */
+let copies = 0;
+
+/** A salted hash of a copied text. Line ends may change on the way through a clipboard, so they don't count. */
+async function hashOf(text: string, salt: string): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt}\n${text.replace(/\r\n?/g, "\n")}`)));
+  return Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The timed clear where the background has a DOM: skipped only when the clipboard surely holds something else by now. */
+async function clearHere() {
+  const mine = copies;
+  const copied = await scratch.get<{ salt: string; hash: string }>(COPIED_KEY).catch(() => undefined);
+  if (copied && (await mayRead())) {
+    const clipboard = (globalThis as { navigator?: { clipboard?: { readText?(): Promise<string> } } }).navigator?.clipboard;
+    const now = await clipboard?.readText?.().catch(() => null);
+    if (typeof now === "string" && (await hashOf(now, copied.salt)) !== copied.hash) return mine === copies ? forgetCopied() : undefined;
+  }
+  if (mine !== copies) return;
+  writeHere("");
+  await forgetCopied();
+}
+
+/** The clear is done: no second one from the alarm (or the timer), which would find something newer. */
+async function forgetCopied() {
+  clearTimeout(clearTimer);
+  await chrome.alarms.clear(CLIPBOARD_ALARM);
+  await scratch.remove(COPIED_KEY);
+}
+
 /** Copy text and clear it after the user's "Clear clipboard" delay. */
 export async function copy(text: string) {
   const { clearClipboard } = await getSettings();
   if (hasDom()) {
+    const mine = ++copies;
     writeHere(text);
     clearTimeout(clearTimer);
     await chrome.alarms.clear(CLIPBOARD_ALARM);
+    // What an earlier copy left for its clear is out of date now.
+    await scratch.remove(COPIED_KEY);
     if (clearClipboard > 0) {
+      if (await mayRead()) {
+        const salt = crypto.randomUUID();
+        const hash = await hashOf(text, salt);
+        // Copied again meanwhile: the hash (and the timer) of the newer copy stand, or its clear would be skipped.
+        if (mine !== copies) return;
+        await scratch.set(COPIED_KEY, { salt, hash });
+      }
+      if (mine !== copies) return;
       // On time while the page stays loaded; the alarm still clears after an unload.
-      clearTimer = setTimeout(() => writeHere(""), clearClipboard * 1000);
+      clearTimer = setTimeout(() => void clearHere().catch(logged("Clearing the clipboard")), clearClipboard * 1000);
       await chrome.alarms.create(CLIPBOARD_ALARM, { delayInMinutes: clearClipboard / 60 });
     }
     return;
   }
   await ensureDocument();
-  await chrome.runtime.sendMessage({ type: "offscreen:copy", text, clearAfter: clearClipboard } satisfies Message<OffscreenApi, "offscreen:copy">);
+  await chrome.runtime.sendMessage({ type: "offscreen:copy", text, clearAfter: clearClipboard, check: await mayRead() } satisfies Message<OffscreenApi, "offscreen:copy">);
 }
 
 /** The clear alarm (Firefox): empties the clipboard. */
 export function onClipboardAlarm(alarm: chrome.alarms.Alarm) {
-  if (alarm.name === CLIPBOARD_ALARM && hasDom()) writeHere("");
+  if (alarm.name === CLIPBOARD_ALARM && hasDom()) void clearHere().catch(logged("Clearing the clipboard"));
 }

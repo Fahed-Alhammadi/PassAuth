@@ -21,7 +21,8 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - System AutoFill on Mac, iPhone and iPad, and autofill on Android
 - Passkeys: create them and sign in with them
 - Verification codes copied after filling
-- Offers to save new logins, update changed passwords, or add a site to a login you already have
+- Offers to save new logins, update changed passwords, or add a site to a login you already have. The browser extension also offers a
+  login you typed while it was locked, once you unlock it
 - Rules for which addresses a login belongs to: base domain, host, starts with, exact or regular expression
 - Logins fill only on the site they were saved for. From the menu inside a page, cards and identities fill only after your
   browser's own dialog asks you to confirm; from the extension's popup they fill at once
