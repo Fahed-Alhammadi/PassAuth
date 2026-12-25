@@ -5,10 +5,12 @@ import { sentence } from "./import-run";
 export const isKeePass = (file: Uint8Array): boolean => [0x03, 0xd9, 0xa2, 0x9a].every((b, i) => file[i] === b);
 
 /**
- * The core stopped in the middle of its work (a WebAssembly trap, which a damaged or crafted file can cause). What the
- * core holds in memory isn't reliable after that, so the page has to be loaded again.
+ * The core stopped in the middle of its work: a WebAssembly trap, or a full call stack (a RangeError, in Firefox an
+ * InternalError), which a damaged or crafted file can cause. The core's own errors are plain Errors. What the core holds
+ * in memory isn't reliable after a crash, so the page has to be loaded again.
  */
-export const isCrash = (e: unknown): boolean => e instanceof WebAssembly.RuntimeError;
+export const isCrash = (e: unknown): boolean =>
+  e instanceof WebAssembly.RuntimeError || e instanceof RangeError || (e instanceof Error && e.name === "InternalError");
 
 /** `keyFile`: whether one was given with a KeePass database. */
 export function importProblem(e: unknown, file: { keePass: boolean; keyFile: boolean }): string {

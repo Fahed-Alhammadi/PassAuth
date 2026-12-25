@@ -175,6 +175,8 @@ export function ImportPage() {
     setStep({ kind: "reading" });
     // Let the "Reading" state paint; KeePass key derivation can take a moment.
     await new Promise((r) => setTimeout(r, 30));
+    // Left meanwhile: the file is wiped already.
+    if (!mounted.current || !bytes.current) return;
     try {
       const res = importFile(bytes.current, pw, keyBytes.current) as { format: string; items: Item[]; warnings: string[] };
       clearBytes();
@@ -203,8 +205,11 @@ export function ImportPage() {
     setKeyName("");
     setError(null);
     try {
-      bytes.current = new Uint8Array(await file.arrayBuffer());
-      setKeePass(isKeePass(bytes.current));
+      const content = new Uint8Array(await file.arrayBuffer());
+      // Left while the file was read: don't keep it.
+      if (!mounted.current) return void content.fill(0);
+      bytes.current = content;
+      setKeePass(isKeePass(content));
     } catch {
       setStep({ kind: "choose" });
       setError("The browser could not read that file. Check that it still exists and that you have permission to open it, then choose it again.");

@@ -546,6 +546,34 @@ test("a KeePass database asks for its password and key file, and opens with the 
   expect(text(".page")).toContain("Review and choose a vault");
 });
 
+test("leaving the Import page while a file is read wipes it and reads nothing", async () => {
+  const read: unknown[] = [];
+  h.readFile = (data) => void read.push(data);
+  const content = new Uint8Array([123, 125]);
+  await open("/import");
+  let loaded = (_: ArrayBuffer) => {};
+  const choose = async (arrayBuffer: () => Promise<ArrayBuffer>) => {
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", { value: [{ name: "export.json", arrayBuffer }], configurable: true });
+    await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+  };
+  const wait = () => act(() => new Promise<void>((r) => setTimeout(r, 60)));
+  // Left before the core starts.
+  await choose(async () => content.buffer);
+  await act(() => router.navigate("/vault/all"));
+  await wait();
+  expect([...content]).toEqual([0, 0]);
+  // Left before the browser has the file.
+  content.set([123, 125]);
+  await act(() => router.navigate("/import"));
+  await choose(() => new Promise((r) => (loaded = r)));
+  await act(() => router.navigate("/vault/all"));
+  loaded(content.buffer);
+  await wait();
+  expect([...content]).toEqual([0, 0]);
+  expect(read).toEqual([]);
+});
+
 test("an import that stopped goes on with the rest under the same ids, and asks before the rest is lost", async () => {
   await chooseFile();
   h.fail.add("Two");

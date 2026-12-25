@@ -19,6 +19,8 @@ describe("importProblem", () => {
     const trap = new WebAssembly.RuntimeError("unreachable");
     expect(isCrash(trap)).toBe(true);
     expect(isCrash(new Error("unreachable"))).toBe(false);
+    expect(isCrash(new RangeError("Maximum call stack size exceeded"))).toBe(true);
+    expect(isCrash(Object.assign(new Error("too much recursion"), { name: "InternalError" }))).toBe(true);
     expect(importProblem(trap, json)).toContain("Reload PassAuth");
     expect(importProblem(trap, json)).not.toContain("nreachable");
   });
