@@ -260,6 +260,21 @@ impl Transfers {
         let saves = std::mem::take(&mut *self.saves.lock().unwrap());
         saves.into_values().for_each(discard);
     }
+
+    /// The app ends: delete the temporary files of saves that didn't finish, or a part of a decrypted file would stay
+    /// behind, hidden, in the folder the user picked. Waits only a moment for a disk that doesn't answer.
+    pub fn delete_unfinished_saves(&self) {
+        let saves = std::mem::take(&mut *self.saves.lock().unwrap());
+        if saves.is_empty() {
+            return;
+        }
+        let (done, deleted) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            saves.into_values().for_each(|save| delete_temp(&save));
+            let _ = done.send(());
+        });
+        let _ = deleted.recv_timeout(Duration::from_secs(2));
+    }
 }
 
 #[tauri::command]
@@ -731,11 +746,14 @@ fn temp_path(target: &Path, id: u64) -> Result<PathBuf, String> {
 
 /// Close a save that won't finish and delete its temporary file.
 fn discard(save: Arc<Mutex<Save>>) {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut save = save.lock().unwrap();
-        save.file = None;
-        let _ = std::fs::remove_file(&save.temp);
-    });
+    tauri::async_runtime::spawn_blocking(move || delete_temp(&save));
+}
+
+/// A piece still on its way to the file then finds the save finished.
+fn delete_temp(save: &Mutex<Save>) {
+    let mut save = save.lock().unwrap();
+    save.file = None;
+    let _ = std::fs::remove_file(&save.temp);
 }
 
 /// Ask where to save `filename` (the system save dialog, suggesting `files::safe_file_name`) and open it for
@@ -1034,6 +1052,38 @@ mod tests {
         // Finishing twice is refused, and touches nothing.
         assert!(finish_save(&mut save).is_err());
         assert!(target.0.exists());
+    }
+
+    #[test]
+    fn nothing_of_an_unfinished_save_is_left_when_the_app_ends() {
+        let transfers = Transfers::new(test_client());
+        let target = TempFile::new("save-quit");
+        std::fs::write(&target.0, b"the file it would replace").unwrap();
+        let mut temps = Vec::new();
+        for id in [1, 2] {
+            let temp = TempFile(temp_path(&target.0, id).unwrap());
+            let mut file = File::create(&temp.0).unwrap();
+            file.write_all(b"half of a decrypted file").unwrap();
+            let save = Save {
+                file: Some(file),
+                temp: temp.0.clone(),
+                target: target.0.clone(),
+                written: 24,
+            };
+            transfers
+                .saves
+                .lock()
+                .unwrap()
+                .insert(id, Arc::new(Mutex::new(save)));
+            temps.push(temp);
+        }
+        transfers.delete_unfinished_saves();
+        assert!(temps.iter().all(|t| !t.0.exists()));
+        assert!(transfers.saves.lock().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read(&target.0).unwrap(),
+            b"the file it would replace"
+        );
     }
 
     /// Sends `head`, then one byte of its body every `every` until the client goes away.

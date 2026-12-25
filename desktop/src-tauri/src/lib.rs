@@ -1235,10 +1235,13 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building PassAuth")
-        .run(|_app, event| match event {
-            RunEvent::Exit => clear_copied_secret(),
+        .run(|app, event| match event {
+            RunEvent::Exit => {
+                clear_copied_secret();
+                app.state::<transfer::Transfers>().delete_unfinished_saves();
+            }
             #[cfg(target_os = "macos")]
-            RunEvent::Reopen { .. } => show_window(_app),
+            RunEvent::Reopen { .. } => show_window(app),
             _ => {}
         });
 }
