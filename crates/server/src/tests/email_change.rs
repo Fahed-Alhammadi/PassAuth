@@ -229,7 +229,7 @@ async fn a_restored_server_goes_on_from_the_number_the_app_knows() {
     let (app, state) = app_with_state().await;
     let a = user(&app, "seq@example.com").await;
     let alice = identity(&app, &a).await;
-    let ask = async |last: Value| {
+    let ask = async |email: &str, last: Value| {
         let reauth = reauth_token(&app, "seq@example.com", PW, &a.t).await;
         call_with(
             &app,
@@ -237,20 +237,23 @@ async fn a_restored_server_goes_on_from_the_number_the_app_knows() {
             "/api/account/email/start",
             Some(&a.t),
             &[("x-reauth-token", &reauth)],
-            json!({ "email": "seq2@example.com", "last_seq": last }),
+            json!({ "email": email, "last_seq": last }),
         )
         .await
     };
-    // Its own count, whatever an app says that is lower or far too high.
+    // Its own count, whatever an app says that is lower or that no number can follow.
     for last in [json!(null), json!(-4), json!(9_007_199_254_740_991_i64)] {
-        let (s, v) = ask(last).await;
+        let (s, v) = ask("seq2@example.com", last).await;
         assert_eq!((s, &v["seq"]), (StatusCode::OK, &json!(1)), "{v}");
     }
-    let (s, started) = ask(json!(7)).await;
+    let (s, started) = ask("seq2@example.com", json!(7)).await;
     assert_eq!((s, &started["seq"]), (StatusCode::OK, &json!(8)));
     let (s, v) = confirm(&app, &a.t, json!(null), signed(&alice, &started)).await;
     assert_eq!((s, &v["seq"]), (StatusCode::OK, &json!(8)), "{v}");
     assert_eq!(count(&state, "SELECT email_seq FROM users").await, 8);
+    // However far behind: the app refuses anything lower, so the address could never change again.
+    let (s, v) = ask("seq3@example.com", json!(50_000)).await;
+    assert_eq!((s, &v["seq"]), (StatusCode::OK, &json!(50_001)), "{v}");
 }
 
 #[tokio::test]

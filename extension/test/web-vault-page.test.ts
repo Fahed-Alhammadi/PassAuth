@@ -640,6 +640,44 @@ test("the question about a running import keeps its words when the import ends m
   expect(text("dialog")).not.toContain("Discard your changes?");
 });
 
+test("everything that closes the vault asks before it stops an import, wherever the button is", async () => {
+  let changed = 0;
+  registerDesktop({
+    version: "1",
+    lockShortcut: "Ctrl+L",
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    changeServer: async () => void changed++,
+  } as never);
+  try {
+    await chooseFile();
+    const go = hold();
+    await click("Import 3 items");
+    await act(async () => void router.navigate("/more"));
+    await click("Leave the page");
+    for (const [path, within, button, action] of [
+      ["/more", ".sidebar", "Lock", "Stop and lock"],
+      ["/more", ".page", "Lock PassAuth", "Stop and lock"],
+      ["/more", ".page", "Sign out", "Stop and sign out"],
+      ["/settings", ".sections-rail", "Sign out", "Stop and sign out"],
+      ["/settings/account", ".page", "Change server…", "Stop and change server"],
+    ]) {
+      await act(async () => void router.navigate(path));
+      const el = all(`${within} button`).find((b) => b.textContent?.includes(button));
+      await act(async () => el?.click());
+      expect([path, button, text("dialog")]).toEqual([path, button, expect.stringContaining("Stop the import?")]);
+      expect(control(action, "dialog")).toBeTruthy();
+      await click("Go back", "dialog");
+    }
+    expect([changed, h.calls.includes("lock"), h.state.status]).toEqual([0, false, "unlocked"]);
+    await click("Change server…");
+    await click("Stop and change server");
+    expect(changed).toBe(1);
+    await go();
+  } finally {
+    registerDesktop(null as never);
+  }
+});
+
 test("the desktop app forgets a deleted account, once its vault is closed", async () => {
   const forgotten: string[] = [];
   registerDesktop({

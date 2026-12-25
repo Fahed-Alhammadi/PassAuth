@@ -907,7 +907,7 @@ function ServerCard({ desktop }: { desktop: DesktopHooks }) {
       <Setting
         title={server.host()}
         control={
-          <button type="button" className="btn" onClick={() => desktop.changeServer()}>
+          <button type="button" className="btn" onClick={() => askEnd("change server", () => void desktop.changeServer())}>
             Change server…
           </button>
         }

@@ -654,7 +654,7 @@ export const OTHER_ADDRESS = "Your server answered with a different address, so 
  * number than the last one they saw, for ever, so one huge number would end this account's address changes.
  */
 export const WRONG_CHANGE_NUMBER = "Your server answered with a change number that can't be right, so nothing was changed. Tell your server's admin.";
-/** How far above the last signed number the next one may be (`SEQ_STEP` on the server): changes that weren't signed count too. */
+/** How far above the last signed number the next one may be: changes that weren't signed count too. */
 const EMAIL_SEQ_STEP = 1000;
 
 /** `account_exists` here is about the new address, not about signing up. */

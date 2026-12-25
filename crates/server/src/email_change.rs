@@ -21,7 +21,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
 use passauth_core::crypto::random_bytes;
-use passauth_core::sharing::{EmailStatement, is_statement_email};
+use passauth_core::sharing::{EmailStatement, MAX_EMAIL_SEQ, is_statement_email};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::AnyConnection;
@@ -37,9 +37,6 @@ use crate::twofactor;
 /// How long a started change waits for its code.
 const CHANGE_TTL: i64 = 600;
 const CODE_ATTEMPTS: i64 = 5;
-/// How far above the own count an app's `last_seq` is believed. The apps don't sign a
-/// number further than this above the last one either.
-const SEQ_STEP: i64 = 1000;
 const STARTS_PER_HOUR: u32 = 5;
 /// Codes sent to one address per hour, whoever asks.
 const STARTS_PER_ADDRESS: u32 = 5;
@@ -172,8 +169,8 @@ struct Start {
 /// `POST /account/email/start {email, last_seq}` with a reauth token: `{email, seq,
 /// code_required, email_sent, email_error}`. `email` is the address as it will be stored
 /// and `seq` its number: what the app signs. A server restored from a backup may have
-/// counted less than the account signed: it goes on from `last_seq` then, or the account's
-/// contacts would ignore the change. The code goes to the new address; without email on this
+/// counted less than the account signed: it goes on from `last_seq` then, however far that
+/// is, or the account's app would refuse every change and its contacts would ignore them. The code goes to the new address; without email on this
 /// server `code_required` is false. A new start replaces the one before.
 async fn start(
     State(state): State<AppState>,
@@ -235,7 +232,7 @@ async fn start(
         .transpose()?;
     require_reauth_or(&state, &user, reauth, REAUTH_FIRST)?;
     let seq = match b.last_seq {
-        Some(last) if last > seq && last - seq <= SEQ_STEP => {
+        Some(last) if last > seq && last < MAX_EMAIL_SEQ as i64 => {
             sqlx::query("UPDATE users SET email_seq = $1 WHERE id = $2 AND email_seq < $1")
                 .bind(last)
                 .bind(id)
