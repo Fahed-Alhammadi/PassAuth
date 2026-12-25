@@ -9,5 +9,7 @@
     "types": ["chrome", "vite/client"]
   },
   "include": ["../test", "../src", "../vitest.config.ts"],
+  // Loads the web vault's pages, which only the web vault's own type check covers.
+  "exclude": ["../test/web-vault-page.test.ts"],
   "references": [{ "path": "./web.json" }]
 }

@@ -12,6 +12,7 @@
 import { ItemEditor } from "@web/components/ItemEditor";
 import { ConfirmDialog } from "@web/components/ui";
 import { patternNote } from "@web/lib/patterns";
+import { totpKeyProblem } from "@web/lib/totp-key";
 import { emptyItem, type Item, type ItemKind, KIND_LABEL, kindOf } from "@web/lib/types";
 import { useEffect, useRef, useState } from "react";
 import { callPopup } from "../shared/protocol";
@@ -36,6 +37,15 @@ export async function newItem(kind: ItemKind, prefill?: Prefill): Promise<Item> 
   }
   if (item.identity && prefill?.username) item.identity.username = prefill.username;
   return item;
+}
+
+/** Under the authenticator key: why it can't make codes (nothing for one that can). */
+function TotpNote({ problem }: { problem: string | null }) {
+  return problem ? (
+    <div className="alert alert-warn small" role="status">
+      {problem}
+    </div>
+  ) : null;
 }
 
 export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?: ItemKind; prefill?: Prefill; draft?: Draft | undefined; ctx: Ctx }) {
@@ -103,6 +113,7 @@ export function EditPage({ id, kind, prefill, draft, ctx }: { id?: string; kind?
             onDirtyChange={(d) => setDirty(d || !!draft)}
             onChange={(item) => saveDraft({ key, item, ...(id ? {} : { newId: newId.current }) })}
             {...(core ? { websiteNote: (url: string, match: Parameters<typeof patternNote>[2]) => patternNote(core, url, match, defaultMatch) } : {})}
+            {...(core ? { totpNote: (key: string) => <TotpNote problem={totpKeyProblem(core.totpCode, key)} /> } : {})}
             onCancel={leave}
             onSave={async (item, vaultId) => {
               if (id) {
