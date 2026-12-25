@@ -10,6 +10,9 @@ import {
   isOutOfStorage,
   isQuotaExceeded,
   nativeFailure,
+  getTokens,
+  renewSession,
+  setTokens,
   signOutSession,
 } from "./api";
 import { server } from "./server";
@@ -83,6 +86,32 @@ describe("error wording", () => {
     expect(isQuotaExceeded(err(403, "quota_exceeded", ""))).toBe(true);
     expect(isOutOfStorage(new Error("insufficient_storage"))).toBe(false);
   });
+});
+
+describe("a token refresh that outlives its session", () => {
+  const real = server.fetch;
+  afterEach(() => {
+    server.fetch = real;
+    setTokens(null);
+  });
+
+  for (const [name, answer] of [
+    ["renewed", () => new Response(JSON.stringify({ access_token: "a2", refresh_token: "r2" }))],
+    ["refused", () => new Response("{}", { status: 401 })],
+  ] as const)
+    it(`${name}: signed out stays signed out, and a new session is left alone`, async () => {
+      for (const next of [null, { access: "new", refresh: "new-r" }]) {
+        let finish!: (r: Response) => void;
+        server.fetch = (() => new Promise<Response>((done) => (finish = done))) as typeof fetch;
+        setTokens({ access: "a1", refresh: "r1" });
+        const renewed = renewSession();
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        setTokens(next);
+        finish(answer());
+        expect(await renewed).toBe("unavailable");
+        expect(getTokens()).toEqual(next);
+      }
+    });
 });
 
 describe("ending a session on the server", () => {

@@ -52,7 +52,9 @@ function write(email: string, list: PendingKey[]): Promise<void> {
 }
 
 /** Keep a new key before the server is asked to use it; resolves once it is stored. */
-export function addPendingKey(email: string, key: string, wrapped: string): Promise<void> {
+export async function addPendingKey(email: string, key: string, wrapped: string): Promise<void> {
+  // Desktop: one from an earlier start may only be in the keychain, and writing the list would lose it.
+  await loadPendingKeys(email);
   return write(email, [{ key, wrapped, at: Date.now() }, ...pendingKeys(email)].slice(0, MAX_PENDING));
 }
 

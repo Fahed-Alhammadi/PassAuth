@@ -78,6 +78,7 @@ import {
   lock,
   login,
   logout,
+  onVaultChange,
   reauth,
   register,
   rememberedSecretKey,
@@ -85,6 +86,7 @@ import {
   secretKeySaved,
   sync as syncNow,
   unlock,
+  usesKeptKey,
 } from "./vault";
 
 const EMAIL = "ada@example.com";
@@ -294,7 +296,11 @@ describe("a new Secret Key and a lost answer", () => {
   it("a wrong master password is still wrong with a pending key", async () => {
     failNext("/auth/register/finish", true);
     await expect(register(EMAIL, "Ada", PASSWORD, true)).rejects.toThrow(NEW_ACCOUNT_UNCONFIRMED);
+    expect(rememberedSecretKey(EMAIL)).toBeNull();
     await expect(login(EMAIL, "something else entirely", null)).rejects.toThrow(WRONG_CREDENTIALS);
+    // The sign-in page then offers the Secret Key field: the pending key may not be the account's.
+    expect(usesKeptKey(EMAIL)).toBe(true);
+    expect(usesKeptKey("someone@example.com")).toBe(false);
     expect(pendingKeys(EMAIL)).toHaveLength(1);
   });
 });
@@ -326,6 +332,21 @@ describe("signing out", () => {
     await done;
     expect(getState()).toMatchObject({ status: "logged-out", signingOut: false });
     expect(h.tokens).toBeNull();
+  });
+});
+
+describe("signing out, step by step", () => {
+  it("never looks like a plain lock, which the desktop app answers by opening the vault again", async () => {
+    await signUp();
+    const seen: string[] = [];
+    const stop = onVaultChange(() => {
+      const s = getState();
+      if (s.status === "locked") seen.push(s.signingOut ? "signing out" : "locked");
+    });
+    await logout();
+    stop();
+    expect(seen).toContain("signing out");
+    expect(seen).not.toContain("locked");
   });
 });
 

@@ -975,6 +975,9 @@ async function signInKeys(email: string, secretKey: string | null): Promise<stri
   return [...pendingKeys(email).map((p) => p.key), ...given];
 }
 
+/** Whether a sign-in without a typed Secret Key uses one kept here, which may not be the account's (any more). */
+export const usesKeptKey = (email: string): boolean => !!rememberedSecretKey(email) || pendingKeys(email).length > 0;
+
 export async function login(email: string, password: string, secretKey: string | null): Promise<LoginOutcome> {
   const { master, result, secretKey: sk } = await opaqueLogin(email, password, await signInKeys(email, secretKey));
   if (sk) rememberSecretKey(email, sk);
@@ -1300,10 +1303,10 @@ export async function restoreUnlocked(accountId: string, keys: Uint8Array) {
 
 /** Fresh proof of the master password for sensitive settings. */
 export async function reauth(password: string): Promise<string> {
-  // Before the first sync of a session (the two-step screen at start-up) the bundle isn't known: the server's
-  // prelogin says whether the Secret Key is needed, and the one this app remembers is used then.
   // A key change whose answer got lost: the server's bundle says whether the account uses the new Secret Key now.
   if (account && bundle && !bundle.secret_key_enabled && pendingKeys(state.email).length) await sync().catch(() => {});
+  // Before the first sync of a session (the two-step screen at start-up) the bundle isn't known: the server's
+  // prelogin says whether the Secret Key is needed, and the one this app remembers is used then.
   const sk = bundle && !bundle.secret_key_enabled ? null : rememberedSecretKey(state.email);
   const { master, result } = await opaqueLogin(state.email, password, sk ? [sk] : [], "reauth");
   master.free();
@@ -1335,8 +1338,10 @@ let signingOut: Promise<void> | null = null;
 
 async function signOutHere() {
   const tokens = getTokens();
-  if (state.status === "unlocked" || account) lock();
+  // Said before the lock: "locked" alone would bring up the unlock page, and the desktop app would open the vault again
+  // with the keys it keeps for "never".
   set({ signingOut: true });
+  if (state.status === "unlocked" || account) lock();
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
     tokens ? signOutSession(tokens).catch(() => {}) : null,

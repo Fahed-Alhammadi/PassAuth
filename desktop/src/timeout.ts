@@ -189,7 +189,8 @@ let retry: number | undefined;
 function maybeRestore(): Promise<void> {
   if (restoring) return restoring;
   clearTimeout(retry);
-  if (effective() !== "never" || getState().status !== "locked") return Promise.resolve();
+  // Signing out locks first: the vault must not open again meanwhile.
+  if (effective() !== "never" || getState().status !== "locked" || getState().signingOut) return Promise.resolve();
   const raw = secretStore.get(KEYS_KEY);
   if (!raw) return Promise.resolve();
   restoring = (async () => {

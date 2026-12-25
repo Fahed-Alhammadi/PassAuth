@@ -177,17 +177,20 @@ async function refresh(): Promise<RefreshResult> {
       return "refreshed";
     }
     if (!tokens) return "rejected";
+    const sent = tokens.refresh;
     try {
       const r = await server.fetch(server.apiUrl("/auth/refresh"), {
         method: "POST",
         headers: { "content-type": "application/json", "x-passauth-client": clientId() },
-        body: JSON.stringify({ refresh_token: tokens.refresh }),
+        body: JSON.stringify({ refresh_token: sent }),
       });
+      // Signed out (and maybe in again) while the answer was on its way: it says nothing about the session held now, so
+      // it neither brings the old one back nor ends the new one.
+      if (tokens?.refresh !== sent) return "unavailable";
       if (r.status === 400 || r.status === 401 || r.status === 403) return "rejected";
       if (!r.ok) return "unavailable";
       const j = (await r.json()) as { access_token: string; refresh_token: string };
-      // Signed out while the answer was on its way: the session isn't brought back.
-      if (!tokens) return "rejected";
+      if (tokens?.refresh !== sent) return "unavailable";
       setTokens({ access: j.access_token, refresh: j.refresh_token });
       return "refreshed";
     } catch {

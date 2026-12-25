@@ -1034,7 +1034,6 @@ function SecurityTab() {
           </p>
         </ConfirmPassword>
       )}
-
     </>
   );
 }
@@ -2051,7 +2050,14 @@ function VaultCard({ vault, count }: { vault: Vault; count: number }) {
 
       {/* Who signed a vault shared with this account, to compare and mark as verified (managers have the members list). */}
       {!canManage && vault.trust?.kind === "signed" && vault.trust.signer && !vault.trust.signer.deleted && !vault.trust.signer.verified && (
-        <SignerTrust signer={vault.trust.signer} />
+        <div className="field">
+          <span>{signerText(vault.trust.signer)}</span>
+          {vault.trust.signer.listedAs && <span className="field-hint">{vault.trust.signer.listedAs}</span>}
+          <div className="row row-wrap">
+            {/* By the pins now: the check that pinned a new signer still says "new". */}
+            <PersonTrust identity={vault.trust.signer.identity} email={vault.trust.signer.email} />
+          </div>
+        </div>
       )}
 
       {open && canManage && <VaultManager vault={vault} count={count} />}

@@ -25,6 +25,7 @@ import {
   verifyTwoFactor,
   type TwoStepOutcome,
   verifyTwoFactorPasskey,
+  usesKeptKey,
   WRONG_CREDENTIALS,
 } from "../lib/vault";
 import { webauthnSupported } from "../lib/webauthn";
@@ -150,7 +151,7 @@ export function LoginPage() {
         setError("This account uses a Secret Key. Enter it from your Emergency Kit.");
       } else if (hasErrorCode(err, "email_not_verified")) {
         setError("Confirm your email address first. Check your inbox for the verification link.");
-      } else if (msg === WRONG_CREDENTIALS && remembered) {
+      } else if (msg === WRONG_CREDENTIALS && !typed && usesKeptKey(email)) {
         // The Secret Key saved in this browser may be an old one (it changes with the master password).
         setNeedSecretKey(true);
         setError("Wrong master password or Secret Key. If your Secret Key changed on another device, enter the new one from your Emergency Kit.");
