@@ -52,6 +52,13 @@ const PROGRESS_STEP: u64 = 256 * 1024;
 /// No byte moving (to the server, from it, or from the webview) for this long ends a transfer. The server drops an
 /// upload that stalls for a minute too.
 const STALL: Duration = Duration::from_secs(60);
+/// The same for the bytes of an upload on their way to the server. Longer, because the app only sees them leave in
+/// steps: the next ones are asked for once the connection has passed on all it holds (up to about 400 KB, and what the
+/// system keeps for sending), which takes a slow line a while.
+const UPLOAD_STALL: Duration = Duration::from_secs(120);
+/// A piece goes to the connection in parts of this size, so a slow line shows that it moves long before the whole
+/// piece is out.
+const UPLOAD_FRAME: usize = 16 * 1024;
 /// From the last byte of an upload to the server's answer (it stores the file before it answers).
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often waits check whether the request ended or stalled meanwhile.
@@ -212,7 +219,8 @@ async fn answer_of(
 /// Transfers in progress, by id (one sequence for uploads, downloads and saves).
 pub struct Transfers {
     /// Like `Server::client` (no redirects, same TLS and proxy) but without the 30 s total timeout, which a large file
-    /// would outlast: transfers time out when nothing moves instead (`STALL`, `ANSWER_TIMEOUT`, `API_TIMEOUT` to answer).
+    /// would outlast: transfers time out when nothing moves instead (`STALL`, `UPLOAD_STALL`, `ANSWER_TIMEOUT`,
+    /// `API_TIMEOUT` to answer).
     client: reqwest::Client,
     next: AtomicU64,
     uploads: Mutex<HashMap<u64, Upload>>,
@@ -292,14 +300,17 @@ struct Activity {
     last: AtomicU64,
     /// The body has ended: the connection has every byte, the server's answer is next.
     done: AtomicBool,
+    /// How long nothing may move (`UPLOAD_STALL`).
+    stall: Duration,
 }
 
 impl Activity {
-    fn new() -> Self {
+    fn new(stall: Duration) -> Self {
         Self {
             start: Instant::now(),
             last: AtomicU64::new(0),
             done: AtomicBool::new(false),
+            stall,
         }
     }
 
@@ -313,7 +324,7 @@ impl Activity {
         self.touch();
     }
 
-    /// How long a wait for the answer may go on now: until the body stalls, or until the answer is late.
+    /// Whether waiting is over: the body stalls, or the answer is late.
     fn overdue(&self) -> bool {
         let idle = self
             .start
@@ -322,7 +333,7 @@ impl Activity {
         let limit = if self.done.load(Ordering::Relaxed) {
             ANSWER_TIMEOUT
         } else {
-            STALL
+            self.stall
         };
         idle >= limit
     }
@@ -332,13 +343,16 @@ impl Activity {
 /// as `Content-Length`; hyper refuses a body that ends short or runs over).
 struct UploadBody {
     queue: mpsc::Receiver<Vec<u8>>,
+    /// What is left of the piece going out (`UPLOAD_FRAME` at a time).
+    piece: Bytes,
     size: u64,
     sent: u64,
     reported: u64,
     progress: Channel<u64>,
     activity: Arc<Activity>,
-    /// The webview hasn't handed over the next piece for `STALL`: it has gone (a reload), end the request.
-    idle: Pin<Box<Sleep>>,
+    /// Runs while the connection waits for the webview's next piece: none for `STALL` means that the webview has gone
+    /// (a reload), and the request ends.
+    idle: Option<Pin<Box<Sleep>>>,
 }
 
 impl UploadBody {
@@ -350,12 +364,13 @@ impl UploadBody {
     ) -> Self {
         Self {
             queue,
+            piece: Bytes::new(),
             size,
             sent: 0,
             reported: 0,
             progress,
             activity,
-            idle: Box::pin(tokio::time::sleep(STALL)),
+            idle: None,
         }
     }
 
@@ -377,29 +392,35 @@ impl http_body::Body for UploadBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
         let this = self.get_mut();
-        match this.queue.poll_recv(cx) {
-            Poll::Ready(Some(piece)) => {
-                this.report(false);
-                this.sent += piece.len() as u64;
-                this.activity.touch();
-                this.idle
-                    .as_mut()
-                    .reset(tokio::time::Instant::now() + STALL);
-                Poll::Ready(Some(Ok(Frame::data(Bytes::from(piece)))))
+        if this.piece.is_empty() {
+            match this.queue.poll_recv(cx) {
+                Poll::Ready(Some(piece)) => {
+                    this.piece = Bytes::from(piece);
+                    this.idle = None;
+                }
+                Poll::Ready(None) => {
+                    this.report(true);
+                    this.activity.finish();
+                    return Poll::Ready(None);
+                }
+                Poll::Pending => {
+                    let idle = this
+                        .idle
+                        .get_or_insert_with(|| Box::pin(tokio::time::sleep(STALL)));
+                    return idle.as_mut().poll(cx).map(|()| {
+                        Some(Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "the app stopped handing over the file",
+                        )))
+                    });
+                }
             }
-            Poll::Ready(None) => {
-                this.report(true);
-                this.activity.finish();
-                Poll::Ready(None)
-            }
-            Poll::Pending => match this.idle.as_mut().poll(cx) {
-                Poll::Ready(()) => Poll::Ready(Some(Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the app stopped handing over the file",
-                )))),
-                Poll::Pending => Poll::Pending,
-            },
         }
+        this.report(false);
+        let frame = this.piece.split_to(this.piece.len().min(UPLOAD_FRAME));
+        this.sent += frame.len() as u64;
+        this.activity.touch();
+        Poll::Ready(Some(Ok(Frame::data(frame))))
     }
 
     fn size_hint(&self) -> SizeHint {
@@ -442,7 +463,7 @@ pub async fn upload_start(
     headers.insert(CONTENT_LENGTH, HeaderValue::from(size));
     // One piece waits while the connection sends the one before: the webview stays at most two pieces ahead.
     let (pieces, queue) = mpsc::channel(1);
-    let activity = Arc::new(Activity::new());
+    let activity = Arc::new(Activity::new(UPLOAD_STALL));
     let body = UploadBody::new(queue, size, on_progress, activity.clone());
     let request = transfers
         .client
@@ -482,16 +503,24 @@ pub async fn upload_chunk(
     request: Request<'_>,
 ) -> Result<bool, String> {
     let id = transfer_id(&request)?;
-    let piece = piece(request.body())?;
-    let (pieces, abort, host) = {
+    hand_over(&transfers, id, piece(request.body())?).await
+}
+
+/// Wait for room in upload `id`'s queue as long as its bytes move, however slowly.
+async fn hand_over(transfers: &Transfers, id: u64, piece: Vec<u8>) -> Result<bool, String> {
+    let (pieces, abort, activity, host) = {
         let mut uploads = transfers.uploads.lock().unwrap();
         let upload = uploads.get_mut(&id).ok_or("unknown transfer")?;
         let pieces = upload.pieces.clone().ok_or("the upload has finished")?;
         upload.accepted = within(upload.accepted, piece.len(), upload.size)
             .ok_or("the app handed over more bytes than it announced")?;
-        (pieces, upload.abort.clone(), upload.host.clone())
+        (
+            pieces,
+            upload.abort.clone(),
+            upload.activity.clone(),
+            upload.host.clone(),
+        )
     };
-    let started = Instant::now();
     loop {
         if abort.is_finished() {
             return Ok(false);
@@ -503,7 +532,7 @@ pub async fn upload_chunk(
             }
             // The body is gone: the request has ended.
             Ok(Err(_)) => return Ok(false),
-            Err(_) if started.elapsed() >= STALL => {
+            Err(_) if activity.overdue() => {
                 transfers.cancel(id);
                 return Err(too_slow(&host));
             }
@@ -519,6 +548,10 @@ pub async fn upload_finish(
     transfers: State<'_, Transfers>,
     id: u64,
 ) -> Result<ApiResponse, String> {
+    finish(&transfers, id).await
+}
+
+async fn finish(transfers: &Transfers, id: u64) -> Result<ApiResponse, String> {
     let (mut answer, activity, host) = {
         let mut uploads = transfers.uploads.lock().unwrap();
         let upload = uploads.get_mut(&id).ok_or("unknown transfer")?;
@@ -1181,7 +1214,7 @@ mod tests {
                 queue,
                 size,
                 Channel::new(|_| Ok(())),
-                Arc::new(Activity::new()),
+                Arc::new(Activity::new(UPLOAD_STALL)),
             );
             let request = test_client()
                 .put(api_url(&base, "/attachments/a1").unwrap())
@@ -1251,18 +1284,21 @@ mod tests {
                 Ok(())
             });
             let (tx, queue) = mpsc::channel(1);
-            let activity = Arc::new(Activity::new());
+            let activity = Arc::new(Activity::new(UPLOAD_STALL));
             let size = PROGRESS_STEP * 2 + 5;
             let mut body = UploadBody::new(queue, size, progress, activity.clone());
             assert_eq!(http_body::Body::size_hint(&body).exact(), Some(size));
 
-            let mut frames = Vec::new();
             for len in [PROGRESS_STEP, PROGRESS_STEP, 5] {
                 tx.send(vec![9u8; len as usize]).await.unwrap();
-                let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await;
-                frames.push(frame.unwrap().unwrap().into_data().unwrap().len() as u64);
+                let mut left = len;
+                while left > 0 {
+                    let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await;
+                    let sent = frame.unwrap().unwrap().into_data().unwrap().len() as u64;
+                    assert_eq!(sent, left.min(UPLOAD_FRAME as u64));
+                    left -= sent;
+                }
             }
-            assert_eq!(frames, [PROGRESS_STEP, PROGRESS_STEP, 5]);
             assert_eq!(http_body::Body::size_hint(&body).exact(), Some(0));
             assert!(!activity.done.load(Ordering::Relaxed));
             drop(tx);
@@ -1277,6 +1313,84 @@ mod tests {
                 *reported.lock().unwrap(),
                 [PROGRESS_STEP, PROGRESS_STEP * 2, size]
             );
+        });
+    }
+
+    /// An upload whose connection takes `rate` bytes a second (0: nothing at all), and ends when nothing moved for
+    /// `stall`.
+    fn upload_over(transfers: &Transfers, size: u64, stall: Duration, rate: u32) -> u64 {
+        let (pieces, queue) = mpsc::channel(1);
+        let activity = Arc::new(Activity::new(stall));
+        let mut body = UploadBody::new(queue, size, Channel::new(|_| Ok(())), activity.clone());
+        let answer = tauri::async_runtime::spawn(async move {
+            if rate == 0 {
+                std::future::pending::<()>().await;
+            }
+            while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+                let bytes = frame.map_err(|e| e.to_string())?.into_data().unwrap().len();
+                tokio::time::sleep(Duration::from_secs(bytes as u64) / rate).await;
+            }
+            Ok(ApiResponse {
+                status: 200,
+                headers: HashMap::new(),
+                body: body.sent.to_string(),
+            })
+        });
+        let id = transfers.next_id();
+        transfers.uploads.lock().unwrap().insert(
+            id,
+            Upload {
+                pieces: Some(pieces),
+                abort: answer.inner().abort_handle(),
+                answer: Some(answer),
+                size,
+                accepted: 0,
+                activity,
+                host: "vault.example.com".into(),
+            },
+        );
+        id
+    }
+
+    #[test]
+    fn a_slow_upload_goes_on_while_its_bytes_move() {
+        const PIECE: usize = 1024 * 1024;
+        let transfers = Transfers::new(test_client());
+        tauri::async_runtime::block_on(async {
+            // A piece takes at least 3 s, twice as long as nothing may move.
+            let stall = Duration::from_millis(1500);
+            let id = upload_over(&transfers, 3 * PIECE as u64, stall, PIECE as u32 / 3);
+            let started = Instant::now();
+            for _ in 0..3 {
+                assert_eq!(hand_over(&transfers, id, vec![7; PIECE]).await, Ok(true));
+            }
+            // The third had to wait until the first was out.
+            assert!(started.elapsed() > 2 * stall);
+            let answer = finish(&transfers, id).await.unwrap();
+            assert_eq!(answer.body, (3 * PIECE).to_string());
+        });
+    }
+
+    #[test]
+    fn an_upload_ends_when_nothing_moves() {
+        let transfers = Transfers::new(test_client());
+        tauri::async_runtime::block_on(async {
+            let stall = Duration::from_millis(500);
+            let slow = too_slow("vault.example.com");
+            // While handing over a piece the queue has no room for…
+            let id = upload_over(&transfers, 30, stall, 0);
+            assert_eq!(hand_over(&transfers, id, vec![7; 10]).await, Ok(true));
+            assert_eq!(
+                hand_over(&transfers, id, vec![7; 10]).await,
+                Err(slow.clone())
+            );
+            assert!(transfers.uploads.lock().unwrap().is_empty());
+            // …and while waiting for the answer.
+            let id = upload_over(&transfers, 10, stall, 0);
+            assert_eq!(hand_over(&transfers, id, vec![7; 10]).await, Ok(true));
+            let answer = finish(&transfers, id).await;
+            assert_eq!(answer.map(|a| a.status), Err(slow));
+            assert!(transfers.uploads.lock().unwrap().is_empty());
         });
     }
 
