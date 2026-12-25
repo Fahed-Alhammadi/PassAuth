@@ -200,7 +200,7 @@ fun AppRoot(graph: AppGraph, state: AppState, activity: MainActivity) {
             }.let { }
         }
     }
-    val leave = remember { LeaveGuard() }
+    val leave = remember { LeaveGuard { notify("Wait until PassAuth finishes.") } }
     var route by rememberSaveable(state.activeId, stateSaver = RouteSaver) { mutableStateOf<Route>(Route.Vault) }
     val ctx = UiCtx(graph, state, activity, scope, notify, { route = it }, warn, leave)
     LaunchedEffect(state.status, state.twoStepRequired) { if (state.status != Status.Unlocked || state.twoStepRequired) route = Route.Vault }

@@ -5,6 +5,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.ui.unit.dp
 import io.passauth.app.data.Item
 import io.passauth.app.data.ItemKind
+import io.passauth.app.data.LockManager
 import io.passauth.app.data.Login
 import io.passauth.app.data.LoginUrl
 import io.passauth.app.data.ManifestState
@@ -16,6 +17,7 @@ import io.passauth.app.data.Trash
 import io.passauth.app.data.Unreachable
 import io.passauth.app.data.UrlMatch
 import io.passauth.app.data.VaultInfo
+import io.passauth.app.data.VaultTimeout
 import io.passauth.app.data.WebsiteMatching
 import io.passauth.app.data.setupText
 import io.passauth.app.data.failedResponse
@@ -65,6 +67,33 @@ class ScreenRulesTest {
         guard.leave { left++ }
         guard.reset()
         assertNull("a locked form asks nothing", guard.asking)
+    }
+
+    @Test
+    fun aFormStaysWhileItIsBeingSaved() {
+        var told = 0
+        val guard = LeaveGuard { told++ }
+        var left = 0
+        guard.changed = true
+        guard.busy = true
+        guard.leave { left++ }
+        assertEquals("a failed save would find its text gone", 0, left)
+        assertEquals(1, told)
+        assertNull("nothing to discard while it is saved", guard.asking)
+        guard.reset()
+        guard.leave { left++ }
+        assertEquals("saved: the way is free", 1, left)
+    }
+
+    @Test
+    fun onlyImmediatelyLocksOnLeavingAndOnlyItGetsTheGrace() {
+        assertEquals(0L, LockManager.lockAfterLeaving(VaultTimeout.Immediately, grace = -5))
+        assertEquals(120_000L, LockManager.lockAfterLeaving(VaultTimeout.Immediately, grace = 120_000))
+        // A file opened in another app must not lock a vault that stays open for 15 minutes after two.
+        for (t in VaultTimeout.entries - VaultTimeout.Immediately) {
+            assertNull(t.label, LockManager.lockAfterLeaving(t, grace = 120_000))
+            assertNull(t.label, LockManager.lockAfterLeaving(t, grace = 0))
+        }
     }
 
     @Test

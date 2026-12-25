@@ -7,6 +7,9 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -14,7 +17,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.passauth.app.ui.UiCtx
@@ -85,8 +90,9 @@ fun PushSettingsRow(ctx: UiCtx) {
     val context = LocalContext.current
     val permission = rememberNotificationPermission(ctx) { ok -> if (ok) ctx.turnedOn() }
     val on = available && PushRules.switchOn(ctx.state.settings.signInNotifications, permission.access)
-    // Not known yet for this account: ask its server now.
-    LaunchedEffect(ctx.state.activeId) { if (ctx.state.pushOffered == null) runCatching { ctx.repo.features() } }
+    // Not known yet for this account: ask its server now, and again with "Try again".
+    var ask by remember { mutableIntStateOf(0) }
+    LaunchedEffect(ctx.state.activeId, ask) { if (ctx.state.pushOffered == null) runCatching { ctx.repo.features() } }
     val off = PushRules.offReason(available, ctx.state.pushOffered)
     ToggleRow(
         "Sign-in request notifications",
@@ -112,4 +118,7 @@ fun PushSettingsRow(ctx: UiCtx) {
         // On stays switchable: the phone's other accounts may be on servers that send them.
         enabled = on || off == null,
     )
+    if (available && !on && ctx.state.pushOffered == null) {
+        TextButton(onClick = { ask++ }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Try again") }
+    }
 }

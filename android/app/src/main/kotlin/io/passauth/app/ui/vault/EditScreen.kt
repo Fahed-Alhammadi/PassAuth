@@ -1,6 +1,5 @@
 package io.passauth.app.ui.vault
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -220,9 +219,8 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
     }
 
     val leave = { done(entry?.id) }
-    val askLeave = { if (busy) ctx.notify("Wait until PassAuth finishes.") else ctx.leave.leave(leave) }
-    GuardChanges(ctx.leave, draft.changed && !busy, "this item", leave)
-    BackHandler(enabled = busy) { ctx.notify("Wait until PassAuth finishes.") }
+    val askLeave = { ctx.leave.leave(leave) }
+    GuardChanges(ctx.leave, draft.changed, busy, "this item", leave)
     if (generating) GeneratorSheet(ctx, { generating = false }) { p -> login { it.copy(password = p) } }
     if (badKey != null) {
         DecisionSheet(

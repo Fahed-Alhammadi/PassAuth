@@ -360,10 +360,10 @@ private fun SendEditor(ctx: UiCtx, send: OwnedSend?, limits: Sends.Limits, onClo
     // What the form started with: anything else is asked about before it is lost.
     val form = SendForm(name, text, passwordMode == PasswordMode.Remove || password.isNotEmpty(), views, deletion, deletionAt, expiry, expiryAt, hideEmail, disabled)
     val start = remember { form }
-    val changed = !busy && loaded.let { it != null && form != start.copy(name = it.first, text = it.second) }
-    val close = { if (!busy) ctx.leave.leave(onClose) }
+    val changed = loaded.let { it != null && form != start.copy(name = it.first, text = it.second) }
+    val close = { ctx.leave.leave(onClose) }
     BackHandler(onBack = close)
-    GuardChanges(ctx.leave, changed, "this Send", onClose)
+    GuardChanges(ctx.leave, changed, busy, "this Send", onClose)
 
     LaunchedEffect(send?.id) {
         val s = send ?: return@LaunchedEffect
