@@ -1,7 +1,8 @@
 // Checks the addons.mozilla.org API key (secrets AMO_JWT_ISSUER / AMO_JWT_SECRET): signs in and prints the account
 // and, if it exists yet, the PassAuth add-on's listing status. Uploads nothing. Run by extension.yml's manual run.
 // Usage: AMO_JWT_ISSUER=… AMO_JWT_SECRET=… node scripts/amo-check.mjs
-//        … node scripts/amo-check.mjs --has X.Y.Z   (exit 0: that version is uploaded; 3: it isn't; else: no answer)
+//        … node scripts/amo-check.mjs --has X.Y.Z   (exit 0: that version is uploaded with its source; 3: it isn't;
+//        else: no answer, or its source archive is missing)
 import { createHmac, randomUUID } from "node:crypto";
 import { GECKO_ID } from "../extension/firefox-manifest.mjs";
 
@@ -24,6 +25,12 @@ if (process.argv[2] === "--has") {
   // "v": look it up as a version number, never as an id.
   const res = await get(`/addons/addon/${encodeURIComponent(GECKO_ID)}/versions/v${encodeURIComponent(version)}/`);
   if (!res.ok && res.status !== 404) throw new Error(`AMO didn't say whether ${version} is uploaded: HTTP ${res.status}`);
+  // web-ext sends the source archive after it made the version. If that failed, the version is there without it, and a
+  // rerun must not call that done: AMO can't review a bundled add-on without its source.
+  if (res.ok && (await res.json()).source === null) {
+    console.error(`::error::Version ${version} is on addons.mozilla.org without its source archive. Add it there by hand: Developer Hub, the add-on, Manage Status & Versions, ${version}. The archive is in this run's artifact.`);
+    process.exit(1);
+  }
   console.log(res.ok ? `Version ${version} is already on addons.mozilla.org` : `Version ${version} isn't on addons.mozilla.org yet`);
   process.exit(res.ok ? 0 : 3);
 }
