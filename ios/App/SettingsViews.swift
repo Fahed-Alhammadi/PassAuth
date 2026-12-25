@@ -373,11 +373,11 @@ private struct AccountPage: View {
                 .accessibilityIdentifier("account.lock")
             Button(role: .destructive) { confirmLogout = true } label: { Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right").foregroundStyle(Color.paDanger) }
                 .accessibilityIdentifier("logout")
+                .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
         } footer: {
             Text("Locking keeps the encrypted vault on this device. Signing out removes it.")
         }
         .paRow()
-        .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
         Section {
             NavigationLink {
                 DeleteAccountPage()

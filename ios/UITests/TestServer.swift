@@ -80,9 +80,10 @@ final class TestServer {
     }
 
     /// Sign in (with the authenticator code when two-step login is on).
-    func login(email: String, password: String, totpSecret: String? = nil) async throws -> Session {
+    func login(email: String, password: String, totpSecret: String? = nil, secretKey: String? = nil) async throws -> Session {
         let pre = try await call("POST", "/auth/prelogin", ["email": email])
-        let master = try deriveMasterKeys(password: password, secretKey: nil, accountId: pre["account_id"] as! String, kdfJson: try text(pre["kdf"]), secretKeyRequired: false)
+        let master = try deriveMasterKeys(password: password, secretKey: secretKey, accountId: pre["account_id"] as! String, kdfJson: try text(pre["kdf"]),
+                                          secretKeyRequired: secretKey != nil)
         let start = try opaqueLoginStart(master: master)
         let resp = try await call("POST", "/auth/login/start", ["email": email, "message": start.message])
         let fin = try opaqueLoginFinish(state: start.state, master: master, response: resp["message"] as! String)
@@ -102,9 +103,10 @@ final class TestServer {
 
     /// A reauth token for `s` (the master password again, `purpose: "reauth"`), as turning on
     /// two-step login needs (`x-reauth-token`).
-    func reauth(_ s: Session) async throws -> String {
+    func reauth(_ s: Session, secretKey: String? = nil) async throws -> String {
         let pre = try await call("POST", "/auth/prelogin", ["email": s.email])
-        let master = try deriveMasterKeys(password: s.password, secretKey: nil, accountId: pre["account_id"] as! String, kdfJson: try text(pre["kdf"]), secretKeyRequired: false)
+        let master = try deriveMasterKeys(password: s.password, secretKey: secretKey, accountId: pre["account_id"] as! String, kdfJson: try text(pre["kdf"]),
+                                          secretKeyRequired: secretKey != nil)
         let start = try opaqueLoginStart(master: master)
         let resp = try await call("POST", "/auth/login/start", ["email": s.email, "message": start.message])
         let fin = try opaqueLoginFinish(state: start.state, master: master, response: resp["message"] as! String)
@@ -136,6 +138,15 @@ final class TestServer {
         try await call("POST", "/account/2fa/totp/enable", ["code": c.code], session: s, headers: ["x-reauth-token": token])
         try await Task.sleep(nanoseconds: (UInt64(c.remaining) + 1) * 1_000_000_000)
         return secret
+    }
+
+    /// Change the account's email address as the web vault does (a server without email: no code).
+    func changeEmail(_ s: Session, to email: String, secretKey: String?) async throws {
+        let started = try await call("POST", "/account/email/start", ["email": email], session: s, headers: ["x-reauth-token": try await reauth(s, secretKey: secretKey)])
+        let user = try await call("GET", "/sync", session: s)["user"] as? [String: Any]
+        let signing = try s.account.openSigningIdentity(recordJson: try text(user?["identity"]))
+        let statement = try signing.signEmailJson(email: started["email"] as! String, seq: (started["seq"] as! NSNumber).uint64Value)
+        try await call("POST", "/account/email/confirm", ["code": NSNull(), "statement": try JSONSerialization.jsonObject(with: Data(statement.utf8))], session: s)
     }
 
     func createVault(_ s: Session, name: String) async throws {

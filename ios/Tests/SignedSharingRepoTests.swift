@@ -1004,6 +1004,32 @@ final class SignedSharingRepoTests: XCTestCase {
         XCTAssertEqual(KeyPinsReader.pin(live?.pins, alice.id)?.moved, "alice@new.example")
     }
 
+    /// Key pins without room for a move stay as they are: an unsealable list would block every later write.
+    func testAMoveTheKeyPinsHaveNoRoomForIsDropped() throws {
+        let bob = try person("bob@example.com")
+        let alice = try person("alice@example.com")
+        let moved = try renamed(alice, "alice@new.example")
+        let claims = SignedSharing.emailClaims([try JSON.parse(try text(sharer(moved.person, statement: moved.statement)))])
+        let session = Session(accountId: bob.id, account: bob.account)
+        let pins = try pinned(bob, alice)
+        XCTAssertNotNil(VaultRepository.noting(claims, in: pins, session))
+        /// `pins` with `n` more characters in a field this app doesn't know (kept as it is).
+        func padded(_ n: Int) throws -> String {
+            guard case .object(var o) = try JSON.parse(pins) else { return pins }
+            o["later"] = .string(String(repeating: "x", count: n))
+            return JSON.object(o).text
+        }
+        // The largest list that can still be sealed.
+        var fits = 0, no = 8 << 20
+        while no - fits > 1 {
+            let n = (fits + no) / 2
+            if (try? bob.account.sealKeyPins(pinsJson: try padded(n), seq: 1)) != nil { fits = n } else { no = n }
+        }
+        XCTAssertGreaterThan(fits, 0)
+        XCTAssertNotNil(SignedSharing.noteMoves(try padded(fits), claims))
+        XCTAssertNil(VaultRepository.noting(claims, in: try padded(fits), session))
+    }
+
     func testReplacingAKeyGoesOnAfterAMemberChangedTheirAddress() async throws {
         for signed in [true, false] {
             ScriptedServer.reset()

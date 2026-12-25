@@ -50,6 +50,7 @@ struct SignOutQuestion: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
-        .presentationDetents([.medium, .large])
+        // The choice and its help line fit without scrolling at the usual text sizes.
+        .presentationDetents(key == .none ? [.medium, .large] : [.fraction(0.68), .large])
     }
 }
