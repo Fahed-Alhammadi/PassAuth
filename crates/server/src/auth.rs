@@ -1666,8 +1666,8 @@ struct Rotated {
 /// (a phone changing networks), and the app then only has the old token. So for
 /// [`REFRESH_RETRY_SECS`] after the rotation, and only while neither of the new tokens
 /// has been used (`sessions.refresh_retries`, set to 0 by [`authenticate`], or
-/// `App::used_tokens` while that couldn't be written), the token just rotated is accepted again. The unused tokens are replaced and stop
-/// working; their refresh token is remembered as spent (`spent_refresh_tokens`), so
+/// `App::used_tokens` while that couldn't be written), the token just rotated is
+/// accepted again. The unused tokens are replaced and stop working; their refresh token is remembered as spent (`spent_refresh_tokens`), so
 /// whoever holds it revokes the session by using it, and so does any later use of the
 /// old one. A session can't be refreshed past `session_days` (admin page) after sign-in.
 async fn refresh(

@@ -499,7 +499,7 @@ fn measure(content: &mut impl BufRead, v4: bool, limits: Limits) -> Result<()> {
                     return Err(damaged());
                 }
                 if says(e, "Compressed")? && matches!(event, Event::Start(_)) {
-                    // Encrypted once more, its size can't be known here. Programs compress an
+                    // Encrypted once more, its size can't be known here. Known programs compress an
                     // attachment or protect it, never both.
                     if says(e, "Protected")? {
                         return Err(unsupported());
