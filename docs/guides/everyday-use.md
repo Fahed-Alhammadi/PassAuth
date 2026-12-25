@@ -46,7 +46,9 @@ Delete the export file afterwards: it holds all your passwords, readable by anyo
 ## Export
 
 **Export** in the sidebar of the web vault and the desktop app saves your vault as a file: encrypted (PassAuth JSON), or readable by other
-programs (JSON or CSV). Keep an encrypted one as a backup of your own. The server's admin can hide export in the apps.
+programs (JSON or CSV). Keep an encrypted one as a backup of your own: a CSV holds only logins and secure notes,
+without passkeys, custom fields, tags and password history. The page says what a file leaves out. The server's admin can hide export
+in the apps.
 
 ## Share a vault
 
@@ -71,6 +73,9 @@ known data breaches at Have I Been Pwned: only the first five characters of each
 The Emergency Kit is a page with your server's address, your email and your Secret Key, and room to write your master password. In the
 web vault it is in **Settings → Account → Emergency Kit**. Print it or save it as a PDF, and keep it offline together with the recovery
 codes of your two-step login.
+
+When you turn on a Secret Key, PassAuth keeps showing the new key until you confirm that you saved it, also if the connection dropped
+in the middle or the vault locked first.
 
 ## Emergency access
 
