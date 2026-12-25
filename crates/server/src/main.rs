@@ -160,7 +160,8 @@ async fn serve() -> Result<()> {
 /// requests (expired, deleted a day later); every ten
 /// minutes the trash (admin setting `trash_days`), old tombstones
 /// (`tombstone_days`), old activity-log entries (`event_days`), Sends past their
-/// deletion date, attachment uploads left pending, expired "remember this device"
+/// deletion date, attachment uploads left pending, vault memberships without an
+/// account, expired "remember this device"
 /// tokens and devices without a session that haven't been seen for
 /// [`FORGET_DEVICES_DAYS`]; every hour attachment files without an attachment.
 /// Each step runs on its own ([`sweep_step`]): one that fails or panics doesn't
@@ -213,6 +214,11 @@ async fn sweeper(state: AppState) {
             sweep_step(
                 "deleting abandoned attachments",
                 vault::sweep_attachments(&state, round % 60 == 1),
+            )
+            .await;
+            sweep_step(
+                "removing memberships of deleted accounts",
+                vault::drop_ghost_members(&state),
             )
             .await;
             sweep_step("forgetting old devices", forget_old_devices(&state.db)).await;

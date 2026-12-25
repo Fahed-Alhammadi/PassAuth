@@ -25,6 +25,7 @@ mod manifest;
 mod push;
 mod sec789;
 mod signing;
+mod vault_limits;
 
 /// Undoes migrations 18 (push tokens), 17 (vault manifests), 16 (Send v2), 15 (profile
 /// pictures) and 14 (signed sharing), for tests that go back to an older schema.

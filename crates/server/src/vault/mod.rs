@@ -60,16 +60,24 @@ pub(crate) use manifest::{
     prune_log as prune_manifest_log,
 };
 #[cfg(test)]
-pub(crate) use sharing::KEY_REPLACEMENTS_PER_HOUR;
-pub use sharing::insert_vault;
-#[cfg(test)]
 pub(crate) use sharing::invitation_email;
+#[cfg(test)]
+pub(crate) use sharing::{
+    INVITATIONS_WAITING, INVITATIONS_WAITING_PER_SENDER, KEY_REPLACEMENTS_PER_HOUR, VAULTS_PER_HOUR,
+};
+pub use sharing::{drop_ghost_members, insert_vault};
 #[cfg(test)]
 pub(crate) use sync::Cursor;
 pub use sync::purge_tombstones;
 
-/// Vault names and wrapped or sealed vault keys.
-const MAX_BLOB: usize = 2 * 1024 * 1024;
+/// An encrypted vault name (the apps allow 100 characters). Everyone invited to the
+/// vault downloads it with every `/sync`, so it stays small.
+const MAX_META: usize = 16 * 1024;
+/// The old limit of an encrypted vault name: only a key replacement of a vault that
+/// already has a larger one than [`MAX_META`] may still send up to this.
+const MAX_OLD_META: usize = 2 * 1024 * 1024;
+/// A wrapped or sealed vault key (a few hundred characters), as for emergency access.
+const MAX_VAULT_KEY: usize = 4096;
 /// Largest encrypted item value the admin may allow (`max_item_kib`); key
 /// rotation re-encrypts stored items against this, never the current setting.
 const MAX_ITEM_BLOB: usize = Num::MaxItemKib.spec().max as usize * 1024;
@@ -176,8 +184,14 @@ fn check_id(id: &str) -> ApiResult<()> {
         .map_err(|_| ApiError::bad("ids must be UUIDs"))
 }
 
-fn check_blob(s: &str) -> ApiResult<()> {
-    check_size(s, MAX_BLOB)
+/// A new encrypted vault name.
+fn check_meta(s: &str) -> ApiResult<()> {
+    check_size(s, MAX_META)
+}
+
+/// A wrapped or sealed vault key.
+fn check_vault_key(s: &str) -> ApiResult<()> {
+    check_size(s, MAX_VAULT_KEY)
 }
 
 fn check_size(s: &str, max: usize) -> ApiResult<()> {

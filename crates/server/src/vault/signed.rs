@@ -30,7 +30,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::AnyConnection;
 
-use super::{Need, Role, VaultWrite, check_blob, check_id, membership};
+use super::{Need, Role, VaultWrite, check_id, check_vault_key, membership};
 use crate::auth::AuthUser;
 use crate::db::now;
 use crate::error::{ApiError, ApiResult, code};
@@ -194,6 +194,11 @@ pub(super) async fn store_roster(
         CoreError::BadSignature => bad_signature("member roster"),
         e => ApiError::bad(format!("invalid member roster: {e}")),
     })?;
+    // The text is stored and sent as it is, also to invitees with every `/sync`: no
+    // padding (white space, escapes) beyond what its content needs.
+    if json.len() > 2 * roster.to_json()?.len() + 1024 {
+        return Err(ApiError::bad("member roster too large"));
+    }
     if roster.vault_id != vault {
         return Err(ApiError::bad("the member roster is for another vault"));
     }
@@ -353,7 +358,7 @@ pub(super) async fn resign(
 ) -> ApiResult<Json<Value>> {
     for k in &b.keys {
         check_id(&k.user_id)?;
-        check_blob(&k.wrapped_key)?;
+        check_vault_key(&k.wrapped_key)?;
         check_signature(&k.signature)?;
     }
     state.limiter.limit(

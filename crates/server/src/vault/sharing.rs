@@ -19,7 +19,10 @@ use serde_json::{Value, json};
 use sqlx::AnyConnection;
 
 use super::items::ItemBody;
-use super::{INVITED, Need, Role, VaultWrite, at_least, check_blob, check_id, membership, require};
+use super::{
+    INVITED, MAX_META, MAX_OLD_META, Need, Role, VaultWrite, at_least, check_id, check_meta,
+    check_size, check_vault_key, membership, require,
+};
 use crate::auth::{AuthUser, NewVault};
 use crate::db::{now, now_ms};
 use crate::error::{ApiError, ApiResult, code};
@@ -33,7 +36,10 @@ use passauth_core::sharing::PublicIdentity;
 /// deleted since (by its owner or with their account), is a 409 `vault_exists`, so
 /// whoever learned a deleted vault's id can't make a vault under it and read the
 /// old vault's activity log, history or files. The unique key decides, so two
-/// creates at once, or a create racing a deletion, can't both get it.
+/// creates at once, or a create racing a deletion, can't both get it. The id must be
+/// a UUID in its usual form (lowercase, with hyphens): the same UUID spelled another
+/// way would be another vault here, but the same one in a sync cursor. It is refused
+/// rather than changed, because the app's encryption is bound to it.
 pub async fn insert_vault(
     conn: &mut AnyConnection,
     user_id: &str,
@@ -42,8 +48,13 @@ pub async fn insert_vault(
     key_kind: &str,
 ) -> ApiResult<()> {
     check_id(&v.id)?;
-    check_blob(&v.meta)?;
-    check_blob(&v.wrapped_key)?;
+    if crate::files::canonical_id(&v.id).as_deref() != Some(v.id.as_str()) {
+        return Err(ApiError::bad(
+            "a new vault's id must be a lowercase UUID with hyphens",
+        ));
+    }
+    check_meta(&v.meta)?;
+    check_vault_key(&v.wrapped_key)?;
     let t = now();
     let taken = |e| ApiError::conflict_on_unique(e, code::VAULT_EXISTS, "vault id already exists");
     sqlx::query("INSERT INTO vault_ids (id, created_at) VALUES ($1, $2)")
@@ -76,13 +87,25 @@ pub async fn insert_vault(
 
 // ------------------------------------------------------------------ vaults
 
+/// New vaults one user may create per hour: they don't count toward the storage
+/// limits, so this bounds how fast someone can fill the disk with them.
+pub(crate) const VAULTS_PER_HOUR: u32 = 100;
+
 pub(super) async fn create_vault(
     State(state): State<AppState>,
     user: AuthUser,
     Json(v): Json<NewVault>,
 ) -> ApiResult<Json<Value>> {
+    crate::disk::ensure_room(&state, (v.meta.len() + v.wrapped_key.len()) as u64).await?;
     let mut w = VaultWrite::begin(&state, &user, &[]).await?;
     insert_vault(w.conn(), &user.user_id, &v, "owner", "account").await?;
+    // Counted only for a vault that is really made; over the limit, it rolls back.
+    state.limiter.limit(
+        Class::Target,
+        &format!("vault-create:{}", user.user_id),
+        VAULTS_PER_HOUR,
+        3600,
+    )?;
     w.created(&v.id);
     w.log(Event::new("vault.created").vault(&v.id)).await?;
     let revision = w.commit(&state).await?;
@@ -102,9 +125,13 @@ pub(super) async fn update_vault(
     Path(id): Path<String>,
     Json(b): Json<VaultMeta>,
 ) -> ApiResult<Json<Value>> {
-    check_blob(&b.meta)?;
+    check_meta(&b.meta)?;
     let need = Need::new(&id, Role::Admin, b.key_epoch);
     let mut w = VaultWrite::begin(&state, &user, &[need]).await?;
+    let grown = b.meta.len() as i64 - stored_meta_len(w.conn(), &id).await?;
+    if grown > 0 {
+        crate::disk::ensure_room(&state, grown as u64).await?;
+    }
     sqlx::query("UPDATE vaults SET meta = $1 WHERE id = $2")
         .bind(&b.meta)
         .bind(&id)
@@ -117,6 +144,16 @@ pub(super) async fn update_vault(
     Ok(Json(json!({ "revision": revision })))
 }
 
+/// Bytes of a vault's encrypted name as stored.
+async fn stored_meta_len(conn: &mut AnyConnection, vault: &str) -> ApiResult<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT CAST(octet_length(meta) AS BIGINT) FROM vaults WHERE id = $1")
+            .bind(vault)
+            .fetch_one(&mut *conn)
+            .await?,
+    )
+}
+
 pub(super) async fn delete_vault(
     State(state): State<AppState>,
     user: AuthUser,
@@ -124,6 +161,12 @@ pub(super) async fn delete_vault(
 ) -> ApiResult<Json<Value>> {
     let need = Need::new(&id, Role::Owner, None);
     let mut w = VaultWrite::begin(&state, &user, &[need]).await?;
+    // Before the members go: they all re-sync and see the vault gone (and the
+    // invitees their invitation).
+    w.tell_invitees(&id);
+    w.bump().await?;
+    // Counted only now: `bump` holds the owner's row (PostgreSQL), so of two vaults
+    // deleted at once the second waits here and counts without the first.
     let owned: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM vault_members WHERE user_id = $1 AND role = 'owner'",
     )
@@ -137,10 +180,6 @@ pub(super) async fn delete_vault(
             "you can't delete your last vault",
         ));
     }
-    // Before the members go: they all re-sync and see the vault gone (and the
-    // invitees their invitation).
-    w.tell_invitees(&id);
-    w.bump().await?;
     let files = super::attachments::detach_vault(w.conn(), &id).await?;
     crate::emergency::forget_vault_keys(w.conn(), &id).await?;
     for stmt in [
@@ -303,6 +342,11 @@ pub(super) struct AddMember {
 
 /// New invitations one user may send per hour.
 const INVITATIONS_PER_HOUR: u32 = 100;
+/// Invitations that may wait for one user: every `/sync` of theirs lists them all.
+pub(crate) const INVITATIONS_WAITING: i64 = 50;
+/// How many of those one sharer may send, so nobody alone uses them all up and keeps
+/// other people's invitations out.
+pub(crate) const INVITATIONS_WAITING_PER_SENDER: i64 = 20;
 /// Key replacements (`/rotate`, `/members/{user}/remove`) per vault and hour. Each one
 /// adds a retired key id to every member's key pins; this bounds how fast an admin can
 /// grow them (signed sharing review round 4 L5; the core also caps them).
@@ -329,7 +373,7 @@ pub(super) async fn add_member(
         ));
     }
     check_id(&b.user_id)?;
-    check_blob(&b.sealed_key)?;
+    check_vault_key(&b.sealed_key)?;
     if b.signature.is_some() != b.roster.is_some() {
         return Err(ApiError::bad(
             "send the share signature and the member roster together",
@@ -389,6 +433,22 @@ pub(super) async fn add_member(
         Some(_) => Some(super::signed::signer_snapshot(w.conn(), &user.user_id).await?),
         None => None,
     };
+    if current.is_none_or(|(_, invited)| invited) {
+        // Their invitation (new, or its role or key) is in their `/sync`.
+        w.tell(&b.user_id);
+    }
+    w.bump().await?;
+    // Again, now that `bump` holds their row (with the other members', in id order):
+    // an account deleted since the check above must not leave a membership behind.
+    let there: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users WHERE id = $1 AND email_verified = 1 AND disabled = 0",
+    )
+    .bind(&b.user_id)
+    .fetch_one(w.conn())
+    .await?;
+    if there == 0 {
+        return Err(ApiError::bad("unknown user"));
+    }
     let invited = match current {
         None => {
             state.limiter.limit(
@@ -397,6 +457,7 @@ pub(super) async fn add_member(
                 INVITATIONS_PER_HOUR,
                 3600,
             )?;
+            check_waiting_invitations(w.conn(), &b.user_id, &user.user_id).await?;
             let t = now();
             sqlx::query(
                 "INSERT INTO vault_members (vault_id, user_id, role, wrapped_key, key_kind, created_at, status, invited_by, invited_at, share_signature, share_signer, share_signer_identity)
@@ -465,10 +526,6 @@ pub(super) async fn add_member(
         }
         _ => None,
     };
-    if invited {
-        // Their invitation (new, or its role or key) is in their `/sync`.
-        w.tell(&b.user_id);
-    }
     let revision = w.commit(&state).await?;
     if current.is_none()
         && let Err(e) = send_invitation(&state, &user, invitee_email).await
@@ -485,6 +542,85 @@ pub(super) async fn add_member(
         answer["member_roster_seq"] = seq.into();
     }
     Ok(Json(answer))
+}
+
+/// 409 when `invitee` can't take another invitation from `sharer`: too many wait for
+/// their answer already. Inside the write, after the invitee's row was locked.
+async fn check_waiting_invitations(
+    conn: &mut AnyConnection,
+    invitee: &str,
+    sharer: &str,
+) -> ApiResult<()> {
+    let (all, mine): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), CAST(COALESCE(SUM(CASE WHEN invited_by = $2 THEN 1 ELSE 0 END), 0) AS BIGINT)
+         FROM vault_members WHERE user_id = $1 AND status = 'invited'",
+    )
+    .bind(invitee)
+    .bind(sharer)
+    .fetch_one(&mut *conn)
+    .await?;
+    if all >= INVITATIONS_WAITING || mine >= INVITATIONS_WAITING_PER_SENDER {
+        return Err(ApiError::Conflict(
+            "this person has too many invitations waiting; ask them to accept or decline some first"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Remove memberships whose account no longer exists (the sweeper): an invitation
+/// that crossed the deletion of its account could leave one on servers up to 0.22.
+/// Nobody sees it, but every key replacement of the vault would need a key for it.
+/// The vaults are marked for a new key, as when a member leaves. Returns how many went.
+pub async fn drop_ghost_members(state: &AppState) -> ApiResult<u64> {
+    let vaults: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT m.vault_id FROM vault_members m
+         WHERE m.role <> 'owner' AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = m.user_id)
+         ORDER BY m.vault_id",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut dropped = 0;
+    for vault in vaults {
+        let mut w = match VaultWrite::system(state, &vault).await {
+            Ok(w) => w,
+            Err(ApiError::NotFound) => continue,
+            Err(e) => return Err(e),
+        };
+        let gone: Vec<(String, String)> = sqlx::query_as(
+            "DELETE FROM vault_members WHERE vault_id = $1 AND role <> 'owner'
+             AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = vault_members.user_id)
+             RETURNING user_id, status",
+        )
+        .bind(&vault)
+        .fetch_all(w.conn())
+        .await?;
+        if gone.is_empty() {
+            continue;
+        }
+        sqlx::query("UPDATE vaults SET rotation_pending = 1 WHERE id = $1")
+            .bind(&vault)
+            .execute(w.conn())
+            .await?;
+        for (user, status) in &gone {
+            w.log(
+                Event::new("member.removed")
+                    .vault(&vault)
+                    .target(user)
+                    .data(json!({ "status": status, "rotated": false })),
+            )
+            .await?;
+        }
+        w.commit(state).await?;
+        dropped += gone.len() as u64;
+    }
+    if dropped > 0 {
+        tracing::info!(
+            members = dropped,
+            "removed vault memberships of deleted accounts"
+        );
+    }
+    Ok(dropped)
 }
 
 fn role_name(role: Role) -> &'static str {
@@ -819,7 +955,7 @@ fn rotated(
 /// Shape checks of a rotation body that need no database.
 fn check_rotation(b: &Rotate, id: &str, me: &str) -> ApiResult<()> {
     for k in &b.keys {
-        check_blob(&k.wrapped_key)?;
+        check_vault_key(&k.wrapped_key)?;
         if let Some(s) = &k.signature {
             if b.roster.is_none() || k.key_kind != "sealed" {
                 return Err(ApiError::bad(
@@ -860,7 +996,8 @@ fn check_rotation(b: &Rotate, id: &str, me: &str) -> ApiResult<()> {
         }
     }
     if let Some(meta) = &b.meta {
-        check_blob(meta)?;
+        // The usual limit is checked against the stored name (`rotate_rows`).
+        check_size(meta, MAX_OLD_META)?;
     }
     super::ManifestIn::check_all(&b.manifests)?;
     Ok(())
@@ -1011,6 +1148,14 @@ async fn rotate_rows(
         }
     }
     if let Some(meta) = &b.meta {
+        // A name stored before the limit may stay as large as it is: a vault must
+        // always be able to get a new key.
+        if meta.len() > MAX_META {
+            let stored = stored_meta_len(&mut *conn, id).await? as usize;
+            if stored <= MAX_META || meta.len() > stored + 1024 {
+                return Err(ApiError::bad("encrypted value missing or too large"));
+            }
+        }
         sqlx::query("UPDATE vaults SET meta = $1 WHERE id = $2")
             .bind(meta)
             .bind(id)
