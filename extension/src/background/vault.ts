@@ -13,7 +13,7 @@
  * (live-sync.ts) asks `liveNotice` whether a message needs a sync.
  */
 
-import { readAttachments } from "@web/lib/attachments";
+import { readAttachments, withAttachmentsOf } from "@web/lib/attachments";
 import { fromBase64, toBase64 } from "@web/lib/base64";
 import { afterWrite, applyOwnWrite, knownSeq, mergeSync, noticeAction, type OwnWrite, type Snapshot, type SyncNotice, sameCiphertext, vaultKeyChanged } from "@web/lib/delta";
 import { approval, type SignInRequest, secretKeyToKeep } from "@web/lib/device-login";
@@ -67,7 +67,7 @@ import { AVATAR_FEATURE, avatarSeqOf, avatars, deleteAvatar, refreshAvatar, show
 import { initCore } from "./core";
 import { type DeviceMemory, mergedDeviceMemory, readDeviceMemory } from "./device-memory";
 import { capRevMemory, emptyRevMemory, forgetRev, itemRevOf, noteServed, type RevMemory, readRevMemory, rollbackNotice } from "./item-revs";
-import { stableJson } from "./item-stamp";
+import { contentStamp, stableJson } from "./item-stamp";
 import { forgetLastUsed } from "./last-used";
 import {
   acceptedEntry,
@@ -457,6 +457,20 @@ function install(acct: core.Account, b: Bundle, id: string, fresh = true) {
   freshSession = fresh;
 }
 
+/** Sign-outs, account switches and server changes so far (a plain lock isn't one): see `Asked`. */
+let departures = 0;
+
+/**
+ * When a sign-in or unlock was asked for. A lock that comes while it waits for the server or for storage wins (the vault
+ * isn't opened: "Immediately" when the popup closes, the timeout, Lock), and so does a sign-out, a switch or another
+ * server, after which the new session isn't kept either.
+ */
+interface Asked {
+  generation: number;
+  departures: number;
+}
+const askedNow = (): Asked => ({ generation, departures });
+
 /** Set by the service worker: the user just unlocked or signed in (sign-in requests waiting for an answer are listed). */
 let onUnlocked: () => void = () => {};
 export function setUnlockedHandler(fn: () => void) {
@@ -592,6 +606,7 @@ export async function setServer(url: string) {
   forgetServerFeatures(origin);
   // A server from before signed sharing (or one that doesn't list it) is refused before any sign-in (asked again: an upgraded server passes).
   await refuseOutdated(origin);
+  departures++;
   await clearUnlocked();
   // Change server: the account's offline changes that weren't sent are deleted (the popup warned first). The same server again keeps them.
   const { id: active, data } = await local.account();
@@ -634,6 +649,7 @@ async function loginStart(email: string, message: string, accountId?: string): P
 }
 
 export async function login(email: string, password: string, secretKey?: string): Promise<LoginResult> {
+  const asked = askedNow();
   // A key window of an earlier sign-in can't finish this one.
   await resetKeySignIn().catch(logged("Closing the security key window"));
   await initCore();
@@ -671,6 +687,11 @@ export async function login(email: string, password: string, secretKey?: string)
   // Remembered only once the sign-in has worked (after the two-step code, if any).
   const remember = { server, email, ...(sk && pre.secret_key_required ? { secretKey: sk } : {}) };
   if (result.two_factor_required) {
+    if (asked.generation !== generation) {
+      // Locked, signed out or switched meanwhile: no step waits for its code (a lock drops one that does).
+      master.free();
+      throw new AppError(EXPIRED, "Sign-in expired. Start again.");
+    }
     pendingMaster?.free();
     pendingMaster = master;
     pendingLogin = remember;
@@ -683,31 +704,38 @@ export async function login(email: string, password: string, secretKey?: string)
     if (pendingMaster === master) pendingStep = { email, challenge, emailed: false, at: Date.now() };
     return { twoFactor: challenge };
   }
-  await finishLogin(master, result, remember);
+  await finishLogin(master, result, remember, asked);
   return { done: true };
 }
 
 /** `remember`: keep a "remember this device" token, so this browser skips the two-step code for the days the server allows (30 by default). */
 export async function verifyTwoFactor(token: string, provider: string, code: string, remember: boolean) {
-  pendingFor(token);
+  const server = pendingFor(token);
+  const asked = askedNow();
   const result = await api<LoginFinishResponse>("/auth/2fa/verify", { body: { two_factor_token: token, provider, code, remember }, auth: false });
-  await finishTwoStep(result, remember);
+  await finishTwoStep(result, remember, asked, server);
 }
 
 /** The second step with a security key: the assertion the server's key page returned (two-step-key.ts). */
 export async function verifyTwoFactorPasskey(token: string, credential: Record<string, unknown>, remember: boolean) {
-  pendingFor(token);
+  const server = pendingFor(token);
+  const asked = askedNow();
   const result = await api<LoginFinishResponse>("/auth/2fa/passkey/finish", { body: { two_factor_token: token, credential, remember }, auth: false });
-  await finishTwoStep(result, remember);
+  await finishTwoStep(result, remember, asked, server);
 }
 
-/** The waiting sign-in is the one `token` belongs to, or the finish is refused before anything is sent. */
-function pendingFor(token: string) {
+/** The server of the waiting sign-in, which is the one `token` belongs to, or the finish is refused before anything is sent. */
+function pendingFor(token: string): string {
   if (!pendingMaster || !pendingLogin || !pendingToken || token !== pendingToken) throw new AppError(EXPIRED, "Sign-in expired. Start again.");
+  return pendingLogin.server;
 }
 
-async function finishTwoStep(result: LoginFinishResponse, remember: boolean) {
-  if (!pendingMaster || !pendingLogin) throw new Error("Sign-in expired. Start again.");
+async function finishTwoStep(result: LoginFinishResponse, remember: boolean, asked: Asked, server: string) {
+  if (!pendingMaster || !pendingLogin) {
+    // Locked meanwhile, which drops the derived keys: nobody can use this session.
+    if (typeof result?.access_token === "string") void logoutRemote(server, { access: result.access_token, refresh: result.refresh_token });
+    throw new AppError(EXPIRED, "Sign-in expired. Start again.");
+  }
   const master = pendingMaster;
   const who = pendingLogin;
   // Not freed here: finishLogin uses it and frees it.
@@ -715,7 +743,7 @@ async function finishTwoStep(result: LoginFinishResponse, remember: boolean) {
   dropPendingSignIn();
   // A token this browser had didn't spare the code (expired or revoked): it goes, unless a new one was asked for.
   await local.setRememberToken(who.server, who.email, remember && typeof result.remember_token === "string" ? result.remember_token : null);
-  await finishLogin(master, result, who);
+  await finishLogin(master, result, who, asked);
 }
 
 export async function sendTwoFactorEmail(token: string) {
@@ -754,7 +782,34 @@ async function storeSession(id: string, server: string, userId: string, email: s
   return target;
 }
 
-async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse, who: { server: string; email: string; secretKey?: string }) {
+/**
+ * Store the session of a sign-in asked for at `asked`, then what else this browser keeps for it (`keep`), and answer its
+ * record. The caller installs the keys at once. Throws when something came between: after a sign-out, a switch or another
+ * server the session is ended again, after a lock it stays, locked.
+ */
+async function keepSession(
+  from: string,
+  server: string,
+  acct: core.Account,
+  email: string,
+  tokens: { access: string; refresh: string },
+  asked: Asked,
+  keep: (id: string) => Promise<void>,
+): Promise<string> {
+  const gone = async (id?: string) => {
+    if (id !== undefined) await local.update((l) => (l.accounts[id]?.tokens?.refresh === tokens.refresh ? { tokens: null } : null), id);
+    void logoutRemote(server, tokens);
+    throw new AppError(EXPIRED, "Sign-in expired. Start again.");
+  };
+  if (departures !== asked.departures) return gone();
+  const id = await storeSession(from, server, meOf(acct), email, tokens);
+  await keep(id);
+  if (departures !== asked.departures) return gone(id);
+  if (generation !== asked.generation) throw lockedError();
+  return id;
+}
+
+async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse, who: { server: string; email: string; secretKey?: string }, asked: Asked) {
   let id: string;
   try {
     if (typeof result.access_token !== "string" || typeof result.refresh_token !== "string" || typeof result.email !== "string" || !result.bundle) {
@@ -762,7 +817,10 @@ async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse,
     }
     const acct = master.unlock(result.bundle);
     try {
-      id = await storeSession(await activeId(), who.server, meOf(acct), result.email, { access: result.access_token, refresh: result.refresh_token });
+      id = await keepSession(await activeId(), who.server, acct, result.email, { access: result.access_token, refresh: result.refresh_token }, asked, async (kept) => {
+        noteSecretKey(kept, result.bundle);
+        if (who.secretKey) await local.setSecretKey(who.server, who.email, who.secretKey);
+      });
     } catch (e) {
       acct.free();
       throw e;
@@ -771,9 +829,7 @@ async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse,
   } finally {
     master.free();
   }
-  noteSecretKey(id, result.bundle);
   unlocked(who.server);
-  if (who.secretKey) await local.setSecretKey(who.server, who.email, who.secretKey);
   await persistUnlocked();
   await markVerified();
   try {
@@ -794,6 +850,7 @@ async function finishLogin(master: core.MasterKeys, result: LoginFinishResponse,
  * email, and never over a different Secret Key already kept for it (a server can't swap a stored Secret Key this way).
  */
 export async function finishDeviceSignIn(account: string, s: DeviceSignIn, typedEmail?: string): Promise<void> {
+  const asked = askedNow();
   await initCore();
   const l = await local.get();
   if (l.activeId !== account || !l.server) throw new AppError(EXPIRED, "PassAuth switched accounts while you signed in. Start again.");
@@ -802,22 +859,23 @@ export async function finishDeviceSignIn(account: string, s: DeviceSignIn, typed
   // Only keys the core authenticates against the approval's bundle (round 5: "me" is always an authenticated id).
   const acct = sessionAccount({ accountId: s.accountId, keys: s.keys, bundle: s.bundle });
   if (!acct) throw new Error("The approved sign-in couldn't be opened. Start again.");
+  // The Secret Key the approving app sent, kept like one typed here (for unlocking with the master password later):
+  // only for the email typed here, and never in place of a different one kept for it (the web vault's rule).
+  const kept = typedEmail ? (l.secretKeys[accountKey(l.server, typedEmail)] ?? null) : null;
+  const keep = typedEmail ? secretKeyToKeep(typedEmail, s.email, s.secretKey, kept) : null;
   let id: string;
   try {
-    id = await storeSession(account, l.server, meOf(acct), s.email, { access: s.accessToken, refresh: s.refreshToken });
+    id = await keepSession(account, l.server, acct, s.email, { access: s.accessToken, refresh: s.refreshToken }, asked, async (at) => {
+      noteSecretKey(at, s.bundle);
+      if (keep && typedEmail && keep !== kept) await local.setSecretKey(l.server, typedEmail, keep);
+      if (s.rememberToken) await local.setRememberToken(l.server, s.email, s.rememberToken);
+    });
   } catch (e) {
     acct.free();
     throw e;
   }
   install(acct, s.bundle, id);
-  noteSecretKey(id, s.bundle);
   unlocked(l.server);
-  // The Secret Key the approving app sent, kept like one typed here (for unlocking with the master password later):
-  // only for the email typed here, and never in place of a different one kept for it (the web vault's rule).
-  const kept = typedEmail ? (l.secretKeys[accountKey(l.server, typedEmail)] ?? null) : null;
-  const keep = typedEmail ? secretKeyToKeep(typedEmail, s.email, s.secretKey, kept) : null;
-  if (keep && typedEmail && keep !== kept) await local.setSecretKey(l.server, typedEmail, keep);
-  if (s.rememberToken) await local.setRememberToken(l.server, s.email, s.rememberToken);
   await persistUnlocked();
   try {
     await sync();
@@ -845,8 +903,10 @@ function openBundle(b: Bundle, password: string, sk: string | undefined): core.A
  * from the offline copy when there is one, so unlocking works without the
  * server; if that bundle is out of date (password changed on another device)
  * a fresh one is fetched and tried.
+ * Locked, signed out or switched while this waits: that wins, nothing is opened, and it throws.
  */
 export async function unlock(password: string, secretKey?: string) {
+  const since = generation;
   await initCore();
   const l = await local.get();
   forgetFailure(l.server);
@@ -884,7 +944,12 @@ export async function unlock(password: string, secretKey?: string) {
     b = fresh.bundle;
     acct = open(b);
   }
+  if (since !== generation) {
+    acct.free();
+    throw lockedError();
+  }
   install(acct, b, id);
+  const mine = owner();
   noteSecretKey(id, b);
   unlocked(l.server);
   // Started now, so a request that arrives meanwhile waits for this load instead of starting its own.
@@ -892,6 +957,12 @@ export async function unlock(password: string, secretKey?: string) {
   // By record, not by address: the load above may move the account to its new email address.
   if (typed) await local.setSecretKeyOf(id, typed);
   await persistUnlocked();
+  if (!stillOwner(mine)) {
+    opened.catch(() => {});
+    // An account switch leaves an unlocked account's keys in the session; this unlock didn't get that far.
+    if (currentId !== id) await session.clear(id);
+    throw lockedError();
+  }
   await markVerified();
   await opened;
 }
@@ -1425,6 +1496,7 @@ export async function lock() {
 
 /** Sign out of the active account. With other accounts present it's removed from the list and the next one becomes active. */
 export async function logout() {
+  departures++;
   // The account is pinned now: switching accounts while the server answers must not sign out the other one.
   const { id, data } = await local.account();
   if (!id) return;
@@ -1509,6 +1581,7 @@ export async function switchAccount(id: string) {
   const { accounts, activeId } = await local.get();
   if (!accounts[id]?.server) throw new Error("That account isn't on this device any more.");
   if (id === activeId) return;
+  departures++;
   keysDropped();
   unload();
   // PIN unlock belongs to the account it was set for while it stays active: switching away turns it off.
@@ -1518,6 +1591,7 @@ export async function switchAccount(id: string) {
 }
 
 export async function addAccount() {
+  departures++;
   keysDropped();
   unload();
   const { activeId } = await local.get();
@@ -1530,6 +1604,7 @@ export async function addAccount() {
 export async function cancelAddAccount() {
   const { activeId, tokens, accounts } = await local.get();
   if (tokens || !Object.values(accounts).some((a) => a.tokens)) return;
+  departures++;
   keysDropped();
   unload();
   await local.removeAccount(activeId);
@@ -1571,6 +1646,7 @@ export async function anyUnlocked() {
  * What this browser remembers to notice a rollback (storage.ts `deviceMemory`) stays: it goes only with the account.
  */
 export async function logoutAll() {
+  departures++;
   const { accounts } = await local.get();
   // Queued with the lock, before the sessions go one by one (see `clearUnlocked`).
   const gone = Promise.all([deviceUnlocks.removeAll(), pinCopies.remove(Object.keys(accounts))]);
@@ -4288,6 +4364,7 @@ async function updateOnline(entry: Entry, item: Item, gen: number, owner: string
   const known = !!(await serverInfo((await local.account(owner)).data?.server ?? ""));
   let base = entry;
   let keyRetried = false;
+  let rebased = false;
   for (let tries = 1; ; ) {
     if (gen !== generation || !account) throw lockedError();
     await manifestSettled(base.vaultId, gen);
@@ -4300,9 +4377,15 @@ async function updateOnline(entry: Entry, item: Item, gen: number, owner: string
       return;
     } catch (e) {
       if (isCode(e, "revision_conflict")) {
-        // Changed on another device: get the latest so the next try starts from it.
+        // Changed on another device: get the latest so the next try starts from it. When only what nobody typed changed
+        // (a file was attached there, or this item's own waiting change was sent just now), this is that next try, once.
         await sync().catch(logged("Syncing after a conflict"));
-        throw e;
+        const now = gen === generation ? serverEntry(base.id) : undefined;
+        if (rebased || !now || now.revision === base.revision || now.vaultId !== base.vaultId || (await contentStamp(now.item)) !== (await contentStamp(base.item))) throw e;
+        rebased = true;
+        item = withAttachmentsOf(item, now.item);
+        base = now;
+        continue;
       }
       if (manifestRefused(e)) {
         // Something else was written into the vault (not this item: that is a revision conflict). Three tries in all.
@@ -4760,8 +4843,10 @@ export function noteReach(id: string, reached: boolean) {
 /** The browser is online again, or the retry alarm: the active account syncs (and sends) when it has changes waiting and is unlocked. */
 export async function connectionBack(): Promise<void> {
   const id = await activeId();
-  if (!id || !(await offlineChanges.get(id))) return;
-  if (!(await lockStatus().then((s) => s === "unlocked")) || !(await ensureUnlocked())) return;
+  // Signed out, switched or locked since the alarm was set: it goes. Opening the vault sets it again when changes wait.
+  const stop = () => void chrome.alarms.clear(OFFLINE_ALARM).catch(logged("Clearing the offline changes alarm"));
+  if (!id || !(await offlineChanges.get(id))) return stop();
+  if (!(await lockStatus().then((s) => s === "unlocked")) || !(await ensureUnlocked())) return stop();
   if (!account || currentId !== id || !offline.some((c) => c.state !== "conflict")) return;
   unreachable.delete(id);
   // Still no answer: tried again at the next alarm (quietly).

@@ -346,29 +346,76 @@ export function usernameFieldFor(pw: HTMLInputElement | null, scan: Scan, scope:
   return candidates.find((i) => USER_HINT.test(scan.hint(i))) ?? null;
 }
 
-/** Single-character boxes in a row (four to eight): a one-time code typed one digit per box. */
-function boxGroup(el: HTMLInputElement, scan: Scan): HTMLInputElement[] {
-  const isBox = (i: HTMLInputElement | undefined): i is HTMLInputElement => !!i && i.maxLength === 1 && OTP_TYPES.has(i.type) && scan.usable(i);
+/** Fields next to each other that `isBox` takes (four to eight), from the first of them. */
+function groupOf(el: HTMLInputElement, scan: Scan, isBox: (i: HTMLInputElement) => boolean): HTMLInputElement[] {
   if (!isBox(el)) return [];
   const row = scan.inputs(scopeOf(el));
   let start = row.indexOf(el);
   if (start < 0) return [];
-  while (start > 0 && isBox(row[start - 1])) start--;
-  const group: HTMLInputElement[] = [];
-  for (let i = start; i < row.length && isBox(row[i]) && group.length < 8; i++) group.push(row[i]!);
-  return group.length >= 4 ? group : [];
+  while (start > 0 && isBox(row[start - 1]!)) start--;
+  let end = start;
+  while (end < row.length && isBox(row[end]!)) end++;
+  const group = row.slice(start, end);
+  return group.length >= 4 ? group.slice(0, 8) : [];
 }
 
-/** The one-time-code boxes starting at the group `el` belongs to, or just `el` when it is a single field. */
+const singleBox = (scan: Scan) => (i: HTMLInputElement) => i.maxLength === 1 && OTP_TYPES.has(i.type) && scan.usable(i);
+
+/** Single-character boxes in a row: a one-time code typed one digit per box. */
+const boxGroup = (el: HTMLInputElement, scan: Scan) => groupOf(el, scan, singleBox(scan));
+
+/** The same when the fields don't limit their length, but each is worded as one digit of a code. */
+const digitGroup = (el: HTMLInputElement, scan: Scan) => groupOf(el, scan, (i) => (i.maxLength === 1 || i.maxLength < 0) && OTP_TYPES.has(i.type) && scan.usable(i) && DIGIT_HINT.test(scan.hint(i)));
+
+/** A pattern that takes exactly one digit: "\\d", "[0-9]", "[0-9]{1}". */
+const ONE_DIGIT = /^\^?(\\d|\[0-9\])(\{1\})?\$?$/;
+/** Worded as one place of a code: "Digit 1", "Character 2 of 6". */
+const DIGIT_HINT = /(digit|character|ziffer|chiffre|cifra)\D{0,12}\d/;
+/** Numbered fields of a code: "otp-3", "code[0]", "pin4". */
+const PLACE_HINT = /(otp|code|pin|token|2fa|mfa)[\s_.[-]{0,2}(input|field|box|digit)?[\s_.[-]{0,2}\d\]?(\s|$)/;
+
+/**
+ * The boxes of a code when some of them don't say that they take one character: many sites leave `maxlength` out (or
+ * give the first box the whole length) so that a pasted code reaches their own script, and a code filled whole into the
+ * first box is then cut to its first digit. Asked only for a field that is a code field already.
+ */
+function looseGroup(el: HTMLInputElement, scan: Scan): HTMLInputElement[] {
+  const single = singleBox(scan);
+  const place = (i: HTMLInputElement) =>
+    single(i) || (OTP_TYPES.has(i.type) && scan.usable(i) && (ONE_DIGIT.test(i.pattern) || i.size === 1 || (i.maxLength < 0 && (DIGIT_HINT.test(scan.hint(i)) || PLACE_HINT.test(scan.hint(i))))));
+  const group = groupOf(el, scan, place);
+  if (group.length) return group;
+  // The first box alone takes the whole code: the boxes after it do say that they take one character each.
+  const row = scan.inputs(scopeOf(el));
+  const at = row.indexOf(el);
+  const next = row[at + 1];
+  const rest = at >= 0 && next ? groupFrom(row, at + 1, place) : [];
+  if (rest.length >= 3 && rest.length <= 7 && (el.maxLength < 0 || el.maxLength === rest.length + 1)) return [el, ...rest];
+  return [];
+}
+
+/** The fields from `row[at]` on that `isBox` takes, one after the other. */
+function groupFrom(row: readonly HTMLInputElement[], at: number, isBox: (i: HTMLInputElement) => boolean): HTMLInputElement[] {
+  let end = at;
+  while (end < row.length && isBox(row[end]!)) end++;
+  return row.slice(at, end);
+}
+
+/** The one-time-code boxes of the group `el` (a one-time-code field) belongs to, or just `el` when it is a single field. */
 export function otpBoxes(el: HTMLInputElement, scan: Scan): HTMLInputElement[] {
-  const group = boxGroup(el, scan);
-  return group.length ? group : [el];
+  const group = looseGroup(el, scan);
+  if (!group.length) return [el];
+  // The focus in a later box: the first one may be the one that takes the whole code.
+  const row = scan.inputs(scopeOf(el));
+  const before = row[row.indexOf(group[0]!) - 1];
+  const all = before && group.length < 8 && isOtpField(before, scan) ? looseGroup(before, scan) : [];
+  return all.length > group.length ? all : group;
 }
 
 function isOtpField(el: HTMLInputElement, scan: Scan): boolean {
   if (autofillToken(el) === "one-time-code") return true;
   if (!OTP_TYPES.has(el.type)) return false;
-  return OTP_HINT.test(scan.hint(el)) || boxGroup(el, scan).length > 0;
+  return OTP_HINT.test(scan.hint(el)) || boxGroup(el, scan).length > 0 || digitGroup(el, scan).length > 0;
 }
 
 /** The first one-time-code field on the page. */

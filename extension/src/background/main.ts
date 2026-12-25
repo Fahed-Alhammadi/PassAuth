@@ -21,7 +21,7 @@ import { onClipboardAlarm } from "./clipboard";
 import { onCommand } from "./commands";
 import { forgetFillProblem } from "./fill-problems";
 import { forgetGenerated } from "./generated";
-import { forgetTab as forgetMenus } from "./inline-menu";
+import { closeMenus, forgetTab as forgetMenus } from "./inline-menu";
 import { ensureLive, LIVE_ALARM, liveAccount, onLiveAlarm, stopLive } from "./live-sync";
 import { forgetContextField, onMenuClicked, refreshMenus } from "./menus";
 import { migrate } from "./migrations";
@@ -32,7 +32,7 @@ import { dropSavesLogged, forgetTab as forgetSaves, setSavesChangedHandler, onTa
 import { forgetSignInRequests, refreshSignInRequests } from "./sign-in-requests";
 import { deviceUnlocks } from "./storage";
 import { lockCheck, onAlarm, onBrowserStart, onConnect, onIdleState } from "./timeout";
-import { onKeyTabUpdated, onKeyWindowGone, setKeySignInFinisher } from "./two-step-key";
+import { onKeyTabUpdated, onKeyWindowGone, resetKeySignIn, setKeySignInFinisher } from "./two-step-key";
 import * as vault from "./vault";
 
 // Local storage holds session tokens, Secret Keys, two-step "remember" tokens and (with the timeout "Never") the
@@ -57,6 +57,10 @@ vault.setLockCheck(lockCheck);
 setSavesChangedHandler(refreshBadge);
 vault.setKeysDroppedHandler((id, why) => {
   dropSavesLogged(why);
+  // An inline menu open in a page lists this account's logins.
+  void closeMenus().catch(logged("Closing the inline menus"));
+  // Signed out, switched or another server: a security key window of the sign-in before has nothing to finish.
+  if (!id && why !== "lock") void resetKeySignIn().catch(logged("Closing the security key window"));
   void forgetGenerated(id).catch(logged("Forgetting generated passwords"));
   // Lock, sign-out, switch (or this account's session ended): the live-sync socket closes with the keys.
   if (!id || id === liveAccount()) stopLive();

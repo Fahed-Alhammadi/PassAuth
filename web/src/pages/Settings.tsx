@@ -153,7 +153,7 @@ const TABS = [
   // Listed once the server's settings are known.
   { key: "activity", group: "Security", label: "Activity", intro: "Sign-ins and changes to your account, newest first." },
   { key: "vaults", group: "Sharing", label: "Vaults", intro: "Your vaults, the people you share them with, and invitations." },
-  // Listed only when the server has emergency access (`emergency_access`); its emails link here either way.
+  // Listed on every server: with the feature off, the page says so, and contacts named before can still be removed.
   { key: "emergency", group: "Sharing", label: "Emergency access", intro: "People who can ask for access to your vaults if something happens to you." },
   // The last row, in its own group (no visible group title).
   { key: "about", group: "About", label: "About PassAuth", intro: "Help, the project and its licenses." },
@@ -199,7 +199,6 @@ export function SettingsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const config = usePublicConfig();
   const activityLog = config !== null;
-  const emergency = hasFeature(config, "emergency_access");
   const { invitations, emergencyWaiting } = useVault();
   const waiting = invitations.length;
 
@@ -249,7 +248,7 @@ export function SettingsPage() {
       </>
     );
 
-  const shown = TABS.filter((t) => (t.key !== "activity" || activityLog || current === t.key) && (t.key !== "emergency" || emergency || emergencyWaiting > 0 || current === t.key));
+  const shown = TABS.filter((t) => t.key !== "activity" || activityLog || current === t.key);
   /** What the rail says next to a section, at a glance. */
   const status = (key: TabKey): ReactNode => {
     if (key === "two-step" && account) {

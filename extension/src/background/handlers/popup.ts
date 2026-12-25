@@ -3,7 +3,7 @@
  * confirmation window). Extension pages are PassAuth's own code, so their messages arrive typed (no `parse`).
  */
 import { fromBase64 } from "@web/lib/base64";
-import type { LoginUrl } from "@web/lib/types";
+import type { Item, LoginUrl } from "@web/lib/types";
 import { AppError, NOT_FOUND, REVISION_CONFLICT } from "../../shared/errors";
 import { logged, loggedAs } from "../../shared/log";
 import type { PasskeyWindowApi, PopupApi } from "../../shared/protocol";
@@ -221,6 +221,9 @@ export const popupHandlers = {
       // The item as the editor loaded it, not merely the newest copy: a change that arrived since is never overwritten
       // unseen. (From here on the server's own revision check covers the rest.)
       if ((await contentStamp(e.item)) !== base) {
+        // Saved already (the popup lost the answer when this worker stopped): the item holds just this.
+        const content = (i: Item) => contentStamp({ ...i, password_history: [] });
+        if ((await content(e.item)) === (await content(item))) return;
         throw new AppError(REVISION_CONFLICT, "This item was changed on another device while you were editing it.");
       }
       return vault.updateItem(e, keptFiles(item, e.item));

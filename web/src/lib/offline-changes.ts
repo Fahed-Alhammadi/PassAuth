@@ -298,6 +298,14 @@ export function classifyFailure(f: Failure): FailureKind {
   return "other";
 }
 
+/** The server failed itself (a 5xx, or too many requests): worth trying again without anything else changing. */
+export const serverFailed = (f: Failure): boolean => classifyFailure(f) === "other" && f.status !== undefined && (f.status >= 500 || f.status === 429);
+
+/** How often waiting changes are tried again while nothing else brings the server's answer. */
+export const RETRY_EVERY_MS = 60_000;
+/** The pause after the `tries`-th failure of a change the server failed on: 1, 2, 4 … 32 minutes (a little less, so the timer's tick isn't missed). */
+export const retryPause = (tries: number): number => RETRY_EVERY_MS * 2 ** Math.min(tries - 1, 5) - 1000;
+
 /** Whether a save that failed this way goes into the list instead (no answer, or 502/503/504). */
 export const waitsAfter = (f: Failure): boolean => classifyFailure(f) === "offline";
 

@@ -5,6 +5,7 @@
 
 import { describe, expect, test, vi } from "vitest";
 import { fieldKind, hasFields, loginPasswordField, otpBoxes, otpField, passwordRole, Scan, usernameFieldFor } from "../src/content/fields";
+import { fillLogin } from "../src/content/fill";
 import { fakeLayout, page } from "./dom";
 
 fakeLayout();
@@ -113,6 +114,52 @@ describe("one-time codes", () => {
     // Two boxes alone are not a code.
     const g = page(`<input id="x" maxlength="1"><input id="y" maxlength="1">`, "x");
     expect(fieldKind(g.x, new Scan())).toBe(null);
+  });
+
+  const six = (attrs: (i: number) => string) => `<form>${Array.from({ length: 6 }, (_, i) => `<input id="b${i}" ${attrs(i)}>`).join("")}<button>Verify</button></form>`;
+  test.each([
+    ["the first box takes the whole code", (i: number) => (i ? `maxlength="1"` : `maxlength="6" autocomplete="one-time-code"`)],
+    ["the first box has no limit", (i: number) => (i ? `maxlength="1"` : `name="otp"`)],
+    ["no box has a limit, all are numbered", (i: number) => `name="otp-${i}" type="tel"`],
+    ["no box has a limit, all are labelled", (i: number) => `aria-label="Digit ${i + 1} of 6" autocomplete="${i ? "off" : "one-time-code"}"`],
+    ["the pattern says one digit", (i: number) => `pattern="[0-9]{1}" autocomplete="${i ? "off" : "one-time-code"}"`],
+  ])("a code goes one digit per box when %s", (_what, attrs) => {
+    const f = page(six(attrs), "b0", "b4");
+    const scan = new Scan();
+    expect(otpField(scan)).toBe(f.b0);
+    expect(otpBoxes(f.b0, scan)).toHaveLength(6);
+    expect(fillLogin({ type: "fill", username: "", password: "", totp: "123456", origin: location.origin, focused: false } as never)).toBe(true);
+    expect([...document.querySelectorAll("input")].map((i) => i.value)).toStrictEqual(["1", "2", "3", "4", "5", "6"]);
+    // The focus in a later box: from the first one all the same.
+    expect(otpBoxes(f.b4, scan)[0]).toBe(f.b0);
+  });
+
+  test("boxes named only as digits are a code field too; four fields with other names aren't", () => {
+    const f = page(
+      six((i) => `aria-label="Digit ${i + 1}"`),
+      "b0",
+      "b2",
+    );
+    const scan = new Scan();
+    expect(fieldKind(f.b2, scan)).toBe("otp");
+    expect(otpField(scan)).toBe(f.b0);
+    const g = page(
+      six((i) => `aria-label="Box ${i + 1}"`),
+      "b0",
+    );
+    expect(fieldKind(g.b0, new Scan())).toBe(null);
+  });
+
+  test("one field for the whole code stays one, whatever is beside it", () => {
+    const only = (html: string) => {
+      const f = page(html, "a");
+      return otpBoxes(f.a, new Scan());
+    };
+    expect(only(`<input id="a" autocomplete="one-time-code" maxlength="6"><input name="note">`)).toHaveLength(1);
+    // Boxes of something else after it: they don't make up the length.
+    expect(only(`<input id="a" name="otp" maxlength="6">${`<input maxlength="1">`.repeat(3)}`)).toHaveLength(1);
+    // Parts of a voucher take more than one character each.
+    expect(only(`<input id="a" name="code1" maxlength="5"><input name="code2" maxlength="5"><input name="code3" maxlength="5"><input name="code4" maxlength="5">`)).toHaveLength(1);
   });
 });
 

@@ -247,6 +247,12 @@ export function grantorActions(g: Grant): GrantorAction[] {
   }
 }
 
+/** Said on the page while the server's admin has emergency access turned off; `named`: contacts are listed below it. */
+export const offText = (named: boolean): string =>
+  `Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. ${
+    named ? "You can still reject a request, end access and remove contacts. " : ""
+  }Ask the server's admin if you need it.`;
+
 /** What the contact can do now, most important first. */
 export function granteeActions(g: Grant): GranteeAction[] {
   switch (g.status) {

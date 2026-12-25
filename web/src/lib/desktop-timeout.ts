@@ -1,5 +1,6 @@
 /** Which vault timeout the desktop app applies (desktop/src/timeout.ts), and what the close notice says about it. Pure. */
 import type { VaultTimeout } from "./platform";
+import type { Status } from "./vault";
 
 /** Locks in time where nothing better is known: the default. */
 export const DEFAULT_TIMEOUT = 15;
@@ -10,6 +11,12 @@ export const DEFAULT_TIMEOUT = 15;
  */
 export const keepableTimeout = (saved: VaultTimeout, systemLockWatched: boolean): VaultTimeout =>
   saved === "system-lock" && !systemLockWatched ? DEFAULT_TIMEOUT : saved;
+
+/**
+ * Whether the session just ended (a sign-out, or the server ended it): what waited for that account's user, such as a
+ * verification code from a link, goes. One that arrives on the sign-in page waits for that sign-in.
+ */
+export const sessionEnded = (before: Status, now: Status): boolean => now === "logged-out" && (before === "unlocked" || before === "locked" || before === "two-step");
 
 /** The notice at the first close of the window: what happens to the vault then. `open`: the keys are open now. */
 export function closeNotice(place: string, open: boolean, timeout: VaultTimeout): string {

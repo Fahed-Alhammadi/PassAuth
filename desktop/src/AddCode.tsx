@@ -6,6 +6,7 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { ConfirmDialog, Icon, Modal, SheetActions, SiteIcon, toast } from "@web/components/ui";
+import { sessionEnded } from "@web/lib/desktop-timeout";
 import { clearDraft, hasUnsavedEdit, openDraft } from "@web/lib/drafts";
 import { forgetUnsaved } from "@web/lib/leave-guard";
 import { useShowIcons } from "@web/lib/prefs";
@@ -118,6 +119,7 @@ export function AddCodeHost() {
   const bad = useProblem();
   const { status } = useVault();
   const toldLocked = useRef(0);
+  const before = useRef(status);
 
   useEffect(() => {
     if (!bad) return;
@@ -129,6 +131,9 @@ export function AddCodeHost() {
   // A prepared edit never outlives the unlocked session (lock, sign out, another account).
   useEffect(() => {
     if (status !== "unlocked") clearDraft();
+    // Signed out: a code that waited belongs to that account's user, and isn't offered to whoever signs in next.
+    if (sessionEnded(before.current, status)) done();
+    before.current = status;
   }, [status]);
 
   useEffect(() => {

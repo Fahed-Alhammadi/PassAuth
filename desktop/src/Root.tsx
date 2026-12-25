@@ -140,12 +140,12 @@ function Splash({ host }: { host: string }) {
 
 /**
  * What the menus and the tray can offer: "Lock Vault" while the keys are open (the vault, or the two-step screen in
- * front of it), Find, New Item and Settings while the vault itself is.
+ * front of it) or about to be (a sign-in or unlock on its way), Find, New Item and Settings while the vault itself is.
  */
 function VaultStateForMenus() {
-  const { status } = useVault();
+  const { status, opening } = useVault();
   const open = status === "unlocked";
-  const lockable = open || (status === "two-step" && holdsKeys());
+  const lockable = open || opening || (status === "two-step" && holdsKeys());
   useEffect(() => {
     void emit("vault-state", { lockable, open });
     return () => void emit("vault-state", { lockable: false, open: false });

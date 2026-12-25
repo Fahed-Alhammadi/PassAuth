@@ -17,6 +17,7 @@ import {
   granteeActions,
   granteeStatus,
   hasKeys,
+  offText,
   personName,
   reconfirmText,
   removalText,
@@ -114,7 +115,7 @@ export function EmergencyTab() {
       </section>
       {!enabled && (
         <div className="alert alert-info" role="note">
-          Emergency access is turned off on this server: nobody can be named, accept or ask for access while it's off. Ask the server's admin if you need it.
+          {offText((lists?.asGrantor.length ?? 0) > 0)}
         </div>
       )}
       {enabled && noEmail && (
@@ -321,7 +322,7 @@ function ContactRow({
             {g.reconfirm ? "Check and confirm again…" : "Check and confirm…"}
           </button>
         )}
-        {actions.includes("approve") && (
+        {enabled && actions.includes("approve") && (
           <button type="button" className="btn" onClick={() => setAsking("approve")} disabled={busy}>
             Approve now…
           </button>

@@ -4,18 +4,18 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { windowInFront } from "@web/lib/desktop-front";
 import { askLeave } from "@web/lib/leave-guard";
 import { filterPath } from "@web/lib/routes";
-import { getState, holdsKeys, lock } from "@web/lib/vault";
+import { canLock, getState, lock } from "@web/lib/vault";
 import { changeServer } from "./hooks";
 import { clearPersistedKeys } from "./timeout";
 import { checkForUpdates } from "./updater";
 
 /**
  * "Lock Vault" (menu, tray, ⌘L): always a lock, and the keys kept for "never" are removed from the keychain. Also
- * behind the "requires two-step login" screen while it holds the keys (server policy).
+ * behind the "requires two-step login" screen while it holds the keys (server policy), and while a sign-in or unlock is
+ * on its way.
  */
 const lockNow = async () => {
-  const { status } = getState();
-  if (status !== "unlocked" && !(status === "two-step" && holdsKeys())) return;
+  if (!canLock()) return;
   lock(false);
   await clearPersistedKeys();
 };
