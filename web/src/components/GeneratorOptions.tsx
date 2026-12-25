@@ -4,7 +4,7 @@
  * code. The settings type, defaults and `generatorRequest(value)` (the core generator's arguments) are in
  * `lib/generator.ts`, which has no imports, so the extension's background can use it too.
  */
-import { useId } from "react";
+import { useEffect, useId, useState } from "react";
 import { PASSPHRASE_WORDS, PASSWORD_LENGTH, SEPARATORS, type PassphraseOptions, type PasswordOptions, type GeneratorSettings } from "../lib/generator";
 import "../styles/generator.css";
 
@@ -16,9 +16,20 @@ const CHAR_CLASSES: { key: CharClass; label: string }[] = [
   { key: "symbols", label: "Symbols (!@#$%^&*-_=+?)" },
 ];
 
-/** A slider with a number box beside it, for the same whole number. */
+/**
+ * A slider with a number box beside it, for the same whole number. The box keeps what is typed as it is: a number in
+ * range counts at once ("1" on the way to "16" doesn't), and leaving the box or Enter brings it into range.
+ */
 function RangeField({ label, numberLabel, min, max, value, onChange }: { label: string; numberLabel: string; min: number; max: number; value: number; onChange: (n: number) => void }) {
   const id = useId();
+  const [typed, setTyped] = useState(String(value));
+  useEffect(() => setTyped(String(value)), [value]);
+  const settle = () => {
+    const n = Math.round(Number(typed));
+    const next = typed.trim() && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : value;
+    setTyped(String(next));
+    if (next !== value) onChange(next);
+  };
   return (
     <div className="field">
       <label htmlFor={id} className="field-label">
@@ -32,10 +43,17 @@ function RangeField({ label, numberLabel, min, max, value, onChange }: { label: 
           min={min}
           max={max}
           aria-label={numberLabel}
-          value={value}
+          value={typed}
           onChange={(e) => {
+            setTyped(e.target.value);
             const n = Number(e.target.value);
-            if (Number.isFinite(n)) onChange(Math.min(max, Math.max(min, Math.round(n))));
+            if (Number.isInteger(n) && n >= min && n <= max) onChange(n);
+          }}
+          onBlur={settle}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            settle();
           }}
         />
       </div>

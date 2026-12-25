@@ -163,7 +163,38 @@ export async function copyText(value: string, label = "Copied"): Promise<boolean
   return false;
 }
 
-/** Copy and clear the clipboard after 30 s if it still holds the secret. Never throws. */
+const digest = async (text: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))).join();
+
+/** The last copy, if it couldn't be cleared yet: only its hash waits for the window's focus, never the secret. */
+let uncleared: string | null = null;
+
+/** Empty the clipboard if it still holds the text with this hash. False: this page may not read it now. */
+async function clearIfStill(hash: string): Promise<boolean> {
+  try {
+    if ((await digest(await navigator.clipboard.readText())) === hash) await navigator.clipboard.writeText("");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function")
+  window.addEventListener("focus", async () => {
+    const hash = uncleared;
+    if (!hash) return;
+    // Only where reading is already allowed: anywhere else the browser would ask, or show a Paste button.
+    const allowed = await navigator.permissions?.query({ name: "clipboard-read" as PermissionName }).then(
+      (p) => p.state === "granted",
+      () => false,
+    );
+    if (allowed && uncleared === hash && (await clearIfStill(hash)) && uncleared === hash) uncleared = null;
+  });
+
+/**
+ * Copy a secret. The desktop app clears the clipboard after 30 s if it still holds it. A browser page often may not
+ * read the clipboard (never while another window has the focus), and it must not overwrite what it can't read, so
+ * there it is only tried: after 30 s, then when the window gets the focus back. The text promises nothing. Never throws.
+ */
 export async function copySecret(value: string, label = "Copied"): Promise<boolean> {
   label = label[0].toUpperCase() + label.slice(1);
   const desktop = getDesktop();
@@ -180,14 +211,13 @@ export async function copySecret(value: string, label = "Copied"): Promise<boole
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value);
-      toast(`${label}. Clipboard clears in 30 seconds.`);
-      setTimeout(async () => {
-        try {
-          if ((await navigator.clipboard.readText()) === value) await navigator.clipboard.writeText("");
-        } catch {
-          /* clipboard read not permitted; leave it */
-        }
-      }, 30_000);
+      toast(`${label}. Clear your clipboard when you're done.`);
+      uncleared = null;
+      void digest(value).then((hash) => {
+        setTimeout(async () => {
+          uncleared = (await clearIfStill(hash)) ? null : hash;
+        }, 30_000);
+      });
       return true;
     } catch {
       /* fall back below */
@@ -263,8 +293,8 @@ export function PasswordInput({
 }: {
   value: string;
   onChange: (v: string) => void;
-  /** true = the web vault's generator; a function supplies another (e.g. the extension's). */
-  generate?: boolean | (() => Promise<string>);
+  /** true = the web vault's generator; a function supplies another (e.g. the extension's). Null keeps the value. */
+  generate?: boolean | (() => Promise<string | null>);
   autoComplete?: string;
   autoFocus?: boolean;
   id?: string;
@@ -286,7 +316,16 @@ export function PasswordInput({
         placeholder={placeholder}
       />
       {generate && (
-        <button type="button" className="btn btn-icon" title="Generate password" aria-label="Generate password" onClick={async () => onChange(typeof generate === "function" ? await generate() : generatePassword(undefined))}>
+        <button
+          type="button"
+          className="btn btn-icon"
+          title="Generate password"
+          aria-label="Generate password"
+          onClick={async () => {
+            const made = typeof generate === "function" ? await generate() : generatePassword(undefined);
+            if (made !== null) onChange(made);
+          }}
+        >
           <Icon name="dice" />
         </button>
       )}
@@ -505,9 +544,25 @@ export function SheetActions({ children, quiet }: { children?: ReactNode; quiet?
 }
 
 /** One row of a grouped `.choices` card that does something when pressed (download, print, open…). */
-export function ActionRow({ icon, title, sub, done, onClick }: { icon: IconName; title: string; sub?: ReactNode; /** Set once it has been done, e.g. "Downloaded"; replaces `sub`. */ done?: string; onClick: () => void }) {
+export function ActionRow({
+  icon,
+  title,
+  sub,
+  done,
+  disabled,
+  onClick,
+}: {
+  icon: IconName;
+  title: string;
+  sub?: ReactNode;
+  /** Set once it has been done, e.g. "Downloaded"; replaces `sub`. */
+  done?: string;
+  /** Can't be used here: `sub` says why. */
+  disabled?: boolean;
+  onClick: () => void;
+}) {
   return (
-    <button type="button" className="choice" onClick={onClick}>
+    <button type="button" className="choice" onClick={onClick} disabled={disabled}>
       <span className="tile" aria-hidden="true">
         <Icon name={icon} />
       </span>

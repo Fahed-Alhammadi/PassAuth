@@ -1,5 +1,7 @@
 /** Per-browser display preferences for the web vault (not synced). */
 import { useSyncExternalStore } from "react";
+import { tidyGeneratorSettings, type GeneratorSettings } from "./generator";
+import { localGet, localSet } from "./local-store";
 
 const ICONS = "passauth.showIcons";
 const listeners = new Set<() => void>();
@@ -67,3 +69,15 @@ export const useTheme = () =>
     listeners.add(cb);
     return () => listeners.delete(cb);
   }, getTheme);
+
+const GENERATOR = "passauth.generator";
+
+/** The generator's options as last used in this browser. Never a password it made. */
+export function getGeneratorSettings(): GeneratorSettings {
+  try {
+    return tidyGeneratorSettings(JSON.parse(localGet(GENERATOR) ?? "null"));
+  } catch {
+    return tidyGeneratorSettings(null);
+  }
+}
+export const setGeneratorSettings = (s: GeneratorSettings) => localSet(GENERATOR, JSON.stringify(tidyGeneratorSettings(s)));
