@@ -117,9 +117,9 @@ import {
 import * as signed from "./signed-sharing";
 import { RaceError, ReviewNeededError, type Confirmation, type Consent, type InvitationTrust, type KeyChange, type ReviewView, type VaultTrust, type Verdicts } from "./signed-sharing";
 import {
-  FEATURES_PREFIX,
   ACCOUNT_MISMATCH,
   ASK_OWNER_TO_SIGN,
+  FEATURES_PREFIX,
   KEY_REPLACEMENTS_LIMIT,
   MEMBERS_SIGNED_UPDATE,
   cleanText,
@@ -1588,8 +1588,6 @@ class LogUnavailable extends Error {
   }
 }
 
-/** Requests for one vault's manifest log at most (25 × 2000 entries); a log that needs more pages doesn't connect. */
-
 /**
  * A vault's manifest log after `after` (`GET /vaults/{id}/manifest-log`), all pages: null when the server's answer is
  * no log this app can use (404, 400, a malformed answer, more pages than `LOG_REQUESTS`), which is a "mismatch".
@@ -2087,16 +2085,15 @@ function materialize(snap: Snapshot): void {
     if (name === undefined) name = invitationName(acct, inv.vault_id, inv.wrapped_key, inv.meta);
     names.set(cacheKey, name);
     return name;
-  }).map((inv) => {
-    const trust = verdicts?.invitations.get(inv.vaultId);
+  }).map((inv): Invitation => {
     // Emails as compared and shown (`normalizeEmail`: a look-alike domain shows in punycode).
     const shown = inv.invitedBy ? { ...inv, invitedBy: { ...inv.invitedBy, email: signed.emailText(inv.invitedBy.email) } } : inv;
-    return verdicts ? { ...shown, trust: trust ?? { kind: "refused" as const, reason: signed.CHECK_LATER } } : shown;
+    return { ...shown, trust: verdicts?.invitations.get(inv.vaultId) ?? { kind: "refused", reason: signed.CHECK_LATER } };
   });
   invitationNames = names;
   const changedKeys = new Map<string, KeyChange>();
   for (const b of blocked) if (b.changed) changedKeys.set(b.changed.identity.user_id, b.changed);
-  for (const inv of invitations) if (inv.trust?.kind === "refused" && inv.trust.changed) changedKeys.set(inv.trust.changed.identity.user_id, inv.trust.changed);
+  for (const inv of invitations) if (inv.trust.kind === "refused" && inv.trust.changed) changedKeys.set(inv.trust.changed.identity.user_id, inv.trust.changed);
   set({
     status: "unlocked",
     vaults,

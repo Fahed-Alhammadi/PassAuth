@@ -56,7 +56,6 @@ import {
   declineInvitation,
   deleteOfflineChanges,
   deleteVault,
-  fingerprint,
   forgetDevice,
   getAccount,
   getBundle,
@@ -182,16 +181,6 @@ function ago(ts: number) {
     return `${d} day${d === 1 ? "" : "s"} ago`;
   }
   return new Date(ts * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
-}
-
-function safeFingerprint(publicKey: unknown): string {
-  // Only a string reaches the core (anything else from the server would trap it or make its memory grow).
-  if (typeof publicKey !== "string" || !publicKey) return "Unavailable";
-  try {
-    return fingerprint(publicKey);
-  } catch {
-    return "Unavailable";
-  }
 }
 
 // ------------------------------------------------------------------- page
@@ -1841,28 +1830,13 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
   const sharer = sharerShortName(inv);
   const listedBy = sharerListedAs(inv);
   const trust = inv.trust;
-  const fp = inv.invitedBy?.publicKey ? safeFingerprint(inv.invitedBy.publicKey) : null;
   const titleId = `invitation-${inv.vaultId}`;
   const role = ROLE_LABEL[inv.role] ?? inv.role;
   // Signed sharing: only a signed invitation that passed every check can be accepted; the rest can only be declined.
-  const acceptable = inv.name !== null && (trust === undefined || trust.kind === "signed");
+  const acceptable = inv.name !== null && trust.kind === "signed";
   // A signed one only where its admission says `declinable` (round 5 M2); otherwise "Not now".
   const declinable = invitationDeclinable(trust);
   const warning = invitationWarning(trust, inv.name ?? "Shared vault");
-  // The server says who sent it and gives that account's key: the fingerprint shows which key it lists, but it can't
-  // prove the invitation is genuine, so it isn't presented as a check.
-  const listedFor = cleanText(inv.invitedBy?.email) || sharer;
-  const fingerprintBlock =
-    trust?.kind === "signed" ? (
-      <SignerTrust signer={trust.signer} />
-    ) : (
-      fp && (
-        <div className="field">
-          <span>Fingerprint your server lists for {listedFor}</span>
-          <div className="fingerprint">{fp}</div>
-        </div>
-      )
-    );
 
   return (
     <div className="person" role="group" aria-labelledby={titleId}>
@@ -1875,7 +1849,7 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
             {inv.name ?? "Invitation that can't be opened"}
           </div>
           <div className="row-sub">
-            {trust?.kind === "signed" ? signerText(trust.signer) : `From ${from}`}
+            {trust.kind === "signed" ? signerText(trust.signer) : `From ${from}`}
             {inv.invitedAt ? `, ${formatDate(inv.invitedAt)}` : ""}
           </div>
           {listedBy && <div className="row-sub">{listedBy}</div>}
@@ -1886,11 +1860,11 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
         <div className="alert alert-warn small" role="note">
           Your account's keys can't open this invitation, so PassAuth can't show the vault's name. Decline it, then ask {sharer} to share the vault again.
         </div>
-      ) : trust?.kind === "unsigned" ? (
+      ) : trust.kind === "unsigned" ? (
         <div className="alert alert-warn small" role="note">
           {unsignedInvitationText(sharer)}
         </div>
-      ) : trust?.kind === "refused" ? (
+      ) : trust.kind === "refused" ? (
         <div className="alert alert-warn small stack-s" role="note">
           <span>{trust.reason}</span>
           {trust.changed && (
@@ -1901,20 +1875,16 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
             </div>
           )}
         </div>
-      ) : fingerprintBlock ? (
+      ) : (
         <>
           {warning && (
             <div className="alert alert-warn small" role="note">
               {warning}
             </div>
           )}
-          {fingerprintBlock}
+          <SignerTrust signer={trust.signer} />
           <span className="field-hint">{declinable ? "Accept only invitations you expected." : NOT_NOW_HINT}</span>
         </>
-      ) : (
-        <div className="alert alert-warn small" role="note">
-          The account that shared this vault no longer exists. Accept only invitations you expected.
-        </div>
       )}
       <div className="card-actions">
         {acceptable && (
@@ -1936,7 +1906,7 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
         )}
       </div>
 
-      {asking === "trust" && trust?.kind === "refused" && trust.changed && (
+      {asking === "trust" && trust.kind === "refused" && trust.changed && (
         <VerifyDialog
           identity={trust.changed.identity}
           label={trust.changed.email}
@@ -1950,7 +1920,7 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
       {asking === "accept" && acceptable && inv.name !== null && shown && (
         <ConfirmDialog
           title={`Accept "${inv.name}"?`}
-          subtitle={shown.trust?.kind === "signed" ? signerText(shown.trust.signer) : `Shared by ${from}`}
+          subtitle={shown.trust.kind === "signed" ? signerText(shown.trust.signer) : `Shared by ${from}`}
           icon="share"
           danger={false}
           action="Accept invitation"
@@ -1972,7 +1942,7 @@ function InvitationRow({ invitation: inv }: { invitation: Invitation }) {
           <p className="card-text">
             The vault and its items appear in all your apps. {ROLE_SENTENCE[inv.role] ?? ""} The people who manage it can add and change items in it.
           </p>
-          {shown.trust?.kind === "signed" ? <SignerTrust signer={shown.trust.signer} /> : fingerprintBlock}
+          {shown.trust.kind === "signed" && <SignerTrust signer={shown.trust.signer} />}
           <p className="small muted">Accept only invitations you expected.</p>
         </ConfirmDialog>
       )}
