@@ -4207,6 +4207,21 @@ const nowSeconds = () => Math.floor(Date.now() / 1000);
 interface Attempt {
   sent: SentBody | null;
   stored?: boolean;
+  /** The hashes of everything this save sent. */
+  hashes?: Set<string>;
+}
+
+/** Saves of an item whose end isn't known yet, by what they sent: another window's save is no failed try of this one. */
+const underWay = new Set<Set<string>>();
+async function whileUnderWay(attempt: Attempt, save: () => Promise<void>): Promise<void> {
+  const hashes = new Set<string>();
+  attempt.hashes = hashes;
+  underWay.add(hashes);
+  try {
+    await save();
+  } finally {
+    underWay.delete(hashes);
+  }
 }
 
 /**
@@ -4253,7 +4268,13 @@ const forgetTries = (itemId: string) =>
     return others;
   });
 /** Own tries a change of what `startStamp` names to `next` (null: to the trash) may go over (own-tries.ts `covered`). */
-const ownTries = async (itemId: string, startStamp: string, next: Item | null) => covered(await triesOf(itemId), startStamp, next);
+const ownTries = async (itemId: string, startStamp: string, next: Item | null, mine?: Set<string>) => {
+  // Read first: one that ends meanwhile has forgotten its tries, or left them as failed ones, by the next time.
+  const others = [...underWay].filter((hashes) => hashes !== mine).flatMap((hashes) => [...hashes]);
+  const own = await covered(await triesOf(itemId), startStamp, next);
+  for (const h of others) own.delete(h);
+  return own;
+};
 
 /** After a write that failed but may be stored: a sync shows the item holding exactly the data sent. */
 async function arrivedAfterAll(itemId: string, data: string | undefined, gen: number): Promise<boolean> {
@@ -4541,20 +4562,24 @@ export async function updateItem(entry: Entry, item: Item, from?: string) {
     return;
   }
   const attempt: Attempt & { revision: number; item: Item | null } = { sent: null, revision: start.revision, item: null };
-  try {
-    await updateOnline(start, item, startStamp, gen, owner, attempt);
-  } catch (e) {
-    if (gen !== generation || !account) throw e;
-    if (isOfflineError(e)) {
-      const next = attempt.item ?? edited(start.item, item);
-      const earlier = [...(await ownTries(start.id, startStamp, next))];
-      await queueOffline({ kind: "edit", vault_id: start.vaultId, item_id: start.id, base_revision: attempt.revision, item: next, earlier }, attempt.sent, start.item);
-      return;
+  await whileUnderWay(attempt, async () => {
+    try {
+      await updateOnline(start, item, startStamp, gen, owner, attempt);
+    } catch (e) {
+      if (gen !== generation || !account) throw e;
+      if (isOfflineError(e)) {
+        const next = attempt.item ?? edited(start.item, item);
+        const earlier = [...(await ownTries(start.id, startStamp, next, attempt.hashes))];
+        await queueOffline({ kind: "edit", vault_id: start.vaultId, item_id: start.id, base_revision: attempt.revision, item: next, earlier }, attempt.sent, start.item);
+        // Saved, as far as the user knows: the change knows what went out, and for any other save it is no failed try.
+        await forgetTries(start.id);
+        return;
+      }
+      if (!attempt.stored && !(maybeStored(e) && (await arrivedAfterAll(start.id, attempt.sent?.data, gen)))) throw e;
+      log.debug("The change is stored, although its save seemed to fail:", e);
     }
-    if (!attempt.stored && !(maybeStored(e) && (await arrivedAfterAll(start.id, attempt.sent?.data, gen)))) throw e;
-    log.debug("The change is stored, although its save seemed to fail:", e);
-  }
-  await forgetTries(start.id);
+    await forgetTries(start.id);
+  });
 }
 
 function editableVault(vaultId: string): Vault {
@@ -4581,6 +4606,7 @@ async function updateOnline(entry: Entry, item: Item, startStamp: string, gen: n
     const vault = editableVault(base.vaultId);
     const enc = vault.key.updateItem(base.enc, next) as EncryptedItem;
     const sent = sentBody(enc, vault, known);
+    attempt.hashes?.add(hashOf(sent.data));
     await rememberTry(base.id, sent, base.item, next);
     if (gen !== generation || !account) throw lockedError();
     const now = editableVault(base.vaultId);
@@ -4610,7 +4636,7 @@ async function updateOnline(entry: Entry, item: Item, startStamp: string, gen: n
       if (now.enc.data === sent.data) return;
       if (now.vaultId !== base.vaultId || rolledBack(now.id) !== older) throw changedElsewhere();
       const own = !sameButFiles(base.item, now.item);
-      if (own && !(await ownTries(base.id, startStamp, next)).has(hashOf(now.enc.data))) throw changedElsewhere();
+      if (own && !(await ownTries(base.id, startStamp, next, attempt.hashes)).has(hashOf(now.enc.data))) throw changedElsewhere();
       base = now;
     }
   }
@@ -5076,7 +5102,10 @@ async function sendRound(id: string): Promise<void> {
         continue;
       }
       if (action.do === "done") {
-        if (await decided(null)) break;
+        if (await decided(null)) {
+          await forgetTries(c.item_id);
+          break;
+        }
         continue;
       }
       let sentItem: Item | null;

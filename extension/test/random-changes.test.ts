@@ -419,6 +419,7 @@ class Life {
     this.note(`take back the ${c.kind} of ${c.item_id.slice(0, 4)}: ${r.ok ? "ok" : r.message}`);
     // A worker that stopped may have done it first.
     if (!r.ok && r.code !== "stopped") return;
+    this.backMeanwhile.add(c.item_id);
     this.binned.delete(c.item_id);
     if (c.kind === "trash") {
       if (r.ok) this.trashed.delete(c.item_id);
@@ -431,7 +432,7 @@ class Life {
   /** Deleted for good elsewhere, maybe before anybody here heard that it was saved. */
   purged = new Set<string>();
   stored(password: string) {
-    if (!this.purged.has(password)) this.saved.add(password);
+    if (password && !this.purged.has(password)) this.saved.add(password);
   }
 
   /** The user was shown `theirs` and saves something else over it: its passwords stay in the history, the rest may go. */

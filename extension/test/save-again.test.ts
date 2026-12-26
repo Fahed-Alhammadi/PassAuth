@@ -682,3 +682,37 @@ test("0.20.4: edits and trashes, waiting, arrived, in conflict; every question i
   expect([newBinChanged, askedBin].map(inTrash)).toStrictEqual([false, true]);
   expect(server.items).toHaveLength(7);
 });
+
+test("two windows save the same item at the same moment: the second one asks, the first is no failed try of it", async () => {
+  const id = await vault.createItem(login("old"));
+  for (const slow of [0, 1, 3, 10, 30]) {
+    const { item, stamp } = (await ask({ type: "item", id })).data;
+    const save = (password: string) => ask({ type: "updateItem", id, item: { ...item, login: { ...item.login, password } }, base: stamp });
+    // The server takes the first one; its answer comes late.
+    let first = true;
+    vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
+      const reply = await server.fetch(input, init);
+      if (init.method === "PUT" && first) {
+        first = false;
+        for (let k = 0; k < slow; k++) await turn();
+      }
+      return reply;
+    });
+    const [a, b] = await Promise.all([save(`one ${slow}`), save(`two ${slow}`)]);
+    expect([a, b].map((r) => r.ok).sort(), `answer after ${slow} turns`).toStrictEqual([false, true]);
+    expect([a, b].find((r) => !r.ok)?.code).toBe("revision_conflict");
+    expect(stored(id).login?.password).toBe(a.ok ? `one ${slow}` : `two ${slow}`);
+  }
+});
+
+test("a save whose answer got lost waits and counts as saved: another window's form never takes it for a failed try", async () => {
+  const id = await vault.createItem(login("old"));
+  const { item, stamp } = (await ask({ type: "item", id })).data;
+  const save = (password: string) => ask({ type: "updateItem", id, item: { ...item, login: { ...item.login, password } }, base: stamp });
+  server.dropReply.add("PUT /items/:id");
+  expect((await save("one")).ok).toBe(true);
+  await send();
+  expect(list()).toStrictEqual([]);
+  expect(await save("two")).toMatchObject({ ok: false, code: "revision_conflict" });
+  expect(stored(id).login?.password).toBe("one");
+});
