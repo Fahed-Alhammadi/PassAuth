@@ -107,9 +107,6 @@ data class ReviewedEntry(val entry: RosterEntry, val wouldReturn: Boolean, val r
 /** The roster would pass the server's size limit: nothing is written (removed contacts are never dropped to make room). */
 class RosterFullError : UserException("Your list of emergency contacts is full. Remove a contact you no longer need, then try again.")
 
-/** A vault as this app's own sync shows it. */
-data class OwnVault(val id: String, val role: Role, val kind: String)
-
 /** `GET /emergency-access/{id}/vault`, as the core takes it. */
 data class GrantorVaultData(
     /** The key scheme; null from servers before emergency keys (whose sealed key this app can't open). */
@@ -337,23 +334,41 @@ object Emergency {
     // ------------------------------------------------------------ the keys
 
     /**
-     * Whether this app's own data says a vault is personal, the only kind whose key an emergency
-     * contact may get: the account owns it with its own key, its members (invitees included) are this
-     * account ([me]) alone, and with signed sharing it was never shared under a signed member list
-     * ([sharedBefore]: a trusted roster lists someone else, or its key pin says it was signed).
-     * Unknown vaults and members lists aren't.
+     * Whether the account owns a vault with its own key: the first condition for giving its key to an emergency contact
+     * (the rest: [SharingSession.judgeKey]), and the only kind of vault whose key is replaced after a contact was removed.
      */
-    fun isPersonal(vault: OwnVault?, members: List<String>?, me: String, sharedBefore: Boolean = false): Boolean {
-        if (vault == null || vault.role != Role.Owner || vault.kind != VaultInfo.KEY_KIND_ACCOUNT || me.isEmpty() || members == null || sharedBefore) return false
-        return members.size == 1 && members[0] == me
+    fun isOwn(vault: VaultInfo?): Boolean = vault?.role == Role.Owner && vault.keyKind == VaultInfo.KEY_KIND_ACCOUNT
+
+    private fun quoted(names: List<String>) = names.joinToString(", ") { "\"$it\"" }
+
+    /** Confirming a contact stopped on these vaults ([names]): someone else may know their keys. */
+    fun needsNewKeyText(names: List<String>): String =
+        if (names.size == 1) "${quoted(names)} can't be given to an emergency contact yet: someone who was in it may still know its key. Choose Replace keys on the Emergency access page, then try again."
+        else "${quoted(names)} can't be given to an emergency contact yet: someone who was in them may still know their keys. Choose Replace keys on the Emergency access page, then try again."
+
+    /** The vault notice: these vaults aren't open to the contacts who were confirmed already (null: all fine). */
+    fun leftOutText(given: List<String>, unknown: List<String>): String? {
+        val parts = mutableListOf<String>()
+        if (given.isNotEmpty()) {
+            parts += "Your emergency contacts don't get ${quoted(given)} yet: someone who was in " +
+                (if (given.size == 1) "it may still know its key." else "them may still know their keys.") + " Choose Replace keys in Settings, under Emergency access."
+        }
+        if (unknown.isNotEmpty()) {
+            val one = unknown.size == 1
+            parts += "PassAuth couldn't check that ${quoted(unknown)} ${if (one) "is" else "are"} yours alone, so your emergency contacts don't get ${if (one) "it" else "them"} yet."
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
     }
 
-    /** Which of the vaults the server asks to wrap ([wanted]) this app wraps: only those its own data says are personal. */
-    fun vaultsToWrap(wanted: List<String>, personal: (String) -> Boolean): Pair<List<String>, List<String>> {
-        val wrap = mutableListOf<String>()
-        val refused = mutableListOf<String>()
-        for (id in LinkedHashSet(wanted)) (if (personal(id)) wrap else refused) += id
-        return wrap to refused
+    /** After removing [who]: which vaults still have the key they held ([left], "" for one without a name here). */
+    fun notRekeyedText(who: String, left: List<String>): String {
+        val names = left.filter { it.isNotEmpty() }
+        val what = when {
+            names.isEmpty() -> "your personal vaults"
+            names.size == left.size -> quoted(names)
+            else -> "${quoted(names)} and other vaults"
+        }
+        return "$who was removed, but $what didn't get a new key yet. Finish it with Replace keys on this page."
     }
 
     /** The accesses whose wraps this account should add now: holding keys, with this account's `grantor_key`, vaults missing. */
@@ -362,9 +377,6 @@ object Emergency {
 
     /** The vault ids of an answer that asks for new keys (`rotation_pending` of `DELETE /emergency-access/{id}`). */
     fun vaultsToRotate(answer: JsonElement?): List<String> = strings((answer as? JsonObject)?.get("rotation_pending"))
-
-    /** The vaults whose keys the grantor's app replaces after removing a contact: those named that are personal here. */
-    fun vaultsToReKey(answer: JsonElement?, personal: (String) -> Boolean): List<String> = vaultsToWrap(vaultsToRotate(answer), personal).first
 
     // ---------------------------------------------------------- the roster
 

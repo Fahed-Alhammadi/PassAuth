@@ -60,6 +60,9 @@ class ServerAccount(val id: String, email: String, var bundle: JsonObject) {
     /** The rows of `GET /vaults/{id}/members` by vault; none: this account alone. */
     val members = mutableMapOf<String, List<JsonObject>>()
 
+    /** The signed member lists of `GET /vaults/{id}/rosters` by vault, oldest first; the newest is the vault row's. */
+    val rosters = mutableMapOf<String, List<String>>()
+
     val vaults = mutableListOf<JsonObject>()
     val items = linkedMapOf<String, JsonObject>()
     var identity: JsonElement = JsonNull
@@ -108,6 +111,10 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
     /** What `/sync` names as the account, when not its own. */
     var syncUser: JsonObject? = null
     var requireTwoStep = false
+
+    /** Further `/config` features, and the answers of the routes they bring (null: not one of them). */
+    var features = emptyList<String>()
+    var more: (method: String, route: String, body: JsonObject) -> JsonElement? = { _, _, _ -> null }
 
     fun count(line: String) = log.count { it == line }
 
@@ -160,9 +167,10 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
         val body = req.body?.let { b -> Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty().let { if (it.isEmpty()) JsonObject(emptyMap()) else AppJson.parseToJsonElement(it).jsonObject }
         val route = path.substringBefore('?')
         val query = (0 until req.url.querySize).associate { req.url.queryParameterName(it) to req.url.queryParameterValue(it) }
+        more(req.method, route, body)?.let { return it }
         return when ("${req.method} $route") {
             "GET /config" -> AppJson.parseToJsonElement(
-                """{"name":"PassAuth","api":2,"signups_allowed":true,"email_enabled":false,"features":["signed_sharing","delta_sync","key_epoch"],"policies":{},"limits":{}}""",
+                """{"name":"PassAuth","api":2,"signups_allowed":true,"email_enabled":false,"features":[${(listOf("signed_sharing", "delta_sync", "key_epoch") + features).joinToString { "\"$it\"" }}],"policies":{},"limits":{}}""",
             )
             "POST /auth/register/init" -> {
                 val id = newId()
@@ -261,14 +269,14 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
             else -> if (route.startsWith("/auth/requests/")) {
                 approved?.let { return JsonObject(signIn(accounts.first { a -> a.id == it.str("user_id") }) + it) } ?: buildJsonObject { put("status", "pending") }
             } else if (route.startsWith("/vaults/")) {
-                vaultRoute(session(req), route.removePrefix("/vaults/").split('/'), body)
+                vaultRoute(session(req), route.removePrefix("/vaults/").split('/'), query, body)
             } else {
                 item(req, route, query, body)
             }
         }
     }
 
-    private fun vaultRoute(a: ServerAccount, parts: List<String>, body: JsonObject): JsonElement {
+    private fun vaultRoute(a: ServerAccount, parts: List<String>, query: Map<String, String?>, body: JsonObject): JsonElement {
         val at = a.vaults.indexOfFirst { it.str("id") == parts[0] }
         if (at < 0) throw Refusal(404, "not_found")
         val v = a.vaults[at]
@@ -276,7 +284,13 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
             "members" -> buildJsonObject {
                 put("members", JsonArray(a.members[parts[0]] ?: listOf(buildJsonObject { put("user_id", a.id); put("role", "owner"); put("email", a.email) })))
                 put("key_epoch", v.long("key_epoch"))
-                put("member_roster_seq", 0)
+                val lists = a.rosters[parts[0]].orEmpty()
+                put("member_roster", lists.lastOrNull()?.let(::JsonPrimitive) ?: JsonNull)
+                put("member_roster_seq", lists.size)
+            }
+            "rosters" -> buildJsonObject {
+                put("rosters", JsonArray(a.rosters[parts[0]].orEmpty().drop(query["after"]?.toInt() ?: 0).map(::JsonPrimitive)))
+                put("more", false)
             }
             "rotate" -> {
                 a.rotations += body
@@ -286,6 +300,7 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
                         "key_epoch" to JsonPrimitive(v.long("key_epoch") + 1), "rotation_pending" to JsonPrimitive(0),
                     ),
                 )
+                body.strOrNull("roster")?.let { a.rosters[parts[0]] = a.rosters[parts[0]].orEmpty() + it }
                 for (i in (body.getValue("items") as JsonArray)) put(a, i.jsonObject.str("id"), i.jsonObject)
                 written(a, 0)
             }
@@ -387,7 +402,10 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
         put("cursor", "c${a.revision}")
         put("user", syncUser ?: buildJsonObject { put("id", a.id); put("email", a.email); put("name", "Alex"); put("identity", a.identity); put("key_pins_seq", a.keyPinsSeq) })
         put("bundle", a.bundle)
-        put("vaults", JsonArray(a.vaults.map { JsonObject(it + ("seq" to JsonPrimitive(a.seq))) }))
+        put("vaults", JsonArray(a.vaults.map { v ->
+            val lists = a.rosters[v.str("id")].orEmpty()
+            JsonObject(v + mapOf("seq" to JsonPrimitive(a.seq), "member_roster" to (lists.lastOrNull()?.let(::JsonPrimitive) ?: JsonNull), "member_roster_seq" to JsonPrimitive(lists.size)))
+        }))
         put("items", JsonArray(a.items.values.toList()))
         put("invitations", JsonArray(a.invitations))
         a.emergencyWaiting?.let { put("emergency_waiting", it) }

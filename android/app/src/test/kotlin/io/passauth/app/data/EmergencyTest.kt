@@ -191,28 +191,30 @@ class EmergencyTest {
 
     // ---------------------------------------- which vaults get the contact's key
 
-    private val own = OwnVault("v1", Role.Owner, "account")
-    private val me = "user-sam"
-    private val alone = listOf(me)
-
     @Test
-    fun takesOnlyVaultsThisAppSeesAsPersonal() {
-        assertTrue(Emergency.isPersonal(own, alone, me))
-        assertFalse(Emergency.isPersonal(own, alone + "user-alex", me))
-        assertFalse(Emergency.isPersonal(own, listOf("user-alex"), me))
-        assertFalse(Emergency.isPersonal(own, emptyList(), me))
-        assertFalse(Emergency.isPersonal(own, null, me))
-        assertFalse(Emergency.isPersonal(null, alone, me))
-        assertFalse(Emergency.isPersonal(own.copy(role = Role.Admin), alone, me))
-        assertFalse(Emergency.isPersonal(own.copy(kind = "sealed"), alone, me))
-        assertFalse(Emergency.isPersonal(own, alone, ""))
+    fun onlyAnOwnVaultWithAnAccountKeyCounts() {
+        val own = VaultInfo("v1", "Personal", Role.Owner, "account")
+        assertTrue(Emergency.isOwn(own))
+        assertFalse(Emergency.isOwn(null))
+        assertFalse(Emergency.isOwn(own.copy(role = Role.Admin)))
+        assertFalse(Emergency.isOwn(own.copy(keyKind = "sealed")))
     }
 
     @Test
-    fun neverWrapsAVaultTheServerListsButThisAppSeesAsShared() {
-        val personal = setOf("v1", "v2")
-        assertEquals(listOf("v1", "v2") to listOf("v3"), Emergency.vaultsToWrap(listOf("v1", "v3", "v2", "v1")) { it in personal })
-        assertEquals(emptyList<String>() to emptyList<String>(), Emergency.vaultsToWrap(emptyList()) { true })
+    fun namesTheVaultsAContactDoesntGet() {
+        assertNull(Emergency.leftOutText(emptyList(), emptyList()))
+        assertEquals(
+            "Your emergency contacts don't get \"Family\" yet: someone who was in it may still know its key. Choose Replace keys in Settings, under Emergency access.",
+            Emergency.leftOutText(listOf("Family"), emptyList()),
+        )
+        val both = Emergency.leftOutText(listOf("A", "B"), listOf("C"))!!
+        assertTrue(both, "\"A\", \"B\" yet: someone who was in them may still know their keys." in both)
+        assertTrue(both, both.endsWith("PassAuth couldn't check that \"C\" is yours alone, so your emergency contacts don't get it yet."))
+        assertTrue(Emergency.needsNewKeyText(listOf("Family")).startsWith("\"Family\" can't be given to an emergency contact yet"))
+        // After a removal: every vault by name, as far as this phone knows them.
+        assertTrue(Emergency.notRekeyedText("Sam", listOf("A", "B")).startsWith("Sam was removed, but \"A\", \"B\" didn't get a new key yet."))
+        assertTrue(Emergency.notRekeyedText("Sam", listOf("A", "")).contains("\"A\" and other vaults"))
+        assertTrue(Emergency.notRekeyedText("Sam", listOf("")).contains("your personal vaults"))
     }
 
     @Test
@@ -502,12 +504,10 @@ class EmergencyTest {
     }
 
     @Test
-    fun aRemovalReplacesOnlyTheVaultsTheServerNamesThatThisAppSeesAsPersonal() {
-        val personal = setOf("v1", "v3")
+    fun aRemovalNamesTheVaultsThatNeedNewKeys() {
         val answer = j(mapOf("ok" to true, "rotation_pending" to listOf("v1", "v2", "v3", "v4")))
-        assertEquals(listOf("v1", "v3"), Emergency.vaultsToReKey(answer) { it in personal })
-        assertEquals(emptyList<String>(), Emergency.vaultsToReKey(buildJsonObject { put("ok", true) }) { true })
-        assertEquals(emptyList<String>(), Emergency.vaultsToReKey(answer) { false })
+        assertEquals(listOf("v1", "v2", "v3", "v4"), Emergency.vaultsToRotate(answer))
+        assertEquals(emptyList<String>(), Emergency.vaultsToRotate(buildJsonObject { put("ok", true) }))
     }
 
     // -------------------------------------------- using the server's list after a restore

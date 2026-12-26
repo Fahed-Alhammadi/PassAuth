@@ -1780,7 +1780,7 @@ class ManifestsTest {
         }
         val handle = object : EmergencyKeyHandle {
             override fun sealFor(contactKey: String, grantorId: String, grantId: String) = error("not used")
-            override fun wrapVaultKey(vaultId: String) = error("not used")
+            override fun wrapVaultKey(vaultKey: io.passauth.core.VaultKey, vaultId: String) = error("not used")
             override fun openVaultKey(vaultId: String, wrapped: String): OpenedVaultKey = opened
             override fun close() {}
         }
@@ -1809,9 +1809,10 @@ class ManifestsTest {
             override fun vaults(a: EmergencyAccount) = emptyList<VaultInfo>()
             override suspend fun reauth(a: EmergencyAccount, proof: MasterProof): String = error("not used")
             override suspend fun rotateVaultKeys(a: EmergencyAccount, ids: List<String>) = error("not used")
-            override suspend fun sharedBefore(a: EmergencyAccount, vaultId: String) = false
+            override suspend fun keyEvidence(a: EmergencyAccount, vaultId: String) = error("not used")
+            override suspend fun judgeAndWrap(a: EmergencyAccount, vaultId: String, evidence: KeyEvidence?, key: EmergencyKeyHandle) = error("not used")
             override suspend fun sync(a: EmergencyAccount) {}
-            override fun setNotice(a: EmergencyAccount, text: String?) {}
+            override suspend fun setNotice(a: EmergencyAccount, text: String?) {}
             override suspend fun seenVersion(a: EmergencyAccount) = 0L
             override suspend fun trustedSealed(a: EmergencyAccount): String? = null
             override suspend fun remember(a: EmergencyAccount, version: Long, sealed: String?) {}

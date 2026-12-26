@@ -129,7 +129,10 @@ data class VaultInfo(
      * (`key_epoch`), so the server refuses them once the key was replaced ([ItemWrites]).
      */
     val keyEpoch: Long? = null,
-    /** The server asks for a new key of this vault (`rotation_pending`: a member or an emergency contact who held it left). */
+    /**
+     * The vault needs a new key: the server asks for one (`rotation_pending`: a member or an emergency contact who held it
+     * left), or this phone found that someone who was in it may still know the one in use ([KeyVerdict.Given]).
+     */
     val rotationPending: Boolean = false,
     /** How far its key was checked (signed sharing). */
     val trust: VaultTrust = VaultTrust.Unchecked,
@@ -216,8 +219,6 @@ data class RotationReport(
         }
 
     companion object {
-        val NONE = RotationReport(0)
-
         private fun names(list: List<String>) = if (list.size == 1) list[0] else list.dropLast(1).joinToString(", ") + " and " + list.last()
 
         /** Why vaults shared with others get their new keys elsewhere (servers without signed sharing, or sharing paused). */
@@ -1494,6 +1495,7 @@ class VaultRepository(
         _vault.value = null
         _sharing.value = SharingStatus()
         keysSignature = null
+        keyDoubts = emptyMap()
         _emergencyNotice.value = null
         onVaultClosed?.invoke()
     }
@@ -2882,7 +2884,7 @@ class VaultRepository(
             }
             keys[v.id] = key
             headers[v.id] = v
-            vaults += VaultInfo(v.id, shown, role, v.keyKind.ifEmpty { VaultInfo.KEY_KIND_ACCOUNT }, v.keyEpoch, v.rotationPending == 1L, check.trust)
+            vaults += VaultInfo(v.id, shown, role, v.keyKind.ifEmpty { VaultInfo.KEY_KIND_ACCOUNT }, v.keyEpoch, v.rotationPending == 1L || (v.keyEpoch != null && keyDoubts[v.id] == v.keyEpoch), check.trust)
         }
         val before = previous?.data?.let { it.entries + it.trash }.orEmpty().associateBy { it.id }
         val entries = mutableListOf<Entry>()
@@ -4705,6 +4707,17 @@ class VaultRepository(
     /** The vault notice about the emergency roster ([EmergencyClient.ROSTER_ROLLED_BACK] / [EmergencyClient.ROSTER_UNREADABLE]). */
     val emergencyNotice: StateFlow<String?> = _emergencyNotice.asStateFlow()
 
+    /**
+     * Own vaults whose key someone else may know although the server doesn't ask for a new one, each with the epoch of that
+     * key (emergency access found out): "Replace keys" is offered until the vault has another. Gone when the account locks.
+     */
+    private var keyDoubts = mapOf<String, Long>()
+
+    private fun askForNewKey(vaultId: String, epoch: Long?) {
+        keyDoubts = keyDoubts + (vaultId to (epoch ?: return))
+        _vault.value = _vault.value?.let { d -> d.copy(vaults = d.vaults.map { if (it.id == vaultId) it.copy(rotationPending = true) else it }) }
+    }
+
     /** The vaults and key epochs the last fill saw (a change runs the fill again). */
     private var keysSignature: String? = null
 
@@ -4727,23 +4740,77 @@ class VaultRepository(
         override fun crypto(a: EmergencyAccount): EmergencyCrypto? {
             if (!current(a)) return null
             val s = sessions[a.record] ?: return null
-            // Vault keys are looked up when used: none once the account is no longer the active one.
-            return CoreEmergencyCrypto(s.account) { vid -> if (current(a)) vaultKeys[vid] else null }
+            return CoreEmergencyCrypto(s.account)
         }
         override fun unlocked(a: EmergencyAccount): Boolean = current(a) && _vault.value != null
         override fun vaults(a: EmergencyAccount): List<VaultInfo> = if (current(a)) _vault.value?.vaults.orEmpty() else emptyList()
         override suspend fun reauth(a: EmergencyAccount, proof: MasterProof): String = reauthToken(a.record, proof.password, proof.secretKey)
         override suspend fun rotateVaultKeys(a: EmergencyAccount, ids: List<String>): RotationReport =
             this@VaultRepository.rotateVaultKeys(ids, a.record to a.userId, personalOnly = true)
-        override suspend fun sharedBefore(a: EmergencyAccount, vaultId: String): Boolean {
-            if (!current(a)) return true
-            val sh = sessions[a.record]?.sharing ?: return false
-            return sh.sharedBefore(vaultId)
+        private fun sharing(a: EmergencyAccount): SharingSession? = sessions[a.record]?.sharing?.takeIf { current(a) }
+
+        override suspend fun keyEvidence(a: EmergencyAccount, vaultId: String): KeyEvidence? {
+            val (sh, verified, signed) = mutex.withLock {
+                val sh = sharing(a) ?: return null
+                Triple(sh, sh.verifiedVault(vaultId) ?: return null, sh.needsChain(vaultId))
+            }
+            // Never while holding the lock: what the answers belong to is compared again before a key is wrapped.
+            try {
+                var chain: List<String>? = null
+                var tooLong = false
+                if (signed) {
+                    try {
+                        chain = sh.fetchRosters(vaultId, 0)
+                    } catch (e: CoreException) {
+                        // An answer that makes no sense is asked for again next time.
+                        tooLong = e is CoreException.TooLarge
+                    }
+                }
+                val members = api.call(a.record, "/vaults/${urlPart(vaultId)}/members") as? JsonObject
+                return KeyEvidence(verified, members, chain, tooLong)
+            } catch (e: ApiException) {
+                if (e.status == 404) return null
+                throw e
+            }
+        }
+
+        override suspend fun judgeAndWrap(a: EmergencyAccount, vaultId: String, evidence: KeyEvidence?, key: EmergencyKeyHandle): JudgedKey =
+            mutex.withLock {
+                val sh = sharing(a) ?: return@withLock JudgedKey(KeyVerdict.Unknown)
+                val memory = try {
+                    sh.remembered()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@withLock JudgedKey(KeyVerdict.Unknown)
+                }
+                // Up to 1000 signatures to check: not on the main thread.
+                withContext(Dispatchers.Default) { judged(a, sh, vaultId, evidence, memory, key) }
+                    .also { if (it.verdict == KeyVerdict.Given && current(a)) askForNewKey(vaultId, vaultHeaders[vaultId]?.keyEpoch) }
+            }
+
+        /**
+         * Not suspending on purpose, and called under the lock: keys are only replaced, shared or freed under it, so the
+         * handle judged is the handle wrapped.
+         */
+        private fun judged(a: EmergencyAccount, sh: SharingSession, vaultId: String, evidence: KeyEvidence?, memory: SigningMemory, key: EmergencyKeyHandle): JudgedKey {
+            if (sharing(a) !== sh) return JudgedKey(KeyVerdict.Unknown)
+            if (!Emergency.isOwn(_vault.value?.vaults?.firstOrNull { it.id == vaultId })) return JudgedKey(KeyVerdict.Others)
+            val vaultKey = vaultKeys[vaultId] ?: return JudgedKey(KeyVerdict.Unknown)
+            val epoch = vaultHeaders[vaultId]?.keyEpoch
+            val verdict = sh.judgeKey(vaultId, vaultKey, epoch, evidence, memory)
+            if (verdict != KeyVerdict.Mine) return JudgedKey(verdict)
+            return try {
+                JudgedKey(KeyVerdict.Mine, key.wrapVaultKey(vaultKey, vaultId), epoch)
+            } catch (_: CoreException) {
+                JudgedKey(KeyVerdict.Unknown)
+            }
         }
         override suspend fun sync(a: EmergencyAccount) {
             if (current(a)) this@VaultRepository.sync()
         }
-        override fun setNotice(a: EmergencyAccount, text: String?) {
+        // Under the lock, as locking the account clears it: a notice may name vaults.
+        override suspend fun setNotice(a: EmergencyAccount, text: String?) = mutex.withLock {
             if (current(a)) _emergencyNotice.value = text
         }
         override suspend fun seenVersion(a: EmergencyAccount): Long = store.get().roster(a.server, a.userId).seen
@@ -4959,6 +5026,7 @@ class VaultRepository(
             if (signed && items.any { it.revision == null }) throw UserException(SignedSharing.NEEDS_REVISIONS)
             var roster: String? = null
             var epochPin: String? = null
+            var keyId: String? = null
             val body = core {
                 // The vault's name must survive the new key: one that doesn't open now stops this vault.
                 val metaPlain = if (header.meta.isEmpty()) null else runCatching { oldKey.decryptMeta(vaultId, header.meta) }.getOrNull() ?: return@core null
@@ -5010,6 +5078,7 @@ class VaultRepository(
                     }
                     if (plan != null) roster = sh!!.signRoster(made.key, vaultId, plan!!, newEpoch, rows)
                     epochPin = made.key.epochPinJson(vaultId, newEpoch.toULong())
+                    keyId = made.key.keyId(vaultId)
                     // The manifest's keys change with the vault key: a whole new one, by the new key, for the new epoch, over the new data.
                     val manifest = fresh?.let { Manifests.rotationEntry(made.key, it, newRows) }
                     buildJsonObject {
@@ -5024,6 +5093,16 @@ class VaultRepository(
                     made.destroy()
                 }
             } ?: return Rotation.Unreadable(own.name)
+            // Before it is sent: a server that stored it could say it failed, then hide the others and the list.
+            if (plan != null && !alone) {
+                try {
+                    sh!!.rememberGiven(vaultId, keyId!!)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw UserException(SignedSharing.GIVEN_NOT_SAVED)
+                }
+            }
             try {
                 api.callLarge(id, "/vaults/$enc/rotate", body)
             } catch (e: ApiException) {

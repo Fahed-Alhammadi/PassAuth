@@ -30,7 +30,8 @@ import org.junit.Test
 class EmergencyClientTest {
     private class FakeKey(val grantId: String, val n: Int) : EmergencyKeyHandle {
         override fun sealFor(contactKey: String, grantorId: String, grantId: String) = "sealed:${this.grantId}:$n"
-        override fun wrapVaultKey(vaultId: String) = "wrap:$grantId:$n:$vaultId"
+        override fun wrapVaultKey(vaultKey: io.passauth.core.VaultKey, vaultId: String) = error("not used")
+        fun wrap(vaultId: String) = "wrap:$grantId:$n:$vaultId"
         override fun openVaultKey(vaultId: String, wrapped: String): OpenedVaultKey = error("not used")
         override fun close() {}
     }
@@ -62,6 +63,12 @@ class EmergencyClientTest {
         var roster: String? = null
         var rosterSeq = 0L
         val fills = mutableListOf<String>()
+
+        /** The vaults whose wrapped keys were sent (confirmations and fills). */
+        val wrapped = mutableListOf<String>()
+        fun took(body: JsonElement?) {
+            wrapped += (body!!.jsonObject["vault_keys"] as JsonArray).map { it.jsonObject["vault_id"]!!.jsonPrimitive.content }
+        }
         var confirms = 0
         var confirmHook: ((String) -> Unit)? = null
         val deleted = mutableListOf<String>()
@@ -75,7 +82,7 @@ class EmergencyClientTest {
     private var seen = 0L
     private var trusted: String? = null
     private val rotated = mutableListOf<List<String>>()
-    private val vaults = listOf(VaultInfo("v1", "Personal", Role.Owner, "account", keyEpoch = 0))
+    private var vaults = listOf(VaultInfo("v1", "Personal", Role.Owner, "account", keyEpoch = 0))
 
     /** The active account [EmergencyEnv.pin] answers with (a test switches it midway). */
     private var active = EmergencyAccount("record-1", "https://pa.example", "me")
@@ -89,8 +96,16 @@ class EmergencyClientTest {
     /** Called on each request (a test switches account from here). */
     private var onCall: (suspend (String) -> Unit)? = null
 
-    /** Vaults with a signed sharing history (a trusted roster listing others): never personal. */
-    private val signedBefore = mutableSetOf<String>()
+    /** What the app finds out about a vault's key when it judges it (none: it is this account's alone); called for each. */
+    private val verdicts = mutableMapOf<String, () -> KeyVerdict>()
+
+    /** Asking the server about the vault fails. */
+    private val unreachable = mutableSetOf<String>()
+
+    /** Replacing the vault's key fails. */
+    private val cantRotate = mutableSetOf<String>()
+    private var notice: String? = null
+    private var syncs = 0
 
     private val env = object : EmergencyEnv {
         override suspend fun pin(): EmergencyAccount = active
@@ -115,6 +130,7 @@ class EmergencyClientTest {
             }
             Regex("^/emergency-access/([^/]+)/confirm$").find(path)?.let { m ->
                 server.confirms++
+                server.took(body)
                 val id = java.net.URLDecoder.decode(m.groupValues[1], "UTF-8")
                 server.confirmHook?.invoke(id)
                 server.grantAt(id).putAll(mapOf("status" to JsonPrimitive("confirmed"), "grantor_key" to body!!.jsonObject["grantor_key"]!!, "missing_vaults" to JsonArray(emptyList())))
@@ -123,6 +139,7 @@ class EmergencyClientTest {
             Regex("^/emergency-access/([^/]+)/vault-keys$").find(path)?.let { m ->
                 val id = java.net.URLDecoder.decode(m.groupValues[1], "UTF-8")
                 server.fills += id
+                server.took(body)
                 server.grantAt(id)["missing_vaults"] = JsonArray(emptyList())
                 return JsonObject(server.grantAt(id).toMap())
             }
@@ -136,9 +153,6 @@ class EmergencyClientTest {
                 }
                 return JsonObject(server.grantAt(id).toMap())
             }
-            if (path == "/vaults/v1/members") {
-                return AppJson.parseToJsonElement("""{"members":[{"user_id":"me","email":"me@example.com","name":"Me","role":"owner","public_key":"pk-me"}]}""")
-            }
             throw ApiException(404, "not_found", "no fake for $method $path")
         }
 
@@ -150,13 +164,27 @@ class EmergencyClientTest {
             if (proof.password != "right") throw UserException("That master password is wrong.")
             return "reauth-token"
         }
-        override suspend fun sharedBefore(a: EmergencyAccount, vaultId: String): Boolean = vaultId in signedBefore
+        override suspend fun keyEvidence(a: EmergencyAccount, vaultId: String): KeyEvidence? {
+            callAccounts += a
+            if (vaultId in unreachable) throw UserException(UNREACHABLE)
+            return KeyEvidence(VerifiedVault(null, 0), null, null)
+        }
+        override suspend fun judgeAndWrap(a: EmergencyAccount, vaultId: String, evidence: KeyEvidence?, key: EmergencyKeyHandle): JudgedKey {
+            // As the repository does it: no evidence is never a yes.
+            val verdict = if (evidence == null) KeyVerdict.Unknown else verdicts[vaultId]?.invoke() ?: KeyVerdict.Mine
+            return if (verdict == KeyVerdict.Mine) JudgedKey(verdict, (key as FakeKey).wrap(vaultId), 0) else JudgedKey(verdict)
+        }
         override suspend fun rotateVaultKeys(a: EmergencyAccount, ids: List<String>): RotationReport {
+            if (ids.any { it in cantRotate }) throw UserException(UNREACHABLE)
             rotated += ids
             return rotateAnswer ?: RotationReport(ids.size)
         }
-        override suspend fun sync(a: EmergencyAccount) {}
-        override fun setNotice(a: EmergencyAccount, text: String?) {}
+        override suspend fun sync(a: EmergencyAccount) {
+            syncs++
+        }
+        override suspend fun setNotice(a: EmergencyAccount, text: String?) {
+            notice = text
+        }
         override suspend fun seenVersion(a: EmergencyAccount) = if (a.userId == "me") seen else 0
         override suspend fun trustedSealed(a: EmergencyAccount) = if (a.userId == "me") trusted else null
         override suspend fun remember(a: EmergencyAccount, version: Long, sealed: String?) {
@@ -407,20 +435,86 @@ class EmergencyClientTest {
         assertEquals(0, server.confirms)
     }
 
-    /** Review L5 / iOS M4: a vault the server says is this account's alone, but which was shared under a signed roster, isn't personal. */
+    private fun missing(vararg ids: String) = "missing_vaults" to buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } }
+    private fun accepted(vararg ids: String) = grantJson("g1", "status" to JsonPrimitive("accepted"), "grantor_key" to JsonNull, missing(*ids))
+    private fun vault(id: String, name: String) = VaultInfo(id, name, Role.Owner, "account", keyEpoch = 0)
+
+    /** Someone who was in the vault may still know its key: said with the vault's name, and nothing is confirmed. */
     @Test
-    fun aVaultWithASignedSharingHistoryIsNeverPersonal() = runBlocking {
-        signedBefore += "v1"
-        val accepted = grantJson("g1", "status" to JsonPrimitive("accepted"), "grantor_key" to JsonNull, "missing_vaults" to buildJsonArray { add(JsonPrimitive("v1")) })
-        server.grants = mutableListOf(accepted)
-        expectFailure("couldn't check that every vault") { client.confirmContact(readGrant(accepted)) }
+    fun aVaultWhoseKeySomeoneMayKnowIsRefusedByName() = runBlocking {
+        vaults = listOf(vault("v1", "Personal"), vault("v2", "Family"))
+        verdicts["v2"] = { KeyVerdict.Given }
+        server.grants = mutableListOf(accepted("v1", "v2"))
+        expectFailure(Emergency.needsNewKeyText(listOf("Family"))) { client.confirmContact(readGrant(accepted("v1", "v2"))) }
+        // With one that couldn't be checked too, the general words.
+        verdicts["v1"] = { KeyVerdict.Unknown }
+        expectFailure(EmergencyClient.NOT_CHECKED) { client.confirmContact(readGrant(accepted("v1", "v2"))) }
         assertEquals(0, server.confirms)
+        // Its key was replaced.
+        verdicts.clear()
+        client.confirmContact(readGrant(accepted("v1", "v2")))
+        assertEquals(listOf("v1", "v2"), server.wrapped)
+    }
+
+    /** The vaults changed between the questions and the wrap: a sync and once more, never the old key. */
+    @Test
+    fun aVaultThatMovedIsTriedOnceMoreAfterASync() = runBlocking {
+        server.grants = mutableListOf(accepted("v1"))
+        verdicts["v1"] = { if (syncs == 0) KeyVerdict.Moved else KeyVerdict.Mine }
+        client.confirmContact(readGrant(accepted("v1")))
+        assertEquals(1 to 1, syncs to server.confirms)
+        server.grants = mutableListOf(accepted("v1"))
+        verdicts["v1"] = { KeyVerdict.Moved }
+        expectFailure(EmergencyClient.VAULTS_CHANGED) { client.confirmContact(readGrant(accepted("v1"))) }
+        assertEquals(2 to 1, syncs to server.confirms)
+    }
+
+    @Test
+    fun aFailedQuestionIsAConnectionErrorAndWorksTheNextTime() = runBlocking {
+        server.grants = mutableListOf(accepted("v1"))
+        unreachable += "v1"
+        expectFailure(UNREACHABLE) { client.confirmContact(readGrant(accepted("v1"))) }
+        assertEquals(0, server.confirms)
+        unreachable.clear()
+        client.confirmContact(readGrant(accepted("v1")))
+        assertEquals(1, server.confirms)
+    }
+
+    /** One bad vault doesn't keep the others from the contacts; the notice names it until it is fine. */
+    @Test
+    fun aFillSkipsOnlyTheVaultsItCantGiveAndNamesThem() = runBlocking {
+        vaults = listOf(vault("v1", "Personal"), vault("v2", "Family"), vault("v3", "Work"), vault("v4", "Garden"))
+        verdicts["v2"] = { KeyVerdict.Given }
+        verdicts["v3"] = { KeyVerdict.Unknown }
+        unreachable += "v4"
+        server.grants = mutableListOf(grantJson("g1", missing("v1", "v2", "v3", "v4", "v-shared")))
+        server.roster = sealRoster(1, listOf(entry("g1", "Name g1")))
+        server.rosterSeq = 1
+        client.fillEmergencyKeys()
+        assertEquals(listOf("v1"), server.wrapped)
+        assertEquals(Emergency.leftOutText(listOf("Family"), listOf("Work")), notice)
+        // The next run has them all.
+        verdicts.clear()
+        unreachable.clear()
+        server.grants = mutableListOf(grantJson("g1", missing("v2", "v3", "v4")))
+        client.fillEmergencyKeys()
+        assertEquals(listOf("v1", "v2", "v3", "v4"), server.wrapped)
+        assertNull(notice)
+    }
+
+    /** A new key for this account alone is always safe: replaced also where the key couldn't be given, one after the other. */
+    @Test
+    fun removingAContactReplacesEveryOwnVaultAndNamesTheRest() = runBlocking {
+        vaults = listOf(vault("v1", "Personal"), vault("v2", "Family"), vault("v3", "Work"))
+        for (id in listOf("v1", "v2", "v3")) verdicts[id] = { KeyVerdict.Given }
+        unreachable += listOf("v1", "v2", "v3")
+        cantRotate += "v1"
         server.grants = mutableListOf(grantJson("g1"))
         server.roster = sealRoster(1, listOf(entry("g1", "Name g1")))
         server.rosterSeq = 1
-        server.deleteAnswer = AppJson.parseToJsonElement("""{"ok":true,"rotation_pending":["v1"]}""")
-        assertEquals(Removal(0, null), client.removeContact(readGrant(grantJson("g1"))))
-        assertTrue(rotated.isEmpty())
+        server.deleteAnswer = AppJson.parseToJsonElement("""{"ok":true,"rotation_pending":["v1","v2","v3"]}""")
+        assertEquals(Removal(2, listOf("Personal")), client.removeContact(readGrant(grantJson("g1"))))
+        assertEquals(listOf(listOf("v2"), listOf("v3")), rotated)
     }
 
     @Test
@@ -430,7 +524,8 @@ class EmergencyClientTest {
         server.rosterSeq = 1
         server.deleteAnswer = AppJson.parseToJsonElement("""{"ok":true,"rotation_pending":["v1","v-shared"]}""")
         val r = client.removeContact(readGrant(grantJson("g1")))
-        assertEquals(Removal(1, null), r)
+        // A vault that isn't this account's own is left alone, and said (this phone has no name for it).
+        assertEquals(Removal(1, listOf("")), r)
         assertEquals(listOf(listOf("v1")), rotated)
         assertEquals(listOf("g1"), server.deleted)
     }
@@ -470,8 +565,7 @@ class EmergencyClientTest {
         server.deleteAnswer = AppJson.parseToJsonElement("""{"ok":true,"rotation_pending":["v1"]}""")
         rotateAnswer = RotationReport(0, unreadable = listOf("Personal"))
         val r = client.removeContact(readGrant(grantJson("g1")))
-        assertEquals(0, r.rotated)
-        assertTrue(r.leftover!!.contains("Personal"))
+        assertEquals(Removal(0, listOf("Personal")), r)
     }
 
     @Test

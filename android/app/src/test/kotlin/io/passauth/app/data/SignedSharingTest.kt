@@ -1107,24 +1107,161 @@ class SignedSharingTest {
         assertTrue(RotationRules.mustSign(null, 0, null, alone = false))
     }
 
-    // ---------------------------------------------------------- the rest
+    // ------------------------------------------------------ emergency access
 
-    /** L5 + iOS M4: a vault with a signed history isn't personal for emergency access. */
-    @Test
-    fun aVaultSharedUnderASignedRosterIsNotPersonal() = runBlocking {
+    private fun ownRow(epoch: Long, k: VaultKey, rosterText: String? = null) = SyncVault(
+        vaultId, role = "owner", wrappedKey = k.wrapFor(alice.account, vaultId), keyKind = "account", keyEpoch = epoch,
+        memberRoster = rosterText, memberRosterSeq = rosterText?.let { SignedSharing.rosterVersion(it) } ?: 0,
+    )
+
+    private fun membersAnswer(epoch: Long, seq: Long, vararg ids: String) = buildJsonObject {
+        put("members", buildJsonArray { ids.forEach { id -> add(buildJsonObject { put("user_id", id); put("role", "owner") }) } })
+        put("key_epoch", epoch)
+        put("member_roster_seq", seq)
+    }
+
+    private fun SharingSession.evidence(members: JsonObject?, chain: List<String>? = null, tooLong: Boolean = false) = KeyEvidence(verifiedVault(vaultId)!!, members, chain, tooLong)
+
+    private fun aliceSession(block: suspend (SharingSession) -> Unit) = runBlocking {
         val s = session(alice)
         s.refresh(user(alice, 0), online = true)
-        assertFalse(s.sharedBefore(vaultId))
-        memory.m = memory.m.copy(rosters = mapOf(vaultId to roster(0, alice.row("owner"))))
-        assertFalse(s.sharedBefore(vaultId))
-        memory.m = memory.m.copy(rosters = mapOf(vaultId to roster(0, alice.row("owner"), bob.row("write"))))
-        assertTrue(s.sharedBefore(vaultId))
-        memory.m = SigningMemory(signed = setOf(vaultId))
-        assertTrue(s.sharedBefore(vaultId))
-        val own = OwnVault(vaultId, Role.Owner, "account")
-        assertTrue(Emergency.isPersonal(own, listOf(alice.id), alice.id, sharedBefore = false))
-        assertFalse(Emergency.isPersonal(own, listOf(alice.id), alice.id, sharedBefore = true))
+        block(s)
     }
+
+    private fun newKey() = alice.account.newVaultKey(vaultId).key.also { opened += AutoCloseable { it.destroy() } }
+
+    /** What counts is the key in use: shared, everyone removed with a new key, and it is this account's alone again. */
+    @Test
+    fun aKeyMadeForThisAccountAloneMayBeGivenAlsoAfterSharing() = aliceSession { s ->
+        val fresh = newKey()
+        val r1 = roster(0, alice.row("owner"), bob.row("write"))
+        val r2 = roster(1, alice.row("owner"), previous = r1, k = fresh)
+        api.rosters[vaultId] = mutableListOf(r1, r2)
+        assertEquals(VaultCheck.Ok(VaultTrust.Own), check(s, alice, ownRow(1, fresh, r2)))
+        val mine = membersAnswer(1, 2, alice.id)
+        assertTrue(s.needsChain(vaultId))
+        val chain = s.fetchRosters(vaultId, 0)
+        fun judge(k: VaultKey = fresh, epoch: Long? = 1, e: KeyEvidence? = s.evidence(mine, chain), m: SigningMemory = memory.m) = s.judgeKey(vaultId, k, epoch, e, m)
+        // Without its whole history nothing is known, and that isn't kept.
+        assertEquals(KeyVerdict.Unknown, judge(e = s.evidence(mine)))
+        assertEquals(KeyVerdict.Unknown, judge(e = s.evidence(mine, listOf(r2))))
+        assertTrue(s.needsChain(vaultId))
+        assertEquals(KeyVerdict.Mine, judge())
+        // The answer is kept for this list, the key handle is compared every time.
+        assertFalse(s.needsChain(vaultId))
+        assertEquals(KeyVerdict.Mine, judge(e = s.evidence(mine)))
+        assertEquals(KeyVerdict.Unknown, judge(k = key, e = s.evidence(mine)))
+        // Lies and changes: other people, another key epoch, list or handle.
+        assertEquals(KeyVerdict.Others, judge(e = s.evidence(membersAnswer(1, 2, alice.id, bob.id))))
+        assertEquals(KeyVerdict.Others, judge(e = s.evidence(membersAnswer(1, 2, bob.id))))
+        assertEquals(KeyVerdict.Others, judge(e = s.evidence(membersAnswer(1, 2))))
+        assertEquals(KeyVerdict.Moved, judge(e = s.evidence(membersAnswer(2, 2, alice.id))))
+        assertEquals(KeyVerdict.Moved, judge(e = s.evidence(membersAnswer(1, 3, alice.id))))
+        assertEquals(KeyVerdict.Moved, judge(epoch = 0))
+        assertEquals(KeyVerdict.Moved, judge(e = KeyEvidence(VerifiedVault(r1, 0), mine, chain)))
+        assertEquals(KeyVerdict.Unknown, judge(e = s.evidence(null, chain)))
+        assertEquals(KeyVerdict.Unknown, judge(e = null))
+        // A key this phone sealed to someone, or tried to, never counts.
+        s.rememberGiven(vaultId, fresh.keyId(vaultId))
+        assertEquals(KeyVerdict.Given, judge())
+        // The next sync's checks don't pass (the server hides the list): nothing is known any more.
+        s.beginChecks()
+        val before = s.verifiedVault(vaultId)
+        assertNull(before)
+        assertEquals(KeyVerdict.Unknown, judge(e = KeyEvidence(VerifiedVault(r2, 1), mine, chain)))
+    }
+
+    @Test
+    fun aKeySomeoneMayKnowIsNotGiven() = aliceSession { s ->
+        // Bob left, the key stayed.
+        val r1 = roster(0, alice.row("owner"), bob.row("write"))
+        api.rosters[vaultId] = mutableListOf(r1)
+        assertEquals(VaultCheck.Ok(VaultTrust.Own), check(s, alice, ownRow(0, key, r1)))
+        assertEquals(KeyVerdict.Given, s.judgeKey(vaultId, key, 0, s.evidence(membersAnswer(0, 1, alice.id), listOf(r1)), memory.m))
+        // More lists than a phone checks count as no, and that stays.
+        val fresh = newKey()
+        val r2 = roster(1, alice.row("owner"), previous = r1, k = fresh)
+        api.rosters[vaultId] = mutableListOf(r1, r2)
+        check(s, alice, ownRow(1, fresh, r2))
+        assertEquals(KeyVerdict.Given, s.judgeKey(vaultId, fresh, 1, s.evidence(membersAnswer(1, 2, alice.id), null, tooLong = true), memory.m))
+        assertFalse(s.needsChain(vaultId))
+    }
+
+    /** "Never shared" needs proof: any sign of a list, here or in the key pins, and the missing list is a lie. */
+    @Test
+    fun aVaultWithoutAListIsGivenOnlyWhenNoneWasEverSeen() = aliceSession { s ->
+        assertEquals(VaultCheck.Ok(VaultTrust.Own), check(s, alice, ownRow(0, key)))
+        assertFalse(s.needsChain(vaultId))
+        val e = s.evidence(membersAnswer(0, 0, alice.id))
+        assertEquals(KeyVerdict.Mine, s.judgeKey(vaultId, key, 0, e, memory.m))
+        assertEquals(KeyVerdict.Unknown, s.judgeKey(vaultId, key, 0, e, memory.m.copy(signed = setOf(vaultId))))
+        assertEquals(KeyVerdict.Unknown, s.judgeKey(vaultId, key, 0, e, memory.m.copy(rosters = mapOf(vaultId to roster(0, alice.row("owner"), bob.row("write"))))))
+        assertEquals(KeyVerdict.Moved, s.judgeKey(vaultId, key, 0, s.evidence(membersAnswer(0, 1, alice.id)), memory.m))
+        // The key pins saw a list (from another device).
+        val r1 = roster(0, alice.row("owner"), bob.row("write"))
+        val pin = Json.parseToJsonElement(key.epochPinJson(vaultId, 0u))
+        val pins = io.passauth.core.pinsRecordRotation(s.pins, vaultId, "account", pin.toString(), 1u, io.passauth.core.rosterHash(r1))
+        api.pins = alice.account.sealKeyPins(pins, api.pinsSeq.toULong() + 1u)
+        api.pinsSeq++
+        val other = session(alice)
+        other.refresh(user(alice), online = true)
+        val c = check(other, alice, ownRow(0, key))
+        if (c is VaultCheck.Ok) assertEquals(KeyVerdict.Unknown, other.judgeKey(vaultId, key, 0, other.evidence(membersAnswer(0, 0, alice.id)), SigningMemory()))
+        else assertNull(other.verifiedVault(vaultId))
+    }
+
+    /** Paused, held or unreadable: nothing is known, so nothing is given. */
+    @Test
+    fun withoutUsableTrustNothingIsGiven() = runBlocking {
+        suspend fun judged(s: SharingSession): KeyVerdict {
+            check(s, alice, ownRow(0, key))
+            return s.judgeKey(vaultId, key, 0, KeyEvidence(VerifiedVault(null, 0), membersAnswer(0, 0, alice.id), null), memory.m)
+        }
+        // Before anything was loaded.
+        assertEquals(KeyVerdict.Unknown, judged(session(alice)))
+        val fine = session(alice)
+        fine.refresh(user(alice, 0), online = true)
+        assertEquals(KeyVerdict.Mine, judged(fine))
+        fine.savePins()
+        val paused = session(alice)
+        paused.refresh(user(alice, identity = Json.parseToJsonElement(bob.record)), online = true)
+        assertTrue(paused.paused)
+        assertEquals(KeyVerdict.Unknown, judged(paused))
+        // The server went back to older key pins.
+        val held = session(alice)
+        held.refresh(user(alice, 0), online = true)
+        assertNotNull(held.pinsProblem)
+        assertEquals(KeyVerdict.Unknown, judged(held))
+        // This phone's own copy can't be read.
+        memory.m = memory.m.copy(pinsSeq = api.pinsSeq + 1, pinsSealed = "garbage", unsentSealed = null)
+        val unreadable = session(alice)
+        unreadable.refresh(user(alice), online = true)
+        assertTrue(unreadable.memoryUnreadable)
+        assertEquals(KeyVerdict.Unknown, judged(unreadable))
+    }
+
+    /** The memory of keys given away: newest last, 64 at most, kept by every other write and absent in older memory. */
+    @Test
+    fun keysGivenAwayAreRemembered() = runBlocking {
+        val s = session(alice)
+        s.refresh(user(alice, 0), online = true)
+        for (n in 1..64) s.rememberGiven(vaultId, "k$n")
+        s.rememberGiven(vaultId, "k1")
+        s.rememberGiven(vaultId, "k65")
+        val ids = memory.m.given.getValue(vaultId)
+        assertEquals(64, ids.size)
+        assertEquals(listOf("k3", "k64", "k1", "k65"), listOf(ids.first()) + ids.takeLast(3))
+        val r = roster(0, alice.row("owner"), bob.row("write"))
+        api.rosters[vaultId] = mutableListOf(r)
+        check(s, alice, ownRow(0, key, r))
+        s.savePins()
+        assertEquals(r, memory.m.rosters[vaultId])
+        assertEquals(ids, memory.m.given[vaultId])
+        assertEquals(memory.m, AppJson.decodeFromString(SigningMemory.serializer(), AppJson.encodeToString(SigningMemory.serializer(), memory.m)))
+        assertTrue(AppJson.decodeFromString(SigningMemory.serializer(), """{"pinsSeq":3,"signed":["v"]}""").given.isEmpty())
+    }
+
+    // ---------------------------------------------------------- the rest
 
     /** iOS M3: trust memory writes merge, never overwrite. */
     @Test

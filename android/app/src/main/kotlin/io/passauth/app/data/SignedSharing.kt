@@ -82,7 +82,10 @@ import kotlinx.serialization.json.put
  * the server says the vault is gone). Round 5 (Android H): [unsentSealed] = this phone's key pins
  * with changes the server doesn't have yet (sealed with version [unsentSeq]), kept until a `PUT`
  * succeeded and merged on top of every copy loaded, so a failed write never leaves a change (an own
- * key replacement, a tombstone, an accept) only in session memory. Writes merge ([merge]), never overwrite.
+ * key replacement, a tombstone, an accept) only in session memory. [given]: per vault, the ids of the keys this
+ * phone sealed to someone else, or tried to (newest last, at most [MAX_GIVEN]): written before the request, so a key
+ * replacement whose answer says it failed is remembered too. Emergency access never gives such a key out
+ * ([SharingSession.judgeKey]). Writes merge ([merge]), never overwrite.
  */
 @Serializable
 data class SigningMemory(
@@ -99,6 +102,7 @@ data class SigningMemory(
     val absent: Map<String, Int> = emptyMap(),
     val unsentSealed: String? = null,
     val unsentSeq: Long = 0,
+    val given: Map<String, List<String>> = emptyMap(),
 ) {
     /** Nothing remembered yet (a server without signed sharing may be used without checks; [generated] and [usable] alone don't count). */
     val isEmpty: Boolean get() = pinsSeq == 0L && pinsSealed == null && rosters.isEmpty() && signed.isEmpty() && ownIdentity == null && unsentSealed == null
@@ -125,11 +129,19 @@ data class SigningMemory(
             other.usable ?: usable, candidates ?: other.candidates, m, missingWhy ?: other.missingWhy, absent + other.absent,
             // Unsent pins are never dropped by a merge (only a successful write clears them).
             unsentSealed ?: other.unsentSealed, if (unsentSealed != null) unsentSeq else other.unsentSeq,
+            // A key given again is the newest again.
+            (given.keys + other.given.keys).associateWith { id ->
+                val more = other.given[id].orEmpty().distinct()
+                (given[id].orEmpty().filter { it !in more } + more).takeLast(MAX_GIVEN)
+            },
         )
     }
 
     companion object {
         const val MAX_GENERATED = 4
+
+        /** Of a vault's keys only the one in use matters: the oldest ids drop. Key replacements that failed count too, so it is ample. */
+        const val MAX_GIVEN = 64
         const val MISSING_MEMORY = "memory"
         const val MISSING_DEVICE = "device"
     }
@@ -387,6 +399,28 @@ class SharingOffline : Exception("offline")
 /** The server's `/sync` names another account than the one unlocked here. */
 class WrongAccountException : UserException("Your server sent the vault of another account. PassAuth didn't use it.")
 
+/** What this sync's checks verified of a vault that passed them: the roster it trusts (null: none) and the key epoch. */
+class VerifiedVault(val roster: String?, val epoch: Long)
+
+/** What the server says about a vault an emergency contact may get, fetched before anything is decided ([SharingSession.judgeKey]). */
+class KeyEvidence(
+    /** What this sync had verified when it was fetched. */
+    val verified: VerifiedVault,
+    /** The answer of `GET /vaults/{id}/members`. */
+    val members: JsonObject?,
+    /** Every member list from version 1; null when there is none, it makes no sense, or the vault was judged already. */
+    val chain: List<String>?,
+    /** The member lists are more than this phone checks: that stays so, and counts as no. */
+    val tooLong: Boolean = false,
+)
+
+/**
+ * Whether a vault's key may go to an emergency contact. [Mine]: only this account holds or ever held it. [Given]: someone
+ * else may know this key, so the vault needs a new one. [Others]: the server lists more people. [Moved]: the vault changed
+ * since the evidence was fetched. [Unknown]: it couldn't be checked. Only [Mine] is a yes.
+ */
+enum class KeyVerdict { Mine, Given, Others, Moved, Unknown }
+
 object SignedSharing {
     const val FEATURE = "signed_sharing"
 
@@ -396,6 +430,7 @@ object SignedSharing {
     const val PINS_ROLLED_BACK = "Your server sent an older list of known keys. PassAuth keeps using the one on this phone."
     const val PINS_UNREADABLE = "Your server's list of known keys can't be opened with your account's key. PassAuth keeps using the one on this phone."
     const val NOT_YET_SIGNED = "Not yet signed"
+    const val GIVEN_NOT_SAVED = "PassAuth couldn't save its notes on this phone, so the vault's key wasn't replaced. Free up some space and try again."
     const val CHANGED_JUST_NOW = "The vault's members changed just now. Sync and try again."
     const val TOO_MANY_CHANGES = "This shared vault has too many member changes to check here, so it isn't used."
     const val FIRST_TIME = "First time this vault is signed: compare these fingerprints with the people."
@@ -924,6 +959,12 @@ class SharingSession(
     /** The last check of each invitation, by vault id: accepting needs exactly the one shown. */
     private val invitationPlans = mutableMapOf<String, InvitationTrust>()
 
+    /** Per vault that passed this sync's checks: what they verified. */
+    private val verified = mutableMapOf<String, VerifiedVault>()
+
+    /** Emergency access: whether the key of a vault is this account's alone, with the list and identity it was judged with ([soleTag]). */
+    private val soleKeys = mutableMapOf<String, Pair<String, Boolean>>()
+
     /** This account's identity for checks: its signing identity, or its legacy one before it has one (or while paused). */
     val myIdentityJson: String get() = identity?.takeIf { !paused }?.publicIdentityJson() ?: account.legacyIdentityJson()
 
@@ -1450,17 +1491,74 @@ class SharingSession(
     /** The member roster this phone trusts for the vault (remembered only after a sync's checks passed). */
     suspend fun rememberedRoster(vaultId: String): String? = memory.read().rosters[vaultId]
 
+    // ------------------------------------------------------ emergency access
+
+    /** What this sync's checks verified of [vaultId]; null when it didn't pass them. */
+    fun verifiedVault(vaultId: String): VerifiedVault? = verified[vaultId]
+
+    /** Which list, read as whom, an answer in [soleKeys] is about. */
+    private fun soleTag(roster: String, me: SigningIdentity) = rosterHash(roster) + " " + me.identityHash()
+
+    /** [judgeKey] will need every member list of [vaultId] from version 1 (it was signed, and not judged with this list yet). */
+    fun needsChain(vaultId: String): Boolean {
+        val roster = verified[vaultId]?.roster ?: return false
+        val me = identity ?: return false
+        return soleKeys[vaultId]?.first != soleTag(roster, me)
+    }
+
+    /** This phone's memory of the account, for [judgeKey]. */
+    suspend fun remembered(): SigningMemory = memory.read()
+
     /**
-     * Whether the vault was ever shared under a signed roster with someone else (emergency access
-     * counts it as not personal): a trusted roster listing others, a signed epoch pin, or seen signed here.
+     * The rule for emergency access (docs/ARCHITECTURE.md "Signed sharing", step 7), on the very key handle that is wrapped
+     * next ([key], at [epoch]). Not suspending on purpose: the caller holds the repository's lock and wraps the same handle
+     * right after. Anything unknown means no.
+     *
+     * Never shared: this sync verified the vault without a member list, and nothing here ([m]) or in the key pins ever saw
+     * one. Mine alone now: the member list this sync verified, and the vault's whole signed history, say that this account
+     * made this key for itself (the core's `soleOwnerKey`). Either way the server lists exactly this account, at the same
+     * key and list, and this phone never sealed the key to anyone.
      */
-    suspend fun sharedBefore(vaultId: String): Boolean {
-        val m = memory.read()
-        val roster = m.rosters[vaultId]
-        if (roster != null && SignedSharing.rosterMembers(roster).any { it != me }) return true
-        if (vaultId in m.signed) return true
-        val epoch = SignedSharing.epochOf(pins, vaultId)
-        return epoch != null && epoch["signed_since"].let { it != null && it !is JsonNull }
+    fun judgeKey(vaultId: String, key: VaultKey, epoch: Long?, evidence: KeyEvidence?, m: SigningMemory): KeyVerdict {
+        if (paused || conflict || memoryUnreadable || pinsProblem != null || pinsUnreachable || !pinsLoaded) return KeyVerdict.Unknown
+        val v = verified[vaultId] ?: return KeyVerdict.Unknown
+        val members = evidence?.members ?: return KeyVerdict.Unknown
+        val rows = members["members"] as? JsonArray ?: return KeyVerdict.Unknown
+        val ids = rows.map { SignedSharing.text(it as? JsonObject, "user_id") ?: return KeyVerdict.Unknown }
+        val seq = members["member_roster_seq"].let { if (it == null) 0L else SignedSharing.number(members, "member_roster_seq") ?: return KeyVerdict.Unknown }
+        val version = if (v.roster == null) 0L else SignedSharing.rosterVersion(v.roster)
+        val same = v.roster == evidence.verified.roster && v.epoch == evidence.verified.epoch
+        if (!same || v.epoch != epoch || v.epoch != SignedSharing.number(members, "key_epoch") || version != seq) return KeyVerdict.Moved
+        if (ids != listOf(me)) return KeyVerdict.Others
+        return try {
+            if (key.keyId(vaultId) in m.given[vaultId].orEmpty()) return KeyVerdict.Given
+            if (v.roster == null) {
+                val pin = SignedSharing.epochOf(pins, vaultId)
+                val seen = m.rosters[vaultId] != null || vaultId in m.signed ||
+                    listOf("signed_since", "roster_version_max").any { k -> pin?.get(k).let { it != null && it !is JsonNull } }
+                return if (seen) KeyVerdict.Unknown else KeyVerdict.Mine
+            }
+            val mine = identity ?: return KeyVerdict.Unknown
+            // Always on this handle, also with an answer from before: that one is about the key its list names.
+            if (!key.matchesRoster(vaultId, v.roster)) return KeyVerdict.Unknown
+            val tag = soleTag(v.roster, mine)
+            val sole = soleKeys[vaultId]?.takeIf { it.first == tag }?.second ?: run {
+                val yes = if (evidence.tooLong) false else key.soleOwnerKey(vaultId, evidence.chain ?: return KeyVerdict.Unknown, v.roster, mine.publicIdentityJson())
+                soleKeys[vaultId] = tag to yes
+                yes
+            }
+            if (sole) KeyVerdict.Mine else KeyVerdict.Given
+        } catch (_: CoreException) {
+            KeyVerdict.Unknown
+        }
+    }
+
+    /**
+     * Before a key of [vaultId] ([keyId]) leaves this phone sealed to someone else: remembered. The answer can't be waited
+     * for: a server that took it could say that it failed, then hide the others and the list. Throws when it can't be stored.
+     */
+    suspend fun rememberGiven(vaultId: String, keyId: String) {
+        memory.write { it.merge(SigningMemory(given = mapOf(vaultId to listOf(keyId)))) }
     }
 
     /** "Mark as verified" after comparing [userId]'s fingerprint of [identityHash] out of band. */
@@ -1570,31 +1668,38 @@ class SharingSession(
     }
 
     /**
-     * The newest roster of [vaultId] after [after] (`GET …/rosters` page by page, at most 1000 versions
-     * and 16 MiB of roster text per sync and vault), checked as a chain from [trusted] ending exactly
-     * at [latest].
+     * The rosters of [vaultId] after version [after], oldest first and not checked yet (`GET …/rosters` page by page, at
+     * most 1000 versions and 16 MiB of roster text; [CoreException.TooLarge] beyond). A failed request is thrown on.
      */
-    private suspend fun fetchChain(vaultId: String, trusted: String?, after: Long, latest: String): Trusted {
+    suspend fun fetchRosters(vaultId: String, after: Long): List<String> {
         val newer = mutableListOf<String>()
         var bytes = 0L
         var from = after
         repeat(MAX_ROSTER_PAGES) {
-            val (page, more) = try {
-                api.rosters(vaultId, from)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: ApiException) {
-                throw e
-            } catch (_: Exception) {
-                throw SharingOffline()
-            }
+            val (page, more) = api.rosters(vaultId, from)
             newer += page
             bytes += page.sumOf { it.length.toLong() }
             if (newer.size > MAX_ROSTER_VERSIONS || bytes > MAX_ROSTER_BYTES) throw CoreException.TooLarge("too_large")
-            if (!more || page.isEmpty()) return Trusted(verifyRosterChain(vaultId, trusted, newer, latest), chainHashes(trusted, newer))
+            if (!more || page.isEmpty()) return newer
             from = SignedSharing.rosterVersion(page.last()) ?: throw CoreException.Invalid("roster version")
         }
         throw CoreException.TooLarge("too_large")
+    }
+
+    /** The newest roster of [vaultId] after [after] ([fetchRosters]), checked as a chain from [trusted] ending exactly at [latest]. */
+    private suspend fun fetchChain(vaultId: String, trusted: String?, after: Long, latest: String): Trusted {
+        val newer = try {
+            fetchRosters(vaultId, after)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: CoreException) {
+            throw e
+        } catch (_: Exception) {
+            throw SharingOffline()
+        }
+        return Trusted(verifyRosterChain(vaultId, trusted, newer, latest), chainHashes(trusted, newer))
     }
 
     /**
@@ -1636,6 +1741,7 @@ class SharingSession(
         consentPlans.clear()
         invitationPlans.clear()
         seenChanges.clear()
+        verified.clear()
     }
 
     /** Ends a sync's checks: a changed identity none of its rows or invitations showed any more is dropped (final review Info: stale entries). */
@@ -1717,6 +1823,7 @@ class SharingSession(
                         dirty = true
                     }
                     if (roster != null) remember(v.id, roster)
+                    verified[v.id] = VerifiedVault(roster, epoch)
                     VaultCheck.Ok(
                         when (SignedSharing.text(admission, "trust")) {
                             "own" -> VaultTrust.Own

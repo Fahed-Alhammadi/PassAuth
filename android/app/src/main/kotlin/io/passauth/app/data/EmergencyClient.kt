@@ -17,8 +17,8 @@ import kotlinx.serialization.json.put
 interface EmergencyKeyHandle : AutoCloseable {
     fun sealFor(contactKey: String, grantorId: String, grantId: String): String
 
-    /** The key of vault [vaultId] as this app holds it now, wrapped for this key's access. */
-    fun wrapVaultKey(vaultId: String): String
+    /** Exactly [vaultKey], the key of vault [vaultId], wrapped for this key's access. */
+    fun wrapVaultKey(vaultKey: io.passauth.core.VaultKey, vaultId: String): String
 
     /** Open the vault key wrapped for [vaultId] and this key's access. */
     fun openVaultKey(vaultId: String, wrapped: String): OpenedVaultKey
@@ -53,6 +53,9 @@ interface EmergencyCrypto {
 /** The account one emergency operation works on, pinned at its start: record [record] on [server], its user [userId]. */
 data class EmergencyAccount(val record: String, val server: String, val userId: String)
 
+/** A vault's key judged for an emergency contact ([SharingSession.judgeKey]): wrapped ([wrapped], a key of [epoch]) only when it is [KeyVerdict.Mine]. */
+class JudgedKey(val verdict: KeyVerdict, val wrapped: String? = null, val epoch: Long? = null)
+
 /** The master password as typed to confirm something, with a Secret Key when the form asked for one (null: the one this phone keeps). */
 class MasterProof(val password: String, val secretKey: String? = null)
 
@@ -80,20 +83,30 @@ interface EmergencyEnv {
     /** Replace the keys of these personal vaults (only while their members are this account alone). */
     suspend fun rotateVaultKeys(a: EmergencyAccount, ids: List<String>): RotationReport
 
-    /** Signed sharing: the vault was shared under a signed member list (a trusted roster lists someone else, or it was seen signed). */
-    suspend fun sharedBefore(a: EmergencyAccount, vaultId: String): Boolean
+    /**
+     * Everything the server has to say about [vaultId] before its key is judged: at most two kinds of requests. Null when
+     * the vault didn't pass this sync's checks, or is gone. Throws when the server can't be asked.
+     */
+    suspend fun keyEvidence(a: EmergencyAccount, vaultId: String): KeyEvidence?
+
+    /**
+     * The key of [vaultId], wrapped with [key] if it is this account's alone. In one step: the key handle is looked up,
+     * judged and wrapped with nothing awaited in between, so a key that was replaced or shared since the evidence was
+     * fetched is never wrapped.
+     */
+    suspend fun judgeAndWrap(a: EmergencyAccount, vaultId: String, evidence: KeyEvidence?, key: EmergencyKeyHandle): JudgedKey
     suspend fun sync(a: EmergencyAccount)
-    fun setNotice(a: EmergencyAccount, text: String?)
+    suspend fun setNotice(a: EmergencyAccount, text: String?)
     suspend fun seenVersion(a: EmergencyAccount): Long
     suspend fun trustedSealed(a: EmergencyAccount): String?
     suspend fun remember(a: EmergencyAccount, version: Long, sealed: String?)
 }
 
 /**
- * What removing a contact did about vault keys: how many were replaced, why the rest wasn't (null:
- * all done), and what's left for the user ([RotationReport.leftover]; null: nothing).
+ * What removing a contact did about vault keys: how many were replaced, and the names of the vaults
+ * that still have the old one ("" for a vault without a name here).
  */
-data class Removal(val rotated: Int, val failed: String?, val leftover: String? = null)
+data class Removal(val rotated: Int, val left: List<String> = emptyList())
 
 /** The roster as the Emergency page needs it. */
 data class RosterState(
@@ -128,8 +141,8 @@ data class GrantorVault(
 /**
  * Emergency access requests and keys (the web vault's `emergency-client.ts`, same flows and words;
  * the rules are in [Emergency]). Confirming a contact makes an emergency key for the access, after
- * the user compared the contact's fingerprint with them. Only vaults this app's own data says are
- * personal are ever wrapped, whatever the server lists. The roster lists the accesses this
+ * the user compared the contact's fingerprint with them. Only keys that are this account's alone for
+ * sure are ever wrapped ([SharingSession.judgeKey]), whatever the server lists. The roster lists the accesses this
  * account's apps may add wraps for; every write (and every fill) drops accesses the server no
  * longer lists, so one that ended can't be brought back. Unit-tested in EmergencyClientTest.
  */
@@ -140,6 +153,7 @@ class EmergencyClient(private val env: EmergencyEnv) {
         const val SERVER_TOO_OLD = "Your PassAuth server needs an update before emergency contacts can be confirmed or their vaults viewed. Ask the server's admin."
         const val APP_TOO_OLD = "This emergency access uses keys this version of PassAuth can't open. Update PassAuth, then try again."
         const val VAULTS_CHANGED = "Your vaults changed while this was being saved. Try again."
+        const val NOT_CHECKED = "PassAuth couldn't check that every vault your server lists as personal is yours alone (one may be shared, or couldn't be opened here), so nothing was confirmed. Sync and try again."
         const val NOT_OURS = "This access's key wasn't made by your account. Remove the contact, then name them again."
         const val ROSTER_ROLLED_BACK = "Your server sent an older list of emergency contacts, so PassAuth didn't change their access. Ask your server's admin."
         const val ROSTER_UNREADABLE = "Your server sent a list of emergency contacts that PassAuth can't open, so PassAuth didn't change their access. Ask your server's admin."
@@ -329,46 +343,48 @@ class EmergencyClient(private val env: EmergencyEnv) {
 
     // --------------------------------------------------------------- the keys
 
-    /** Of the vaults the server names, the ones this app's own data says are personal (one members request per vault). */
-    private suspend fun personalOf(a: EmergencyAccount, wanted: List<String>): Pair<List<String>, List<String>> {
-        val me = a.userId
-        val vaults = env.vaults(a)
-        fun own(id: String) = vaults.firstOrNull { it.id == id }?.let { OwnVault(it.id, it.role, it.keyKind) }
-        val members = mutableMapOf<String, List<String>?>()
+    private fun ownVault(a: EmergencyAccount, id: String) = env.vaults(a).firstOrNull { it.id == id }
+
+    /**
+     * What the server says about the [wanted] vaults, before any key is touched. [skipFailed]: a vault it couldn't be
+     * asked about is left out instead of stopping the rest.
+     */
+    private suspend fun gather(a: EmergencyAccount, wanted: List<String>, skipFailed: Boolean = false): Map<String, KeyEvidence?> {
+        val out = mutableMapOf<String, KeyEvidence?>()
         for (id in LinkedHashSet(wanted)) {
-            val v = own(id) ?: continue
-            if (v.role != Role.Owner || v.kind != VaultInfo.KEY_KIND_ACCOUNT) continue
             try {
-                members[id] = readMemberIds(env.call(a, "/vaults/${urlPart(id)}/members"))
-            } catch (e: ApiException) {
-                if (e.status != 404) throw e
+                out[id] = if (Emergency.isOwn(ownVault(a, id))) env.keyEvidence(a, id) else null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!skipFailed) throw e
             }
         }
-        val signed = members.keys.associateWith { env.sharedBefore(a, it) }
-        return Emergency.vaultsToWrap(wanted) { id -> Emergency.isPersonal(own(id), members[id], me, signed[id] ?: true) }
+        return out
     }
 
-    /** The members' user ids of `GET /vaults/{id}/members`; null when malformed (a row that can't be read). */
-    private fun readMemberIds(value: JsonElement): List<String>? {
-        val list = (value as? JsonObject)?.get("members") as? JsonArray ?: return null
-        return list.map { m ->
-            ((m as? JsonObject)?.get("user_id") as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }?.content ?: return null
-        }
-    }
+    /** A vault whose key wasn't wrapped, and why (never [KeyVerdict.Mine]). */
+    private class LeftOut(val id: String, val name: String, val why: KeyVerdict)
 
-    /** Each vault's key wrapped with [key], with the epoch of the key wrapped. */
-    private fun wrapVaults(a: EmergencyAccount, key: EmergencyKeyHandle, vaultIds: List<String>): JsonArray {
-        val vaults = env.vaults(a)
-        return buildJsonArray {
-            for (id in vaultIds) {
-                val v = vaults.firstOrNull { it.id == id }
-                val epoch = v?.keyEpoch ?: throw UserException(VAULTS_CHANGED)
-                add(buildJsonObject { put("vault_id", id); put("wrapped_key", key.wrapVaultKey(id)); put("key_epoch", epoch) })
+    /** The keys of those [vaultIds] that are this account's alone, wrapped with [key], and the others (never wrapped). */
+    private suspend fun wrapVaults(a: EmergencyAccount, key: EmergencyKeyHandle, vaultIds: List<String>, evidence: Map<String, KeyEvidence?>): Pair<JsonArray, List<LeftOut>> {
+        val refused = mutableListOf<LeftOut>()
+        val wraps = mutableListOf<JsonObject>()
+        for (id in LinkedHashSet(vaultIds)) {
+            val judged = env.judgeAndWrap(a, id, evidence[id], key)
+            if (judged.verdict == KeyVerdict.Mine && judged.wrapped != null && judged.epoch != null) {
+                wraps += buildJsonObject { put("vault_id", id); put("wrapped_key", judged.wrapped); put("key_epoch", judged.epoch) }
+            } else {
+                refused += LeftOut(id, ownVault(a, id)?.name.orEmpty(), if (judged.verdict == KeyVerdict.Mine) KeyVerdict.Unknown else judged.verdict)
             }
         }
+        return JsonArray(wraps) to refused
     }
 
-    private fun vaultsMoved(e: Throwable) = hasCode(e, "emergency_vaults_changed") || hasCode(e, "vault_key_changed")
+    /** The vaults moved, found here before anything was sent. */
+    private class VaultsMovedException : UserException(VAULTS_CHANGED)
+
+    private fun vaultsMoved(e: Throwable) = e is VaultsMovedException || hasCode(e, "emergency_vaults_changed") || hasCode(e, "vault_key_changed")
 
     private suspend fun currentAccess(a: EmergencyAccount, id: String): Grant = grants(a).asGrantor.firstOrNull { it.id == id } ?: throw UserException(GONE)
 
@@ -405,18 +421,20 @@ class EmergencyClient(private val env: EmergencyEnv) {
             var current = fresh
             var attempt = 0
             while (true) {
-                val (wrap, refused) = personalOf(a, current.missingVaults)
-                if (refused.isNotEmpty()) {
-                    throw UserException(
-                        "PassAuth couldn't check that every vault your server lists as personal is yours alone (one may be shared, or couldn't be opened here), so nothing was confirmed. Reload the page and try again.",
-                    )
+                val (wraps, refused) = wrapVaults(a, key, current.missingVaults, gather(a, current.missingVaults))
+                val moved = refused.any { it.why == KeyVerdict.Moved }
+                if (refused.isNotEmpty() && !(moved && attempt == 0)) {
+                    if (moved) throw UserException(VAULTS_CHANGED)
+                    val given = refused.filter { it.why == KeyVerdict.Given }
+                    throw UserException(if (given.size == refused.size) Emergency.needsNewKeyText(given.map { it.name }) else NOT_CHECKED)
                 }
                 val body = buildJsonObject {
                     put("sealed_key", sealed)
                     put("grantor_key", made.wrapped)
-                    put("vault_keys", wrapVaults(a, key, wrap))
+                    put("vault_keys", wraps)
                 }
                 try {
+                    if (moved) throw VaultsMovedException()
                     return grantOf(env.call(a, path(g.id, "/confirm"), body))
                 } catch (e: Exception) {
                     if (attempt == 0 && vaultsMoved(e)) {
@@ -484,7 +502,8 @@ class EmergencyClient(private val env: EmergencyEnv) {
     /**
      * Add the wraps the server says are missing for the accesses the roster lists. One run at a
      * time, and one more when asked again meanwhile. A roster this device can't trust stops it,
-     * with a vault notice; a trusted one first loses the accesses the server no longer lists.
+     * with a vault notice; a trusted one first loses the accesses the server no longer lists. A vault that
+     * isn't this account's alone for sure is left out, and the notice names it; the others go on.
      */
     suspend fun fillEmergencyKeys() {
         val (run, mine) = fillLock.withLock {
@@ -528,7 +547,24 @@ class EmergencyClient(private val env: EmergencyEnv) {
             env.setNotice(a, notice(opened.problem))
             return
         }
-        env.setNotice(a, null)
+        val leftOut = linkedMapOf<String, LeftOut>()
+        val named = {
+            fun names(why: KeyVerdict) = leftOut.values.filter { it.why == why && it.name.isNotEmpty() }.map { it.name }
+            Emergency.leftOutText(names(KeyVerdict.Given), names(KeyVerdict.Unknown))
+        }
+        try {
+            fillRoster(a, lists, opened, leftOut)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            env.setNotice(a, named())
+            throw e
+        }
+        env.setNotice(a, named())
+    }
+
+    /** The fill for a roster this phone trusts; [leftOut] takes the vaults that weren't wrapped, by id. */
+    private suspend fun fillRoster(a: EmergencyAccount, lists: GrantLists, opened: Opened, leftOut: MutableMap<String, LeftOut>) {
         var roster = opened.roster
         val listed = listedIds(lists)
         if (Emergency.pruneRoster(roster, listed).size < roster.accesses.size) {
@@ -543,9 +579,9 @@ class EmergencyClient(private val env: EmergencyEnv) {
         val hashes = lists.asGrantor.mapNotNull { g -> g.grantorKey?.let { it to Emergency.sha256b64(it) } }.toMap()
         val todo = Emergency.fillableAccesses(lists.asGrantor, roster, hashes)
         if (todo.isEmpty()) return
-        val personal = personalOf(a, todo.flatMap { it.missingVaults }).first.toSet()
+        val evidence = gather(a, todo.flatMap { it.missingVaults }, skipFailed = true)
         for (g in todo) {
-            val vaults = g.missingVaults.filter { it in personal }
+            val vaults = g.missingVaults.filter { it in evidence }
             val c = env.crypto(a)
             val grantorKey = g.grantorKey
             if (vaults.isEmpty() || grantorKey == null || c == null) continue
@@ -554,7 +590,9 @@ class EmergencyClient(private val env: EmergencyEnv) {
             } catch (_: Exception) {
                 continue // Not this account's key for this access: nothing this app can add.
             }
-            val vaultKeys = key.use { wrapVaults(a, it, vaults) }
+            val (vaultKeys, refused) = key.use { wrapVaults(a, it, vaults, evidence) }
+            refused.forEach { leftOut[it.id] = it }
+            if (vaultKeys.isEmpty()) continue
             try {
                 env.call(a, path(g.id, "/vault-keys"), buildJsonObject { put("vault_keys", vaultKeys) }, "PUT")
             } catch (e: Exception) {
@@ -584,8 +622,11 @@ class EmergencyClient(private val env: EmergencyEnv) {
 
     /**
      * The grantor removes contact [g]: out of the roster first, then the access. When the contact
-     * held the key, the vaults the server names that this app sees as personal get new keys now.
-     * Already gone counts as done.
+     * held the key, each vault the server names that this account owns and has alone gets a new key now.
+     * Whether it could be given to a contact doesn't matter here: a new key for this account alone is
+     * always safe. A vault with anyone else in it is left to the user, as is one whose signed list still
+     * names people (they need the user's OK). Every vault that didn't get a new key is reported; the
+     * server keeps asking for it. Already gone counts as done.
      */
     suspend fun removeContact(g: Grant): Removal {
         val a = pinned()
@@ -594,20 +635,23 @@ class EmergencyClient(private val env: EmergencyEnv) {
             env.call(a, path(g.id), null, "DELETE")
         } catch (e: ApiException) {
             if (e.status != 404) throw e
-            return Removal(0, null)
+            return Removal(0)
         }
-        val named = Emergency.vaultsToReKey(answer) { true }
-        if (named.isEmpty()) return Removal(0, null)
-        return try {
-            val wrap = personalOf(a, named).first
-            val vaults = Emergency.vaultsToReKey(answer) { it in wrap }
-            val report = if (vaults.isNotEmpty()) env.rotateVaultKeys(a, vaults) else RotationReport.NONE
-            Removal(report.rotated, null, report.leftover)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Removal(0, e.message ?: "Something went wrong.")
+        var rotated = 0
+        val left = mutableListOf<String>()
+        for (id in LinkedHashSet(Emergency.vaultsToRotate(answer))) {
+            val vault = ownVault(a, id)
+            // One vault that can't be replaced doesn't keep the others from it.
+            val done = Emergency.isOwn(vault) && try {
+                env.rotateVaultKeys(a, listOf(id)).rotated > 0
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (done) rotated++ else left += vault?.name.orEmpty()
         }
+        return Removal(rotated, left)
     }
 
     /** The contact steps down or declines (never replaces anyone's keys). Already gone counts as done. */

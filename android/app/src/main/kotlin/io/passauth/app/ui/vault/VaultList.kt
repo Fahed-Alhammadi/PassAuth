@@ -379,14 +379,15 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, list: LazyListState, setFilt
                         NoticeCard(Icons.Outlined.ContactEmergency, listOf(NoticeLine(text, "Review") { ctx.go(Route.Settings("emergency")) }), onDismiss = null)
                     }
                 }
-                // The emergency contact list from the server can't be trusted (older than one seen here, or unreadable).
+                // The emergency contact list from the server can't be trusted (older than one seen here, or unreadable), or
+                // vaults its contacts don't get yet.
                 emergencyNotice?.let { text ->
                     val key = "emg:$text"
                     if (key !in dismissed) {
                         item(key = "notice:emergency") {
                             NoticeCard(
                                 Icons.Outlined.Policy,
-                                listOf(NoticeLine(text, "Review the list") { ctx.go(Route.Settings("emergency")) }),
+                                listOf(NoticeLine(text, "Review") { ctx.go(Route.Settings("emergency")) }),
                                 onDismiss = { ctx.repo.dismissNotice(key) },
                             )
                         }
