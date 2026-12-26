@@ -42,7 +42,7 @@ import {
   type ServerRow,
 } from "./offline-changes";
 import { readAttachments } from "./attachments";
-import { emptyItem, type Item, type VaultEntry } from "./types";
+import { emptyItem, type Item, type Passkey, type VaultEntry } from "./types";
 
 const item = (name: string, password = "pw"): Item => {
   const i = emptyItem("login");
@@ -334,6 +334,22 @@ describe("conflicts", () => {
     expect(rows.find((r) => r.label === "Name")).toMatchObject({ differs: false });
     expect(rows.find((r) => r.label === "Password")).toMatchObject({ differs: true, secret: true });
     expect(diffFields(item("A"), null).find((r) => r.label === "Name")).toMatchObject({ mine: "A", other: "", differs: true });
+  });
+
+  it("marks what a list of values can't show: other passkeys, and details without a row", () => {
+    const marked = (a: Item, b: Item) => diffFields(a, b).filter((r) => r.differs).map((r) => r.label);
+    const key = (credential_id: string) => ({ credential_id }) as Passkey;
+    const base = item("A", "one");
+    const withKeys = (...ids: string[]): Item => ({ ...base, login: { ...base.login!, passkeys: ids.map(key) } });
+    expect(marked(withKeys("x"), withKeys("x"))).toEqual([]);
+    expect(marked(withKeys("x"), withKeys("y"))).toEqual(["Passkeys"]);
+    const url = (match: "domain" | "never"): Item => ({ ...base, login: { ...base.login!, urls: [{ url: "https://a.example", match }] } });
+    expect(marked(url("domain"), url("never"))).toEqual(["Other details"]);
+    const field = (...values: string[]): Item => ({ ...base, fields: values.map((value) => ({ name: "Code", value, type: "text" as const })) });
+    expect(marked(field("1", "2"), field("1", "3"))).toEqual(["Other details"]);
+    const person = (company: string): Item => ({ ...emptyItem("identity"), name: "Me", identity: { ...emptyItem("identity").identity!, company } });
+    expect(marked(person("One"), person("Two"))).toEqual(["Other details"]);
+    expect(marked(base, { ...base, updated_at: 9, rev: 4, password_history: [{ password: "z", changed_at: 1 }] })).toEqual([]);
   });
 });
 

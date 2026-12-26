@@ -141,6 +141,7 @@ import {
   MOVED_TEXT,
   LIST_DROPPED,
   LIST_UNREADABLE,
+  OFFLINE_COPY_SUFFIX,
   OfflineChangeError,
   CONFLICT_TEXT,
   TRASHED_TEXT,
@@ -512,6 +513,12 @@ let attempts = new Map<string, number>();
  */
 let unanswered = new Map<string, OwnTry[]>();
 let adoptions = 0;
+/**
+ * The saves and moves to the trash still on their way, each as the change it would wait as. A lock takes them into the
+ * list (desktop): the form that would say they failed is gone then (`keepOpenWrites`).
+ */
+const openWrites = new Map<symbol, () => Waiting>();
+type Waiting = Omit<NewChange, "id" | "created_at">;
 const subs = new Set<() => void>();
 
 function set(patch: Partial<State>) {
@@ -971,8 +978,9 @@ export async function logoutOnceOpened(): Promise<void> {
   if (getTokens()) await logout();
 }
 
-/** Free the keys and every decrypted item. The encrypted rows stay (see `synced`). */
-function dropKeys() {
+/** Free the keys and every decrypted item. The encrypted rows stay (see `synced`). Answers whether a save was cut short that couldn't be kept (`keepOpenWrites`). */
+function dropKeys(): boolean {
+  const unkept = keepOpenWrites();
   generation++;
   socket?.close();
   socket = null;
@@ -1019,6 +1027,7 @@ function dropKeys() {
   if (old.length || state.items.length || state.invitations.length || state.blockedVaults.length || state.consents.length || state.unopenable.length || state.deviceRecordUnreadable)
     set({ vaults: [], items: [], invitations: [], emergencyWaiting: 0, blockedVaults: [], consents: [], keyChanges: [], signingNotice: null, unopenable: [], deviceRecordUnreadable: false });
   old.forEach((v) => v.key.free());
+  return unkept;
 }
 
 // ------------------------------------------------------------ registration
@@ -1459,6 +1468,8 @@ async function openVaultChanges() {
   let list = emptyList();
   let notice: string | null = null;
   try {
+    // What was still being written when the vault was locked (`keepOpenWrites`) comes first.
+    await storing.catch(() => {});
     const sealed = await offlineStore()!.get(accountId);
     if (gen !== generation || !account) return;
     if (sealed) list = parseList(account.openOfflineChanges(sealed));
@@ -1587,8 +1598,8 @@ export function lock(everywhere = true) {
   if (everywhere) channel?.postMessage({ type: "lock" });
   // Nothing to lock yet: a sign-in that is waiting for the server ends locked (`finishLogin`).
   if (state.status === "logged-out" && !account) return;
-  dropKeys();
-  set({ status: "locked", vaults: [], items: [], revision: 0, warnings: [], invitations: [], emergencyNotice: null, emergencyWaiting: 0, blockedVaults: [], consents: [], keyChanges: [], signingNotice: null });
+  const unkept = dropKeys();
+  set({ status: "locked", lockedReason: unkept ? LOCKED_WHILE_SAVING : null, vaults: [], items: [], revision: 0, warnings: [], invitations: [], emergencyNotice: null, emergencyWaiting: 0, blockedVaults: [], consents: [], keyChanges: [], signingNotice: null });
 }
 
 /** How long signing out waits for the server, which may not answer at all. */
@@ -2754,7 +2765,7 @@ export async function purgeUnopenable(id: string): Promise<void> {
         if (status !== "ok") throw new Error(MANIFEST_HELD);
         manifest = nextEntry(v.key, vault, [manifestRow(row)], []);
       } else if (unresolved(manifestStatus.get(v.id))) throw new Error(MANIFEST_HELD);
-      const params = manifest ? [`revision=${row.revision}`, ...manifestQuery(manifest)] : [];
+      const params = [`revision=${row.revision}`, ...(manifest ? manifestQuery(manifest) : [])];
       await api<WriteAnswer>(withQuery(`/items/${id}/permanent`, params), { method: "DELETE" });
     } catch (e) {
       if (!mustCatchUp(e) && !revisionConflict(e)) throw e;
@@ -3133,33 +3144,48 @@ export async function createItem(vaultId: string, item: Item, id: string = newIt
   requireWritableServer();
   const now = nowSeconds();
   const data = { ...item, created_at: now, updated_at: now };
-  const waitAs = (sent: Sent | null) =>
-    queueChange({ kind: "create", vault_id: vaultId, item_id: id, base_revision: null, item: sent?.next ?? data, sent: sent?.body ?? null, earlier: ownNew(id) });
-  await flightOf(id);
-  const known = thereNow(id);
-  if (known && !sameItem(known.item, data) && !isOwnNew(known)) throw new ItemChanged(known.deletedAt === null ? "changed" : "trashed");
-  const waiting = offlineOn() ? changeFor(changes, id) : undefined;
-  // It waits here already, with something else in it (changed again since).
-  if (waiting && !sameItem(waiting.item, data)) throw new ItemChanged(waiting.kind === "trash" ? "trashed" : "changed");
-  if (waiting || (offlineOn() && knownOffline())) {
-    vaultFor(vaultId);
-    await waitAs(null);
+  const sent: { last: Sent | null } = { last: null };
+  const asChange = () => ({
+    kind: "create" as const,
+    vault_id: vaultId,
+    item_id: id,
+    base_revision: null,
+    item: sent.last?.next ?? data,
+    sent: sent.last?.body ?? null,
+    earlier: ownNew(id),
+  });
+  const atLock = () => {
+    const waiting = changeFor(changes, id);
+    return waiting && !sameItem(waiting.item, data) ? asCopy(vaultId, data) : asChange();
+  };
+  return overLock(atLock, async (queue) => {
+    const gen = generation;
+    await flightOf(id);
+    const known = thereNow(id);
+    if (known && !sameItem(known.item, data) && !isOwnNew(known)) throw new ItemChanged(known.deletedAt === null ? "changed" : "trashed");
+    const waiting = offlineOn() ? changeFor(changes, id) : undefined;
+    // It waits here already, with something else in it (changed again since).
+    if (waiting && !sameItem(waiting.item, data)) throw new ItemChanged(waiting.kind === "trash" ? "trashed" : "changed");
+    if (waiting || (offlineOn() && knownOffline())) {
+      vaultFor(vaultId);
+      await queue(asChange());
+      return id;
+    }
+    try {
+      await postItem(vaultId, data, id, async (s) => {
+        noteTry(id, s);
+        sent.last = s;
+      });
+    } catch (e) {
+      // Locked meanwhile: it is in the list already.
+      if (gen !== generation || !offlineOn() || !waitsAfter(failureOf(e))) throw e;
+      noteOffline();
+      await queue(asChange());
+      return id;
+    }
+    unanswered.delete(id);
     return id;
-  }
-  let last: Sent | null = null;
-  try {
-    await postItem(vaultId, data, id, async (s) => {
-      noteTry(id, s);
-      last = s;
-    });
-  } catch (e) {
-    if (!offlineOn() || !waitsAfter(failureOf(e))) throw e;
-    noteOffline();
-    await waitAs(last);
-    return id;
-  }
-  unanswered.delete(id);
-  return id;
+  });
 }
 
 /**
@@ -3213,10 +3239,8 @@ export type OwnTries = Set<string>;
  * next try after a failure. Changed, trashed or deleted since by anyone but this device, it is `ItemChanged`: nothing is
  * written. So is a save over a change that joined the list of waiting ones after `entry` was shown.
  */
-export async function updateItem(entry: VaultEntry, item: Item, vaultId = entry.vaultId, tries: OwnTries = new Set()) {
+export async function updateItem(entry: VaultEntry, item: Item, vaultId = entry.vaultId, tries: OwnTries = new Set()): Promise<void> {
   requireWritableServer();
-  // A change of this item that is being sent right now finishes first (its outcome decides where this one goes).
-  await flightOf(entry.id);
   const now = nowSeconds();
   const typed = { ...item, updated_at: now };
   const old = entry.item.login?.password;
@@ -3229,57 +3253,70 @@ export async function updateItem(entry: VaultEntry, item: Item, vaultId = entry.
   // In the vault it was in, or the one it was to go to.
   const own = (e: VaultEntry) => (e.vaultId === entry.vaultId || e.vaultId === vaultId) && marks.has(markOf(e.enc.data));
   const move = vaultId !== entry.vaultId;
-  /** Into the list. `sent`: the last request went out and got no answer. */
-  const wait = async (base: VaultEntry, next: Item, sent: Sent | null) => {
+  /** Where the save stands: the version it goes over, and the last request that went out. */
+  const at: { base: VaultEntry; last: Sent | null } = { base: entry, last: null };
+  /** A change that joined the list since `entry` was shown (another save here, a file): never replaced without a word. */
+  const joined = (w: OfflineChange | undefined) => !!w?.item && w.kind !== "trash" && !sameItem(stripAttachments(w.item), stripAttachments(entry.item));
+  /** The save as a waiting change. One whose answer never came keeps what was sent. */
+  const asChange = () => {
+    const base = at.last?.base ?? at.base;
+    const next = at.last?.next ?? over(base.item);
     const waiting = changeFor(changes, entry.id);
-    // A change that joined the list since `entry` was shown (another save here, a file): never replaced without a word.
-    if (waiting?.item && waiting.kind !== "trash") {
-      if (!sameItem(stripAttachments(waiting.item), stripAttachments(entry.item))) throw new ItemChanged("changed");
-      next = savedOver(next, entry.item, waiting.item, now);
-    }
-    await queueChange({
-      kind: "edit",
+    return {
+      kind: "edit" as const,
       vault_id: base.vaultId,
       item_id: entry.id,
       base_revision: base.revision,
-      item: next,
-      sent: sent?.body ?? null,
+      item: waiting?.item && waiting.kind !== "trash" ? savedOver(next, entry.item, waiting.item, now) : next,
+      sent: at.last?.body ?? null,
       earlier: [...marks],
       files: fileDelta(entry.item, item),
-    });
+    };
   };
-  if (offlineOn() && changeFor(changes, entry.id)) {
-    if (move) throw new Error(HAS_CHANGE);
-    return wait(entry, over(entry.item), null);
-  }
-  let base = startOf(entry, own);
-  if (offlineOn() && knownOffline()) {
-    // Moves need a connection.
-    if (move) throw new Error(NEEDS_CONNECTION);
-    return wait(base, over(base.item), null);
-  }
-  let last: Sent | null = null;
-  try {
-    await saveOver(
-      base,
-      over,
-      move ? vaultId : base.vaultId,
-      async (s) => {
-        noteTry(entry.id, s);
-        tries.add(s.body.data);
-        marks.add(markOf(s.body.data));
-        last = s;
-      },
-      own,
-    );
-  } catch (e) {
-    if (move || !offlineOn() || !waitsAfter(failureOf(e))) throw e;
-    noteOffline();
-    const s = last as Sent | null;
-    base = s?.base ?? base;
-    return wait(base, s?.next ?? over(base.item), s);
-  }
-  unanswered.delete(entry.id);
+  const wait = async (queue: (c: Waiting) => Promise<void>) => {
+    if (joined(changeFor(changes, entry.id))) throw new ItemChanged("changed");
+    await queue(asChange());
+  };
+  const atLock = () => {
+    const c = asChange();
+    const waiting = changeFor(changes, entry.id);
+    return joined(waiting) || waiting?.kind === "trash" ? asCopy(c.vault_id, at.last?.next ?? typed) : c;
+  };
+  await overLock(atLock, async (queue) => {
+    const gen = generation;
+    // A change of this item that is being sent right now finishes first (its outcome decides where this one goes).
+    await flightOf(entry.id);
+    if (offlineOn() && changeFor(changes, entry.id)) {
+      if (move) throw new Error(HAS_CHANGE);
+      return wait(queue);
+    }
+    at.base = startOf(entry, own);
+    if (offlineOn() && knownOffline()) {
+      // Moves need a connection.
+      if (move) throw new Error(NEEDS_CONNECTION);
+      return wait(queue);
+    }
+    try {
+      await saveOver(
+        at.base,
+        over,
+        move ? vaultId : at.base.vaultId,
+        async (s) => {
+          noteTry(entry.id, s);
+          tries.add(s.body.data);
+          marks.add(markOf(s.body.data));
+          at.last = s;
+        },
+        own,
+      );
+    } catch (e) {
+      // Locked meanwhile: it is in the list already.
+      if (gen !== generation || move || !offlineOn() || !waitsAfter(failureOf(e))) throw e;
+      noteOffline();
+      return wait(queue);
+    }
+    unanswered.delete(entry.id);
+  });
 }
 
 /**
@@ -3484,31 +3521,47 @@ async function doneAfterAll(e: unknown, id: string, kind: "trash" | "restore" | 
  */
 export async function trashItem(shown: VaultEntry) {
   requireWritableServer();
-  await flightOf(shown.id);
-  const waiting = offlineOn() ? changeFor(changes, shown.id) : undefined;
-  // Shown from a waiting change that was sent meanwhile, it is the item the server has now.
-  const now = thereNow(shown.id);
-  const entry = !waiting && now && now.vaultId === shown.vaultId && now.deletedAt === shown.deletedAt && sameItem(now.item, shown.item) ? now : shown;
-  const waitAs = (sent: boolean) =>
-    queueChange({
-      kind: "trash",
-      vault_id: waiting?.vault_id ?? entry.vaultId,
-      item_id: entry.id,
-      base_revision: entry.enc.key ? entry.revision : null,
-      item: null,
-      earlier: ownTries(entry, null),
-      trash_sent: sent,
-    });
-  if (waiting || (offlineOn() && knownOffline())) return waitAs(false);
-  try {
-    await sendTrash(entry);
-  } catch (e) {
-    if (offlineOn() && waitsAfter(failureOf(e))) {
-      noteOffline();
-      return waitAs(true);
-    }
-    if (!(await doneAfterAll(e, entry.id, "trash"))) throw e;
-  }
+  /** `sent`: the request went out, so it may have arrived. */
+  let sent = false;
+  const asChange = () => {
+    const waiting = offlineOn() ? changeFor(changes, shown.id) : undefined;
+    // Shown from a waiting change that was sent meanwhile, it is the item the server has now.
+    const now = thereNow(shown.id);
+    const entry = !waiting && now && now.vaultId === shown.vaultId && now.deletedAt === shown.deletedAt && sameItem(now.item, shown.item) ? now : shown;
+    return {
+      entry,
+      waiting,
+      change: {
+        kind: "trash" as const,
+        vault_id: waiting?.vault_id ?? entry.vaultId,
+        item_id: entry.id,
+        base_revision: entry.enc.key ? entry.revision : null,
+        item: null,
+        earlier: ownTries(entry, null),
+        trash_sent: sent,
+      },
+    };
+  };
+  await overLock(
+    () => asChange().change,
+    async (queue) => {
+      const gen = generation;
+      await flightOf(shown.id);
+      const { entry, waiting, change } = asChange();
+      if (waiting || (offlineOn() && knownOffline())) return queue(change);
+      try {
+        sent = true;
+        await sendTrash(entry);
+      } catch (e) {
+        if (gen !== generation) throw e;
+        if (offlineOn() && waitsAfter(failureOf(e))) {
+          noteOffline();
+          return queue({ ...change, trash_sent: true });
+        }
+        if (!(await doneAfterAll(e, entry.id, "trash"))) throw e;
+      }
+    },
+  );
 }
 
 async function sendTrash(entry: VaultEntry, once = false) {
@@ -3638,18 +3691,86 @@ async function storeChanges(next: ChangeList): Promise<void> {
   if (changesUnreadable) throw new OfflineChangeError(LIST_UNREADABLE);
   const accountId = changesFor ?? bundle?.account_id ?? null;
   if (!acct || !accountId) throw new Error(LOCKED);
-  const sealed = next.changes.length ? acct.sealOfflineChanges(serializeList(next)) : null;
+  const sealed = sealedList(acct, next);
   changes = next;
   changesFor = accountId;
   publishChanges();
+  await writeList(accountId, sealed);
+}
+
+const sealedList = (acct: core.Account, list: ChangeList): string | null => (list.changes.length ? acct.sealOfflineChanges(serializeList(list)) : null);
+
+function writeList(accountId: string, sealed: string | null): Promise<void> {
   const store = offlineStore()!;
   const write = storing.catch(() => {}).then(() => store.set(accountId, sealed));
   storing = write;
-  await write;
+  return write;
+}
+
+/** Shown on the unlock page: the form that would have said that the save failed is gone. */
+export const LOCKED_WHILE_SAVING = "PassAuth was locked while an item was being saved. Check the item after you unlock.";
+
+/**
+ * Run a save (or a move to the trash) that a lock may cut short. `change` is what it would wait as, asked for at the lock.
+ * On the desktop it is in the list then and the sender finds out after the next unlock whether it had arrived; the
+ * browser keeps no list, so its unlock page says that a save was cut short.
+ */
+async function overLock<T>(change: () => Waiting, run: (queue: (c: Waiting) => Promise<void>) => Promise<T>): Promise<T> {
+  const key = Symbol();
+  openWrites.set(key, change);
+  // In the list from the moment `queueChange` returns, before it is stored: a lock then has nothing more to take.
+  const queue = (c: Waiting) => {
+    const stored = queueChange(c);
+    openWrites.delete(key);
+    return stored;
+  };
+  try {
+    return await run(queue);
+  } finally {
+    openWrites.delete(key);
+  }
+}
+
+/** At a lock nobody can be asked: a save over an item that has another waiting change by now becomes an item of its own. */
+const asCopy = (vaultId: string, item: Item): Waiting => ({
+  kind: "create",
+  vault_id: vaultId,
+  item_id: core.newId(),
+  base_revision: null,
+  item: { ...stripAttachments(item), name: `${item.name}${OFFLINE_COPY_SUFFIX}` },
+});
+
+/**
+ * Before the keys go: what is still on its way waits in the list, sealed. Not at a sign-out, which deletes the list.
+ * Answers whether something typed couldn't be kept (the browser has no list, or the list is full or can't be read).
+ */
+function keepOpenWrites(): boolean {
+  if (!openWrites.size) return false;
+  const open = [...openWrites.values()].map((change) => change());
+  openWrites.clear();
+  const typed = open.some((c) => c.item !== null);
+  if (!offlineOn() || !account || !changesFor || changesUnreadable || state.signingOut) return typed;
+  let next = changes;
+  let unkept = false;
+  for (const c of open) {
+    try {
+      next = mergeChange(next, { ...c, id: core.newId(), created_at: Date.now() });
+    } catch {
+      unkept ||= c.item !== null;
+    }
+  }
+  try {
+    const sealed = sealedList(account, next);
+    changes = next;
+    writeList(changesFor, sealed).catch(() => {});
+  } catch {
+    return typed;
+  }
+  return unkept;
 }
 
 /** Put a change into the list (merged with the item's change, if it has one), then try to send it. */
-async function queueChange(c: Omit<NewChange, "id" | "created_at">): Promise<void> {
+async function queueChange(c: Waiting): Promise<void> {
   if (!account || state.status !== "unlocked") throw new Error(LOCKED);
   const next = mergeChange(changes, { ...c, id: core.newId(), created_at: Date.now() });
   const queued = changeFor(next, c.item_id);
@@ -3842,8 +3963,8 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
           await saveOver(base!, (shown) => itemToSend(c, shown, nowSeconds(), row!.revision === c.base_revision), c.vault_id, keepSent);
           break;
         case "restore":
-          // Once only: found in the trash again after this, it is another device's.
-          await update({ trash_sent: false });
+          // Until it arrived: found in the trash at another revision after this, it is another device's.
+          await update({ trash_sent: false, restoring: step.revision });
           noteAttempt(changeId);
           await sendRestore(base!, true);
           continue;
@@ -3862,7 +3983,13 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
         attempts.delete(changeId);
         continue;
       }
-      // Sent. A change merged into it meanwhile can't be (a new change to an item waits for its flight).
+      // Sent. What joined the change meanwhile (a save that got no answer, a move to the trash) isn't: that goes next.
+      if (left && (left.kind !== c.kind || left.item !== c.item)) {
+        const there = serverRow(c.item_id);
+        // It goes over what was just stored.
+        if (left.kind !== "create" && there && there.data === left.sent?.data) await update({ base_revision: there.revision });
+        continue;
+      }
       await done();
       return "next";
     } catch (e) {

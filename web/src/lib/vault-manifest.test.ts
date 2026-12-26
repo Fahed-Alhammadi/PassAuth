@@ -2505,7 +2505,7 @@ describe("rows that don't open (final review 1, T1; replaces the hold of rerevie
     expect(calls((c) => c.method !== "GET")).toEqual([]);
   });
 
-  it("(c) no first manifest is started over a vault with such a row; it is deleted with a plain request, then the manifest starts (PoC 6, unchanged)", async () => {
+  it("(c) no first manifest is started over a vault with such a row; it is deleted with a request that only names its revision, then the manifest starts (PoC 6)", async () => {
     newWorld({ ok: true });
     breakKey("item-1");
     await signIn();
@@ -2522,7 +2522,7 @@ describe("rows that don't open (final review 1, T1; replaces the hold of rerevie
     w.calls = [];
     await purgeUnopenable("item-1");
     await settled();
-    expect(calls((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/items/item-1/permanent"]);
+    expect(calls((c) => c.method === "DELETE").map((c) => c.path)).toEqual([expect.stringMatching(/^\/items\/item-1\/permanent\?revision=\d+$/)]);
     expect(getState().unopenable).toEqual([]);
     expect(calls((c) => c.path === `/vaults/${A()}/manifest`).map((c) => c.body)).toMatchObject([{ base_seq: 0, seq: 1 }]);
     expect(serverCheck(A())).toMatchObject({ status: "ok", version: 1, live: 2 });
