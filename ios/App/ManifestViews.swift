@@ -16,7 +16,8 @@ import SwiftUI
 /// a vault the user accepted without a record of changes, which isn't checked until it has one.
 struct ManifestWarnings: View {
     @Environment(AppModel.self) private var model
-    @State private var reviewing: VaultInfo?
+    /// The vault whose question is open: the list shows the sheet (see `OfflineQuestion`).
+    @Binding var reviewing: VaultInfo?
 
     var body: some View {
         let vaults = model.repo.vault?.manifestWarnings ?? []
@@ -51,9 +52,6 @@ struct ManifestWarnings: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.paDanger.opacity(0.12), in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
                     .accessibilityIdentifier("vault.manifestWarning.\(v.id)")
-                    // Each row opens its own sheet: one on the section goes to every row, and with
-                    // two warnings it never opens.
-                    .sheet(item: Binding(get: { reviewing?.id == v.id ? reviewing : nil }, set: { reviewing = $0 })) { ServerCopySheet(vault: $0) }
                 }
             }
             .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -81,7 +79,7 @@ struct ManifestWarnings: View {
 }
 
 /// "Use the server's copy?": the confirmation before this vault is accepted as the server has it.
-private struct ServerCopySheet: View {
+struct ServerCopySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let vault: VaultInfo

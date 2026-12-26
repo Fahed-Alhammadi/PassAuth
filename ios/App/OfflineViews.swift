@@ -69,11 +69,18 @@ struct OfflineMarker: View {
     }
 }
 
+/// The waiting change whose question is open. The page keeps it and shows the sheet on its list,
+/// never on a row: a sync that draws the rows anew would close a row's sheet under the user's finger.
+struct OfflineQuestion: Identifiable {
+    /// The change's id.
+    let id: String
+}
+
 /// The vault list's line about waiting changes ("N changes waiting to sync" / "N changes need
 /// your decision"); with conflicts it opens the first one.
 struct OfflineStatusSection: View {
     @Environment(AppModel.self) private var model
-    @State private var deciding: OfflineChange?
+    @Binding var deciding: OfflineQuestion?
 
     var body: some View {
         let changes = model.repo.offlineChanges
@@ -89,7 +96,7 @@ struct OfflineStatusSection: View {
                 // Only a decision can be tapped: a button that is off would fade the notice.
                 Group {
                     if let first = conflicts.first {
-                        Button { deciding = first } label: { Notice(text: text + ". Tap to decide.", kind: .error) }
+                        Button { deciding = OfflineQuestion(id: first.id) } label: { Notice(text: text + ". Tap to decide.", kind: .error) }
                             .buttonStyle(.plain)
                     } else {
                         Notice(text: text + ".")
@@ -98,7 +105,6 @@ struct OfflineStatusSection: View {
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .accessibilityIdentifier("offline.status")
             }
-            .sheet(item: $deciding) { OfflineConflictSheet(changeId: $0.id) }
         }
     }
 }
@@ -109,19 +115,16 @@ struct OfflineItemSection: View {
     @Environment(\.dismiss) private var dismiss
     let entry: Entry
     let mark: OfflineMark
+    @Binding var deciding: OfflineQuestion?
     @State private var confirmDiscard = false
-    @State private var deciding = false
 
     var body: some View {
         Section {
             Notice(text: explanation, kind: mark.state == .waiting ? .info : .error)
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .accessibilityIdentifier("offline.itemNotice")
-                // On one row, not on the section: a list gives a section's sheet to each of its
-                // rows, and with more than one of them it never opens.
-                .sheet(isPresented: $deciding) { OfflineConflictSheet(changeId: mark.changeId) }
             if mark.state == .conflict {
-                Button { deciding = true } label: { Label("Decide which version to keep", systemImage: "arrow.left.arrow.right") }
+                Button { deciding = OfflineQuestion(id: mark.changeId) } label: { Label("Decide which version to keep", systemImage: "arrow.left.arrow.right") }
                     .paRow()
                     .accessibilityIdentifier("offline.decide")
             }
@@ -216,7 +219,9 @@ struct OfflineConflictSheet: View {
                 .paRow()
             } else if kind == .trash {
                 Section {
-                    Text("You moved this item to the trash on this device, but it was changed on another device meanwhile.")
+                    // What was typed here before the trash was never sent: say that it is part of the answer.
+                    Text(c.item == nil ? "You moved this item to the trash on this device, but it was changed on another device meanwhile."
+                         : "You changed this item on this device and then moved it to the trash, but it was changed on another device meanwhile.")
                         .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
                 }
                 .paRow()
@@ -233,7 +238,7 @@ struct OfflineConflictSheet: View {
             }
             Section {
                 ForEach(choices, id: \.self) { ch in
-                    ChoiceRow(title: ch.title, detail: detail(ch), symbol: symbol(ch), selected: picked == ch) { choice = ch }
+                    ChoiceRow(title: ch.title, detail: detail(ch, unsent: kind == .trash && c.item != nil), symbol: symbol(ch), selected: picked == ch) { choice = ch }
                         .accessibilityIdentifier("offline.choice.\(ch.rawValue)")
                 }
             } footer: {
@@ -306,8 +311,9 @@ struct OfflineConflictSheet: View {
         }
     }
 
-    private func detail(_ c: OfflineChoice) -> String {
+    private func detail(_ c: OfflineChoice, unsent: Bool) -> String {
         switch c {
+        case .keepOther where unsent: "Your change here is dropped and the item isn't trashed."
         case .keepMine: "Your version replaces the other device's."
         case .keepOther: "Your change on this device is dropped."
         case .keepBoth: "Yours is saved as a new item named “… (offline copy)”."

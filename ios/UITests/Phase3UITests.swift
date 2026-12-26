@@ -102,11 +102,22 @@ final class Phase3UITests: UITestBase {
         // iOS's "Save Password?" for the sign-in can come up only after the picker closed; it would take the tap.
         declineSystemPasswordSave()
         app.buttons["edit.save"].tap()
+        if !app.navigationBars["View login"].waitForExistence(timeout: 10) {
+            // It can be outside the element tree too: "Not Now" where it is.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.315, dy: 0.63)).tap()
+            sleep(1)
+            app.buttons["edit.save"].tap()
+        }
         wait(app.navigationBars["View login"], 30)
         // The editor sheet is still sliding away over the bar's Edit button.
         wait(app.staticTexts["totpCode"])
         sleep(1)
         button("Edit").tap()
+        if !app.secureTextFields["edit.password"].waitForExistence(timeout: 5) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.315, dy: 0.63)).tap()
+            sleep(1)
+            if !app.secureTextFields["edit.password"].exists { button("Edit").tap() }
+        }
         replace(app.secureTextFields["edit.password"], "second-Pass-222")
         app.buttons["edit.save"].tap()
         wait(app.navigationBars["View login"], 30)

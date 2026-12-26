@@ -87,6 +87,23 @@ final class ManifestContractTests: XCTestCase {
             return itemId
         }
 
+        /// Another device replaced the vault's key: every item encrypted afresh (its counter goes up) at a new revision.
+        func rekey(_ account: Account, revision: Int64) throws {
+            _ = try current()
+            let made = try account.newVaultKeyBound(vaultId: id, keyEpoch: UInt64(epoch + 1))
+            for i in rows.indices {
+                let itemId = rows[i]["id"] as! String
+                let json = try key.decryptItem(encrypted: EncryptedItem(id: itemId, vaultId: id, key: rows[i]["item_key"] as! String, data: rows[i]["data"] as! String))
+                let enc = try made.key.encryptItem(itemJson: json, id: itemId, vaultId: id)
+                rows[i]["item_key"] = enc.key
+                rows[i]["data"] = enc.data
+                rows[i]["revision"] = revision
+            }
+            (key, wrapped, epoch) = (made.key, made.wrapped, epoch + 1)
+            if manifestSeq > 0 { manifestSeq += 1 }
+            seq += 1
+        }
+
         /// `rows` as the core takes them (id, where it is, data or its hash). Only live or
         /// trashed counts (not when), so any time in the trash is written as 1.
         static func manifestRows(_ rows: [[String: Any]]) throws -> String {
@@ -390,6 +407,7 @@ final class ManifestContractTests: XCTestCase {
                     guard replayCreates, at.vault === v, row["data"] as? String == r.body["data"] as? String else { return refuse(409, "item_exists") }
                     return json(200, ["revision": row["revision"] ?? 0, "vault_seq": v.seq, "manifest_seq": v.manifestSeq, "manifest_link": link(v)])
                 }
+                if let e = (r.body["key_epoch"] as? NSNumber)?.int64Value, e != v.epoch { return refuse(409, "vault_key_changed") }
                 let m = sent(r.body, vid)
                 if let no = refusal(v, m) { return no }
                 itemRevision += 1
@@ -405,6 +423,7 @@ final class ManifestContractTests: XCTestCase {
             case ("PUT", ""):
                 if let rev = (r.body["revision"] as? NSNumber)?.int64Value, rev != rowRevision { return refuse(409, "revision_conflict") }
                 let target = vaults.first { $0.id == r.body["vault_id"] as? String } ?? v
+                if let e = (r.body["key_epoch"] as? NSNumber)?.int64Value, e != target.epoch { return refuse(409, "vault_key_changed") }
                 var row = v.rows[at.index]
                 itemRevision += 1
                 row["item_key"] = r.body["key"] ?? ""
@@ -899,6 +918,58 @@ final class ManifestContractTests: XCTestCase {
     /// A save the user was told had failed (500, 524) although it arrived; then the phone is offline and
     /// the item is saved again, by the same editor or from elsewhere in the app, or moved to the trash.
     private enum Next { case sameEditor, otherEditor, trash }
+
+    /// The vault gets a new key on another device while something waits here or a form is open: every item has a new
+    /// revision and other bytes, but nobody changed it. Nothing is asked and the change arrives.
+    func testANewVaultKeyIsNoChangeOfTheItem() async throws {
+        for manifest in [true, false] {
+            for step in ["edit", "trash", "edit and trash", "star, then a restart", "form"] {
+                let what = "\(step), manifest \(manifest)"
+                var (w, v, repo, itemId) = try await lossy(500, manifest: manifest)
+                let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                let tries = OwnTries()
+                var mine = entry.item
+                mine.login?.password = "pw-2"
+                let form = step == "form"
+                if !form { repo.networkAvailable = false }
+                if step.hasPrefix("edit") { try await repo.updateItem(entry, mine, tries: tries) }
+                if step.hasPrefix("star") { try await repo.setFavorite(entry, true) }
+                if step.hasSuffix("trash") { try await repo.trashItem(try XCTUnwrap(repo.vault?.get(itemId))) }
+                w.itemRevision += 1
+                try v.rekey(w.created.account, revision: w.itemRevision)
+                if step.hasSuffix("restart") {
+                    let same = repo.store
+                    repo = try await self.repo(w, app: true, in: same)
+                    await settled(repo)
+                }
+                repo.networkAvailable = true
+                if form { try await repo.updateItem(entry, mine, tries: tries) } else { try await repo.sync() }
+                try await assertSent(repo, what)
+                let there = try stored(v, itemId)
+                XCTAssertEqual(there.login?.password, step == "trash" || step.hasPrefix("star") ? "pw-1" : "pw-2", what)
+                XCTAssertEqual(there.favorite, step.hasPrefix("star"), what)
+                XCTAssertEqual(!(v.rows[0]["deleted_at"] is NSNull), step.hasSuffix("trash"), what)
+                XCTAssertEqual(v.rows.count, 1, what)
+                XCTAssertEqual(w.problems, [], what)
+
+                // Changed there as well: still a question.
+                (w, v, repo, itemId) = try await lossy(500, manifest: manifest)
+                let again = try XCTUnwrap(repo.vault?.get(itemId))
+                repo.networkAvailable = false
+                if step.hasSuffix("trash") { try await repo.trashItem(again) } else { try await repo.updateItem(again, mine) }
+                var other = try stored(v, itemId)
+                other.notes = "theirs"
+                try theirs(v, itemId, other)
+                w.itemRevision += 1
+                try v.rekey(w.created.account, revision: w.itemRevision)
+                repo.networkAvailable = true
+                try await repo.sync()
+                await settled(repo)
+                XCTAssertEqual(repo.offlineChanges.map(\.state), [.conflict], what)
+                XCTAssertEqual(try stored(v, itemId).notes, "theirs", what)
+            }
+        }
+    }
 
     func testAFailedSaveThatArrivedThenSavedOffline() async throws { try await failedThenOffline([.sameEditor, .otherEditor]) }
     func testAFailedSaveThatArrivedThenTrashedOffline() async throws { try await failedThenOffline([.trash]) }
@@ -4147,7 +4218,7 @@ private extension VaultRepository {
 extension ManifestContractTests {
     fileprivate enum Op: CaseIterable { case nothing, create, edit, sameForm, star, trash, restore, purge, file, move }
     fileprivate enum Answer: CaseIterable { case fine, failedButArrived, lost, neverArrived, offline }
-    fileprivate enum Other: CaseIterable { case nothing, edit, file, trash, restore, delete, restoreAndEdit, move }
+    fileprivate enum Other: CaseIterable { case nothing, edit, file, trash, restore, delete, restoreAndEdit, move, newKey }
 
     /// The device, its server and what went wrong; a new one every few stories.
     @MainActor
@@ -4322,6 +4393,10 @@ extension ManifestContractTests {
                 guard trash else { return }
                 put { $0["deleted_at"] = NSNull() }
                 trashedHere = nil
+            case .newKey:
+                guard let v = s.vault(of: id) else { return }
+                s.w.itemRevision += 1
+                try! v.rekey(s.w.created.account, revision: s.w.itemRevision)
             case .delete:
                 typed.subtract(passwords(now))
                 added.subtract(files(now))

@@ -140,6 +140,37 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertEqual(list.changes, [back])
     }
 
+    /// The vault got a new key: another revision, other bytes, the same content. Not for a trash that may have arrived.
+    func testANewVaultKeyIsNoOtherVersion() throws {
+        let start = try ItemCodec.decode(item("A").text)
+        func there(_ i: Item, vault: String = "v1") -> Entry {
+            var n = i
+            n.rev += 1
+            n.format = 9
+            return Entry(id: "item-1", item: n, vaultId: vault, revision: 7, enc: EncryptedItem(id: "item-1", vaultId: vault, key: "k2", data: "D2"), deletedAt: nil)
+        }
+        var c = change(.edit, name: "B")
+        XCTAssertFalse(c.onlyRekeyed(there(start), epoch: 2), "a change from before this version")
+        c.startsFrom(start, epoch: 1)
+        XCTAssertTrue(c.onlyRekeyed(there(start), epoch: 2))
+        XCTAssertFalse(c.onlyRekeyed(there(start), epoch: 1), "the same key: somebody wrote the item")
+        XCTAssertFalse(c.onlyRekeyed(there(start), epoch: nil))
+        XCTAssertFalse(c.onlyRekeyed(there(start, vault: "v2"), epoch: 2))
+        var other = start
+        other.notes = "theirs"
+        XCTAssertFalse(c.onlyRekeyed(there(other), epoch: 2))
+        XCTAssertEqual(try OfflineChangeList.decode(OfflineChangeList(changes: [c]).encoded()).changes, [c])
+
+        let live = OfflineServerRow(revision: 7, data: "D2", trashed: false)
+        XCTAssertEqual(OfflineQueue.decide(c, row: live, hold: nil, sentMatches: false, untouched: true), .edit(revision: 7))
+        XCTAssertEqual(OfflineQueue.decide(c, row: live, hold: nil, sentMatches: false), .conflict(.changed))
+        XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 7, data: "D2", trashed: true), hold: nil, untouched: true), .conflict(.trashed))
+        var t = change(.trash)
+        XCTAssertEqual(OfflineQueue.decide(t, row: live, hold: nil, untouched: true), .trash(revision: 7))
+        t.trashSent = true
+        XCTAssertEqual(OfflineQueue.decide(t, row: live, hold: nil, untouched: true), .conflict(.trash))
+    }
+
     func testTheQuestionNamesAFileOnlyThisVersionHas() throws {
         let theirs = try ItemCodec.decode(item("A").text)
         let mine = AttachmentList.add(theirs, [Attachment(id: "11111111-1111-4111-8111-111111111111", name: "scan.pdf", size: 1, key: "k")])

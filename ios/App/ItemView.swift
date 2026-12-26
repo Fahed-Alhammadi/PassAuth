@@ -15,6 +15,7 @@ struct ItemView: View {
     @State private var confirmPurge = false
     @State private var busy = false
     @State private var moving = false
+    @State private var deciding: OfflineQuestion?
 
     var body: some View {
         let v = model.repo.vault
@@ -83,7 +84,7 @@ struct ItemView: View {
                 }
             }
             if let mark = entry.pending {
-                OfflineItemSection(entry: entry, mark: mark)
+                OfflineItemSection(entry: entry, mark: mark, deciding: $deciding)
             }
             if entry.rolledBack {
                 Section {
@@ -207,6 +208,7 @@ struct ItemView: View {
             }
         }
         .background { if !trashed { copyShortcuts(i) } }
+        .sheet(item: $deciding) { OfflineConflictSheet(changeId: $0.id) }
         .sheet(isPresented: $moving) {
             MoveSheet(entry: entry, from: v.vaultName(entry.vaultId), targets: model.repo.moveTargets(entry))
                 .presentationDetents([.medium, .large])
