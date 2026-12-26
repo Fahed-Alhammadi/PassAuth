@@ -100,6 +100,8 @@ class Life {
   stars = new Set<string>();
   binned = new Set<string>();
   binning = new Set<string>();
+  /** Saves of a prompt into an item that the user was told had failed (the password may be saved elsewhere by now). */
+  toldFailed = new Set<string>();
   backMeanwhile = new Set<string>();
   givenUp = new Set<string>();
   passkeys = new Map<string, string>();
@@ -168,7 +170,14 @@ class Life {
       if (old.trashed) this.bad(`${name} was written in the trash`);
       for (const p of passwords(was)) if (p && !passwords(now).includes(p)) this.bad(`${name}: password ${p} left the history`);
       for (const f of files(was)) if (!files(now).includes(f)) this.bad(`${name}: file ${f} is gone`);
-      if (this.agreed.get(i.id)?.has(lookAt(was))) continue;
+      // (Also with a password over it that never counted as saved: the user was told so.)
+      const agreed = [...(this.agreed.get(i.id) ?? [])];
+      if (agreed.includes(lookAt(was))) continue;
+      if (
+        (!this.saved.has(was.login!.password) || this.toldFailed.has(`${i.id} ${was.login!.password}`)) &&
+        was.password_history.some((h) => agreed.includes(lookAt({ ...was, login: { ...was.login!, password: h.password } })))
+      )
+        continue;
       if (was.notes !== now.notes) this.bad(`${name}: the other device's notes "${was.notes}" were replaced by "${now.notes}"`);
       if (was.favorite && !now.favorite) this.bad(`${name}: the star went`);
       for (const k of keys(was)) if (!keys(now).includes(k)) this.bad(`${name}: a passkey went`);
@@ -422,7 +431,7 @@ class Life {
     this.backMeanwhile.add(c.item_id);
     this.binned.delete(c.item_id);
     if (c.kind === "trash") {
-      if (r.ok) this.trashed.delete(c.item_id);
+      if (r.ok && !this.binning.has(c.item_id)) this.trashed.delete(c.item_id);
       return;
     }
     this.stars.delete(c.item_id);
@@ -441,7 +450,11 @@ class Life {
     if (theirs.login) this.add(this.agreed, id, theirs.login.password);
     this.stars.delete(id);
     this.givenUp.add(id);
-    for (const k of keys(theirs)) this.passkeys.delete(k);
+    for (const k of keys(theirs)) {
+      this.passkeys.delete(k);
+      // The website may hear of it only after this.
+      this.purged.add(k);
+    }
   }
 
   /** The user gave this version up: only what is there of it anyway still counts. */
@@ -516,6 +529,7 @@ class Life {
         counted = false;
         offer = r.data.again;
       } else if (!r.ok || !r.data.retry) return;
+      if (r.ok && r.data.retry) this.toldFailed.add(`${target} ${password}`);
       if (this.chance(0.3)) this.elsewhere();
       if (this.chance(0.2)) return;
     }

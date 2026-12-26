@@ -4651,14 +4651,12 @@ export async function trashItem(entry: Entry) {
   const gen = generation;
   const owner = currentId;
   const startStamp = await contentStamp(entry.item);
-  const change = async (at: Entry, base_revision: number | null): Promise<NewChange> => ({
-    kind: "trash",
-    vault_id: at.vaultId,
-    item_id: at.id,
-    base_revision,
-    item: null,
-    earlier: [...(await ownTries(at.id, startStamp, null))],
-  });
+  const change = async (at: Entry, base_revision: number | null): Promise<NewChange> => {
+    const earlier = await ownTries(at.id, startStamp, null);
+    // What the page's own revision holds has arrived already: found at another one, somebody restored it since.
+    if (at.enc.data) earlier.delete(hashOf(at.enc.data));
+    return { kind: "trash", vault_id: at.vaultId, item_id: at.id, base_revision, item: null, earlier: [...earlier] };
+  };
   const waits = (await hasChange(entry.id)) || knownOffline(owner);
   const start = latest(entry);
   // A file that came or went since counts here: nothing goes to the trash unseen.

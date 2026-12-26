@@ -716,3 +716,19 @@ test("a save whose answer got lost waits and counts as saved: another window's f
   expect(await save("two")).toMatchObject({ ok: false, code: "revision_conflict" });
   expect(stored(id).login?.password).toBe("one");
 });
+
+test("a new item's save arrived although it failed; trashed offline, and trashed and restored on another device: asked", async () => {
+  const id = crypto.randomUUID();
+  failBlind();
+  expect((await ask({ type: "createItem", item: login("first"), id })).ok).toBe(false);
+  up();
+  await vault.sync();
+  vault.noteReach("a1", false);
+  await vault.trashItem(vault.getEntry(id)!);
+  server.trashElsewhere(id);
+  server.restoreElsewhere(id);
+  vault.noteReach("a1", true);
+  await send();
+  expect(server.items[0]?.deleted_at).toBeNull();
+  expect(list()).toMatchObject([{ kind: "trash", state: "conflict" }]);
+});
