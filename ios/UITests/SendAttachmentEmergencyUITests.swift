@@ -275,4 +275,79 @@ final class SendAttachmentEmergencyUITests: UITestBase {
         app.buttons["copy:Password"].firstMatch.tap()
         notice(contains: "Password copied")
     }
+
+    /// A vault that was shared before: while the person who left may still know its key, confirming
+    /// a contact names it, and the Emergency access page offers the new key that settles it.
+    func testAVaultSharedBeforeNeedsANewKeyFirst() async throws {
+        continueAfterFailure = false
+        let stamp = Int(Date().timeIntervalSince1970)
+        let ada = "ada-s\(stamp)@example.com", bea = "bea-s\(stamp)@example.com", cy = "cy-s\(stamp)@example.com"
+        let srv = TestServer(server)
+        for (email, name) in [(ada, "Ada Lovelace"), (bea, "Bea Contact"), (cy, "Cy Former")] {
+            try await srv.register(email: email, password: password, name: name)
+        }
+        let adaS = try await srv.login(email: ada, password: password)
+        let beaS = try await srv.login(email: bea, password: password)
+        let cyS = try await srv.login(email: cy, password: password)
+        // Ada shares "Team" with Cy from another device; Cy joins and leaves again.
+        let adaId = try await srv.makeIdentity(adaS)
+        _ = try await srv.makeIdentity(cyS)
+        let team = try await srv.newVault(adaS, name: "Team")
+        try await srv.createItem(adaS, vault: team.id, key: team.key, name: "Team bank")
+        try await srv.shareSigned(adaS, signing: adaId, vault: team.id, key: team.key, epoch: 0, to: cy, role: "write",
+                                  current: [(try adaId.publicIdentityJson(), "owner")])
+        try await srv.call("POST", "/vaults/\(team.id)/invitation/accept", session: cyS)
+        let cyUser = try await userId(srv, cyS)
+        try await srv.call("DELETE", "/vaults/\(team.id)/members/\(cyUser)", session: cyS)
+
+        let named = try await srv.call("POST", "/emergency-access", ["grantee_email": bea, "wait_days": 1], session: adaS)
+        let grantId = named["id"] as! String
+        try await srv.call("POST", "/emergency-access/\(grantId)/accept", session: beaS)
+
+        app.launchArguments = ["-PAResetState"]
+        app.launch()
+        signIn(ada)
+        settingsPage("emergency")
+        wait(app.navigationBars["Emergency access"])
+        emergencyButton("Check and confirm…").tap()
+        app.buttons["emergency.confirm"].tap()
+        wait(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "\"Team\" can't be given to an emergency contact yet")).firstMatch, 30)
+        shot("se-13-needs-new-key")
+        app.buttons["Cancel"].firstMatch.tap()
+
+        app.swipeDown(velocity: .fast)
+        let rotate = app.buttons["emergency.rotate"]
+        scrollTo(rotate)
+        wait(rotate, 30)
+        shot("se-14-replace-offered")
+        rotate.tap()
+        // Cy is still named in the signed member list: Ada confirms that he is gone.
+        wait(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "no longer a member")).firstMatch, 30)
+        confirm("Replace the key")
+        notice(contains: "Vault keys replaced")
+
+        emergencyButton("Check and confirm…").tap()
+        app.buttons["emergency.confirm"].tap()
+        notice(contains: "is your emergency contact now")
+
+        // Bea reads both of Ada's vaults, and removing her gives both a new key.
+        try await srv.call("POST", "/emergency-access/\(grantId)/request", session: beaS)
+        let token = try await srv.reauth(adaS)
+        try await srv.call("POST", "/emergency-access/\(grantId)/approve", session: adaS, headers: ["x-reauth-token": token])
+        let view = try await srv.call("GET", "/emergency-access/\(grantId)/vault", session: beaS)
+        let grantor = ((view["grant"] as! [String: Any])["grantor"] as! [String: Any])["id"] as! String
+        let ek = try beaS.account.openSealedEmergencyKey(grantorId: grantor, grantId: grantId, sealed: view["sealed_key"] as! String)
+        let vaults = view["vaults"] as! [[String: Any]]
+        XCTAssertEqual(vaults.count, 2)
+        let shared = try XCTUnwrap(vaults.first { $0["id"] as? String == team.id })
+        let key = try ek.openVaultKey(vaultId: team.id, wrapped: shared["wrapped_key"] as! String)
+        let rows = (view["items"] as! [[String: Any]]).filter { $0["vault_id"] as? String == team.id }
+        XCTAssertEqual(names(key, rows, vault: team.id), ["Team bank"])
+        emergencyButton("Remove…").tap()
+        app.buttons["emergency.confirm"].tap()
+        notice(contains: "vault keys changed")
+        let after = try await srv.call("GET", "/sync", session: adaS)
+        let epoch = (after["vaults"] as? [[String: Any]])?.first { $0["id"] as? String == team.id }?["key_epoch"] as? Int
+        XCTAssertEqual(epoch, 2)
+    }
 }
