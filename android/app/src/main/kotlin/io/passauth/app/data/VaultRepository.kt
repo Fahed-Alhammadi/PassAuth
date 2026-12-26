@@ -4823,9 +4823,11 @@ class VaultRepository(
     /**
      * After a sync: when the vault list or a key epoch changed (a new vault, one no longer shared,
      * a replaced key), the emergency fill adds the wraps the server asks for (servers with emergency
-     * keys only; in the background, never holding the lock).
+     * keys only; in the background, never holding the lock). Not for the copy shown at an unlock before the server
+     * answered: no key could be given yet ([SharingSession.judgeKey]), and the first sync comes here again.
      */
     private fun vaultKeysMaybeChanged(id: String, vaults: List<VaultInfo>) {
+        if (sessions[id]?.sharing?.heardFromServer != true) return
         val sig = id + "|" + vaults.sortedBy { it.id }.joinToString(";") { "${it.id},${it.role},${it.keyKind},${it.keyEpoch}" }
         if (sig == keysSignature) return
         keysSignature = sig

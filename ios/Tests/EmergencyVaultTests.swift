@@ -574,6 +574,104 @@ final class EmergencyVaultTests: XCTestCase {
         }
     }
 
+    /// Lists Alice didn't sign as the only owner: another owner, the admin's, one with Carol cut
+    /// out, one without a signature. On the device that knew the vault before and on a new one.
+    func testALyingServerGetsNothingForAListAliceDidntSign() async throws {
+        for name in ["foreign owner", "signed by the admin", "cut out", "no signature", "after a foreign one"] {
+            let (w, ids) = try world("Team")
+            let id = ids[0], key = try w.key(id)
+            func list(_ by: Person, alice: String, carol: String, previous: String? = nil) throws -> String {
+                let members = [SharingIdentity.memberJson(w.alice.pub, role: alice), SharingIdentity.memberJson(w.carol.pub, role: carol)].compactMap { $0 }
+                XCTAssertEqual(members.count, 2)
+                return try SignedSharingTests.signRoster(by.signing, key: key, vault: id, previous: previous, epoch: 0, members: members)
+            }
+            func edited(_ list: String, _ change: [String: Any] = [:]) throws -> String {
+                var o = Person.object(list)
+                o["members"] = (o["members"] as? [[String: Any]])?.filter { $0["user_id"] as? String == w.alice.id }
+                return String(decoding: try JSONSerialization.data(withJSONObject: o.merging(change) { _, new in new }), as: UTF8.self)
+            }
+            let both = try list(w.alice, alice: "owner", carol: "admin")
+            let foreign = try list(w.carol, alice: "admin", carol: "owner")
+            let known = try await device(w)
+            w.vaults[0].rosters = switch name {
+            case "foreign owner": [foreign]
+            case "signed by the admin": [both, try list(w.carol, alice: "owner", carol: "admin", previous: both)]
+            case "cut out": [try edited(both)]
+            case "no signature": [try edited(both, ["signature": ""])]
+            default: [foreign, try edited(both, ["version": 2])]
+            }
+            w.revision += 1
+            for (which, repo) in [("same", known), ("new", try await device(w))] {
+                try? await repo.sync()
+                await assertRefused(repo, w, nil, "\(name), \(which) device")
+            }
+        }
+    }
+
+    /// The history of another vault, or this one's in another order, cut or empty: no proof.
+    func testAHistoryThatIsntThisVaultsIsNoProof() async throws {
+        let (w, ids) = try world("Team", "Club")
+        for id in ids { try w.shareAndRemove(id) }
+        let repo = try await device(w)
+        let real = w.vaults[0].rosters
+        for (name, lie) in [("another vault's", w.vaults[1].rosters), ("reversed", real.reversed()), ("cut", Array(real.dropFirst())), ("empty", [])] {
+            let answer = String(decoding: try JSONSerialization.data(withJSONObject: ["rosters": lie, "more": false] as [String: Any]), as: UTF8.self)
+            w.before = { $0.path == "/api/vaults/\(ids[0])/rosters" && $0.query == "after=0" ? (200, answer) : nil }
+            await assertRefused(repo, w, EmergencyText.notShared, name)
+        }
+        w.before = nil
+        try await repo.emergency.confirmContact(w.bobsGrant)
+        XCTAssertEqual(try ids.map(w.bobReads), ["Mail in Team", "Mail in Club"])
+    }
+
+    /// Shared again, or given a new key, after the last answer was made and before the key is
+    /// wrapped, and this device syncs it: the key looked at before is never wrapped.
+    func testAVaultSharedBetweenTheLastAnswerAndTheWrapIsntGiven() async throws {
+        for rekeyed in [false, true] {
+            let (w, ids) = try world("Team")
+            try w.shareAndRemove(ids[0])
+            let repo = try await device(w)
+            let old = w.vaults[0].epoch
+            var once = true, env = repo.emergency.env
+            let ask = env.evidence
+            env.evidence = { id in
+                let evidence = try await ask(id)
+                if once {
+                    once = false
+                    if rekeyed { try w.rekey(id) } else { try w.share(id) }
+                    try await repo.sync()
+                }
+                return evidence
+            }
+            _ = try? await EmergencyClient(env).confirmContact(w.bobsGrant)
+            XCTAssertFalse(once)
+            if rekeyed { XCTAssertEqual(w.wraps[ids[0]]?.epoch, old + 1) } else { XCTAssertTrue(w.wraps.isEmpty) }
+        }
+    }
+
+    /// An older list of known keys counts as no; a lock and an unlock from the copy on the device,
+    /// while the server doesn't answer the sync, don't turn that into a yes.
+    func testALockDoesntForgetThatTheServerCouldntBeTrusted() async throws {
+        let (w, _) = try world("Own")
+        let repo = try await device(w)
+        let pins = try XCTUnwrap(w.pins)
+        w.pins = nil
+        w.revision += 1
+        try await repo.sync()
+        await assertRefused(repo, w, EmergencyText.notShared, "older pins")
+        await repo.lockActive()
+        w.before = { $0.path == "/api/sync" ? (503, "{}") : nil }
+        try await repo.unlock(password: Self.password, secretKey: nil)
+        try? await repo.sync()
+        XCTAssertNotNil(repo.vault)
+        await assertRefused(repo, w, nil, "older pins, then no sync")
+        w.pins = pins
+        await assertRefused(repo, w, nil, "no sync yet")
+        w.before = nil
+        try await repo.sync()
+        try await repo.emergency.confirmContact(w.bobsGrant)
+    }
+
     /// The replacement sealed the new key to Carol and was carried out; the server says it failed,
     /// then hides her and the member list: the vault looks never shared.
     func testAKeySealedToSomeoneInAReplacementThatSeemedToFailIsNeverGiven() async throws {

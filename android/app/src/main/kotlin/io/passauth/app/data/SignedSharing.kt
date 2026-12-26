@@ -924,6 +924,12 @@ class SharingSession(
     val serverPinsSeq: Long? get() = pinsSeq.takeIf { pinsLoaded && loadedOnline && pinsProblem == null && !pinsUnreachable && !dirty }
     private var pinsLoaded = false
 
+    /**
+     * The server told this unlock about the key pins at least once (an older or unreadable list counts, [pinsProblem] says
+     * so). Until then there is only the copy on this phone, which says too little for emergency access ([judgeKey]).
+     */
+    val heardFromServer: Boolean get() = loadedOnline
+
     /** Set while the server's key pins can't be used (rollback, unreadable): nothing is written. */
     var pinsProblem: String? = null
         private set
@@ -1520,7 +1526,7 @@ class SharingSession(
      * key and list, and this phone never sealed the key to anyone.
      */
     fun judgeKey(vaultId: String, key: VaultKey, epoch: Long?, evidence: KeyEvidence?, m: SigningMemory): KeyVerdict {
-        if (paused || conflict || memoryUnreadable || pinsProblem != null || pinsUnreachable || !pinsLoaded) return KeyVerdict.Unknown
+        if (paused || conflict || memoryUnreadable || pinsProblem != null || pinsUnreachable || !pinsLoaded || !heardFromServer) return KeyVerdict.Unknown
         val v = verified[vaultId] ?: return KeyVerdict.Unknown
         val members = evidence?.members ?: return KeyVerdict.Unknown
         val rows = members["members"] as? JsonArray ?: return KeyVerdict.Unknown

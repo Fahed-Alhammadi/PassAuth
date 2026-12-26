@@ -138,6 +138,10 @@ than the waiting period is long. The waiting period is kept by the server, not b
 Before you confirm a contact, compare fingerprints: they read you **Your key fingerprint** from their own **Emergency access** page. The
 fingerprint on their Account page is a different one.
 
+A contact gets only vaults that are yours alone. If you shared a vault before, take everyone out and give it a new key. PassAuth names
+a vault whose key somebody may still know: replace its key in **Settings → Vaults** in the web vault and the desktop app, or in
+**Settings → Emergency access** on the phones. Contacts you confirmed earlier then get the vault back by themselves.
+
 ## Lock and unlock
 
 Unlock with the master password, or with Touch ID, Face ID, a fingerprint or a PIN where the app offers it. The browser extension can

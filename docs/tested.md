@@ -33,7 +33,8 @@ made just before the release (2026-12-25 and 26):
 - **Desktop update** from 0.20.1 on Windows and Linux, by installing the new version over it. Account, settings and unsent changes stayed
 - **Web vault and browser extension** in Chromium with test servers: among others sign-in, saving and filling, import and locking
 - **Emergency access after sharing**, web vault in Chromium: a vault was shared, everyone removed, a contact confirmed on a new device, and
-  the contact opened the vault. When someone had left without a new key, PassAuth asked for one first
+  the contact opened the vault. When someone had left without a new key, PassAuth asked for one first. The Android app
+  (emulator) and the iPhone app (simulator) did the same with test servers: refused by name, new key, contact confirmed, vault opened
 - **Android** as a release build on an Android 15 emulator, also with a vault of 70 MB
 - **iPhone and iPad** in the simulator, with AutoFill in Safari there: filling a login and its code, and saving a new password
 

@@ -405,6 +405,223 @@ class EmergencyKeyRuleTest {
         assertTrue(contactOpens(family) && contactOpens(own()))
     }
 
+    // ------------------------------------------------------------ a server that lies
+
+    /** What the server has of one vault, to be mixed with a later state. */
+    private class State(val row: JsonObject, val lists: List<String>)
+
+    private fun state(vault: String) = State(row(vault), alice.rosters[vault].orEmpty())
+
+    /** The server's state of [vault] is [s] from now on, and it lists Alice alone. */
+    private fun serve(vault: String, s: State) = synchronized(server) {
+        alice.vaults[alice.vaults.indexOfFirst { it.str("id") == vault }] = s.row
+        if (s.lists.isEmpty()) alice.rosters -= vault else alice.rosters[vault] = s.lists
+        alice.members[vault] = rows(withBob = false)
+        change(vault)
+    }
+
+    /** Asked for [vault] alone: refused, and no key of it left the phone. */
+    private suspend fun TestPhone.neverGiven(what: String, vault: String) {
+        runCatching { repo.sync() }
+        val asks = JsonObject(grant() + ("missing_vaults" to JsonArray(listOf(JsonPrimitive(vault)))))
+        val sent = mutableListOf<JsonObject>()
+        server.more = { m, r, b ->
+            if (r.endsWith("/confirm") || r.endsWith("/vault-keys")) sent += b
+            answer(m, r, b)?.let { if ("$m $r" == "GET /emergency-access") JsonObject(it.jsonObject + ("as_grantor" to JsonArray(listOf(asks)))) else it }
+        }
+        val done = runCatching { repo.emergency.confirmContact(repo.emergency.listGrants().asGrantor.single()) }
+        server.more = ::answer
+        assertTrue("$what: ${done.exceptionOrNull()}", done.exceptionOrNull() is UserException)
+        assertTrue(what, sent.isEmpty() && wraps.isEmpty() && status == "accepted")
+    }
+
+    /** The same on a phone that never saw the account: all it has is the sealed list of known keys. */
+    private suspend fun neverGivenOnANewPhone(what: String, vault: String) = phone().run {
+        signIn(server, "alice@example.com", PASSWORD)
+        neverGiven("$what, new phone", vault)
+    }
+
+    /** Any mix of the states from before and after Bob was removed with a new key, on the phone that knows both and on a new one. */
+    @Test
+    fun aLyingServerGetsNothingForAnyMixOfOldAndNew() {
+        val lies = linkedMapOf<String, (State, State) -> State>(
+            "old state" to { old, _ -> old },
+            "old key, new list" to { old, now -> State(JsonObject(old.row + ("key_epoch" to now.row.getValue("key_epoch"))), now.lists) },
+            "new key, old list" to { old, now -> State(now.row, old.lists) },
+            "old state, no list" to { old, _ -> State(old.row, emptyList()) },
+            "old key as the new one, no list" to { old, now -> State(JsonObject(old.row + ("key_epoch" to now.row.getValue("key_epoch"))), emptyList()) },
+            "new key, no list" to { _, now -> State(now.row, emptyList()) },
+            "history cut" to { _, now -> State(now.row, now.lists.drop(1)) },
+        )
+        for ((name, lie) in lies) {
+            alone()
+            phone().run {
+                val family = start()
+                share(family)
+                synced()
+                val old = state(family)
+                rekey(family)
+                synced()
+                serve(family, lie(old, state(family)))
+                neverGiven(name, family)
+                neverGivenOnANewPhone(name, family)
+            }
+        }
+    }
+
+    /** Lists Alice didn't sign as the only owner: another owner, the admin's, one with Bob cut out, one without a signature. */
+    @Test
+    fun aLyingServerGetsNothingForAListAliceDidntSign() {
+        for (name in listOf("foreign owner", "signed by the admin", "cut out", "no signature", "after a foreign one")) {
+            alone()
+            phone().run {
+                val family = start()
+                val key = open(family)
+                fun list(by: SigningIdentity, aliceIs: String, bobIs: String, before: String? = null): String {
+                    val members = JsonArray(rows(withBob = true).zip(listOf(aliceIs, bobIs)) { m, role -> JsonObject(m + ("role" to JsonPrimitive(role))) }).toString()
+                    val digest = SignedSharing.text(SignedSharing.obj(rosterReview(family, before, by.publicIdentityJson(), members, null)), "digest")!!
+                    return by.signRoster(key, family, before, 0u, members, digest)
+                }
+                fun edited(list: String, vararg change: Pair<String, JsonElement>): String {
+                    val o = AppJson.parseToJsonElement(list).jsonObject
+                    val me = o.getValue("members").jsonArray.filter { it.jsonObject.str("user_id") == alice.id }
+                    return JsonObject(o + ("members" to JsonArray(me)) + change).toString()
+                }
+                val both = list(identity(), "owner", "admin")
+                val foreign = list(bobsIdentity, "admin", "owner")
+                serve(family, State(row(family), when (name) {
+                    "foreign owner" -> listOf(foreign)
+                    "signed by the admin" -> listOf(both, list(bobsIdentity, "owner", "admin", both))
+                    "cut out" -> listOf(edited(both))
+                    "no signature" -> listOf(edited(both, "signature" to JsonPrimitive("")))
+                    else -> listOf(foreign, edited(both, "version" to JsonPrimitive(2)))
+                }))
+                neverGiven(name, family)
+                neverGivenOnANewPhone(name, family)
+            }
+        }
+    }
+
+    /** The history of another vault, in another order or cut only when it is asked for: not checked, and asked for again. */
+    @Test
+    fun aHistoryThatIsntThisVaultsIsNoProof() = phone().run {
+        val family = start()
+        share(family)
+        rekey(family)
+        val other = server.addVault(alice, keys, "Club")
+        asked(other, false)
+        share(other)
+        rekey(other)
+        synced()
+        val real = alice.rosters.getValue(family)
+        for (lie in listOf(alice.rosters.getValue(other), real.reversed(), real.drop(1), emptyList())) {
+            alice.rosters[family] = lie
+            refused(EmergencyClient.NOT_CHECKED) {
+                // The members answer stays as it was: only the history lies.
+                server.more = { m, r, b ->
+                    if ("$m $r" == "GET /vaults/$family/members") buildJsonObject {
+                        put("members", JsonArray(rows(withBob = false))); put("key_epoch", 1); put("member_roster", real.last()); put("member_roster_seq", real.size)
+                    } else answer(m, r, b)
+                }
+                confirm()
+            }
+            assertTrue(wraps.isEmpty())
+        }
+        server.more = ::answer
+        alice.rosters[family] = real
+        confirm()
+        assertTrue(contactOpens(family) && contactOpens(other))
+    }
+
+    /** Shared again, or given a new key, after the last answer was made and before the key is wrapped; this phone hears of it. */
+    @Test
+    fun aVaultSharedBetweenTheAnswerAndTheWrapIsntGiven() {
+        for (shared in listOf(true, false)) {
+            alone()
+            phone().run {
+                val family = start()
+                share(family)
+                rekey(family)
+                synced()
+                val old = row(family).long("key_epoch")
+                val sent = mutableListOf<JsonObject>()
+                server.more = { m, r, b -> if (r.endsWith("/confirm")) sent += b; answer(m, r, b) }
+                val once = AtomicBoolean()
+                server.after = { method, path ->
+                    if (method == "GET" && path == "/vaults/$family/members" && once.compareAndSet(false, true)) {
+                        if (shared) share(family) else rekey(family)
+                        runBlocking { withContext(main) { repo.sync() } }
+                    }
+                }
+                runCatching { confirm() }
+                server.after = { _, _ -> }
+                assertTrue(once.get())
+                assertTrue(sent.flatMap { it.getValue("vault_keys").jsonArray }.none { it.jsonObject.str("vault_id") == family && it.jsonObject.long("key_epoch") == old })
+                assertEquals(!shared, family in wraps)
+            }
+        }
+    }
+
+    /**
+     * The server sent an older list of known keys, or lists another identity: nothing is given. A lock and an unlock from
+     * the copy on the phone, with the server silent about the sync, don't change that; nor is any key given before a sync.
+     */
+    @Test
+    fun nothingIsGivenWithoutASyncThisPhoneCanTrust() = phone().run {
+        val family = start()
+        confirm()
+        wraps.clear()
+        status = "accepted"
+        grantorKey = null
+        val pins = alice.keyPins to alice.keyPinsSeq
+        alice.keyPins = null
+        alice.keyPinsSeq = 0
+        alice.revision++
+        neverGiven("older pins", family)
+        suspend fun unlockedFromTheCopy() {
+            repo.lock()
+            server.on = { _, path -> if (path.startsWith("/sync")) throw java.io.IOException("no answer") }
+            repo.unlock(PASSWORD, null)
+            assertEquals(2, repo.vault.value!!.vaults.size)
+        }
+        unlockedFromTheCopy()
+        neverGiven("older pins, then no sync", family)
+        assertNull("nothing is claimed before the server answered", repo.emergencyNotice.value)
+        alice.keyPins = pins.first
+        alice.keyPinsSeq = pins.second
+        neverGiven("no sync yet", family)
+        server.on = { _, _ -> }
+        synced()
+        // Another identity: sharing is paused.
+        val mine = alice.identity
+        alice.identity = AppJson.parseToJsonElement(bobsKeys.newSigningIdentity().recordJson)
+        alice.revision++
+        neverGiven("paused", family)
+        alice.identity = mine
+        alice.revision++
+        synced()
+        confirm()
+        assertTrue(contactOpens(family) && contactOpens(own()))
+    }
+
+    /** After an unlock from the copy on the phone, a confirmed contact gets missing keys once the server answered. */
+    @Test
+    fun anUnlockFromTheCopyOnThePhoneFillsAfterTheFirstSync() = phone().run {
+        val family = start()
+        confirm()
+        repo.lock()
+        wraps.clear()
+        server.on = { _, path -> if (path.startsWith("/sync")) throw java.io.IOException("no answer") }
+        repo.unlock(PASSWORD, null)
+        runCatching { repo.sync() }
+        assertNull(repo.emergencyNotice.value)
+        assertTrue(wraps.isEmpty())
+        server.on = { _, _ -> }
+        repo.sync()
+        until("the contact has the keys again") { family in wraps && own() in wraps }
+        assertNull(repo.emergencyNotice.value)
+    }
+
     /** Locked meanwhile: no key, and no notice with a vault's name afterwards. */
     @Test
     fun aLockDuringAFillLeavesNoNotice() = phone().run {
