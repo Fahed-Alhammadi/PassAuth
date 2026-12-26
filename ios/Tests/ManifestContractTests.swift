@@ -41,7 +41,7 @@ final class ManifestContractTests: XCTestCase {
     /// naming the one before, as honest apps would. Moving it back to a version it had with the
     /// same rows serves that manifest again (a restored backup); the same version over other
     /// rows is another manifest on the same predecessor (a fork).
-    private final class Vault {
+    fileprivate final class Vault {
         struct Head {
             let seq: Int64
             let prev: String
@@ -189,7 +189,7 @@ final class ManifestContractTests: XCTestCase {
     /// manifest is refused (409 `manifest_conflict`), one that is missing too (400
     /// `manifest_required`); a stored manifest is then checked against the rows the vault now
     /// holds (`problems`: every manifest a client wrote that didn't match).
-    private final class Server: @unchecked Sendable {
+    fileprivate final class Server: @unchecked Sendable {
         let created: NewAccount
         var vaults: [Vault] = []
         var accountId: String { (try? JSON.parse(created.account.legacyIdentityJson()))?.str("user_id") ?? "" }
@@ -216,6 +216,8 @@ final class ManifestContractTests: XCTestCase {
         /// The next writes are still on their way when the client gives up: they are taken only just
         /// before the write after them.
         var delayWrites = 0
+        /// Item writes never arrive (the client sees `lostStatus` 502).
+        var dropWrites = false
         private var underway: [ScriptedServer.Request] = []
         /// Items the server no longer sends (lost or hidden) while its manifests still record
         /// them. A baseline a client writes is over what is served: they are gone for good then.
@@ -301,6 +303,7 @@ final class ManifestContractTests: XCTestCase {
 
         func handle(_ r: ScriptedServer.Request) -> (status: Int, body: Data)? {
             if r.method != "GET", r.path.hasPrefix("/api/items"), !r.path.contains("attachments") {
+                if dropWrites { return refuse(502, "bad_gateway") }
                 if delayWrites > 0 {
                     delayWrites -= 1
                     underway.append(r)
@@ -560,7 +563,7 @@ final class ManifestContractTests: XCTestCase {
 
     // MARK: Writes
 
-    /// A vault without a manifest is written to exactly as before: no `manifests`, no query.
+    /// A vault without a manifest is written to without one: a request without a body names only the revision that was shown.
     func testVaultsWithoutAManifestSendNothingNew() async throws {
         let (w, v) = try world()
         v.manifestOk = false
@@ -582,7 +585,7 @@ final class ManifestContractTests: XCTestCase {
                                                                  "POST /api/items/\(itemId)/restore", "DELETE /api/items/\(itemId)", "DELETE /api/items/\(itemId)/permanent"])
         for r in writes {
             XCTAssertNil(r.body["manifests"], "\(r.method) \(r.path)")
-            XCTAssertEqual(r.query, "", "\(r.method) \(r.path)")
+            XCTAssertEqual(Set(query(r).keys), r.method == "PUT" || r.path == "/api/items" ? [] : ["revision"], "\(r.method) \(r.path)")
         }
         XCTAssertEqual(store().readManifestMemory("acc"), [:])
         XCTAssertEqual(w.problems, [])
@@ -799,7 +802,7 @@ final class ManifestContractTests: XCTestCase {
     // MARK: A change the server took although its answer got lost
 
     /// A vault with one login and the app open on it. `manifest`: the vault has manifests.
-    private func lossy(_ status: Int, manifest: Bool) async throws -> (Server, Vault, VaultRepository, String) {
+    fileprivate func lossy(_ status: Int, manifest: Bool) async throws -> (Server, Vault, VaultRepository, String) {
         ScriptedServer.reset()
         ScriptedServer.config = Self.modern
         SecureStore.wipeAll(directory: dir)
@@ -3892,7 +3895,7 @@ final class ManifestContractTests: XCTestCase {
         XCTAssertTrue(sent("PUT", "/manifest").isEmpty)
         try await repo.deleteUnopenable(try XCTUnwrap(repo.vault?.unopenable.first))
         let del = try XCTUnwrap(sent("DELETE", "/api/items/\(bad)/permanent").last)
-        XCTAssertEqual(del.query, "", "a vault without a manifest takes the plain request")
+        XCTAssertEqual(Set(query(del).keys), ["revision"], "a vault without a manifest gets none")
         XCTAssertEqual(repo.vault?.unopenable, [])
         try await repo.sync()
         XCTAssertEqual(sent("PUT", "/manifest").count, 1, "now it is started")
@@ -4133,5 +4136,427 @@ private extension VaultRepository {
         let noRecord = vault?.vaults.first { $0.id == vaultId }?.manifestGone ?? false
         let outcome = try await useServerCopy(vaultId, noRecord: noRecord)
         XCTAssertEqual(outcome, .done, file: file, line: line)
+    }
+}
+
+// MARK: Every way an answer can go missing
+
+/// Every pair of changes on this device, with every way an answer can go missing and every change another device can
+/// make in between. Whatever happens, nothing disappears without a question or an error: no password, no file and
+/// no change of the other device, and no item is there twice. (Android: `LostAnswerMatrixTest`.)
+extension ManifestContractTests {
+    fileprivate enum Op: CaseIterable { case nothing, create, edit, sameForm, star, trash, restore, purge, file, move }
+    fileprivate enum Answer: CaseIterable { case fine, failedButArrived, lost, neverArrived, offline }
+    fileprivate enum Other: CaseIterable { case nothing, edit, file, trash, restore, delete, restoreAndEdit, move }
+
+    /// The device, its server and what went wrong; a new one every few stories.
+    @MainActor
+    fileprivate final class Stage {
+        let w: Server, v: Vault, repo: VaultRepository
+        init(_ w: Server, _ v: Vault, _ repo: VaultRepository) { (self.w, self.v, self.repo) = (w, v, repo) }
+
+        func answer(_ how: Answer) {
+            w.loseAnswers = how == .failedButArrived || how == .lost ? 1_000 : 0
+            w.lostStatus = how == .lost ? 502 : 500
+            w.dropWrites = how == .neverArrived
+            repo.networkAvailable = how != .offline
+        }
+
+        var rows: [[String: Any]] { w.vaults.flatMap(\.rows) }
+        func vault(of id: String) -> Vault? { w.vaults.first { v in v.rows.contains { $0["id"] as? String == id } } }
+        func other(than id: String) -> Vault { w.vaults.first { $0.id != id }! }
+        func moved(_ v: Vault) {
+            if v.manifestSeq > 0 { v.manifestSeq += 1 }
+            v.seq += 1
+        }
+
+        func sent() async throws {
+            for _ in 0..<500 {
+                if !repo.sendingOffline, repo.vault?.offline == true || !repo.offlineChanges.contains(where: { $0.state == .waiting }) { return }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            throw UserError("never sent")
+        }
+    }
+
+    /// One item's life: what was typed or added where, and what must be found at the end.
+    @MainActor
+    fileprivate final class Story {
+        let what: String, new: Bool, s: Stage
+        var id = try! newId()
+        var opened: Entry?
+        let tries = OwnTries()
+        var typed = Set<String>(), added = Set<String>()
+        var note: String?
+        var starred = false, asked = false, formOpen = false, deleted = false
+        var trashedHere: Bool?, trashedThere = false
+        var n = 0, items = 1
+        var wrong: [String] = []
+
+        init(_ what: String, new: Bool, _ s: Stage) { (self.what, self.new, self.s) = (what, new, s) }
+
+        func item(_ id: String) -> Item? {
+            guard let v = s.vault(of: id), let row = v.rows.first(where: { $0["id"] as? String == id }) else { return nil }
+            return try? ItemCodec.decode(try v.key.decryptItem(encrypted: EncryptedItem(id: id, vaultId: v.id, key: row["item_key"] as! String, data: row["data"] as! String)))
+        }
+        var there: Item? { item(id) }
+        var inTrash: Bool? { s.rows.first { $0["id"] as? String == id }.map { !($0["deleted_at"] is NSNull) } }
+        func passwords(_ i: Item?) -> Set<String> { i.map { Set($0.passwordHistory.map(\.password) + [$0.login?.password ?? ""]) } ?? [] }
+        func files(_ i: Item?) -> Set<String> { Set(AttachmentList.read(i).map(\.name)) }
+        static func file(_ name: String) -> Attachment {
+            let n = String(format: "%012x", name.unicodeScalars.reduce(UInt64(7)) { ($0 &* 31 &+ UInt64($1.value)) & 0xffff_ffff_ffff })
+            return Attachment(id: "11111111-1111-4111-8111-\(n)", name: name, size: 10, key: "k")
+        }
+        static func login(_ password: String) -> Item {
+            var i = Item.empty(.login, now: 1_700_000_000)
+            i.name = "Item"
+            i.login?.password = password
+            return i
+        }
+
+        func act(_ op: Op, _ how: Answer) async {
+            s.answer(how)
+            let shown = s.repo.vault?.entries.first { $0.id == id }, binned = s.repo.vault?.trash.first { $0.id == id }
+            let password = "\(op)-\(n)"
+            n += 1
+            var may: String?
+            var failed: Error?
+            do {
+                switch op {
+                case .nothing: break
+                case .create, .sameForm:
+                    guard op == .create || opened != nil || formOpen else { break }
+                    may = password
+                    if let from = opened {
+                        var i = from.item
+                        i.login?.password = password
+                        try await s.repo.updateItem(from, i, tries: tries)
+                    } else {
+                        _ = try await s.repo.createItem(Self.login(password), vaultId: s.v.id, id: id)
+                    }
+                case .edit:
+                    guard let shown else { break }
+                    may = password
+                    opened = shown
+                    var i = shown.item
+                    i.login?.password = password
+                    try await s.repo.updateItem(shown, i, tries: tries)
+                case .star:
+                    guard let shown else { break }
+                    try await s.repo.setFavorite(shown, true)
+                    starred = true
+                case .trash:
+                    guard let shown else { break }
+                    try await s.repo.trashItem(shown)
+                    trashedHere = true
+                case .restore:
+                    guard let binned else { break }
+                    try await s.repo.restoreItem(binned)
+                    // A waiting trash taken back says nothing about the other device's.
+                    trashedHere = binned.pending != nil && trashedThere ? nil : false
+                case .purge:
+                    guard let binned, binned.pending == nil else { break }
+                    defer {
+                        // What the user saw may go, also when only the answer went missing.
+                        if there == nil {
+                            typed.subtract(passwords(binned.item))
+                            added.subtract(files(binned.item))
+                            if binned.item.notes == note { note = nil }
+                            deleted = true
+                        }
+                    }
+                    try await s.repo.purgeItem(binned)
+                case .move:
+                    guard let shown else { break }
+                    try await s.repo.moveItem(shown, to: s.other(than: shown.vaultId).id)
+                case .file:
+                    guard let shown else { break }
+                    try await s.repo.updateItem(shown, AttachmentList.add(shown.item, [Self.file(password)]))
+                    added.insert(password)
+                }
+            } catch { failed = error }
+            if failed == nil, let may { typed.insert(may) }
+            if opened == nil, op == .create || op == .sameForm { formOpen = failed != nil }
+            if failed is ConflictError { asked = true }
+        }
+
+        private func put(_ change: (inout [String: Any]) -> Void) {
+            guard let v = s.vault(of: id), let i = v.rows.firstIndex(where: { $0["id"] as? String == id }) else { return }
+            change(&v.rows[i])
+            s.w.itemRevision += 1
+            v.rows[i]["revision"] = s.w.itemRevision
+            s.moved(v)
+        }
+        private func put(_ item: Item) {
+            guard let v = s.vault(of: id), let enc = try? v.key.encryptItem(itemJson: ItemCodec.encode(item), id: id, vaultId: v.id) else { return }
+            put { $0["item_key"] = enc.key; $0["data"] = enc.data }
+        }
+
+        func elsewhere(_ o: Other) {
+            guard var now = there, let trash = inTrash else { return }
+            switch o {
+            case .nothing: break
+            case .edit, .restoreAndEdit:
+                guard trash == (o == .restoreAndEdit) else { return }
+                let p = "theirs-\(n)"
+                n += 1
+                now.passwordHistory.insert(PasswordChange(password: now.login!.password, changedAt: 1), at: 0)
+                now.login?.password = p
+                now.notes = "note \(p)"
+                note = now.notes
+                put(now)
+                put { $0["deleted_at"] = NSNull() }
+                if trash { trashedHere = nil }
+                typed.insert(p)
+            case .file:
+                guard !trash else { return }
+                put(AttachmentList.add(now, [Self.file("theirs-\(n)")]))
+                added.insert("theirs-\(n)")
+                n += 1
+            case .trash:
+                guard !trash else { return }
+                put { $0["deleted_at"] = Int64(1_800_000_000) }
+                trashedHere = nil
+                trashedThere = true
+            case .restore:
+                guard trash else { return }
+                put { $0["deleted_at"] = NSNull() }
+                trashedHere = nil
+            case .delete:
+                typed.subtract(passwords(now))
+                added.subtract(files(now))
+                note = nil
+                deleted = true
+                guard let v = s.vault(of: id) else { return }
+                v.rows.removeAll { $0["id"] as? String == id }
+                s.moved(v)
+            case .move:
+                guard !trash, let v = s.vault(of: id), let i = v.rows.firstIndex(where: { $0["id"] as? String == id }) else { return }
+                let to = s.other(than: v.id)
+                var row = v.rows.remove(at: i)
+                row["vault_id"] = to.id
+                to.rows.append(row)
+                s.moved(v)
+                put(now)
+            }
+        }
+
+        var change: OfflineChange? { s.repo.offlineChanges.first { $0.itemId == id } }
+
+        /// Syncs that send what waits; the sender's requests end like `how`.
+        func sending(_ how: Answer) async throws {
+            if how == .offline { return }
+            s.answer(how)
+            try? await s.repo.sync()
+            try await s.sent()
+        }
+
+        func settle() async throws {
+            for _ in 0..<2 { try await sending(.fine) }
+        }
+
+        func check() {
+            let at = there, c = change
+            let mine = c?.decodedItem
+            let question = asked || c != nil
+            func bad(_ why: String) { wrong.append("\(what): \(why) (server \(passwords(at)), trash \(String(describing: inTrash)), waits \(c.map { "\($0.kind) \($0.state) \($0.reason ?? "")" } ?? "nothing"))") }
+            let all = s.rows.compactMap { $0["id"] as? String }.map(item).reduce(into: Set<String>()) { $0.formUnion(passwords($1)) }
+            for p in typed where !all.contains(p) && !passwords(mine).contains(p) { bad("password \(p) is gone") }
+            for f in added where !files(at).contains(f) && !files(mine).contains(f) { bad("file \(f) is gone") }
+            if let note, at?.notes != note { bad("the other device's note is gone") }
+            if starred, !question, !deleted, at?.favorite != true { bad("the star is gone") }
+            if trashedHere == false, !question, inTrash == true { bad("restored, and in the trash") }
+            if s.rows.count > items { bad("\(s.rows.count) items") }
+            if deleted, !new, !question, at != nil { bad("deleted for good and there again") }
+            if c?.state == .waiting || c?.state == .held { bad("still waits") }
+        }
+
+        /// The user's answer to the question that is open; false: there is none like that.
+        func decide(_ choice: OfflineChoice, _ how: Answer) async throws -> Bool {
+            guard let c = change, c.state == .conflict else { return false }
+            let other = s.repo.serverEntry(for: c)
+            let kind = OfflineQueue.conflictKind(c, serverHasItem: other != nil, trashed: other?.deletedAt != nil)
+            guard OfflineQueue.choices(kind).contains(choice) else { return false }
+            switch choice {
+            case .keepMine: note = nil
+            case .keepOther, .discardMine:
+                typed.subtract(passwords(c.decodedItem).subtracting(passwords(there)))
+                added.subtract(files(c.decodedItem).subtracting(files(there)))
+                starred = false
+            case .keepBoth, .saveAsNew:
+                (items, starred) = (2, false)
+                if there == nil { added = [] }
+            case .trashAnyway: break
+            }
+            s.answer(how)
+            try? await s.repo.resolveOffline(c.id, choice)
+            try await s.sent()
+            return true
+        }
+    }
+
+    @MainActor
+    fileprivate final class Stories {
+        let test: ManifestContractTests
+        var stage: Stage?
+        var count = 0
+        var wrong: [String] = []
+        init(_ t: ManifestContractTests) { test = t }
+
+        /// All of them take a quarter of an hour, so a run takes every 41st (a prime, so every kind comes up);
+        /// `TEST_RUNNER_PASSAUTH_ALL_CASES=1` tells all. Run them all after a change to the offline list.
+        private let step = ProcessInfo.processInfo.environment["PASSAUTH_ALL_CASES"] == "1" ? 1 : 41
+        private var told = 0
+
+        func tell(_ what: String, new: Bool, trashed: Bool = false, _ body: (Story) async throws -> Void) async throws {
+            told += 1
+            guard told % step == 0 else { return }
+            if count % 80 == 0 {
+                let (w, v, repo, first) = try await test.lossy(500, manifest: count % 160 == 0)
+                v.rows.removeAll { $0["id"] as? String == first }
+                if v.manifestSeq > 0 { v.manifestSeq += 1 }
+                v.seq += 1
+                let second = try Vault(w.created.account, name: "Other")
+                second.manifestSeq = v.manifestSeq > 0 ? 1 : 0
+                w.vaults.append(second)
+                stage = Stage(w, v, repo)
+                let answer = ScriptedServer.handler
+                ScriptedServer.handler = { r in
+                    guard r.method == "GET", r.path.hasSuffix("/attachments") else { return answer?(r) }
+                    // It can't say which files it has: they stay listed.
+                    return (500, Data("{}".utf8))
+                }
+            }
+            count += 1
+            let s = stage!
+            let story = Story(what, new: new, s)
+            s.answer(.fine)
+            if !new {
+                story.id = try s.v.add("Item", password: "old", trashedAt: trashed ? 1_700_000_100 : nil, revision: s.w.itemRevision)
+                s.moved(s.v)
+                story.typed = ["old"]
+            }
+            try await s.repo.sync()
+            story.opened = s.repo.vault?.entries.first { $0.id == story.id }
+            do {
+                try await body(story)
+                try await story.settle()
+                story.check()
+            } catch { story.wrong.append("\(what): \(error)") }
+            wrong += story.wrong
+            if !s.w.problems.isEmpty { wrong.append("\(what): \(s.w.problems)"); s.w.problems = [] }
+            s.answer(.fine)
+            for c in s.repo.offlineChanges { try await s.repo.discardOfflineChange(c.itemId) }
+            for v in s.w.vaults where !v.rows.isEmpty {
+                v.rows = []
+                s.moved(v)
+            }
+            ScriptedServer.forgetRequests()
+        }
+
+        func finish(line: UInt = #line) {
+            XCTAssertTrue(wrong.isEmpty, "\(wrong.count) of \(count):\n" + wrong.prefix(60).joined(separator: "\n"), line: line)
+        }
+    }
+
+    /// Two changes here, the other device's in between, seen before the second one or not.
+    private func pairs(_ first: Op) async throws {
+        let all = Stories(self)
+        let trashed = first == .restore || first == .purge
+        for h1 in Answer.allCases {
+            for other in Other.allCases {
+                for synced in [false, true] {
+                    for second in Op.allCases where second != .create {
+                        for h2 in Answer.allCases where second != .nothing || h2 == .fine {
+                            if synced, h1 == .offline, other == .nothing { continue }
+                            try await all.tell("\(first)/\(h1), other \(other), synced \(synced), \(second)/\(h2)", new: first == .create, trashed: trashed) { t in
+                                await t.act(first, h1)
+                                t.elsewhere(other)
+                                if synced { all.stage!.answer(.fine); try? await all.stage!.repo.sync() }
+                                await t.act(second, h2)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        all.finish()
+    }
+
+    func testANewItemThenAnything() async throws { try await pairs(.create) }
+    func testAnEditThenAnything() async throws { try await pairs(.edit) }
+    func testAStarThenAnything() async throws { try await pairs(.star) }
+    func testATrashThenAnything() async throws { try await pairs(.trash) }
+    func testARestoreThenAnything() async throws { try await pairs(.restore) }
+    func testAPurgeThenAnything() async throws { try await pairs(.purge) }
+    func testAFileThenAnything() async throws { try await pairs(.file) }
+    func testAMoveThenAnything() async throws { try await pairs(.move) }
+
+    /// The first change waits here, the sender's request for it ends in every way, a second one follows, and a form that
+    /// was opened before or after it is saved.
+    private func sentLater(_ first: Op) async throws {
+        let all = Stories(self)
+        let seconds: [Op] = [.nothing, .edit, .sameForm, .star, .trash, .file, .move]
+        for h1 in Answer.allCases {
+            for second in seconds {
+                for h2 in [Answer.fine, .offline] where second != .nothing || h2 == .fine {
+                    for other in Other.allCases {
+                        for third in seconds + [.restore] {
+                            for late in [false, true] {
+                                try await all.tell("\(first)/offline, sent \(h1), \(second)/\(h2), other \(other), late \(late), \(third)", new: first == .create) { t in
+                                    await t.act(first, .offline)
+                                    if first == .create { t.opened = all.stage!.repo.vault?.get(t.id) }
+                                    if !late { t.elsewhere(other) }
+                                    try await t.sending(h1)
+                                    await t.act(second, h2)
+                                    if late { t.elsewhere(other); try await t.sending(.fine) }
+                                    await t.act(third, .fine)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        all.finish()
+    }
+
+    func testANewItemSentLater() async throws { try await sentLater(.create) }
+    func testAnEditSentLater() async throws { try await sentLater(.edit) }
+    func testAStarSentLater() async throws { try await sentLater(.star) }
+    func testATrashSentLater() async throws { try await sentLater(.trash) }
+    func testAFileSentLater() async throws { try await sentLater(.file) }
+
+    /// A question, every answer to it, every end of that answer's request, and another change of the other device
+    /// before or after it.
+    func testEveryAnswerToAQuestion() async throws {
+        let all = Stories(self)
+        let here: [[Op]] = [[.create], [.edit], [.star], [.trash], [.file], [.edit, .trash], [.create, .edit, .trash], [.file, .edit]]
+        let others: [[Other]] = [[.edit], [.file], [.edit, .file], [.trash], [.edit, .trash], [.delete]]
+        for ops in here {
+            for o1 in others {
+                for choice in OfflineChoice.allCases {
+                    for how in Answer.allCases where how != .offline {
+                        for o2 in [Other.nothing, .edit, .file, .trash, .delete] {
+                            for before in [false, true] {
+                                try await all.tell("\(ops.map { "\($0)" }), other \(o1.map { "\($0)" }), \(choice)/\(how), then \(o2), before \(before)", new: ops[0] == .create) { t in
+                                    await t.act(ops[0], ops[0] == .create ? .lost : .offline)
+                                    for op in ops.dropFirst() { await t.act(op, .offline) }
+                                    o1.forEach(t.elsewhere)
+                                    try await t.settle()
+                                    if before { t.elsewhere(o2) }
+                                    guard try await t.decide(choice, how) else { return }
+                                    if !before { t.elsewhere(o2) }
+                                    try await t.settle()
+                                    // Asked once more: the same answer, this time without trouble.
+                                    _ = try await t.decide(choice, .fine)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        all.finish()
     }
 }

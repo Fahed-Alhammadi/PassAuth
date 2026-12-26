@@ -130,6 +130,9 @@ class CredentialActivity : ServiceActivity() {
                 ServiceActivity.Choice(it.id, it.entry.item.name.ifEmpty { host }, PasskeyTargets.detail(vault, it.entry))
             } + ServiceActivity.Choice(PasskeyTargets.NEW_LOGIN, "New login", host, ServiceActivity.Symbol.New)
             val email = graph.repo.state.value.email
+            // Pressing Save again after a lost answer finishes that save instead of making a second passkey, or a second login.
+            var made: Pair<io.passauth.core.NewPasskey, Passkey>? = null
+            val newItemId = java.util.UUID.randomUUID().toString()
             confirm(
                 title = { "Save a passkey" },
                 place = checked.rpId,
@@ -145,13 +148,14 @@ class CredentialActivity : ServiceActivity() {
                     if (!verifyUser("Save passkey", "$who · ${checked.rpId}")) return@confirm
                 }
                 val current = graph.repo.vault.value ?: vault
-                val all = current.entries.flatMap { it.item.login?.passkeys.orEmpty() }
+                val all = current.entries.flatMap { it.item.login?.passkeys.orEmpty() }.filter { it.credentialId != made?.second?.credentialId }
                 if (WebAuthn.excludedExists(options, checked.rpId, all)) {
                     return@confirm failCreate(WebAuthnException(WebAuthnException.Kind.InvalidState, "A passkey for this account is already saved in PassAuth."))
                 }
-                val np = withContext(Dispatchers.Default) { passkeyCreate(checked.rpId) }
-                val passkey = WebAuthn.passkeyRecord(options, checked.rpId, np.credentialId, np.privateKeyPkcs8, System.currentTimeMillis() / 1000)
-                storePasskey(current, passkey, host, chosen ?: PasskeyTargets.NEW_LOGIN)
+                val (np, passkey) = made ?: withContext(Dispatchers.Default) { passkeyCreate(checked.rpId) }.let {
+                    it to WebAuthn.passkeyRecord(options, checked.rpId, it.credentialId, it.privateKeyPkcs8, System.currentTimeMillis() / 1000)
+                }.also { made = it }
+                storePasskey(current, passkey, host, chosen ?: PasskeyTargets.NEW_LOGIN, newItemId)
                 // With a clientDataHash (browsers) the browser uses its own clientDataJSON; ours is the
                 // placeholder the provider guide asks for, built from the checked origin.
                 val cdj = passkeyClientDataJson("webauthn.create", options.challenge, checked.origin)
@@ -164,10 +168,10 @@ class CredentialActivity : ServiceActivity() {
     }
 
     /** Save in the login the user chose (still one they can edit for this site), or a new login. */
-    private suspend fun storePasskey(vault: VaultData, p: Passkey, host: String, target: String) {
+    private suspend fun storePasskey(vault: VaultData, p: Passkey, host: String, target: String, newItemId: String) {
         when (val plan = PasskeyTargets.plan(vault, p, host, target)) {
             is PasskeyTargets.Plan.Attach -> graph.repo.updateItem(plan.entry, plan.item)
-            is PasskeyTargets.Plan.Create -> graph.repo.createItem(plan.item, null)
+            is PasskeyTargets.Plan.Create -> graph.repo.createItem(plan.item, null, newItemId)
         }
     }
 

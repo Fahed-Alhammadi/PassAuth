@@ -62,6 +62,9 @@ class PasskeyTargetsTest {
     fun planUsesOnlyAValidChoice() {
         val p = Passkey(rpId = "cloudy.example.com", userName = "fahed")
         val attach = PasskeyTargets.plan(vault, p, "cloudy.example.com", "c") as PasskeyTargets.Plan.Attach
+        // Saved again after a lost answer: the login has it already, and gets no second one.
+        val there = vault.copy(entries = vault.entries.map { if (it.id == "c") it.copy(item = attach.item) else it })
+        assertEquals(attach.item, (PasskeyTargets.plan(there, p, "cloudy.example.com", "c") as PasskeyTargets.Plan.Attach).item)
         assertEquals("c", attach.entry.id)
         assertEquals(listOf(p), attach.item.login?.passkeys)
         // bazarr is another site, r is read-only: both give a new login for the page's host.

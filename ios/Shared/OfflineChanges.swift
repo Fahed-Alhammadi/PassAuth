@@ -51,7 +51,8 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
     public var itemId: String
     /// The server revision the change started from; nil for a create.
     public var baseRevision: Int64?
-    /// The decrypted item as the editor saved it (create/edit); nil for trash.
+    /// The decrypted item as the editor saved it (create/edit); of a trash what was saved here before it and
+    /// isn't on the server yet (nil: nothing): it is sent first, so the trash holds it.
     public var item: JSON?
     public var sent: OfflineSent?
     /// Milliseconds since 1970.
@@ -65,6 +66,8 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
     /// The id of the new item "Keep both" or "Save mine as a new item" makes, once chosen: choosing
     /// again after an answer got lost finishes that item instead of making a second one.
     public var copyId: String?
+    /// A trash went out for the item over `baseRevision`, so it may be in the trash by this device. Kept when it is restored here.
+    public var trashSent: Bool?
 
     public init(id: String = UUID().uuidString.lowercased(), kind: OfflineKind, vaultId: String, itemId: String, baseRevision: Int64? = nil,
                 item: JSON? = nil, sent: OfflineSent? = nil, createdAt: Int64, state: OfflineState = .waiting, reason: String? = nil,
@@ -84,7 +87,7 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, item, sent, state, reason, tried
-        case copyId = "copy_id"
+        case copyId = "copy_id", trashSent = "trash_sent"
         case vaultId = "vault_id", itemId = "item_id", baseRevision = "base_revision", createdAt = "created_at"
     }
 
@@ -103,6 +106,7 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         tried = (try? c.decodeIfPresent([String].self, forKey: .tried)) ?? nil
         copyId = (try? c.decodeIfPresent(String.self, forKey: .copyId)) ?? nil
+        trashSent = (try? c.decodeIfPresent(Bool.self, forKey: .trashSent)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -119,6 +123,7 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         try c.encode(reason, forKey: .reason)
         try c.encodeIfPresent(tried, forKey: .tried)
         try c.encodeIfPresent(copyId, forKey: .copyId)
+        try c.encodeIfPresent(trashSent, forKey: .trashSent)
     }
 
     /// `body` goes out now: what was sent before is an earlier try.
@@ -138,6 +143,12 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
     func sentHere(_ data: String?) -> Bool {
         guard let data else { return false }
         return sent?.data == data || (tried.map { $0.contains(OfflineQueue.mark(data)) } ?? false)
+    }
+
+    /// There is an item, readable or not.
+    var holdsItem: Bool {
+        if case .object? = item { return true }
+        return false
     }
 
     /// The item as saved (create/edit), nil when it can't be read.
@@ -387,7 +398,7 @@ public enum OfflineQueue {
     /// `list` with `new` added: one change per item, a new change merged into the item's
     /// existing one (create + edit = create with the new item; edit + edit = edit with the first
     /// `base_revision` and the newest item; edit + trash = trash with the first `base_revision`;
-    /// create + trash = removed, or a trash with `base_revision` null when any try went out). A
+    /// create + trash = trash with `base_revision` null; a trash keeps what was saved before it). A
     /// merged change waits again. A trashed item can't be edited. At most `limit` changes.
     public static func merge(_ list: [OfflineChange], _ new: OfflineChange) throws -> [OfflineChange] {
         guard let i = list.firstIndex(where: { $0.itemId == new.itemId }) else {
@@ -403,16 +414,10 @@ public enum OfflineQueue {
             // change waited): that try may be stored.
             if let sent = new.sent { old.sending(sent) }
         case (.create, .trash):
-            guard old.sent != nil || old.tried != nil || new.tried != nil else {
-                out.remove(at: i)
-                return out
-            }
             old.kind = .trash
             old.baseRevision = nil
-            old.item = nil
         case (.edit, .trash):
             old.kind = .trash
-            old.item = nil
         case (.trash, .trash):
             return list
         case (.trash, _):
@@ -424,6 +429,19 @@ public enum OfflineQueue {
         // Another content: a copy made of the earlier one isn't this change's.
         old.copyId = nil
         out[i] = old
+        return out
+    }
+
+    /// The waiting trash `c` taken back (nil: nothing is left to send): what was saved before it waits again. When
+    /// the trash may have arrived, the item as `shown` waits instead, so the next sync notices it and asks.
+    static func restored(_ c: OfflineChange, shown: Item?) -> OfflineChange? {
+        guard let item = (c.holdsItem ? c.item : nil) ?? (c.trashSent == true ? shown.flatMap { try? JSON.parse(ItemCodec.encode($0)) } : nil) else { return nil }
+        var out = c
+        out.kind = c.baseRevision == nil ? .create : .edit
+        out.item = item
+        out.state = .waiting
+        out.reason = nil
+        out.copyId = nil
         return out
     }
 
@@ -448,6 +466,8 @@ public enum OfflineQueue {
     public static func decide(_ c: OfflineChange, row: OfflineServerRow?, hold: String?, sentMatches: Bool = true, holds: Bool = false) -> OfflineStep {
         if let hold { return .hold(hold) }
         if holds, let row, !row.trashed, c.kind != .trash { return .done }
+        // Restored here while its trash may have arrived: it did.
+        if c.kind != .trash, c.trashSent == true, row?.trashed == true { return .conflict(.trashed) }
         let landed = c.sentHere(row?.data)
         switch c.kind {
         case .create:
@@ -465,9 +485,14 @@ public enum OfflineQueue {
             if row.revision == c.baseRevision { return .edit(revision: row.revision) }
             return .conflict(.changed)
         case .trash:
-            guard let row, !row.trashed else { return .done }
-            if row.revision == c.baseRevision || landed { return .trash(revision: row.revision) }
-            return .conflict(.trash)
+            // What was saved here before the trash and isn't there yet: it goes first.
+            let unsent = c.holdsItem && !holds
+            // A new item goes first; what was saved into one that is deleted or in the trash by now is asked about.
+            guard let row else { return !unsent ? .done : c.baseRevision == nil ? .post : .conflict(.deleted) }
+            if row.trashed { return unsent ? .conflict(.trashed) : .done }
+            // A trash that went out over another revision may have arrived: another device restored the item since.
+            guard row.revision == c.baseRevision || (landed && c.trashSent != true) else { return .conflict(.trash) }
+            return unsent ? .edit(revision: row.revision) : .trash(revision: row.revision)
         }
     }
 
@@ -476,7 +501,11 @@ public enum OfflineQueue {
     /// the item `copyId` names is there.
     static func settled(_ c: OfflineChange, row: OfflineServerRow?, theirs: Item?, copyThere: Bool) -> Bool {
         if copyThere { return true }
-        if c.kind == .trash { return row?.trashed ?? true }
+        if c.kind == .trash {
+            guard c.holdsItem else { return row?.trashed ?? true }
+            guard let mine = c.decodedItem else { return false }
+            return row?.trashed == true && theirs.map { holds(mine, $0) } == true
+        }
         guard let row, !row.trashed, let theirs, var mine = c.decodedItem else { return false }
         if holds(mine, theirs) { return true }
         // "Keep mine" went out with the other version's files, and its password in the history.
@@ -501,8 +530,8 @@ public enum OfflineQueue {
     /// server is about a deleted item, one whose item is in the trash there about a trashed one.
     public static func conflictKind(_ c: OfflineChange, serverHasItem: Bool, trashed: Bool = false) -> OfflineConflictKind {
         switch c.kind {
-        case .trash: .trash
-        case .create, .edit: !serverHasItem ? .deleted : trashed ? .trashed : .changed
+        case .trash where !c.holdsItem || (serverHasItem && !trashed): .trash
+        case .create, .edit, .trash: !serverHasItem ? .deleted : trashed ? .trashed : .changed
         }
     }
 
@@ -512,6 +541,13 @@ public enum OfflineQueue {
         case .deleted, .trashed: [.saveAsNew, .discardMine]
         case .trash: [.trashAnyway, .keepOther]
         }
+    }
+
+    /// "Move to trash anyway" over `theirs`: that version goes to the trash as it is, with the password saved here
+    /// (`mine`) in its history. nil: it has everything already.
+    static func trashedOver(_ theirs: Item, _ mine: Item, at now: Int64) -> Item? {
+        let out = theirs.replacing(mine, at: now)
+        return holds(out, theirs) ? nil : out
     }
 
     /// The text a conflict is held with.
@@ -626,6 +662,9 @@ public enum OfflineQueue {
         }
         add("Notes", mine?.notes, theirs?.notes)
         add("Folder", mine?.folder, theirs?.folder)
+        // Only a file the other version doesn't list: it is lost with this one.
+        let files = AttachmentList.read(theirs), added = AttachmentList.read(mine).filter { a in !files.contains { AttachmentList.sameId($0.id, a.id) } }
+        if !added.isEmpty { add("Attached files", added.map(\.name).joined(separator: "\n"), files.map(\.name).joined(separator: "\n")) }
         add("Favorite", (mine?.favorite ?? false) ? "Yes" : nil, (theirs?.favorite ?? false) ? "Yes" : nil)
         return out
     }
@@ -655,9 +694,10 @@ public enum OfflineQueue {
                 e.pending = mark
                 place(&out, e)
             case .trash:
-                guard var e = base else { continue }
-                if e.deletedAt == nil { e = Entry(id: e.id, item: e.item, vaultId: e.vaultId, revision: e.revision, enc: e.enc,
-                                                  deletedAt: max(1, c.createdAt / 1000), rolledBack: e.rolledBack) }
+                guard let item = c.decodedItem ?? base?.item else { continue }
+                var e = Entry(id: c.itemId, item: item, vaultId: base?.vaultId ?? c.vaultId, revision: base?.revision ?? (c.baseRevision ?? 0),
+                              enc: base?.enc ?? EncryptedItem(id: c.itemId, vaultId: c.vaultId, key: "", data: ""),
+                              deletedAt: base?.deletedAt ?? max(1, c.createdAt / 1000), rolledBack: base?.rolledBack ?? false)
                 e.pending = mark
                 place(&out, e)
             }

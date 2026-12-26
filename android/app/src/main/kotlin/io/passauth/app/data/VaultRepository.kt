@@ -3483,6 +3483,10 @@ class VaultRepository(
             requireSupported()
             val v = requireVault()
             val pending = pendingChange(start.id)
+            // A change that joined the list after [start] was shown (autofill saved a new password, say): saving over it would lose it without a word.
+            if (pending != null && pending.kind != ChangeKind.Trash && pending.item?.let { i -> runCatching { ItemCodec.decodeJson(i) }.getOrNull() }?.let { OfflineChanges.sameContent(it, start.item) } == false) {
+                throw ConflictException()
+            }
             val move = targetVaultId != start.vaultId
             if (move || !queueable) {
                 if (pending != null) throw UserException(OfflineChanges.HAS_WAITING_CHANGE)
@@ -3492,20 +3496,24 @@ class VaultRepository(
                 queue(OfflineChange(core { newId() }, ChangeKind.Edit, start.vaultId, start.id, start.revision.takeIf { it >= 0 }, ItemCodec.encodeJson(next), null, System.currentTimeMillis(), earlier = ownTries(start, next)))
                 return
             }
-            // An entry shown from a change that was sent meanwhile: the item as the server has it now.
-            if (start.revision < 0) {
-                base = v.get(start.id) ?: throw UserException(ItemWrites.DELETED_ELSEWHERE)
-            } else {
-                // The same for an edit sent while the item was open, or a new vault key: other revision, same content. No conflict.
-                // Not for a kept copy of an item the server rolled back: its content isn't what the server has.
-                v.get(start.id)?.takeIf { it.id !in v.rolledBack && it.revision != start.revision && it.vaultId == start.vaultId }?.let {
-                    if (queueable && SentBody.hashOf(it.enc.data) in ownTries(start, item)) {
-                        // This form's own save, which it was told had failed: saved on top of it.
-                        base = it
-                        next = over(it.item)
-                    } else if (OfflineChanges.sameContent(it.item, start.item)) {
-                        base = it
-                    }
+            // Not for a kept copy of an item the server rolled back: its content isn't what the server has.
+            val there = v.get(start.id)?.takeIf { it.id !in v.rolledBack && it.vaultId == start.vaultId }
+            when {
+                // Shown from a change that was sent meanwhile: the item as the server has it now, unless another device changed it since.
+                start.revision < 0 && v.get(start.id) == null -> throw UserException(ItemWrites.DELETED_ELSEWHERE)
+                there == null -> if (start.revision < 0) throw ConflictException()
+                there.revision != start.revision && queueable && SentBody.hashOf(there.enc.data) in ownTries(start, item) -> {
+                    // This form's own save, which it was told had failed: saved on top of it.
+                    base = there
+                    next = over(there.item)
+                }
+                // An edit sent while the item was open, or a new vault key: other revision, same content. No conflict.
+                OfflineChanges.sameContent(there.item, start.item) -> base = there
+                // An entry shown with a waiting change names the server's revision, not what the server has.
+                there.revision == start.revision || start.revision < 0 -> {
+                    if (!queueable || !onlyFilesDiffer(start.item, there.item)) throw ConflictException()
+                    base = there
+                    next = over(there.item)
                 }
             }
         }
@@ -3577,6 +3585,21 @@ class VaultRepository(
         afterWrite(targetVaultId, answer, change, if (moved) null else manifest)
     }
 
+    /** [theirs] is [shown] with other files: a change that waited here took the server's list when it was sent. */
+    private fun onlyFilesDiffer(shown: Item, theirs: Item) = OfflineChanges.sameContent(Attachments.withListOf(shown, theirs), Attachments.withListOf(theirs, theirs))
+
+    /**
+     * What a trash of [entry] (as shown) is about: the item as the server has it now when [entry] shows a change that was
+     * sent meanwhile; null: it isn't there any more.
+     */
+    private fun trashed(entry: Entry): Entry? {
+        val now = _vault.value?.get(entry.id)
+        if (entry.revision >= 0 && (now == null || now.revision != entry.revision || now.id in _vault.value!!.rolledBack)) return entry
+        now ?: return null
+        if (!onlyFilesDiffer(entry.item, now.item)) throw ConflictException()
+        return now
+    }
+
     /** After a conflict over [base]: the item as the server has it now, when that is what this phone sent ([attempt], or one of [earlier], the tries before it); else null. */
     private suspend fun ownTryAfterSync(base: Entry, attempt: SentBody?, earlier: Set<String>): Entry? {
         try {
@@ -3594,7 +3617,14 @@ class VaultRepository(
      * password stays in the history. Files and the time it was made are those of the item there. False: it is gone, or in the trash.
      */
     suspend fun overwriteItem(id: String, mine: Item): Boolean {
-        sync()
+        try {
+            sync()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Without a connection it goes over the item as this phone has it, and waits like any save.
+            if (!OfflineChanges.shouldWait(e)) throw e
+        }
         val latest = vault.value?.get(id) ?: return false
         updateItem(latest, Attachments.withListOf(mine.copy(passwordHistory = latest.item.passwordHistory, createdAt = latest.item.createdAt), latest.item))
         return true
@@ -3606,7 +3636,11 @@ class VaultRepository(
         updateItem(entry, entry.item, vaultId)
     }
 
-    suspend fun setFavorite(entry: Entry, favorite: Boolean) = updateItem(entry, entry.item.copy(favorite = favorite))
+    suspend fun setFavorite(entry: Entry, favorite: Boolean) {
+        // On top of a change that waits here, whatever the screen still showed.
+        val now = vault.value?.takeIf { it.change(entry.id) != null }?.get(entry.id) ?: entry
+        updateItem(now, now.item.copy(favorite = favorite))
+    }
 
     suspend fun trashItem(entry: Entry) {
         mutex.withLock {
@@ -3628,7 +3662,7 @@ class VaultRepository(
                     throw e
                 }
                 markUnreached()
-                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision, null, null, System.currentTimeMillis(), earlier = ownTries(entry, null)))
+                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision.takeIf { it >= 0 }, null, null, System.currentTimeMillis(), earlier = ownTries(entry, null), trashSent = entry.revision >= 0))
             }
         }
     }
@@ -3645,10 +3679,13 @@ class VaultRepository(
         return _vault.value?.trashed(id) != null
     }
 
-    /** Move [entry] to the trash on the server (an online trash, or the sender's). */
+    /**
+     * Move [entry] to the trash on the server (an online trash, or the sender's). Changed on another device since it was
+     * shown, it is a [ConflictException]: the user sees that version first.
+     */
     private suspend fun trashLocked(entry: Entry) {
         run {
-            var current: Entry? = entry
+            var current = trashed(entry)
             var answer: JsonElement? = null
             var manifest: ManifestEntry? = null
             var hash: String? = null
@@ -3666,12 +3703,14 @@ class VaultRepository(
                     val m = if (row == null) null else manifestEntry(e.vaultId, listOf(row), listOf(row.copy(deletedAt = at)))
                     hash = row?.let { r -> core { Manifests.serverHash(r) } }
                     itemWrites++
-                    answer = api.call(activeId(), "/items/${e.id}" + Manifests.query(m, e.revision), method = "DELETE")
+                    answer = api.call(activeId(), "/items/${e.id}" + Manifests.placeQuery(m, e.revision), method = "DELETE")
                     manifest = m
                 },
                 resync = {
                     syncLocked()
-                    current = _vault.value?.get(entry.id)
+                    val now = _vault.value?.get(entry.id)
+                    if (now != null && !OfflineChanges.sameContent(now.item, entry.item) && SentBody.hashOf(now.enc.data) !in ownTries(entry, null)) throw ConflictException()
+                    current = now
                 },
             )
             val done = current ?: return
@@ -3710,15 +3749,18 @@ class VaultRepository(
                 val row = rowForWrite(e.id, e.vaultId)
                 val m = if (row == null) null else manifestEntry(e.vaultId, listOf(row), if (restore) listOf(row.copy(deletedAt = null)) else emptyList())
                 val path = if (restore) "/items/${e.id}/restore" else "/items/${e.id}/permanent"
-                // The revision is always named: the server deletes for good whatever it has, so a row that another
-                // device restored or changed meanwhile must be refused.
+                // The revision the user saw is always named: the server deletes for good whatever it has, so a row that
+                // another device restored or changed meanwhile must be refused.
                 itemWrites++
-                answer = api.call(activeId(), path + Manifests.placeQuery(m, row?.revision ?: e.revision), method = if (restore) "POST" else "DELETE")
+                answer = api.call(activeId(), path + Manifests.placeQuery(m, e.revision), method = if (restore) "POST" else "DELETE")
                 manifest = m
             },
             resync = {
                 syncLocked()
-                current = _vault.value?.trashed(entry.id)
+                val now = _vault.value?.trashed(entry.id)
+                // Restored, changed and trashed again elsewhere: never deleted for good unseen.
+                if (!restore && now != null && !OfflineChanges.sameContent(now.item, entry.item)) throw ConflictException()
+                current = now
             },
         )
         val done = current ?: run {
@@ -3867,11 +3909,12 @@ class VaultRepository(
                     if (row == null || (c.kind != ChangeKind.Trash && row.trashed)) throw UserException(ItemWrites.DELETED_ELSEWHERE)
                     val theirs = _vault.value?.get(itemId)?.item
                     val mine = c.item?.let { runCatching { ItemCodec.decodeJson(it) }.getOrNull() }
-                    val kept = if (theirs == null || mine == null) c else c.copy(item = ItemCodec.encodeJson(OfflineChanges.keepingPasswords(mine, theirs, now())))
+                    val kept = if (c.kind == ChangeKind.Trash) c.copy(item = if (theirs == null || mine == null) null else OfflineChanges.trashedOver(theirs, mine, now())?.let(ItemCodec::encodeJson))
+                    else if (theirs == null || mine == null) c else c.copy(item = ItemCodec.encodeJson(OfflineChanges.keepingPasswords(mine, theirs, now())))
                     OfflineChanges.put(list, OfflineChanges.over(OfflineChanges.withServerFiles(kept, theirs), row.revision))
                 }
                 ConflictChoice.Both -> {
-                    if (c.kind == ChangeKind.Trash || c.item == null) throw UserException("Nothing to save.")
+                    if (c.item == null) throw UserException("Nothing to save.")
                     val deleted = row == null || row.trashed
                     val copyOf = OfflineChanges.asNew(c, core { newId() }, core { newId() }) { o ->
                         if (deleted) o else JsonObject(o + ("name" to JsonPrimitive(OfflineChanges.name(o) + OfflineChanges.COPY_SUFFIX)))
@@ -3986,7 +4029,10 @@ class VaultRepository(
             val v = _vault.value ?: return true
             if (v.offline) return true
             suspend fun mark(state: ChangeState, reason: String?) {
-                if (c.state != state || c.reason != reason) saveOffline(id, OfflineChanges.put(offlineOf(id), c.copy(state = state, reason = reason)))
+                // On the change as stored now: it knows what was sent a moment ago.
+                val now = offlineOf(id)
+                val stored = now.of(c.itemId) ?: return
+                if (stored.state != state || stored.reason != reason) saveOffline(id, OfflineChanges.put(now, stored.copy(state = state, reason = reason)))
             }
             val row = serverRow(c.itemId)
             // The request goes to the vault the item is in now (another device may have moved it).
@@ -4025,6 +4071,23 @@ class VaultRepository(
                         rename()
                         continue
                     }
+                    SendDecision.ItemFirst -> {
+                        val item = mine ?: throw UserException(OfflineChanges.UNREADABLE_CHANGE)
+                        if (row == null) {
+                            createLocked(item, c.vaultId, c.itemId, queued = c)
+                        } else {
+                            val e = v.get(c.itemId) ?: throw UserException(OfflineChanges.CANT_OPEN)
+                            updateLocked(e, if (row.data != null && c.hasSent(row.data)) OfflineChanges.keepingPasswords(item, e.item, now()) else item, e.vaultId, queued = true)
+                        }
+                        // It is there: only the trash is left, over what was just sent.
+                        val now = offlineOf(id)
+                        now.of(c.itemId)?.let { left ->
+                            val sent = serverRow(c.itemId)?.takeIf { it.data == left.sent?.data }
+                            saveOffline(id, OfflineChanges.put(now, left.copy(item = null, baseRevision = sent?.revision ?: left.baseRevision, state = ChangeState.Waiting, reason = null)))
+                        }
+                        attempt = 0
+                        continue
+                    }
                     SendDecision.EditOver -> {
                         val e = v.get(c.itemId) ?: throw UserException(OfflineChanges.CANT_OPEN)
                         val over = OfflineChanges.keepingPasswords(mine ?: throw UserException(OfflineChanges.UNREADABLE_CHANGE), e.item, now())
@@ -4040,7 +4103,11 @@ class VaultRepository(
                                 val e = v.get(c.itemId) ?: throw UserException(OfflineChanges.CANT_OPEN)
                                 updateLocked(e, item ?: throw UserException(OfflineChanges.UNREADABLE_CHANGE), e.vaultId, queued = true)
                             }
-                            ChangeKind.Trash -> v.get(c.itemId)?.let { trashLocked(it) }
+                            ChangeKind.Trash -> v.get(c.itemId)?.let {
+                                // Known from now on, also when no answer comes.
+                                saveOffline(id, OfflineChanges.put(offlineOf(id), c.copy(baseRevision = it.revision, trashSent = true)))
+                                trashLocked(it)
+                            }
                         }
                         saveOffline(id, OfflineChanges.remove(offlineOf(id), c.itemId))
                         return false

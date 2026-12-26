@@ -47,7 +47,10 @@ enum class ChangeState {
     @SerialName("conflict") Conflict,
 }
 
-/** One waiting change (one per item). [item]: the decrypted item as the editor saved it (create/edit); null for trash. */
+/**
+ * One waiting change (one per item). [item]: the decrypted item as the editor saved it (create/edit); of a trash what
+ * was typed here before it and isn't on the server yet (null: nothing): it is sent first, so the trash holds it.
+ */
 @Serializable
 data class OfflineChange(
     val id: String,
@@ -62,6 +65,8 @@ data class OfflineChange(
     val reason: String? = null,
     /** The hashes ([SentBody.hash]) of attempts before [sent]: any of them may have reached the server, also late. */
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER) val earlier: Set<String> = emptySet(),
+    /** A trash: its request went out over [baseRevision], so it may have arrived. */
+    @SerialName("trash_sent") @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER) val trashSent: Boolean = false,
 ) {
     /** Whether the server's [data] is what this phone sent for the change, in any attempt. */
     fun hasSent(data: String): Boolean = data == sent?.data || (earlier.isNotEmpty() && SentBody.hashOf(data) in earlier)
@@ -95,6 +100,9 @@ sealed interface SendDecision {
      * merged into the change): send the item as an edit over the server's current row.
      */
     data object EditOver : SendDecision
+
+    /** A trash whose item was changed here before and never sent: that goes first, then the trash. */
+    data object ItemFirst : SendDecision
 
     /** A create that never went out, whose id the server holds: send under a new id. */
     data object NewId : SendDecision
@@ -204,16 +212,16 @@ object OfflineChanges {
             return list.copy(changes = list.changes + next)
         }
         val old = list.changes[at]
-        val one: OfflineChange? = when (old.kind) {
+        val one = when (old.kind) {
             ChangeKind.Create -> when (next.kind) {
                 ChangeKind.Create, ChangeKind.Edit -> old.copy(item = next.item, state = ChangeState.Waiting, reason = null)
-                // Nothing reached the server: nothing to send. Maybe it did: a trash of what may be there.
-                ChangeKind.Trash -> if (old.sent == null && old.earlier.isEmpty()) null else old.copy(kind = ChangeKind.Trash, baseRevision = null, item = null, state = ChangeState.Waiting, reason = null)
+                // What was typed goes along: the item can be restored from the trash with it.
+                ChangeKind.Trash -> old.copy(kind = ChangeKind.Trash, baseRevision = null, state = ChangeState.Waiting, reason = null)
             }
             ChangeKind.Edit -> when (next.kind) {
                 // A decision that stands stays to be made; anything else is decided again.
                 ChangeKind.Create, ChangeKind.Edit -> old.copy(item = next.item, state = if (old.state == ChangeState.Conflict) ChangeState.Conflict else ChangeState.Waiting, reason = old.reason.takeIf { old.state == ChangeState.Conflict })
-                ChangeKind.Trash -> old.copy(kind = ChangeKind.Trash, item = null, state = ChangeState.Waiting, reason = null)
+                ChangeKind.Trash -> old.copy(kind = ChangeKind.Trash, state = ChangeState.Waiting, reason = null)
             }
             ChangeKind.Trash -> when (next.kind) {
                 ChangeKind.Trash -> old
@@ -221,8 +229,8 @@ object OfflineChanges {
             }
         }
         // Tries sent before either of them stay known.
-        val merged = one?.copy(earlier = one.earlier + next.earlier)
-        return list.copy(changes = if (merged == null) list.changes.filterIndexed { i, _ -> i != at } else list.changes.mapIndexed { i, c -> if (i == at) merged else c })
+        val merged = one.copy(earlier = one.earlier + next.earlier)
+        return list.copy(changes = list.changes.mapIndexed { i, c -> if (i == at) merged else c })
     }
 
     /** [list] without the change of [itemId]. */
@@ -261,12 +269,20 @@ object OfflineChanges {
                 row.revision != null && row.revision == c.baseRevision -> SendDecision.Send
                 else -> SendDecision.Conflict(deleted = false)
             }
-            ChangeKind.Trash -> when {
-                row == null || row.trashed -> SendDecision.Done
-                // The server holds this device's own last attempt (create or edit merged into the trash): trash it.
-                landed -> SendDecision.Send
-                row.revision != null && row.revision == c.baseRevision -> SendDecision.Send
-                else -> SendDecision.Conflict(deleted = false)
+            ChangeKind.Trash -> {
+                // What was typed here before the trash and isn't there yet: it goes first.
+                val unsent = c.item != null && !same
+                val unchanged = row?.revision != null && row.revision == c.baseRevision
+                when {
+                    // A new item goes first; what was typed into one that another device deleted for good is asked about.
+                    row == null -> if (!unsent) SendDecision.Done else if (c.baseRevision == null) SendDecision.ItemFirst else SendDecision.Conflict(deleted = true)
+                    // Another device trashed it as it was: what was typed here can't be saved into the trash.
+                    row.trashed -> if (unsent) SendDecision.Conflict(deleted = true) else SendDecision.Done
+                    // The trash went out over another revision: it may have arrived, and another device restored the item since.
+                    !unchanged && (c.trashSent || !landed) -> SendDecision.Conflict(deleted = false)
+                    unsent -> SendDecision.ItemFirst
+                    else -> SendDecision.Send
+                }
             }
         }
     }
@@ -313,7 +329,7 @@ object OfflineChanges {
      */
     fun asNew(c: OfflineChange, newItemId: String, newChangeId: String, rename: (JsonObject) -> JsonObject): OfflineChange = c.copy(
         id = newChangeId, kind = ChangeKind.Create, itemId = newItemId, baseRevision = null,
-        item = c.item?.let { JsonObject(rename(it) - "attachments") }, sent = null, earlier = emptySet(), state = ChangeState.Waiting, reason = null,
+        item = c.item?.let { JsonObject(rename(it) - "attachments") }, sent = null, earlier = emptySet(), trashSent = false, state = ChangeState.Waiting, reason = null,
     )
 
     /**
@@ -404,7 +420,13 @@ object OfflineChanges {
 
     /** "Keep mine" / "Move to trash anyway": the change again, now over the server's [revision] (a new item that arrived is an edit from here). */
     fun over(c: OfflineChange, revision: Long?): OfflineChange =
-        c.copy(kind = if (c.kind == ChangeKind.Create) ChangeKind.Edit else c.kind, baseRevision = revision, sent = null, earlier = c.earlier + listOfNotNull(c.sent?.hash), state = ChangeState.Waiting, reason = null)
+        c.copy(kind = if (c.kind == ChangeKind.Create) ChangeKind.Edit else c.kind, baseRevision = revision, trashSent = false, sent = null, earlier = c.earlier + listOfNotNull(c.sent?.hash), state = ChangeState.Waiting, reason = null)
+
+    /**
+     * "Move to trash anyway" over [theirs]: their version goes to the trash as it is, with the password that was typed here
+     * ([mine]) in its history. Null: it has everything already.
+     */
+    fun trashedOver(theirs: Item, mine: Item, at: Long): Item? = keepingPasswords(theirs, mine, at).takeIf { !sameContent(it, theirs) }
 
     /** The conflict sheet's rows: every field either version has, in the editor's order. */
     fun differences(mine: Item, theirs: Item): List<FieldDiff> {
@@ -459,11 +481,13 @@ object OfflineChanges {
     /**
      * The entries shown: [base] (the checked offline copy) with [list] on top. Created items appear
      * ([make] with no base entry), edits show the new content, items moved to the trash leave the
-     * list, except while the trash waits for the user's decision (the item is still there). [decode]
+     * list, except while the trash waits for the user's decision, or the server refused what was typed
+     * before it (the item is still there). [decode]
      * reads a change's item; one that can't be read leaves the entry as it is.
      */
     fun <E> overlay(base: List<E>, list: OfflineList, idOf: (E) -> String, make: (OfflineChange, Item, E?) -> E, decode: (JsonObject) -> Item?): List<E> {
         if (list.changes.isEmpty()) return base
+        fun refused(c: OfflineChange) = c.state == ChangeState.Held && c.item != null
         val byItem = list.changes.associateBy { it.itemId }
         val out = ArrayList<E>(base.size + list.changes.size)
         val seen = HashSet<String>()
@@ -473,12 +497,13 @@ object OfflineChanges {
             val c = byItem[id]
             when {
                 c == null -> out += e
-                c.kind == ChangeKind.Trash -> if (c.state == ChangeState.Conflict) out += e
+                c.kind == ChangeKind.Trash && c.state == ChangeState.Conflict -> out += e
+                c.kind == ChangeKind.Trash && !refused(c) -> Unit
                 else -> out += (c.item?.let(decode)?.let { make(c, it, e) } ?: e)
             }
         }
         for (c in list.changes) {
-            if (c.itemId in seen || c.kind == ChangeKind.Trash) continue
+            if (c.itemId in seen || (c.kind == ChangeKind.Trash && c.state != ChangeState.Conflict && !refused(c))) continue
             val item = c.item?.let(decode) ?: continue
             out += make(c, item, null)
         }

@@ -40,6 +40,9 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Long table tests keep no history of what was sent.
+    static func forgetRequests() { lock.withLock { requests = [] } }
+
     static func answer(_ key: String, _ status: Int, _ body: String, headers: [String: String] = [:]) {
         lock.lock()
         answers[key, default: []].append((status, body, headers))

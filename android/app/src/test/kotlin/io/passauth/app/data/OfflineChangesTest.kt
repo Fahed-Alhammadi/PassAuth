@@ -104,13 +104,15 @@ class OfflineChangesTest {
         val c = l.changes.single()
         assertEquals(ChangeKind.Trash, c.kind)
         assertEquals(4L, c.baseRevision)
-        assertNull(c.item)
+        assertEquals("what was typed goes to the trash with it", item("Shop"), c.item)
         assertEquals(sent, c.sent)
     }
 
     @Test
-    fun createPlusTrashRemovesTheChangeUnlessItMayBeOnTheServer() {
-        assertTrue(OfflineChanges.add(list(change(ChangeKind.Create)), change(ChangeKind.Trash, base = null)).changes.isEmpty())
+    fun createPlusTrashIsATrashOfTheNewItem() {
+        val new = OfflineChanges.add(list(change(ChangeKind.Create)), change(ChangeKind.Trash, base = null)).changes.single()
+        assertEquals(ChangeKind.Trash, new.kind)
+        assertEquals("it can be restored from the trash", SendDecision.ItemFirst, OfflineChanges.decide(new, null))
         val kept = OfflineChanges.add(list(change(ChangeKind.Create, sent = sent)), change(ChangeKind.Trash, base = null)).changes.single()
         assertEquals(ChangeKind.Trash, kept.kind)
         assertNull(kept.baseRevision)
@@ -173,6 +175,16 @@ class OfflineChangesTest {
         val fromCreate = c.copy(baseRevision = null, sent = sent)
         assertEquals(SendDecision.Send, OfflineChanges.decide(fromCreate, ServerRow(1, "data-1", false)))
         assertEquals(SendDecision.Conflict(deleted = false), OfflineChanges.decide(fromCreate, ServerRow(2, "other", false)))
+        // The trash went out over revision 4 and may have arrived: restored on another device since, it isn't trashed again unasked.
+        val out = c.copy(trashSent = true, sent = sent)
+        assertEquals(SendDecision.Send, OfflineChanges.decide(out, ServerRow(4, "data-1", false)))
+        assertEquals(SendDecision.Conflict(deleted = false), OfflineChanges.decide(out, ServerRow(6, "data-1", false)))
+        // Something typed here before the trash, and the item is gone or in the trash already: asked, not dropped.
+        val typed = c.copy(item = item("Shop"))
+        assertEquals(SendDecision.ItemFirst, OfflineChanges.decide(typed, ServerRow(4, "x", false)))
+        assertEquals(SendDecision.Conflict(deleted = true), OfflineChanges.decide(typed, ServerRow(9, "x", true)))
+        assertEquals(SendDecision.Conflict(deleted = true), OfflineChanges.decide(typed, null))
+        assertEquals(SendDecision.Done, OfflineChanges.decide(typed, ServerRow(9, "x", true), same = true))
     }
 
     @Test
@@ -209,7 +221,9 @@ class OfflineChangesTest {
         assertEquals(ChangeKind.Trash, merged.kind)
         assertEquals(4L, merged.baseRevision)
         // The server holds the landed edit (revision moved on): trashed, not a conflict.
-        assertEquals(SendDecision.Send, OfflineChanges.decide(merged, ServerRow(5, "data-1", false)))
+        assertEquals(SendDecision.Send, OfflineChanges.decide(merged, ServerRow(5, "data-1", false), same = true))
+        // Typed since that try: it goes first.
+        assertEquals(SendDecision.ItemFirst, OfflineChanges.decide(merged, ServerRow(5, "data-1", false)))
         // Changed by someone else after it: the user decides.
         assertEquals(SendDecision.Conflict(deleted = false), OfflineChanges.decide(merged, ServerRow(6, "other", false)))
     }
@@ -328,6 +342,9 @@ class OfflineChangesTest {
         assertEquals("New", shown[3].item.name)
         assertEquals(-1L, shown[3].revision)
         assertEquals(base, overlay(base, OfflineList()))
+        // What was typed before the trash was refused by the server: shown again, with its reason.
+        val refused = change(ChangeKind.Trash, "b", state = ChangeState.Held).copy(item = item("B2"))
+        assertEquals("B2", overlay(base, list(refused))[1].item.name)
         // A change whose item can't be read leaves the entry as it was.
         assertEquals("D", overlay(base, list(change(ChangeKind.Edit, "d").copy(item = JsonObject(mapOf("name" to JsonObject(emptyMap())))))).last().item.name)
     }

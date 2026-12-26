@@ -3442,7 +3442,7 @@ public final class VaultRepository {
                 return false
             } catch where queuesOffline && OfflineQueue.waits(error) && served != nil {
                 served?.offline = true
-                try queueTrash(entry)
+                try queueTrash(entry, sent: true)
                 return true
             } catch let e as ApiError where e.status >= 500 {
                 // It may be in the trash all the same: looked up at once, so that a later change here doesn't
@@ -3456,11 +3456,14 @@ public final class VaultRepository {
     }
 
     /// Restore from the trash. An item this device moved to the trash while offline (not sent
-    /// yet) is restored by dropping that change.
+    /// yet) is restored by taking that change back; what was saved here before it waits again.
     public func restoreItem(_ entry: Entry) async throws {
         try await lock.run {
             if queuesOffline, let p = entry.pending, p.kind == .trash {
-                try removeOfflineChange(activeId, p.changeId)
+                if offlineChanges.contains(where: { $0.id == p.changeId && $0.kind == .trash }) { return try restoreQueued(p.changeId) }
+                // It was sent since the screen showed it: restored there.
+                guard let sent = served?.get(entry.id) else { throw UserError(OfflineText.deletedText) }
+                if sent.deletedAt != nil { try await changeState(sent, .restore) }
                 return
             }
             if entry.pending != nil { throw UserError(OfflineText.pendingFirst) }
@@ -3482,20 +3485,29 @@ public final class VaultRepository {
     /// item's revision and the vault's next manifest (in the query: these requests have no
     /// body). When something else changed meanwhile (`manifest_conflict`, `manifest_required`,
     /// or this item: `revision_conflict`) the vault is synced and checked and the change sent
-    /// again, three times at most, unless the item is gone or already where it should be.
+    /// again, three times at most, unless the item is gone or already where it should be. The revision
+    /// is always named. Changed on another device since `entry` was shown, a trash or a delete is a
+    /// `ConflictError` (so is a delete of an item restored there): the user sees that version first.
     func changeState(_ entry: Entry, _ kind: StateChange) async throws {
         let ready = try await vaultForWrite()
         var v = ready.vault
         if !v.canWrite(entry) { throw UserError("You can only view items in this vault.") }
         var current = entry
-        if ready.synced {
-            // Gone, or already where it should be: done.
-            guard let fresh = v.get(entry.id), fresh.vaultId == entry.vaultId else { return }
+        let tries = OwnTries(knownTries(entry, nil))
+        /// The item as it is after a sync; nil: gone, or already where it should be.
+        func again() throws -> Entry? {
+            guard let fresh = v.get(entry.id) else { return nil }
             switch kind {
-            case .trash: if fresh.deletedAt != nil { return }
-            case .restore: if fresh.deletedAt == nil { return }
-            case .purge: break
+            case .trash: if fresh.deletedAt != nil { return nil }
+            case .restore: if fresh.deletedAt == nil { return nil }
+            case .purge: if fresh.deletedAt == nil { throw ConflictError(itemId: entry.id) }
             }
+            if fresh.vaultId != entry.vaultId { throw ConflictError(itemId: entry.id) }
+            if kind != .restore, !OfflineQueue.sameContent(fresh.item, entry.item), !tries.has(fresh.enc.data) { throw ConflictError(itemId: entry.id) }
+            return fresh
+        }
+        if ready.synced {
+            guard let fresh = try again() else { return }
             current = fresh
         }
         var sends = 0
@@ -3511,7 +3523,7 @@ public final class VaultRepository {
             }
             let sent = try await nextManifest(vid, removed: before, added: added)
             var path = "/items/\(current.id)" + (kind == .restore ? "/restore" : kind == .purge ? "/permanent" : "")
-            if let sent { path += "?revision=\(current.revision)&" + sent.query }
+            path += "?revision=\(current.revision)" + (sent.map { "&" + $0.query } ?? "")
             do {
                 let answer = try await api.call(activeId, path, method: kind == .restore ? "POST" : "DELETE")
                 let change: LocalChange?
@@ -3526,18 +3538,12 @@ public final class VaultRepository {
                 }
                 await afterWrite(vid, answer, change, sent: sent)
                 return
-            } catch let e as ApiError where VaultManifest.retry(e) || (sent != nil && e.status == 409 && e.hasCode("revision_conflict")) {
+            } catch let e as ApiError where VaultManifest.retry(e) || (e.status == 409 && e.hasCode("revision_conflict")) {
                 sends += 1
                 guard sends < VaultManifest.attempts else { throw UserError(ManifestText.busy) }
                 try await syncLocked()
                 v = try requireVault()
-                // Gone, or already where it should be: done.
-                guard let fresh = v.get(entry.id), fresh.vaultId == entry.vaultId else { return }
-                switch kind {
-                case .trash: if fresh.deletedAt != nil { return }
-                case .restore: if fresh.deletedAt == nil { return }
-                case .purge: break
-                }
+                guard let fresh = try again() else { return }
                 current = fresh
             }
         }
@@ -3924,7 +3930,7 @@ public final class VaultRepository {
                     throw UserError(ManifestText.held)
                 }
                 var path = "/items/\(Self.pathPart(u.id))/permanent"
-                if let sent { path += "?revision=\(stored.revision ?? 0)&" + sent.query }
+                if let rev = stored.revision { path += "?revision=\(rev)" + (sent.map { "&" + $0.query } ?? "") }
                 do {
                     let answer = try await api.call(id, path, method: "DELETE")
                     await afterWrite(vid, answer, .purge(id: u.id), sent: sent)

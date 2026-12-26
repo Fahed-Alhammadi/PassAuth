@@ -40,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.passauth.app.data.Card
 import io.passauth.app.data.ConflictException
 import io.passauth.app.data.UserException
+import io.passauth.app.data.Entry
 import io.passauth.app.data.Field
 import io.passauth.app.data.FieldType
 import io.passauth.app.data.Identity
@@ -95,8 +96,8 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
     val drafts = viewModel(key = "editor:${ctx.state.activeId}") { EditorViewModel(ctx.repo.vault) }
     // Opened from Password health: saving or leaving goes back there.
     val done = { to: String? -> ctx.go(if (fromHealth) Route.Settings(HEALTH) else if (to != null) Route.ItemView(to) else Route.Vault) }
-    // Live sync can remove the item while it's open: say so instead of closing silently.
-    val gone = id != null && current == null
+    // Live sync can remove the item while it's open: say so instead of closing silently. What was typed stays, to be saved as a new item.
+    val gone = id != null && current == null && drafts.typed(id) == null
     LaunchedEffect(gone) {
         if (gone) {
             ctx.notify("This item was deleted on another device.")
@@ -154,6 +155,9 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
         ctx.scope.launch { scroll.animateScrollTo(0) }
     }
 
+    /** Gone, or in the trash, for the vault as it is now. */
+    fun deleted(e: Entry) = ctx.repo.vault.value?.let { it.get(e.id) == null && it.change(e.id) == null } == true
+
     /** [keyAccepted]: the user wants a setup key that doesn't make codes saved as it is. */
     fun save(keyAccepted: Boolean = false) {
         if (busy) return
@@ -189,7 +193,7 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
                 conflict = clean
                 busy = false
             } catch (e: Exception) {
-                fail(errorMessage(e))
+                if (entry != null && deleted(entry)) conflict = clean else fail(errorMessage(e))
                 busy = false
             }
         }
@@ -204,9 +208,17 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
             try {
                 var saved = id
                 if (!ctx.repo.overwriteItem(id, mine)) {
-                    if (entry != null) throw UserException("This item was deleted on another device.")
-                    draft.asAnotherItem()
-                    saved = ctx.repo.createItem(mine, draft.vaultId, id = draft.newItemId)
+                    // A new item's own id is the one in the trash; an edited item's version gets the form's, the same at every try.
+                    if (entry == null) draft.asAnotherItem()
+                    // Files stay with the item they are encrypted for.
+                    val copy = io.passauth.app.data.Attachments.withListOf(mine, null)
+                    saved = try {
+                        ctx.repo.createItem(copy, draft.vaultId, id = draft.newItemId)
+                    } catch (e: ConflictException) {
+                        // That new item arrived at an earlier try and was changed elsewhere since: the next try is another one.
+                        draft.asAnotherItem()
+                        throw e
+                    }
                 }
                 ctx.notify(if (ctx.repo.vault.value?.change(saved) != null) WAITING_NOTE else "Changes saved.")
                 done(saved)
@@ -237,21 +249,24 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
     }
 
     conflict?.let { mine ->
+        // The other version waits on this phone: autofill saved it while the form was open.
+        val here = v.change(entry?.id ?: draft.newItemId) != null
+        val removed = entry != null && !here && v.get(entry.id) == null
         DecisionSheet(
             onDismiss = { conflict = null },
-            title = "This item changed on another device",
+            title = if (here) "This item was changed on this phone meanwhile" else if (removed) "This item was deleted on another device" else "This item changed on another device",
             subtitle = mine.name.ifEmpty { "Untitled" },
             actions = {
-                PrimaryButton("Keep my version", { keepMine(mine) })
+                PrimaryButton(if (removed) "Save mine as a new item" else "Keep my version", { keepMine(mine) })
                 QuietActions {
-                    QuietButton("Use the other version", {
+                    QuietButton(if (removed) "Discard mine" else "Use the other version", {
                         conflict = null
-                        ctx.launch { ctx.repo.sync() }
+                        if (!here) ctx.launch { ctx.repo.sync() }
                         done(entry?.id)
                     })
                 }
             },
-        ) { PromptText("Keep your changes to replace the other version, or discard them and use the other version.") }
+        ) { PromptText(if (removed) "Your version can be saved as a new item. Attached files aren't in it." else "Keep your changes to replace the other version, or discard them and use the other version.") }
     }
 
     Scaffold(
