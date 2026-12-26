@@ -1,7 +1,7 @@
 //! WebAssembly bindings for the web vault and browser extension.
 //!
 //! Keys stay inside WASM memory: JavaScript only holds opaque handles
-//! (`MasterKeys`, `Account`, `VaultKey`, `EmergencyKey`). The one exception is
+//! (`MasterKeys`, `Account`, `VaultKey`, `EmergencyKey`, `PinAttempt`). The one exception is
 //! `toSessionBytes`, which hands the unlocked account key to the extension so
 //! it can keep the vault unlocked across service-worker restarts. Send keys and
 //! attachment keys are base64url strings: they travel in a link's fragment and in
@@ -28,6 +28,7 @@ use passauth_core::kdf::{KdfParams, MasterKeys as CoreMaster};
 use passauth_core::keys::{
     self, AccountBundle, EmergencyKey as CoreEmergencyKey, NewAccount as CoreNew, UnlockedAccount,
 };
+use passauth_core::pin;
 use passauth_core::send::{self, SendContentKey, SendField, SendKey};
 use passauth_core::{Error, device_login, export, generator, import, manifest, opaque, totp};
 use serde::Serialize;
@@ -214,6 +215,17 @@ impl Account {
     ) -> R<String> {
         let prf = zeroize::Zeroizing::new(bytes(&prf)?);
         self.0.seal_for_device(&prf).map_err(js_err)
+    }
+
+    /// Set a PIN for this browser (the extension's PIN unlock that survives a restart): new
+    /// random values every time. Slow (Argon2id, 128 MiB). `PinAttempt` opens the copy.
+    #[wasm_bindgen(js_name = pinSetup)]
+    pub fn pin_setup(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] pin: JsValue,
+    ) -> R<PinSetup> {
+        let pin = zeroize::Zeroizing::new(string(pin)?);
+        self.0.pin_setup(&pin).map(PinSetup).map_err(js_err)
     }
 
     /// Whether `bundle` (the server's account bundle object) is this account's own: its `account_id` is this
@@ -1173,6 +1185,81 @@ pub fn account_from_device(
     passauth_core::keys::open_for_device(&account_id, &prf, &sealed)
         .map(Account)
         .map_err(js_err)
+}
+
+/// What `Account.pinSetup` made, all base64url. Send `auth` and `share` to the server and
+/// store neither; keep `salt`, `secret` and `sealed` in this browser and send none of them.
+#[wasm_bindgen]
+pub struct PinSetup(pin::PinSetup);
+
+#[wasm_bindgen]
+impl PinSetup {
+    #[wasm_bindgen(getter)]
+    pub fn salt(&self) -> String {
+        self.0.salt.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn secret(&self) -> String {
+        self.0.secret.to_string()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn auth(&self) -> String {
+        self.0.auth.to_string()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn share(&self) -> String {
+        self.0.share.to_string()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn sealed(&self) -> String {
+        self.0.sealed.clone()
+    }
+}
+
+/// One try of a PIN set with `Account.pinSetup`: send `auth` to the server, then `open` the
+/// stored copy with the share it answers. What the PIN derives stays in WASM memory.
+#[wasm_bindgen]
+pub struct PinAttempt(pin::PinAttempt);
+
+#[wasm_bindgen]
+impl PinAttempt {
+    /// `salt` and `secret` as stored; the bundle's account id. Slow (Argon2id, 128 MiB).
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        #[wasm_bindgen(unchecked_param_type = "string")] pin: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] salt: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] secret: JsValue,
+        #[wasm_bindgen(js_name = "accountId", unchecked_param_type = "string")] account_id: JsValue,
+    ) -> R<PinAttempt> {
+        let pin = zeroize::Zeroizing::new(string(pin)?);
+        let salt = string(salt)?;
+        let secret = zeroize::Zeroizing::new(string(secret)?);
+        let account_id = string(account_id)?;
+        pin::PinAttempt::new(&pin, &salt, &secret, &account_id)
+            .map(Self)
+            .map_err(js_err)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn auth(&self) -> String {
+        self.0.auth().to_string()
+    }
+
+    /// Throws `decrypt_failed` when the copy doesn't open. Refuse the result unless its
+    /// `matchesBundle` accepts the account's bundle.
+    pub fn open(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] share: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] sealed: JsValue,
+    ) -> R<Account> {
+        let share = zeroize::Zeroizing::new(string(share)?);
+        let sealed = string(sealed)?;
+        self.0.open(&share, &sealed).map(Account).map_err(js_err)
+    }
 }
 
 /// Restore an unlocked account from [`Account::to_session_bytes`].

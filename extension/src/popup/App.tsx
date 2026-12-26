@@ -593,7 +593,7 @@ function Login({ state, onDone }: { state: PopupState; onDone: (note?: StartNote
 }
 
 /**
- * Unlock with quick unlock (first, when it is set up), the PIN (when one is set for this browser session) or the master
+ * Unlock with quick unlock (first, when it is set up), the PIN (when one is set) or the master
  * password, which always works. `askDevice`: this window was opened for quick unlock, so its prompt starts once by itself.
  */
 function Unlock({ state, askDevice, onDeviceAsked, onDone }: { state: PopupState; askDevice: boolean; onDeviceAsked: () => void; onDone: (note?: StartNote, withPassword?: boolean) => void }) {
@@ -742,7 +742,7 @@ function Unlock({ state, askDevice, onDeviceAsked, onDone }: { state: PopupState
               autoFocus
             />
             <span id="pin-help" className="field-hint">
-              The PIN you set for this browser session.
+              {state.pinKept ? "The PIN you set for this browser." : "The PIN you set for this browser session."}
             </span>
           </label>
           <ErrorText error={error} />

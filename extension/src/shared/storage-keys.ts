@@ -44,6 +44,13 @@ export const PIN_HINT_KEY = "pinHintDone";
 export const DEVICE_UNLOCK_PREFIX = "deviceUnlock:";
 
 /**
+ * chrome.storage.local: an account's keys sealed for PIN unlock after a browser restart (`pinUnlock:<account>`,
+ * background/storage.ts `PinRecord`). Opens only with the PIN and what the server gives back for a right PIN. Removed
+ * when the session ends (background/pin.ts).
+ */
+export const PIN_UNLOCK_PREFIX = "pinUnlock:";
+
+/**
  * chrome.storage.session: an account's sign-ins on other devices waiting for its approval (`signInRequests:<account>`,
  * written by background/sign-in-requests.ts while it is unlocked); the toolbar badge and an open popup follow it.
  */

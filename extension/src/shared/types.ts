@@ -66,8 +66,12 @@ export interface PopupState {
   neverSave: string[];
   /** Sites (base domains) where PassAuth hides its inline menu and fill entries. */
   hiddenSites: string[];
-  /** A PIN-wrapped copy of the active account's keys is in this browser session: the lock screen offers "Unlock with PIN". */
+  /** A PIN can unlock the active account (the copy of this browser session or the record on disk): the lock screen offers "Unlock with PIN". */
   pinUnlock?: boolean;
+  /** That PIN also works after a browser restart (there is a usable record on disk). */
+  pinKept?: boolean;
+  /** Only while unlocked: whether the server can keep a PIN working after a restart (feature `pin_unlock`; absent: not known). */
+  pinKeepable?: boolean;
   /** Quick unlock is set up for the active account and can be used (background/device-unlock.ts). */
   deviceUnlock?: DeviceUnlockInfo;
   /** The server requires two-step login and this account has no method yet (403 `two_step_required`): the popup says so instead of the vault. */
@@ -606,7 +610,7 @@ export interface InlineItems {
 export interface PasskeyRequestInfo {
   /**
    * PassAuth is locked: the window asks to unlock first, and nothing else here says anything about the vault (no
-   * candidates, no icon, not whether there is a passkey). `pin`: a PIN is set for this browser session; `secretKey`: the
+   * candidates, no icon, not whether there is a passkey). `pin`: a PIN can unlock it; `secretKey`: the
    * account's Secret Key isn't kept here and is asked for too; `deviceUnlock`: quick unlock is set up.
    */
   unlock?: { email: string; pin: boolean; secretKey: boolean; deviceUnlock?: DeviceUnlockInfo };

@@ -21,6 +21,7 @@ pub mod keys;
 pub mod manifest;
 pub mod opaque;
 pub mod passkey;
+pub mod pin;
 pub mod send;
 pub mod sharing;
 pub mod site;

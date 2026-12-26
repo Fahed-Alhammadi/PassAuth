@@ -138,7 +138,7 @@ docker compose pull
 docker compose up -d
 ```
 
-The image line ends in `:latest`, so this always brings you to the newest release. To stay on one version, write it instead, e.g. `ghcr.io/fahed-alhammadi/passauth:0.23.0`. Database changes are applied automatically when the new version starts, so [back up](#back-up) first. Read the **Before you update** notes in the [changelog](../CHANGELOG.md) first: they say when a setting has to change before the update.
+The image line ends in `:latest`, so this always brings you to the newest release. To stay on one version, write it instead, e.g. `ghcr.io/fahed-alhammadi/passauth:0.24.0`. Database changes are applied automatically when the new version starts, so [back up](#back-up) first. Read the **Before you update** notes in the [changelog](../CHANGELOG.md) first: they say when a setting has to change before the update.
 
 Going back to an older version doesn't work once a newer one has upgraded the database: the older server refuses to start and says why. Start the newer version again, or restore the backup you made before upgrading.
 
@@ -188,7 +188,7 @@ This writes a consistent copy into `./data` and never overwrites a file, plus a 
 
 Or stop the container (`docker compose stop`), copy the `data` folder, and start it again.
 
-To restore: stop the container, replace `data/passauth.db` with the backup and `data/attachments` with its `.attachments` folder (delete any `passauth.db-wal` and `passauth.db-shm` next to it), give everything to the user PassAuth runs as with `sudo chown -R 1000:1000 ./data` (your `PUID:PGID`), and start it again. After a restore from a `backup` copy, every app downloads its vaults in full once. After restoring a backup made any other way (a copied `data` folder, `pg_dump`), run this once before starting PassAuth, so apps don't trust what they synced after the backup was made:
+To restore: stop the container, replace `data/passauth.db` with the backup and `data/attachments` with its `.attachments` folder (delete any `passauth.db-wal` and `passauth.db-shm` next to it), give everything to the user PassAuth runs as with `sudo chown -R 1000:1000 ./data` (your `PUID:PGID`), and start it again. After a restore from a `backup` copy, every app downloads its vaults in full once, and people set the PIN of their browser extension again (the copy leaves PINs out, so used-up tries don't come back). After restoring a backup made any other way (a copied `data` folder, `pg_dump`), run this once before starting PassAuth, so apps don't trust what they synced after the backup was made and old PINs of the browser extension are gone:
 
 ```bash
 docker compose run --rm passauth reset-sync

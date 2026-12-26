@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { vi } from "vitest";
 import type * as Core from "../src/wasm/passauth_core";
 import { defaults } from "./fake-server";
+import { fromB64u, toB64u } from "./helpers";
 import { loadManifests, manifestKey } from "./manifest-key";
 
 /** Knobs a test turns: hold `init` open, count calls. */
@@ -26,13 +27,58 @@ export const control = {
   restored: 0,
   /** Account.rewrap calls (PIN copies made). */
   rewrapped: 0,
+  /** PIN tries made with a kept record (`PinAttempt`). */
+  pinAttempts: 0,
   /** The account id every fake account authenticates as (the fake server's user). */
   userId: "u-1",
+  /** The account id its bundles name (the fake server's bundle): what a PIN's values are bound to. */
+  accountId: "acc-1",
   /** A bundle with this `account_id` isn't one the fake account authenticates (`matchesBundle`: false). */
   foreignAccountId: "acc-foreign",
 };
 
 let seq = 0;
+
+/** 32 bytes made from `parts` (base64url), the same for the same parts: enough for a stand-in, no real key derivation. */
+function digest(...parts: string[]): string {
+  const out = new Uint8Array(32);
+  let h = 0x811c9dc5;
+  const text = JSON.stringify(parts);
+  for (let i = 0; i < 32; i++) {
+    for (const c of `${i}${text}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+    out[i] = h >>> 24;
+  }
+  return toB64u(out);
+}
+const random = (n: number) => toB64u(crypto.getRandomValues(new Uint8Array(n)));
+const pinAuth = (pin: string, salt: string, secret: string, accountId: string) => digest("auth", pin, salt, secret, accountId);
+const pinKey = (pin: string, salt: string, secret: string, share: string, accountId: string) => digest("key", pin, salt, secret, share, accountId);
+
+/** What the core refuses before it derives anything. */
+function checkPinInput(pin: string, ...sized: [string, number][]) {
+  if (!/^\d{6,64}$/.test(pin) || sized.some(([v, n]) => fromB64u(v).length !== n)) throw new Error("invalid_input");
+}
+
+/** A PIN try, as the core makes it: `auth` for the server, `open` with the server's share. */
+export class FakePinAttempt {
+  readonly auth: string;
+  constructor(
+    private pin: string,
+    private salt: string,
+    private secret: string,
+    private accountId: string,
+  ) {
+    checkPinInput(pin, [salt, 16], [secret, 32]);
+    control.pinAttempts++;
+    this.auth = pinAuth(pin, salt, secret, accountId);
+  }
+  open(share: string, sealed: string) {
+    if (fromB64u(share).length !== 32) throw new Error("invalid_input");
+    if (sealed !== `pin:${control.userId}:${pinKey(this.pin, this.salt, this.secret, share, this.accountId)}`) throw new Error("decrypt_failed");
+    return new FakeAccount();
+  }
+  free() {}
+}
 
 const revOf = (item: unknown): number => {
   const r = (item as { rev?: unknown } | null)?.rev;
@@ -148,6 +194,13 @@ export class FakeAccount {
   /** Quick unlock: like the core, opens only with the same secret (`accountFromDevice`). */
   sealForDevice(prf: Uint8Array) {
     return `device:${control.userId}:${btoa(String.fromCharCode(...prf))}`;
+  }
+  /** PIN unlock that survives a restart: like the core, new random values each time; `PinAttempt` opens it. */
+  pinSetup(pin: string) {
+    checkPinInput(pin);
+    const [salt, secret, share] = [random(16), random(32), random(32)];
+    const id = control.accountId;
+    return { salt, secret, share, auth: pinAuth(pin, salt, secret, id), sealed: `pin:${control.userId}:${pinKey(pin, salt, secret, share, id)}`, free() {} };
   }
   openVaultKey(_id: string, wrapped: string, _kind: string, _keyEpoch?: number, _legacyAllowed?: boolean) {
     return new FakeVaultKey(wrapped);
@@ -282,6 +335,7 @@ export async function module() {
       if (sealed !== `device:${control.userId}:${btoa(String.fromCharCode(...prf))}`) throw new Error("decrypt_failed");
       return new FakeAccount();
     }),
+    PinAttempt: FakePinAttempt,
     deriveMasterKeys: vi.fn((password: string, secretKey: string | null | undefined) => new FakeMaster(password, secretKey)),
     opaqueLoginStart: vi.fn(() => ({ message: "start", state: new Uint8Array([0]) })),
     opaqueLoginFinish: vi.fn(() => "finish"),

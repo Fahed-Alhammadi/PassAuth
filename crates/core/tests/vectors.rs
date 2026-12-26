@@ -958,6 +958,34 @@ fn device_unlock_vectors() {
     );
 }
 
+/// The `pinUnlock` section: the proof for the server and a copy sealed by the generator (the PIN's
+/// fixed cost, both derivations and the layout pinned).
+#[test]
+fn pin_unlock_vectors() {
+    use passauth_core::pin::PinAttempt;
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/vectors.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let d = &v["pinUnlock"];
+    let attempt = PinAttempt::new(
+        str_of(d, "pin"),
+        str_of(d, "salt"),
+        str_of(d, "secret"),
+        str_of(d, "accountId"),
+    )
+    .unwrap();
+    assert_eq!(attempt.auth().as_str(), str_of(d, "auth"));
+    let account = attempt
+        .open(str_of(d, "share"), str_of(d, "sealed"))
+        .unwrap();
+    let session = unb64(str_of(d, "sessionBytes")).unwrap();
+    assert_eq!(account.account_key.as_bytes()[..], session[..32]);
+    let secret: [u8; 32] = session[32..].try_into().unwrap();
+    assert_eq!(
+        account.keypair.public_bytes(),
+        KeyPair::from_secret_bytes(secret).public_bytes()
+    );
+}
+
 /// The `vaultManifest` section natively: the keys through the fixture's account wraps, every
 /// term, the sum, the links, every verdict (with what the device remembers and the log),
 /// every write and every start, and the rows no entry point may count.

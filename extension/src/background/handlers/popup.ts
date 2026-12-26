@@ -266,8 +266,11 @@ export const popupHandlers = {
       // Again after saving: a new timeout length applies from now.
       await touch(true);
       await vault.persistForNever();
-      // Quick unlock goes too (with "Never": in `persistForNever`), after the setting is stored: a setup that finishes now sees it.
-      if (patch.timeoutAction === "logout") await deviceUnlocks.removeAll();
+      // Quick unlock and what a PIN opens after a restart go too (with "Never": in `persistForNever`), after the setting is stored: a setup that finishes now sees it.
+      if (patch.timeoutAction === "logout") {
+        await deviceUnlocks.removeAll();
+        await vault.endPinRecords();
+      }
       return written?.settings ?? getSettings();
     },
   },

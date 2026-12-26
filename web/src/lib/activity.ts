@@ -326,6 +326,17 @@ export function describeEvent(e: ActivityEvent, ctx: DescribeContext): EventText
       return { text: `${S} added a security key for two-step login`, detail: d.recovery_codes === true ? "New recovery codes were made." : undefined };
     case "account.security_key_removed":
       return { text: `${S} removed a security key from two-step login` };
+    case "account.pin_enabled":
+      return { text: `${S} turned on PIN unlock in the browser extension` };
+    case "account.pin_disabled":
+      return { text: `${S} turned off PIN unlock in the browser extension` };
+    // No actor: whoever typed them didn't prove to be the account's owner.
+    case "account.pin_locked":
+      return {
+        text: `PIN unlock was turned off for ${accountRef(e, ctx)}`,
+        detail: "Too many wrong PINs in the browser extension. The master password is needed there now.",
+        tone: "warn",
+      };
 
     // ---------------------------------------------------------- sign-ins
     case "auth.signed_in":
@@ -646,6 +657,9 @@ export const EVENT_TYPES: { category: string; label: string; types: [type: strin
       ["account.recovery_codes_created", "Recovery codes made"],
       ["account.security_key_added", "Security key added"],
       ["account.security_key_removed", "Security key removed"],
+      ["account.pin_enabled", "PIN unlock turned on"],
+      ["account.pin_disabled", "PIN unlock turned off"],
+      ["account.pin_locked", "PIN unlock turned off after wrong PINs"],
     ],
   },
   {

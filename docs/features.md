@@ -17,6 +17,8 @@ The full list of what PassAuth does, and [what it doesn't do](#known-limitations
 - A profile picture that is encrypted like your items, so the server can't see it
 - Unlock the browser extension with your computer's fingerprint, face or device PIN check, if you turn it on (Chrome, Edge and Brave;
   Firefox and Safari don't offer it to extensions, a PIN works there)
+- Or unlock the extension with a PIN of 6 or more digits, also after a browser restart. Your server counts the wrong tries and turns the PIN
+  off after 5, so a copied browser profile can't be used to guess it (extension 0.22 and server 0.24 or later)
 - Several accounts in the extension and the phone apps, up to five, on the same or different servers. AutoFill on iPhone and iPad uses the account that is active in the app
 
 ## Filling and saving
@@ -99,7 +101,8 @@ Every setting is explained in [Self-hosting](SELF_HOSTING.md).
 ### What the server can see
 
 Your email address (and the ones you had before), the name you add, how many items you have, their types and when they change, which vaults you share and with whom,
-your IP address when a device connects, and the websites whose icons you ask it to fetch (icons can be turned off).
+your IP address when a device connects, the websites whose icons you ask it to fetch (icons can be turned off),
+and whether a browser has a PIN set and when that PIN is used after a restart (never the PIN).
 
 The full design, with the limits it accepts on purpose, is in [Architecture](ARCHITECTURE.md).
 

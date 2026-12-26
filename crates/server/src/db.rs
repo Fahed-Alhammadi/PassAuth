@@ -178,6 +178,7 @@ const MIGRATIONS: &[(i64, &[&str])] = &[
     (20, SCHEMA_V20),
     (21, SCHEMA_V21),
     (22, SCHEMA_V22),
+    (23, SCHEMA_V23),
 ];
 
 /// Server-wide settings the admin can change at runtime (override the env defaults).
@@ -591,6 +592,24 @@ const SCHEMA_V22: &[&str] = &[
         PRIMARY KEY (rekey_id, item_id))",
 ];
 
+/// PIN unlock that survives a browser restart (`pin_unlock.rs`): one row per session,
+/// deleted with it by the database itself. `auth_hash`: SHA-256 of the proof of the PIN,
+/// `share`: the server's part of the key, given out only for the right proof;
+/// `failures`: wrong proofs since the last right one, `failures_total`: all of them.
+const SCHEMA_V23: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS pin_unlocks (
+        session_id TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+        id TEXT NOT NULL UNIQUE,
+        user_id TEXT NOT NULL,
+        auth_hash TEXT NOT NULL,
+        share TEXT NOT NULL,
+        failures BIGINT NOT NULL,
+        failures_total BIGINT NOT NULL,
+        created_at BIGINT NOT NULL,
+        used_at BIGINT)",
+    "CREATE INDEX IF NOT EXISTS pin_unlocks_user ON pin_unlocks (user_id)",
+];
+
 /// Migration 12: the ids of vaults deleted before it, as far as the database still
 /// names them (their activity log above all), go into `vault_ids` too.
 pub(crate) const RETIRE_KNOWN_VAULT_IDS: &str = "INSERT INTO vault_ids (id, created_at)
@@ -975,6 +994,10 @@ pub async fn backup(
         Ok(_) => forget_sync_generation(&path).await,
         Err(e) => Err(e),
     };
+    let done = match done {
+        Ok(()) => leave_out_pins(&path).await,
+        Err(e) => Err(e),
+    };
     let copied = match done {
         Ok(()) => copy_attachments(&path, attachments, target).await,
         Err(e) => Err(e),
@@ -1088,5 +1111,41 @@ async fn forget_sync_generation(copy: &str) -> Result<()> {
         .await
         .context("updating the backup copy")?;
     conn.close().await?;
+    Ok(())
+}
+
+/// Leave every PIN unlock out of a backup copy: restoring it would bring back used-up
+/// tries and PINs turned off since. SQLite overwrites what it deletes, so no share stays
+/// in free pages of the copy.
+async fn leave_out_pins(copy: &str) -> Result<()> {
+    use sqlx::{ConnectOptions, Connection};
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(copy)
+        .connect()
+        .await
+        .context("opening the backup copy")?;
+    // A database the server hasn't migrated yet has no PINs.
+    let table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pin_unlocks'",
+    )
+    .fetch_one(&mut conn)
+    .await?;
+    if table > 0 {
+        for stmt in ["PRAGMA secure_delete = ON", "DELETE FROM pin_unlocks"] {
+            sqlx::query(stmt)
+                .execute(&mut conn)
+                .await
+                .context("updating the backup copy")?;
+        }
+    }
+    conn.close().await?;
+    Ok(())
+}
+
+/// What a restored database must not carry on with (`reset-sync`): the sync generation,
+/// and the PIN unlocks with their counts from before.
+pub async fn after_restore(db: &Db) -> Result<()> {
+    delete_secret(db, crate::state::SYNC_GENERATION).await?;
+    sqlx::query("DELETE FROM pin_unlocks").execute(db).await?;
     Ok(())
 }

@@ -58,6 +58,9 @@ pub mod code {
     pub const EMAIL_DOMAIN_NOT_ALLOWED: &str = "email_domain_not_allowed";
     /// 409: the account already keeps as many former addresses as it can.
     pub const FORMER_EMAILS_FULL: &str = "former_emails_full";
+    /// 404: PIN unlock isn't on for this session (never set, replaced, turned off, or
+    /// deleted after too many wrong PINs).
+    pub const PIN_OFF: &str = "pin_off";
     /// 409: the user's last own vault can't be deleted.
     pub const LAST_VAULT: &str = "last_vault";
     /// 409: the two-step method is already on.

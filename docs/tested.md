@@ -21,7 +21,7 @@ The dependencies are checked for known security problems when they change, and o
 
 ## By hand
 
-For the current versions (server 0.23.0, extension 0.21.0, desktop 0.21.0, iPhone and iPad 0.19.0, Android 0.18.0), on development builds
+For server 0.23.0, extension 0.21.0 and the current apps (desktop 0.21.0, iPhone and iPad 0.19.0, Android 0.18.0), on development builds
 made just before the release (2026-12-25 and 26):
 
 - **Server update** from 0.22.1, on SQLite and on PostgreSQL, with 3 accounts and 309 items of every kind, a shared vault, files, Sends,
@@ -45,6 +45,12 @@ made just before the release (2026-12-25 and 26):
 - **Android** as a release build on an Android 15 emulator, also with a vault of 70 MB, and updated from 0.17.1 with changes that still
   waited. On Android 17 only starting, signing in, opening an item and locking
 - **iPhone and iPad** in the simulator, with AutoFill in Safari there: filling a login and its code, and saving a new password
+
+For server 0.24.0 and extension 0.22.0 (2026-12-27), a release with one new feature, only that feature was tried by hand:
+
+- **PIN after a browser restart**, in Firefox and Chromium with test servers: set a PIN, close the browser, open it again and unlock. Also with
+  the server switched off, with 5 wrong PINs and a restart in between, and with server 0.23.0, where the PIN still ends with the browser
+- **Server update** of an empty test account from 0.23.0, and a backup, which leaves the PINs out
 
 Earlier, and not repeated for this version:
 

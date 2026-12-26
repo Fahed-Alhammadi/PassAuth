@@ -15,6 +15,7 @@ mod icons;
 mod logging;
 mod mail;
 mod passkeys;
+mod pin_unlock;
 mod policies;
 mod pool;
 mod privileges;
@@ -626,7 +627,8 @@ const API_VERSION: u32 = 2;
 /// `send_v2`: Sends keep `owner_content_key`, so apps may encrypt a Send with its
 /// password; `vault_manifest`: vaults may carry a manifest, see `vault/manifest.rs`;
 /// `email_change`: an account can change its email address, see `email_change.rs`;
-/// `staged_rekey`: a vault key can be replaced in parts, see `vault/rekey.rs`), plus
+/// `staged_rekey`: a vault key can be replaced in parts, see `vault/rekey.rs`;
+/// `pin_unlock`: the server guards a PIN of the extension, see `pin_unlock.rs`), plus
 /// `breach_check` while the admin allows it, `item_history` while the admin
 /// keeps item versions (`item_versions_kept` above 0), `sends` while Send is on,
 /// `attachments` while attachments are on and have a folder, `emergency_access`
@@ -652,6 +654,7 @@ const FEATURES: &[&str] = &[
     "vault_manifest",
     "email_change",
     "staged_rekey",
+    "pin_unlock",
 ];
 
 async fn public_config(State(state): State<AppState>) -> Json<Value> {
@@ -713,13 +716,14 @@ async fn public_config(State(state): State<AppState>) -> Json<Value> {
 /// `docker compose run --rm passauth reset-sync`, after restoring a database
 /// backup made some other way than `backup` (pg_dump, a file copy):
 /// every app's sync cursor names a newer database, so make them all fetch their
-/// vaults in full once. The server picks the new generation up when it starts.
+/// vaults in full once. The server picks the new generation up when it starts. PIN
+/// unlocks go too: the backup would bring used-up tries back.
 async fn reset_sync() -> Result<()> {
     let config = Config::from_env()?;
     let db = db::connect(&config.database_url, 1).await?;
-    db::delete_secret(&db, state::SYNC_GENERATION).await?;
+    db::after_restore(&db).await?;
     println!(
-        "Done. When the server starts, every app fetches its vaults in full at its next sync."
+        "Done. When the server starts, every app fetches its vaults in full at its next sync. PINs of the browser extension must be set again."
     );
     Ok(())
 }

@@ -67,6 +67,7 @@ pub fn routes() -> Router<AppState> {
         )
         .merge(crate::signing::routes())
         .merge(crate::email_change::routes())
+        .merge(crate::pin_unlock::routes())
 }
 
 fn reauth_header(headers: &HeaderMap) -> Option<&str> {
@@ -313,11 +314,17 @@ async fn keys_finish(
     .bind(&user.user_id)
     .execute(&mut *tx)
     .await?;
-    // An email change started with the old password goes with it.
-    sqlx::query("DELETE FROM email_changes WHERE user_id = $1")
-        .bind(&user.user_id)
-        .execute(&mut *tx)
-        .await?;
+    // An email change started with the old password goes with it, and so does a PIN set
+    // with it, this session's too.
+    for stmt in [
+        "DELETE FROM email_changes WHERE user_id = $1",
+        "DELETE FROM pin_unlocks WHERE user_id = $1",
+    ] {
+        sqlx::query(stmt)
+            .bind(&user.user_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     // Like the other sessions: no sign-in request still waiting becomes one.
     crate::auth_requests::cancel_open(&mut tx, &user.user_id).await?;
     // `/sync` carries the bundle.
@@ -997,6 +1004,7 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
         "DELETE FROM auth_requests WHERE user_id = $1",
         "DELETE FROM email_changes WHERE user_id = $1",
         "DELETE FROM former_emails WHERE user_id = $1",
+        "DELETE FROM pin_unlocks WHERE user_id = $1",
         // Its re-encrypted items go with the sweeper (`vault/rekey.rs`).
         "DELETE FROM vault_rekeys WHERE user_id = $1",
     ] {

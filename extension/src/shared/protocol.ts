@@ -150,8 +150,8 @@ export interface PopupApi {
   "saves:answer": Rpc<{ id: string; accept: "save" | "never" | "dismiss"; target?: string }, PopupSaveAnswer>;
   /** Right after an unlock: finish a fill that waited for it (right-click "Unlock to fill…", the fill shortcut). */
   afterUnlock: Rpc<None, AfterUnlock>;
-  /** "Unlock with a PIN" for this browser session; `password`: the master password, checked first. */
-  "pin:set": Rpc<{ pin: string; password: string }, void>;
+  /** "Unlock with a PIN"; `password`: the master password, checked first. `kept`: also after a browser restart. */
+  "pin:set": Rpc<{ pin: string; password: string }, { kept: boolean }>;
   "pin:unlock": Rpc<{ pin: string }, PinUnlockResult>;
   /** Turn PIN unlock off (the PIN-wrapped keys are deleted). */
   "pin:remove": Rpc<None, void>;

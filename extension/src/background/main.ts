@@ -30,7 +30,7 @@ import { noteTwoStepRequired, replaceSystemLock } from "./policies";
 import { onMessage } from "./router";
 import { dropSavesLogged, forgetTab as forgetSaves, setSavesChangedHandler, onTabUpdated as showPendingSave } from "./save-prompt";
 import { forgetSignInRequests, refreshSignInRequests } from "./sign-in-requests";
-import { deviceUnlocks } from "./storage";
+import { deviceUnlocks, pinRecords } from "./storage";
 import { keyWaitOver, lockCheck, onAlarm, onBrowserStart, onConnect, onIdleState, popupGone } from "./timeout";
 import { endKeySignIn, onKeyTabUpdated, onKeyWindowGone, resetKeySignIn, setKeySignInFinisher, setKeyWaitOverHandler } from "./two-step-key";
 import * as vault from "./vault";
@@ -46,8 +46,9 @@ restrictLocal();
 // Data stored by older versions is moved once (reads wait for it); after that this is one read per worker start.
 void migrate();
 
-// Quick unlock copies that should be gone (a worker stopped halfway through a sign-out or a change of the settings).
+// Quick unlock copies and PIN records that should be gone (a worker stopped halfway through a sign-out or a change of the settings).
 void deviceUnlocks.prune().catch(logged("Removing old quick unlock copies"));
+void pinRecords.prune().catch(logged("Removing old PIN records"));
 
 // "On system lock" in a browser that never says so: a timed lock instead, with its timer (policies.ts).
 void replaceSystemLock().then((changed) => (changed ? touch(true) : undefined), logged("Replacing the vault timeout on system lock"));

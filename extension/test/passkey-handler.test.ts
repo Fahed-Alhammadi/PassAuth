@@ -542,6 +542,19 @@ test("locked, with quick unlock set up: the unlock step carries it, and not with
   await decide(id!, false);
 });
 
+test("locked, with a PIN kept on disk only (after a browser restart): the unlock step offers it, and not with a setting that ends it", async () => {
+  await withPasskey();
+  await lock();
+  await chrome.storage.local.set({ "pinUnlock:a1": { v: 1, id: "row-1", salt: "A".repeat(22), secret: "A".repeat(43), sealed: "s", wrappedAccountKey: "w" } });
+  expect(await chrome.storage.session.get("pin:a1")).toStrictEqual({});
+  const { id } = await signIn(++tab, true);
+  expect((await pendingRequest(id!))?.unlock).toStrictEqual({ email: "alex@example.com", pin: true, secretKey: false });
+  await chrome.storage.local.set({ settings: { timeoutAction: "logout" } });
+  expect((await pendingRequest(id!))?.unlock).toStrictEqual({ email: "alex@example.com", pin: false, secretKey: false });
+  await chrome.storage.local.remove(["settings", "pinUnlock:a1"]);
+  await decide(id!, false);
+});
+
 test("locked: without a passkey for the site the unlock step is the same, and the browser takes over after it", async () => {
   await withPasskey();
   await lock();

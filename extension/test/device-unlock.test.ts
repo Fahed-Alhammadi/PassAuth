@@ -3,7 +3,7 @@
 // ends the session or makes new account keys, and never winning over a lock or sign-out that happens meanwhile.
 
 import { beforeEach, expect, test, vi } from "vitest";
-import { type FakeChrome, FakeEvent, installChrome } from "./chrome";
+import { type FakeChrome, FakeEvent, installChrome, interruptedAt } from "./chrome";
 import { accountRecord, type FakeServer, fakeServer } from "./fake-server";
 import { deferred, expectReject } from "./helpers";
 
@@ -283,36 +283,7 @@ const ENDS = {
   "turning it off": () => removeDevice(),
 };
 
-/**
- * Run `work` and, right when its `k`-th storage access answers (the moment it waits), start `event` and give it time.
- * Resolves with what came of the work and whether the event was reached.
- */
-async function interrupted<T>(k: number, work: () => Promise<T>, event: () => Promise<unknown>): Promise<{ result: T | "refused"; reached: boolean }> {
-  let calls = 0;
-  let over = false;
-  let ending: Promise<unknown> | undefined;
-  const areas = [fake.local, fake.session].map((area) => ({ area, was: { get: area.get, set: area.set, remove: area.remove } }));
-  for (const { area, was } of areas) {
-    for (const name of ["get", "set", "remove"] as const) {
-      area[name] = (async (arg: never) => {
-        const answer = await (was[name] as (this: unknown, arg: never) => Promise<unknown>).call(area, arg);
-        if (++calls === k && !over) {
-          for (const a of areas) Object.assign(a.area, a.was);
-          ending = event().catch(() => {});
-          // (Not until it is done: it may wait for the storage queue the work is holding.)
-          await Promise.race([ending, settle(20)]);
-        }
-        return answer;
-      }) as never;
-    }
-  }
-  const result = await work().catch(() => "refused" as const);
-  over = true;
-  for (const a of areas) Object.assign(a.area, a.was);
-  await ending;
-  await settle(5);
-  return { result, reached: !!ending };
-}
+const interrupted = <T>(k: number, work: () => Promise<T>, event: () => Promise<unknown>) => interruptedAt(fake, k, work, event);
 const nothingOpen = async (at: string) => {
   expect(vault.owner().id, at).toBe("");
   expect(keysHeld(), at).toStrictEqual([]);

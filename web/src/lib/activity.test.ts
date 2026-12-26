@@ -21,6 +21,9 @@ const SERVER_TYPES = [
   "account.deleted",
   "account.identity_created",
   "account.password_changed",
+  "account.pin_disabled",
+  "account.pin_enabled",
+  "account.pin_locked",
   "account.email_changed",
   "account.recovery_codes_created",
   "account.security_key_added",
@@ -263,6 +266,11 @@ describe("describeEvent", () => {
     const stolen = ev("session.revoked", { actor: null, target_user: { id: ME, email: me.email }, data: { session: "s", reason: "refresh_token_reused" } });
     expect(describeEvent(stolen, account)).toMatchObject({ text: "A session of your account was signed out to protect it", tone: "warn" });
     expect(describeEvent(stolen, admin).detail).not.toContain("master password");
+    const pin = ev("account.pin_locked", { actor: null, target_user: { id: ME, email: me.email }, data: { session: "s" } });
+    expect(describeEvent(pin, account)).toMatchObject({ text: "PIN unlock was turned off for your account", tone: "warn" });
+    expect(describeEvent(pin, admin).text).toBe("PIN unlock was turned off for me@example.com");
+    expect(describeEvent(ev("account.pin_enabled"), account).text).toBe("You turned on PIN unlock in the browser extension");
+    expect(describeEvent(ev("account.pin_disabled", { actor: alex }), admin).text).toBe("alex@example.com turned off PIN unlock in the browser extension");
   });
 
   it("describes sign-ins with their second step", () => {

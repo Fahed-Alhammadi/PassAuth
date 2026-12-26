@@ -10,6 +10,19 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
+**The browser extension's PIN can keep working after a browser restart.**
+
+**Before you update:**
+
+- Make a backup first. This version changes the database (migration 23), and an older server can't open it afterwards. Going back needs that backup.
+
+**New**
+
+- The browser extension (0.22.0 or later) can unlock with its PIN after the browser was closed. The server helps: it holds one part of the key, gives it only for the right PIN and turns the PIN off after 5 wrong ones in a row, so a copied browser profile can't be used to guess the PIN. The server never gets the PIN and can't open a vault with its part. A PIN set earlier has to be turned off and set again once.
+- A PIN ends with its session: when you sign that browser out from another device, when the master password or Secret Key changes, and when an admin signs the user out or disables the account.
+- The activity log shows when a PIN was turned on or off, and when it was turned off after too many wrong ones.
+- `passauth-server backup` leaves these PINs out of the copy, and `reset-sync` removes them. After a restore, people set their PIN again.
+
 ## 0.23.0 (2026-12-26)
 
 **Change your email address, see emergency requests in the web vault, and remove people from very large vaults.**

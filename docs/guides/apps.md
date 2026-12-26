@@ -40,7 +40,10 @@ the new device.
 - The popup closes when you click elsewhere. To keep it open, use **Open in a window** at the top right: the window follows the tab
   you are on and stays open after filling.
 - Passwords you copied from the generator stay under **Recent** on the Generator page until PassAuth locks.
-- To unlock faster, set a PIN under **Settings → Account security**. It works until you close the browser.
+- To unlock faster, set a PIN under **Settings → Account security** (extension 0.22 or later with server 0.24 or later: it also works after
+  you restart the browser; before that, until you close it). Your server counts the wrong tries after a restart and turns the PIN off after 5,
+  so PassAuth must be able to reach it then; without the server, use your master password. With "When time is up" on **Sign out** the PIN ends
+  with the browser, and with "Lock after" on **Never** there is no PIN.
 - In Chrome, Edge and Brave you can also turn on **Unlock with fingerprint, face or device PIN** there. It keeps working after you
   restart the browser. PassAuth creates a passkey for this and tests it at once; if your computer or the place where you save the
   passkey can't do it, nothing is turned on. On a Mac, save it in iCloud Keychain or Passwords, not in PassAuth. Your master password

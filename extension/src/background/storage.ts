@@ -24,7 +24,7 @@
 import type { Bundle, SyncResponse } from "@web/lib/types";
 import { isFirefox, isSafari } from "../shared/browser";
 import { log, logged } from "../shared/log";
-import { AVATAR_OPEN_PREFIX, AVATAR_PREFIX, DEVICE_UNLOCK_PREFIX, OFFLINE_CHANGES_PREFIX } from "../shared/storage-keys";
+import { AVATAR_OPEN_PREFIX, AVATAR_PREFIX, DEVICE_UNLOCK_PREFIX, OFFLINE_CHANGES_PREFIX, PIN_UNLOCK_PREFIX } from "../shared/storage-keys";
 import type { Settings } from "../shared/types";
 import { forgetLastUsed } from "./last-used";
 import type { StoredSync } from "./sync-rules";
@@ -312,7 +312,7 @@ export const local = {
         Object.assign(patch, { secretKeys, rememberTokens });
       }
       // First: a worker stopped in the middle never leaves the sealed keys of an account that is gone.
-      await chrome.storage.local.remove(deviceUnlockKey(id));
+      await chrome.storage.local.remove([deviceUnlockKey(id), pinRecordKey(id)]);
       await chrome.storage.local.set(patch);
       await chrome.storage.local.remove([`${AVATAR_PREFIX}${id}`, `${OFFLINE_CHANGES_PREFIX}${id}`]);
       await chrome.storage.session.remove([`unlocked:${id}`, pinKey(id), `${AVATAR_OPEN_PREFIX}${id}`]);
@@ -415,7 +415,8 @@ export const pinsFloor = {
 
 /**
  * A PIN-wrapped copy of one account's keys (pin.ts). Only ever in chrome.storage.session: memory-only, readable by
- * PassAuth's own pages and worker (not content scripts), gone when the browser session ends; never on disk.
+ * PassAuth's own pages and worker (not content scripts), gone when the browser session ends; never on disk (what a PIN
+ * opens after a restart is a `PinRecord`).
  */
 export interface PinCopy {
   /** The account bundle with its Account Key re-wrapped under a key the core derives from the PIN (Argon2id, its own salt). */
@@ -478,6 +479,9 @@ const deviceUnlockKey = (id: string) => `${DEVICE_UNLOCK_PREFIX}${id}`;
 
 const filled = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
+/** `n` bytes as base64url without padding. */
+export const isBytes = (v: unknown, n: number): v is string => typeof v === "string" && v.length === Math.ceil((n * 4) / 3) && /^[A-Za-z0-9_-]+$/.test(v);
+
 /** A stored copy with exactly the known shape; anything else counts as none. */
 const readDeviceUnlock = async (id: string): Promise<DeviceUnlock | null> => {
   const c = (await chrome.storage.local.get(deviceUnlockKey(id)))[deviceUnlockKey(id)] as Partial<DeviceUnlock> | null | undefined;
@@ -486,43 +490,90 @@ const readDeviceUnlock = async (id: string): Promise<DeviceUnlock | null> => {
     : null;
 };
 
-/** Every quick unlock copy's key in storage, whatever it holds. */
-async function deviceUnlockKeys(): Promise<string[]> {
-  // Chrome 130 lists the keys alone.
-  const area = chrome.storage.local as typeof chrome.storage.local & { getKeys?: () => Promise<string[]> };
-  const keys = area.getKeys ? await area.getKeys() : Object.keys(await area.get(null));
-  return keys.filter((k) => k.startsWith(DEVICE_UNLOCK_PREFIX));
+/**
+ * PIN unlock that survives a browser restart (pin.ts), in chrome.storage.local: one account's keys sealed under a key
+ * the core derives from the PIN, `secret` and a share only the server has. The server counts the tries, so this record
+ * alone can't be used to test a PIN. Never the PIN, the share or anything else derived from the PIN.
+ */
+export interface PinRecord {
+  v: 1;
+  /** The server's row for it (a new one each time a PIN is set). */
+  id: string;
+  /** 16 and 32 random bytes, base64url. */
+  salt: string;
+  secret: string;
+  /** The core's sealed keys. */
+  sealed: string;
+  /** The bundle's `wrapped_account_key` it was made under: every new master password or Secret Key makes another one. */
+  wrappedAccountKey: string;
 }
 
-/** Quick unlock copies per account. Changes go through the storage write queue, like the PIN copies: a removed one can't come back. */
-export const deviceUnlocks = {
-  get: async (id: string): Promise<DeviceUnlock | null> => (id ? readDeviceUnlock(id) : null),
-  /**
-   * Read-modify-write in the queue: `fn` gets the stored copy (or null) and the accounts and settings as they are in
-   * that same step; it returns the new copy, null to delete it, undefined to leave it. Resolves with what is stored afterwards.
-   */
-  update: (id: string, fn: (current: DeviceUnlock | null, now: LocalData) => DeviceUnlock | null | undefined): Promise<DeviceUnlock | null> =>
-    serial(async () => {
-      const current = await readDeviceUnlock(id);
-      const next = fn(current, await read());
-      if (next === undefined) return current;
-      if (next === null) await chrome.storage.local.remove(deviceUnlockKey(id));
-      else await chrome.storage.local.set({ [deviceUnlockKey(id)]: next });
-      return next;
-    }),
-  remove: (ids: string[]): Promise<void> => serial(() => chrome.storage.local.remove(ids.filter(Boolean).map(deviceUnlockKey))),
-  /** For every account (the timeout "Never" or the action "Sign out" was chosen). */
-  removeAll: (): Promise<void> => serial(async () => chrome.storage.local.remove(await deviceUnlockKeys())),
-  /** At worker start (the worker may have stopped halfway): the copies of accounts that are gone or signed out, and all of them with a setting that ends quick unlock. */
-  prune: (): Promise<void> =>
-    serial(async () => {
-      const keys = await deviceUnlockKeys();
-      if (!keys.length) return;
-      const { accounts, settings } = await read();
-      const old = keys.filter((k) => !quickUnlockAllowed(settings) || !accounts[k.slice(DEVICE_UNLOCK_PREFIX.length)]?.tokens);
-      if (old.length) await chrome.storage.local.remove(old);
-    }),
+/** Whether a PIN may be kept on disk: not with "Never" (nothing locks) and not with "Sign out" (the session it needs ends). In every browser. */
+export const pinOnDiskAllowed = (s: Pick<Settings, "vaultTimeout" | "timeoutAction">): boolean => s.vaultTimeout !== "never" && s.timeoutAction !== "logout";
+
+const pinRecordKey = (id: string) => `${PIN_UNLOCK_PREFIX}${id}`;
+
+const readPinRecord = async (id: string): Promise<PinRecord | null> => {
+  const c = (await chrome.storage.local.get(pinRecordKey(id)))[pinRecordKey(id)] as Partial<PinRecord> | null | undefined;
+  return c && typeof c === "object" && c.v === 1 && filled(c.id) && isBytes(c.salt, 16) && isBytes(c.secret, 32) && filled(c.sealed) && filled(c.wrappedAccountKey)
+    ? { v: 1, id: c.id, salt: c.salt, secret: c.secret, sealed: c.sealed, wrappedAccountKey: c.wrappedAccountKey }
+    : null;
 };
+
+/**
+ * One kind of sealed keys on disk, per account. Changes go through the storage write queue, like the PIN copies: a
+ * removed one can't come back. `allowed`: whether the settings let it exist.
+ */
+function diskCopies<T>(prefix: string, stored: (id: string) => Promise<T | null>, allowed: (s: Settings) => boolean) {
+  /** The key of every copy in storage, whatever it holds. */
+  const allKeys = async (): Promise<string[]> => {
+    // Chrome 130 lists the keys alone.
+    const area = chrome.storage.local as typeof chrome.storage.local & { getKeys?: () => Promise<string[]> };
+    const keys = area.getKeys ? await area.getKeys() : Object.keys(await area.get(null));
+    return keys.filter((k) => k.startsWith(prefix));
+  };
+  return {
+    get: async (id: string): Promise<T | null> => (id ? stored(id) : null),
+    /**
+     * Read-modify-write in the queue: `fn` gets the stored copy (or null) and the accounts and settings as they are in
+     * that same step; it returns the new copy, null to delete it, undefined to leave it. Resolves with what is stored afterwards.
+     */
+    update: (id: string, fn: (current: T | null, now: LocalData) => T | null | undefined): Promise<T | null> =>
+      serial(async () => {
+        const current = await stored(id);
+        const next = fn(current, await read());
+        if (next === undefined) return current;
+        if (next === null) await chrome.storage.local.remove(`${prefix}${id}`);
+        else await chrome.storage.local.set({ [`${prefix}${id}`]: next });
+        return next;
+      }),
+    remove: (ids: string[]): Promise<void> => serial(() => chrome.storage.local.remove(ids.filter(Boolean).map((id) => `${prefix}${id}`))),
+    /** For every account (signed out by the timeout, or a setting that ends it was chosen). */
+    removeAll: (): Promise<void> => serial(async () => chrome.storage.local.remove(await allKeys())),
+    /** At worker start (the worker may have stopped halfway): the copies of accounts that are gone or signed out, and all of them with a setting that ends them. */
+    prune: (): Promise<void> =>
+      serial(async () => {
+        const keys = await allKeys();
+        if (!keys.length) return;
+        const { accounts, settings } = await read();
+        const old = keys.filter((k) => !allowed(settings) || !accounts[k.slice(prefix.length)]?.tokens);
+        if (old.length) await chrome.storage.local.remove(old);
+      }),
+  };
+}
+
+/** Quick unlock copies per account. */
+export const deviceUnlocks = diskCopies(DEVICE_UNLOCK_PREFIX, readDeviceUnlock, quickUnlockAllowed);
+
+/** PIN records per account. */
+export const pinRecords = diskCopies(PIN_UNLOCK_PREFIX, readPinRecord, pinOnDiskAllowed);
+
+/** Whether a PIN can unlock account `id` now (`usable`: the copy in this browser session or the record on disk), and whether it still can after a restart (`kept`). */
+export async function pinWays(id: string, s: Settings): Promise<{ usable: boolean; kept: boolean }> {
+  if (s.vaultTimeout === "never") return { usable: false, kept: false };
+  const kept = pinOnDiskAllowed(s) && !!(await pinRecords.get(id));
+  return { usable: kept || !!(await pinCopies.get(id)), kept };
+}
 
 /** Short-lived state that must survive a service-worker restart (extension-private, memory-only). */
 export const scratch = {

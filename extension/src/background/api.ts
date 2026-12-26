@@ -34,7 +34,7 @@ export const REDIRECT_TEXT = "That address forwards to another one. Enter the ad
  * say) to wherever it points, possibly another origin. A redirect fails the request instead.
  */
 const NO_REDIRECT = { redirect: "error" } as const;
-const unreachable = () => new AppError(UNREACHABLE, UNREACHABLE_TEXT, true);
+export const unreachable = () => new AppError(UNREACHABLE, UNREACHABLE_TEXT, true);
 
 /** Sent with every API request (API contract v2): which client and version is talking. */
 export const clientHeaders = (): Record<string, string> => ({ "x-passauth-client": `extension/${chrome.runtime.getManifest().version}` });

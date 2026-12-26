@@ -459,6 +459,67 @@ test("the passkey window's unlock step offers it, but only a click asks", async 
   expect(text()).toContain("Sign in with a passkey");
 });
 
+// ------------------------------------------------------------------ PIN
+
+const pinRow = () => [...document.querySelectorAll<HTMLLabelElement>("label.setting")].find((l) => l.textContent?.includes("Unlock with a PIN"));
+
+test("Settings, PIN: the text says how long it lasts, and why when it ends with the browser", async () => {
+  const kept = "also after you restart the browser. After 5 wrong PINs";
+  const session = "until you close the browser. After 5 wrong PINs";
+  for (const [over, settings, has] of [
+    [{ pinKeepable: true }, {}, [kept]],
+    [{ pinUnlock: true, pinKept: true, pinKeepable: true }, {}, [kept]],
+    [{}, {}, [session]],
+    [{ pinKeepable: false }, {}, [session, "your PassAuth server needs an update"]],
+    [{ pinUnlock: true, pinKeepable: true }, {}, [session, "turn it off and set it again"]],
+    [{ pinKeepable: true }, { timeoutAction: "logout" }, [session, 'because "When time is up" is set to "Sign out"']],
+  ] as const) {
+    await settingsPage(over, settings);
+    for (const t of has) expect(pinRow()!.textContent).toContain(t);
+    expect(pinRow()!.textContent!.includes(kept)).toBe((has as readonly string[]).includes(kept));
+  }
+  await settingsPage({ pinKeepable: true }, { vaultTimeout: "never" });
+  expect(pinRow()).toBeUndefined();
+});
+
+test("Settings, PIN: the dialog says what a new PIN does, the note what came of it", async () => {
+  for (const keeps of [true, false]) {
+    answers["pin:set"] = () => ({ kept: keeps });
+    const notes = await settingsPage({ pinKeepable: keeps });
+    act(() => pinRow()!.querySelector("input")!.click());
+    await pause();
+    expect(text()).toContain(keeps ? "your server counts the wrong tries" : "in this browser until it closes");
+    type("#pin-new", "246810");
+    type("#pin-again", "246810");
+    type("#pin-master", "pw");
+    await click("Turn on PIN unlock");
+    expect(sent.at(-1)).toStrictEqual({ type: "pin:set", pin: "246810", password: "pw" });
+    expect(notes).toStrictEqual([keeps ? "PIN unlock is on, also after you restart the browser." : "PIN unlock is on until you close the browser."]);
+  }
+});
+
+test("lock screen: an unreachable server keeps the PIN and points to the master password; the last wrong PIN ends it", async () => {
+  answers.state = () => popupState({ status: "locked", pinUnlock: true, pinKept: true });
+  answers["pin:unlock"] = () => {
+    throw Object.assign(new Error("PassAuth can't reach your server. Use your master password."), { code: "unreachable" });
+  };
+  await draw(<App />);
+  await pause();
+  expect(text()).toContain("The PIN you set for this browser.");
+  type(".pin-input", "246810");
+  await click("Unlock with PIN");
+  expect(text()).toContain("PassAuth can't reach your server. Use your master password.");
+  expect(button("Use master password")).toBeDefined();
+  answers["pin:unlock"] = () => ({ unlocked: false, triesLeft: 2 });
+  await click("Unlock with PIN");
+  expect(text()).toContain("Wrong PIN. 2 tries left.");
+  answers["pin:unlock"] = () => ({ unlocked: false, triesLeft: 0 });
+  type(".pin-input", "246811");
+  await click("Unlock with PIN");
+  expect(text()).toContain("Too many wrong PINs, so PIN unlock is off.");
+  expect(button("Use PIN")).toBeUndefined();
+});
+
 test("an earlier password without a date never shows 1 January 1970", async () => {
   const item = { ...emptyItem("login"), name: "Bank", password_history: [{ password: "old", changed_at: 0 }] };
   answers.item = () => ({ item, stamp: "v1", vaultName: "Personal", vaultId: "v", canWrite: true, weakPassword: false });

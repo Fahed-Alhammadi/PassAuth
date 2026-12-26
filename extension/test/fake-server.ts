@@ -80,11 +80,22 @@ export interface ServerItem {
   seq?: number;
 }
 
+/** A row of `pin_unlocks`: what the server keeps for one session's PIN. */
+export interface PinRow {
+  id: string;
+  /** The session it belongs to (here: its access token). */
+  session: string;
+  auth: string;
+  share: string;
+  failures: number;
+  total: number;
+}
+
 type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
 type Handler = (req: Recorded) => Reply | undefined;
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
-  new Response(body === undefined ? "" : JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+  new Response(status === 204 ? null : body === undefined ? "" : JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
 /**
  * What new fake servers start with. `identity`: the signing identity `/sync` lists for the account (signed sharing).
@@ -130,6 +141,10 @@ export function fakeServer(base = "https://vault.test") {
     manifestErrors: [] as string[],
     /** Every manifest stored, per vault, oldest first (the manifest log). */
     logs: {} as Record<string, LogEntry[]>,
+    /** PIN unlocks (feature `pin_unlock`), one per session. */
+    pins: [] as PinRow[],
+    /** Sessions signed out here: they get no PIN row any more. */
+    ended: new Set<string>(),
     /** Entries one manifest-log answer holds at most. */
     logPage: 2000,
 
@@ -435,7 +450,44 @@ export function fakeServer(base = "https://vault.test") {
         if (bad) return bad;
         return { body: { id: i.id, revision: s.revision, ...(v2("delta_sync") ? { vault_seq: i.seq } : {}), ...manifestSeq(b.vault_id) } };
       }
-      if (req.method === "POST" && req.path === "/auth/logout") return { body: {} };
+      const session = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+      if (v2("pin_unlock") && req.path.startsWith("/account/pin-unlock")) {
+        if (s.ended.has(session)) return { status: 401, body: { error: "unauthorized", message: "authentication required" } };
+        const b = req.body;
+        const bytes32 = (v: unknown) => typeof v === "string" && LINK.test(v);
+        if (req.method === "PUT" && req.path === "/account/pin-unlock") {
+          if (!bytes32(b.auth) || !bytes32(b.share)) return { status: 400, body: { error: "bad_request", message: "bad input" } };
+          const row = { id: crypto.randomUUID(), session, auth: b.auth, share: b.share, failures: 0, total: 0 };
+          s.pins = [...s.pins.filter((p) => p.session !== session), row];
+          return { body: { id: row.id } };
+        }
+        if (req.method === "POST" && req.path === "/account/pin-unlock/open") {
+          if (!bytes32(b.auth)) return { status: 400, body: { error: "bad_request", message: "bad input" } };
+          const row = s.pins.find((p) => p.id === b.id && p.session === session);
+          if (!row) return { status: 404, body: { error: "pin_off", message: "no PIN for this session" } };
+          // Counted before it is compared, like the real one.
+          row.failures++;
+          row.total++;
+          if (row.auth === b.auth) {
+            row.failures = 0;
+            row.total--;
+            return { body: { share: row.share } };
+          }
+          const left = Math.max(0, Math.min(5 - row.failures, 50 - row.total));
+          if (left === 0) s.pins = s.pins.filter((p) => p !== row);
+          return { body: { tries_left: left } };
+        }
+        if (req.method === "DELETE") {
+          s.pins = s.pins.filter((p) => `/account/pin-unlock/${p.id}` !== req.path || p.session !== session);
+          return { status: 204 };
+        }
+      }
+      if (req.method === "POST" && req.path === "/auth/logout") {
+        // A row goes with its session.
+        s.pins = s.pins.filter((p) => p.session !== session);
+        s.ended.add(session);
+        return { body: {} };
+      }
       if (req.method === "GET" && req.path === "/account") return { body: { email: s.user.email, two_factor: [], passkeys: [], policy_violations: [] } };
       if (req.method === "POST" && req.path === "/auth/refresh") return { status: 401, body: { error: "unauthorized", message: "authentication required" } };
       return { status: 404, body: { error: "not_found", message: "not found" } };

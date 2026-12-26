@@ -195,10 +195,30 @@ function DeviceDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   );
 }
 
+const PIN_KEPT_HELP = "Unlock with 6 or more digits instead of your master password, also after you restart the browser. After 5 wrong PINs, PassAuth asks for your master password.";
+const PIN_SESSION_HELP = "Unlock with 6 or more digits instead of your master password until you close the browser. After 5 wrong PINs, PassAuth asks for your master password.";
+
+/**
+ * What the PIN's row says: about the PIN that is on (`pinKept`), else about one set now. One that ends with the browser
+ * says why, as far as that is known.
+ */
+export function pinHelp(state: Pick<PopupState, "pinUnlock" | "pinKept" | "pinKeepable">, action: Settings["timeoutAction"]): string {
+  const signsOut = action === "logout";
+  if (!signsOut && (state.pinUnlock ? state.pinKept : state.pinKeepable)) return PIN_KEPT_HELP;
+  const why = signsOut
+    ? ' It ends with the browser because "When time is up" is set to "Sign out".'
+    : state.pinKeepable === false
+      ? " To keep it after a restart, your PassAuth server needs an update."
+      : state.pinUnlock && state.pinKeepable
+        ? " To keep it after a restart, turn it off and set it again."
+        : "";
+  return PIN_SESSION_HELP + why;
+}
+
 /** "Unlock with a PIN": set (PIN twice + the master password) or turn off. Not offered while "Lock after" is "Never". */
-function PinSettings({ state, never, notify, reload }: { state: PopupState; never: boolean; notify: Notify; reload: () => void }) {
+function PinSettings({ state, settings, notify, reload }: { state: PopupState; settings: Settings; notify: Notify; reload: () => void }) {
   const [setting, setSetting] = useState(false);
-  if (never) return null;
+  if (settings.vaultTimeout === "never") return null;
   async function toggle(on: boolean) {
     if (on) return setSetting(true);
     try {
@@ -211,18 +231,14 @@ function PinSettings({ state, never, notify, reload }: { state: PopupState; neve
   }
   return (
     <>
-      <Toggle
-        label="Unlock with a PIN"
-        help="Unlock with 6 or more digits instead of your master password until you close the browser. After 5 wrong PINs, PassAuth asks for your master password."
-        checked={!!state.pinUnlock}
-        onChange={(v) => void toggle(v)}
-      />
+      <Toggle label="Unlock with a PIN" help={pinHelp(state, settings.timeoutAction)} checked={!!state.pinUnlock} onChange={(v) => void toggle(v)} />
       {setting && (
         <PinDialog
+          keeps={settings.timeoutAction !== "logout" && !!state.pinKeepable}
           onClose={() => setSetting(false)}
-          onDone={() => {
+          onDone={(kept) => {
             setSetting(false);
-            notify("PIN unlock is on until you close the browser.");
+            notify(kept ? "PIN unlock is on, also after you restart the browser." : "PIN unlock is on until you close the browser.");
             reload();
           }}
         />
@@ -233,7 +249,8 @@ function PinSettings({ state, never, notify, reload }: { state: PopupState; neve
 
 const digits = (v: string) => v.replace(/\D+/g, "").slice(0, 64);
 
-function PinDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+/** `keeps`: a PIN set now also works after a browser restart, as far as the popup knows; `onDone` says what came of it. */
+function PinDialog({ keeps, onClose, onDone }: { keeps: boolean; onClose: () => void; onDone: (kept: boolean) => void }) {
   const [pin, setPin] = useState("");
   const [again, setAgain] = useState("");
   const [password, setPassword] = useState("");
@@ -248,17 +265,21 @@ function PinDialog({ onClose, onDone }: { onClose: () => void; onDone: () => voi
     setBusy(true);
     setError(null);
     try {
-      await callPopup("pin:set", { pin, password });
-      onDone();
+      const { kept } = await callPopup("pin:set", { pin, password });
+      onDone(kept);
     } catch (err) {
       setError(msg(err));
       setBusy(false);
     }
   }
   return (
-    <Modal title="Set a PIN" subtitle="Until you close the browser" icon="lock" onClose={() => !busy && onClose()}>
+    <Modal title="Set a PIN" subtitle={keeps ? "Also after you restart the browser" : "Until you close the browser"} icon="lock" onClose={() => !busy && onClose()}>
       <form onSubmit={submit}>
-        <p className="card-text">Your PIN unlocks PassAuth in this browser until it closes. It never leaves this device.</p>
+        <p className="card-text">
+          {keeps
+            ? "Your PIN unlocks PassAuth in this browser, also after you restart it. The PIN never leaves this device. After a restart, your server counts the wrong tries, so PassAuth must be able to reach it."
+            : "Your PIN unlocks PassAuth in this browser until it closes. It never leaves this device."}
+        </p>
         <div className="field">
           <label htmlFor="pin-new">PIN</label>
           <input
@@ -949,7 +970,7 @@ export function SettingsPage({ ctx, section }: { ctx: Ctx; section?: string }) {
               : "Signing out removes the vault from this browser; sign in again (with two-step login) to use it."}
           </p>
           <DeviceSettings ctx={ctx} settings={settings} />
-          <PinSettings state={state} never={settings.vaultTimeout === "never"} notify={notify} reload={ctx.reload} />
+          <PinSettings state={state} settings={settings} notify={notify} reload={ctx.reload} />
           <button type="button" className="btn" onClick={() => callPopup("lock").then(ctx.reload)}>
             <Icon name="lock" /> {state.accounts.length > 1 ? "Lock all accounts now" : "Lock now"}
           </button>

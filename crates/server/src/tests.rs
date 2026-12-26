@@ -25,6 +25,7 @@ mod email_change;
 mod emergency;
 mod hardening;
 mod manifest;
+mod pin_unlock;
 mod push;
 mod rekey;
 mod sec789;
@@ -32,11 +33,13 @@ mod sign_in;
 mod signing;
 mod vault_limits;
 
-/// Undoes migrations 22 (key replacements in parts), 21 (email change), 20 (refresh
+/// Undoes migrations 23 (PIN unlock), 22 (key replacements in parts), 21 (email change), 20 (refresh
 /// retries), 19 (first sign-in), 18 (push tokens), 17 (vault
 /// manifests), 16 (Send v2), 15 (profile pictures) and 14 (signed sharing), for tests that
 /// go back to an older schema.
 const UNDO_MIGRATION_14: &[&str] = &[
+    "DROP TABLE pin_unlocks",
+    "DELETE FROM schema_version WHERE version = 23",
     "DROP TABLE vault_rekey_items",
     "DROP TABLE vault_rekeys",
     "DELETE FROM schema_version WHERE version = 22",
@@ -2898,6 +2901,7 @@ async fn config_lists_the_api_version_and_features() {
             "vault_manifest",
             "email_change",
             "staged_rekey",
+            "pin_unlock",
             "breach_check",
             "item_history",
             "sends",

@@ -348,3 +348,35 @@ export function resetChrome(fake: FakeChrome) {
     throw new Error("Could not establish connection. Receiving end does not exist.");
   });
 }
+
+/**
+ * Run `work` and, right when its `k`-th access to `fake`'s storage answers (the moment it waits), start `event` and give it time.
+ * Resolves with what came of the work and whether the event was reached.
+ */
+export async function interruptedAt<T>(fake: FakeChrome, k: number, work: () => Promise<T>, event: () => Promise<unknown>): Promise<{ result: T | "refused"; reached: boolean }> {
+  const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  let calls = 0;
+  let over = false;
+  let ending: Promise<unknown> | undefined;
+  const areas = [fake.local, fake.session].map((area) => ({ area, was: { get: area.get, set: area.set, remove: area.remove } }));
+  for (const { area, was } of areas) {
+    for (const name of ["get", "set", "remove"] as const) {
+      area[name] = (async (arg: never) => {
+        const answer = await (was[name] as (this: unknown, arg: never) => Promise<unknown>).call(area, arg);
+        if (++calls === k && !over) {
+          for (const a of areas) Object.assign(a.area, a.was);
+          ending = event().catch(() => {});
+          // (Not until it is done: it may wait for the storage queue the work is holding.)
+          await Promise.race([ending, settle(20)]);
+        }
+        return answer;
+      }) as never;
+    }
+  }
+  const result = await work().catch(() => "refused" as const);
+  over = true;
+  for (const a of areas) Object.assign(a.area, a.was);
+  await ending;
+  await settle(5);
+  return { result, reached: !!ending };
+}

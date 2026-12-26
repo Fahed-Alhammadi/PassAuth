@@ -9,7 +9,8 @@
 // cross-checked here independently of the core with node:crypto and BigInt arithmetic), the item
 // edit counter rule (`itemRev`), Send v2's password-derived content key (`sendV2`, cross-checked
 // with node:crypto's Argon2id and HKDF), the extension's quick unlock copy (`deviceUnlock`, sealed
-// here with node:crypto) and vault manifests (`vaultManifest`: item terms, sums,
+// here with node:crypto), its PIN unlock with the server's share (`pinUnlock`, derived and sealed here
+// with node:crypto) and vault manifests (`vaultManifest`: item terms, sums,
 // sealed manifests, their links and chains (forks, key replacement, baseline, pruned logs, logs
 // with rubbish in them), every verdict of the check and of "Use the server's copy", cross-checked with node:crypto's HKDF, HMAC and SHA-256, BigInt sums
 // and ChaCha20-Poly1305).
@@ -608,6 +609,7 @@ function vectors(core) {
     sendV2: sendV2Vectors(core),
     vaultManifest: vaultManifestVectors(core),
     deviceUnlock: deviceUnlockVectors(core),
+    pinUnlock: pinUnlockVectors(core),
   };
 }
 
@@ -1800,6 +1802,71 @@ function deviceUnlockVectors(core) {
   return { accountId, sessionBytes: session.toString("base64url"), prf: prf.toString("base64url"), sealed: box };
 }
 
+// ------------------------------------------------------------ PIN unlock with the server's share (the extension)
+
+/**
+ * The extension's PIN unlock that survives a restart (crates/core/src/pin.rs): Argon2id of the PIN at its fixed cost,
+ * the proof for the server and the key from the PIN, the device's secret and the server's share, and the account's
+ * keys sealed here with a fixed nonce, all without the core.
+ */
+function pinUnlockVectors(core) {
+  const must = (cond, what) => {
+    if (!cond) throw new Error(what);
+  };
+  const accountId = "0f7a3c52-9d1e-4b86-8a55-3e2c1b0d9f47";
+  const pin = "482915";
+  const salt = Buffer.from([...Array(16).keys()].map((i) => 0x30 + i));
+  const secret = Buffer.from([...Array(32).keys()].map((i) => 0x60 + i));
+  const share = Buffer.from([...Array(32).keys()].map((i) => 0xa0 + i));
+  const session = Buffer.from([...Array(64).keys()].map((i) => 200 - i));
+  const b64 = (b) => Buffer.from(b).toString("base64url");
+  const p = argon2Sync("argon2id", { message: pin, nonce: salt, parallelism: 1, tagLength: 32, memory: 131072, passes: 3 });
+  const hk = (ikm, info) => Buffer.from(hkdfSync("sha256", ikm, Buffer.alloc(0), Buffer.from(info), 32));
+  const auth = b64(hk(Buffer.concat([p, secret]), `passauth/pin-unlock/auth/v1/${accountId}`));
+  const pinKey = hk(Buffer.concat([p, secret, share]), `passauth/pin-unlock/key/v1/${accountId}`);
+  // The copy is a quick unlock copy (`deviceUnlock` above) under that key.
+  const info = "passauth/device-unlock/v1";
+  const key = hk(pinKey, info);
+  const nonce = Buffer.alloc(24, 0x52);
+  const cipher = createCipheriv("chacha20-poly1305", hchacha(key, nonce.subarray(0, 16)), Buffer.concat([Buffer.alloc(4), nonce.subarray(16)]), { authTagLength: 16 });
+  cipher.setAAD(Buffer.from(`${info}/${accountId}`));
+  const sealed = b64(Buffer.concat([Buffer.from([1]), nonce, cipher.update(session), cipher.final(), cipher.getAuthTag()]));
+
+  const same = (a, b) => Buffer.from(a).equals(Buffer.from(b));
+  const fails = (f) => {
+    try {
+      f();
+      return null;
+    } catch (e) {
+      return e.message;
+    }
+  };
+  const direct = core.accountFromSessionBytes(accountId, session);
+  const attempt = new core.PinAttempt(pin, b64(salt), b64(secret), accountId);
+  must(attempt.auth === auth, "the core's PIN proof differs from node:crypto's");
+  const opened = attempt.open(b64(share), sealed);
+  must(same(opened.toSessionBytes(), direct.toSessionBytes()), "the core doesn't open a PIN copy sealed here");
+  must(fails(() => attempt.open(b64(secret), sealed)) === "decrypt_failed", "a PIN copy opened with another share");
+  const wrong = new core.PinAttempt("482916", b64(salt), b64(secret), accountId);
+  must(wrong.auth !== auth && fails(() => wrong.open(b64(share), sealed)) === "decrypt_failed", "a PIN copy opened with another PIN");
+  // What the core sets up opens again, and its proof is the one computed here.
+  const setup = direct.pinSetup(pin);
+  const raw = (s, n) => {
+    const b = Buffer.from(s, "base64url");
+    must(b.length === n && b64(b) === s, "a PIN setup value isn't base64url of the right length");
+    return b;
+  };
+  const p2 = argon2Sync("argon2id", { message: pin, nonce: raw(setup.salt, 16), parallelism: 1, tagLength: 32, memory: 131072, passes: 3 });
+  raw(setup.share, 32);
+  must(setup.auth === b64(hk(Buffer.concat([p2, raw(setup.secret, 32)]), `passauth/pin-unlock/auth/v1/${accountId}`)), "pinSetup's proof differs from node:crypto's");
+  const again = new core.PinAttempt(pin, setup.salt, setup.secret, accountId);
+  must(again.auth === setup.auth, "pinSetup's proof isn't PinAttempt's");
+  const back = again.open(setup.share, setup.sealed);
+  must(same(back.toSessionBytes(), direct.toSessionBytes()), "pinSetup doesn't round-trip");
+  for (const handle of [direct, attempt, opened, wrong, setup, again, back]) handle.free();
+  return { accountId, sessionBytes: b64(session), pin, salt: b64(salt), secret: b64(secret), share: b64(share), auth, sealed };
+}
+
 // ------------------------------------------------------------ vault manifests
 
 /**
@@ -2331,7 +2398,8 @@ function checkStringArguments(core, memory, dts) {
     ApprovedLogin: request.open(approval.sealed, "grantor", "req"),
     FileEncryptor: new core.FileEncryptor(core.fileNewKey(), "item", "file"),
     FileDecryptor: new core.FileDecryptor(core.fileNewKey(), "item", "file"),
-    // The core's KDF floor: the one slow fixture (OPAQUE functions take master keys).
+    // Slow, with `MasterKeys` (the core's KDF floor; OPAQUE functions take master keys).
+    PinAttempt: new core.PinAttempt("482915", "AAAAAAAAAAAAAAAAAAAAAA", "A".repeat(43), "account"),
     SigningIdentity: signing.takeIdentity(),
     NewSigningIdentity: signing,
     MasterKeys: core.deriveMasterKeys("password", undefined, "account", { memory_kib: 65536, iterations: 3, parallelism: 1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, false),
