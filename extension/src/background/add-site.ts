@@ -28,9 +28,10 @@ async function alreadyMatches(urls: readonly LoginUrl[], url: string, personal: 
   return urls.some((u) => matchesUrl(url, u, defaultMatch, personal));
 }
 
-/** The login with the page's origin added to its websites (`login` must be set). */
+/** The login with the page's origin added to its websites (once; anything but a login stays as it is). */
 export function withSite(item: Item, origin: string): Item {
-  const login = item.login!;
+  const login = item.login;
+  if (!login || login.urls.some((u) => u.url === origin)) return item;
   return { ...item, login: { ...login, urls: [...login.urls, { url: origin, match: "default" }] } };
 }
 
@@ -55,6 +56,6 @@ export async function addSite(id: string, url: string): Promise<boolean> {
   if (!e?.item.login) throw new AppError(NOT_FOUND, "Login not found.");
   if (!vault.canWrite(e)) throw new AppError(NOT_ALLOWED, "You can only view this login, so no website can be added to it.");
   if (await alreadyMatches(e.item.login.urls, url, vault.isPersonal(e))) return false;
-  await vault.updateItem(e, withSite(e.item, origin));
+  await vault.changeItem(id, (item) => withSite(item, origin));
   return true;
 }

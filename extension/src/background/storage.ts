@@ -370,7 +370,12 @@ export const session = {
 };
 
 /** Every key in the session that belongs to the unlocked account `id`. */
-export const sessionKeysOf = (id: string): string[] => [`unlocked:${id}`, earlierKey(id), `${AVATAR_OPEN_PREFIX}${id}`];
+export const sessionKeysOf = (id: string): string[] => [`unlocked:${id}`, earlierKey(id), `${AVATAR_OPEN_PREFIX}${id}`, triesKey(id), passkeyTryKey(id)];
+
+/** Saves that may have arrived although their answer got lost (own-tries.ts). */
+export const triesKey = (id: string) => `tries:${id}`;
+/** A new passkey whose save failed (passkey-handler.ts): asked for again, the same one is saved. */
+export const passkeyTryKey = (id: string) => `passkeyTry:${id}`;
 
 const earlierKey = (id: string) => `earlier:${id}`;
 

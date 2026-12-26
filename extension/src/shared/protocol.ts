@@ -108,7 +108,7 @@ export interface PopupApi {
   generate: Rpc<{ mode: "password" | "passphrase"; options?: Record<string, unknown> }, string>;
   /** `id`: the new item's id (a UUID the editor keeps), so trying again after a failure can't save it twice. */
   createItem: Rpc<{ item: Item; vaultId?: string; id?: string }, string>;
-  /** `base`: the `stamp` of the item the editor loaded; refused with `revision_conflict` when the item has other content by now. */
+  /** `base`: the `stamp` of the item the editor loaded; refused with `revision_conflict` when the item has other content by now, with `item_gone` when it is in the trash or deleted. */
   updateItem: Rpc<{ id: string; item: Item; base: string }, void>;
   /** The star on the item page: only that flag changes, on the item as it is now. */
   favorite: Rpc<{ id: string; favorite: boolean }, void>;
@@ -116,7 +116,8 @@ export interface PopupApi {
   "addSite:targets": Rpc<{ url: string }, ItemSummary[]>;
   /** Add the page's address to login `id`; false when it already matched the page. */
   addSite: Rpc<{ id: string; url: string }, boolean>;
-  trashItem: Rpc<{ id: string }, void>;
+  /** `shown`: `ItemData.shown` of the page; refused with `revision_conflict` when the item is another one by now. */
+  trashItem: Rpc<{ id: string; shown: string }, void>;
   editorInfo: Rpc<None, EditorInfo>;
   settings: Rpc<{ patch: Partial<Settings> }, Settings>;
   "neverSave:remove": Rpc<{ domain: string }, void>;
@@ -205,12 +206,12 @@ export interface PopupApi {
   "deviceSignIn:discard": Rpc<{ account: string; accessToken: string }, void>;
   /** Offline changes of the active account (the "Waiting to sync" page). */
   "offline:list": Rpc<None, OfflineChangeList>;
-  /** "Discard this change": the item's offline change is removed (nothing of it reaches the server). */
-  "offline:discard": Rpc<{ itemId: string }, void>;
+  /** "Discard this change": the item's offline change is removed (nothing of it reaches the server). `trash`: a waiting trash is taken back; what was saved before it waits again. */
+  "offline:discard": Rpc<{ itemId: string; trash?: boolean }, void>;
   /** The decision sheet for the item's change in conflict ("Changed on another device"). */
   "offline:conflict": Rpc<{ itemId: string }, ConflictView>;
-  /** The user's choice on that sheet; the change is then sent (or removed). */
-  "offline:resolve": Rpc<{ itemId: string; choice: ConflictView["choices"][number]["id"] }, void>;
+  /** The user's choice on that sheet; the change is then sent (or removed). `seen`: the sheet's `ConflictView.seen`; refused with `revision_conflict` when either version is another one by now. */
+  "offline:resolve": Rpc<{ itemId: string; choice: ConflictView["choices"][number]["id"]; seen: string }, void>;
   /** The item's files the server no longer has (`GET /items/{id}/attachments`); null when it can't say. */
   "files:missing": Rpc<{ id: string }, string[] | null>;
   /** Downloading one of the item's files: its address and a current access token (`renew` after a 401). The popup decrypts it. */

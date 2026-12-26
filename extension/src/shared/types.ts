@@ -181,7 +181,8 @@ export interface OfflineMark {
 
 /** Every offline change of the active account (the "Waiting to sync" page), oldest first, with the status line. */
 export interface OfflineChangeList {
-  changes: (OfflineMark & { itemId: string; name: string; vaultName: string })[];
+  /** `shown`: the item is in the list, so its page can be opened (not one that waits to move to the trash). */
+  changes: (OfflineMark & { itemId: string; name: string; vaultName: string; shown: boolean })[];
   text: string | null;
 }
 
@@ -194,12 +195,14 @@ export interface ConflictView {
   host: string;
   /** `mine`/`theirs` per field ("" when that side has none); `secret`: hidden until shown. */
   fields: { label: string; mine: string; theirs: string; secret: boolean; differs: boolean }[];
-  /** Whether there is a version of this device's to show (not for a trash). */
+  /** Whether there is a version of this device's to show (not for a trash with nothing unsent). */
   hasMine: boolean;
   hasTheirs: boolean;
   /** This device's version lists attached files: a new item can't take them along, and the sheet says so. */
   hasFiles?: boolean;
   choices: { id: "mine" | "other" | "both" | "new" | "discard" | "trash"; title: string; sub: string }[];
+  /** Both versions as shown here; it goes back with the choice (`offline:resolve`). */
+  seen: string;
 }
 
 /**
@@ -415,6 +418,8 @@ export interface ItemData {
   item: Item;
   /** What an editor sends back with its save (`updateItem` `base`): the content it started from (background/item-stamp.ts). */
   stamp: string;
+  /** What "Move to trash" sends back: everything the page shows of the item, its files too. */
+  shown: string;
   vaultName: string;
   vaultId: string;
   canWrite: boolean;

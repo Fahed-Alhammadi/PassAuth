@@ -280,7 +280,11 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
       throw signedOutError();
     }
   }
-  const text = await res.text();
+  // The connection broke while the answer came: no answer (whatever was asked may have been done).
+  const text = await res.text().catch(() => {
+    reachHook(accountId, false);
+    throw unreachable();
+  });
   let json: unknown = null;
   try {
     json = text ? JSON.parse(text) : null;

@@ -136,12 +136,12 @@ test("a refused save keeps the editor open and asks: the newer version, or the u
     await pause();
   };
   await save();
-  expect(text()).toContain("This item changed on another device");
+  expect(text()).toContain("This item was changed meanwhile");
   expect(text()).toContain("The two versions differ in: notes.");
   expect(routes).toHaveLength(0);
   await click("Keep editing");
   expect(button("Save changes").disabled).toBe(false);
-  expect(text()).toContain("Not saved: this item changed on another device.");
+  expect(text()).toContain("Not saved: this item was changed meanwhile.");
   await save();
   // Loading the newer version: the editor has it, and its save is an ordinary one.
   await click("Load the newer version");
@@ -152,6 +152,78 @@ test("a refused save keeps the editor open and asks: the newer version, or the u
   expect(sent.filter((m) => m.type === "updateItem").map((m) => m.base)).toStrictEqual(["v1", "v1", "v2", "v3"]);
   expect(notes).toStrictEqual(["Changes saved."]);
   expect(routes).toStrictEqual([{ tab: "vault", page: "item", id: "i1" }]);
+});
+
+test("an item that is gone when its form is saved, or when the popup comes back with the draft: what was typed becomes a new item, once", async () => {
+  const item = { ...emptyItem("login"), name: "Bank", notes: "typed", login: { username: "a", password: "old", urls: [], totp: null, passkeys: [] } };
+  answers.editorInfo = () => ({ vaults: [{ id: "v", name: "Personal" }], defaultVault: "v", folders: [] });
+  answers.item = () => ({ item, stamp: "v1", vaultName: "Personal", vaultId: "v", canWrite: true, weakPassword: false });
+  answers.updateItem = () => {
+    throw Object.assign(new Error("gone"), { code: "item_gone" });
+  };
+  let fail = true;
+  answers.createItem = (m) => {
+    if (fail) throw new Error("The server failed.");
+    return m.id;
+  };
+  const routes: unknown[] = [];
+  const ctx = { state: { settings: { defaultMatch: "domain" } }, notify: () => {}, go: (r: unknown) => routes.push(r) } as unknown as Ctx;
+  await draw(<EditPage id="i1" ctx={ctx} />);
+  act(() => document.querySelector("form")!.requestSubmit());
+  await pause();
+  expect(text()).toContain("This item is gone");
+  // A failure keeps the question, and the next try sends the same new id.
+  await click("Save mine as a new item");
+  expect(text()).toContain("The server failed.");
+  fail = false;
+  await click("Save mine as a new item");
+  const created = sent.filter((m) => m.type === "createItem");
+  expect(created).toHaveLength(2);
+  expect(created[0].id).toBe(created[1].id);
+  expect(created[1]).toMatchObject({ vaultId: "v", item: { notes: "typed" } });
+  expect(routes).toStrictEqual([{ tab: "vault", page: "item", id: created[1].id }]);
+
+  // The popup closed with a draft; the item went meanwhile.
+  act(() => root.unmount());
+  root = createRoot(document.getElementById("root")!);
+  answers.item = () => {
+    throw Object.assign(new Error("Item not found."), { code: "not_found" });
+  };
+  await draw(<EditPage id="i2" draft={{ key: "edit:i2", item, base: "v1" }} ctx={ctx} />);
+  expect(text()).toContain("This item is gone");
+  await click("Keep editing");
+  expect([...document.querySelectorAll("textarea")].map((t) => t.value)).toContain("typed");
+  // Without a draft there is nothing to keep: back to the list.
+  act(() => root.unmount());
+  root = createRoot(document.getElementById("root")!);
+  await draw(<EditPage id="i3" ctx={ctx} />);
+  expect(routes.at(-1)).toStrictEqual({ tab: "vault", page: "list" });
+});
+
+test("a waiting trash is taken back without a question; the item's page offers it too", async () => {
+  answers["offline:discard"] = () => undefined;
+  const notes: string[] = [];
+  const ctx = { notify: (t: string) => notes.push(t), go: () => {} } as unknown as Ctx;
+  answers["offline:list"] = () => ({
+    text: "1 change waiting to sync",
+    changes: [{ itemId: "i1", name: "Bank", vaultName: "Personal", shown: false, state: "waiting", kind: "trash", text: "Waiting to sync" }],
+  });
+  await draw(<ChangesPage ctx={{ ...ctx, state: { activeId: "a1" } } as unknown as Ctx} />);
+  // The list follows what the background sends or can't send meanwhile.
+  const asked = () => sent.filter((m) => m.type === "offline:list").length;
+  const before = asked();
+  await fake.local.set({ "offlineChanges:a1": { sealed: "x", count: 1 } });
+  await pause();
+  expect(asked()).toBe(before + 1);
+  await click("Don't move Bank to the trash");
+  await draw(<OfflineBox itemId="i2" name="Shop" mark={{ state: "conflict", kind: "trash", text: "Changed on another device" }} ctx={ctx} onDiscarded={() => {}} />);
+  expect(button("Decide…")).toBeTruthy();
+  await click("Don't move to trash");
+  expect(sent.filter((m) => m.type === "offline:discard")).toStrictEqual([
+    { type: "offline:discard", itemId: "i1", trash: true },
+    { type: "offline:discard", itemId: "i2", trash: true },
+  ]);
+  expect(notes).toStrictEqual(["The item stays in your vault.", "The item stays in your vault."]);
 });
 
 test("the passkey window: unlock first, then the confirmation in the same window; the browser instead is one click", async () => {
