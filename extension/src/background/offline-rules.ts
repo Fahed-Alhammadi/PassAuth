@@ -62,6 +62,12 @@ export interface OfflineChange {
   earlier?: string[];
   /** A trash whose request went out over `base_revision`, so it may have arrived. */
   trash_sent?: boolean;
+  /**
+   * What the item held at `base_revision` (a hash, without the edit counter and the format), and the epoch of the vault's
+   * key then. A new key gives every item another revision: one that still holds the same is nobody's change.
+   */
+  base_mark?: string;
+  base_epoch?: number;
   /** ms */
   created_at: number;
   state: ChangeState;
@@ -69,9 +75,22 @@ export interface OfflineChange {
   reason: string | null;
 }
 
+/**
+ * A save or trash that is on its way to the server, noted beside the list until its end is known here: a lock or a closed
+ * browser takes away the page that would say that it failed. After the next unlock it waits like any other change
+ * (`adoptOpen`).
+ */
+export interface OpenSave extends Omit<OfflineChange, "state" | "reason"> {
+  /** The unlock it was made in; "": that one was locked meanwhile. */
+  unlock: string;
+  /** The item as it was shown when the change was made (null: a new item). */
+  shown: Item | null;
+}
+
 export interface OfflineList {
   version: number;
   changes: OfflineChange[];
+  open?: OpenSave[];
 }
 
 const KINDS: readonly string[] = ["create", "edit", "trash"];
@@ -112,10 +131,19 @@ export function readChange(v: unknown): OfflineChange | null {
     sent,
     ...(earlier.length ? { earlier } : {}),
     ...(kind === "trash" && v.trash_sent === true ? { trash_sent: true } : {}),
+    ...(isHash(v.base_mark) && isRevision(v.base_epoch) ? { base_mark: v.base_mark, base_epoch: v.base_epoch } : {}),
     created_at,
     state: state as ChangeState,
     reason,
   };
+}
+
+function readOpen(v: unknown): OpenSave | null {
+  if (!isObj(v) || typeof v.unlock !== "string") return null;
+  const change = readChange({ ...v, state: "waiting", reason: null });
+  if (!change) return null;
+  const { state: _s, reason: _r, ...rest } = change;
+  return { ...rest, unlock: v.unlock, shown: isObj(v.shown) ? (v.shown as unknown as Item) : null };
 }
 
 /**
@@ -139,10 +167,11 @@ export function parseList(json: string): OfflineList | null {
     seen.add(change.item_id);
     changes.push(change);
   }
-  return { version: OFFLINE_LIST_VERSION, changes: changes.slice(0, MAX_OFFLINE_CHANGES) };
+  const open = Array.isArray(raw.open) ? raw.open.map(readOpen).filter((s) => s !== null) : [];
+  return { version: OFFLINE_LIST_VERSION, changes: changes.slice(0, MAX_OFFLINE_CHANGES), ...(open.length ? { open } : {}) };
 }
 
-export const serializeList = (list: OfflineList): string => JSON.stringify({ version: OFFLINE_LIST_VERSION, changes: list.changes });
+export const serializeList = (list: OfflineList): string => JSON.stringify({ version: OFFLINE_LIST_VERSION, changes: list.changes, ...(list.open?.length ? { open: list.open } : {}) });
 
 /** A change the user just made, before it is merged. */
 export interface NewChange {
@@ -154,6 +183,17 @@ export interface NewChange {
   /** Hashes of this browser's own tries that this change may go over without a question (own-tries.ts). */
   earlier?: string[];
   trash_sent?: boolean;
+  base_mark?: string;
+  base_epoch?: number;
+}
+
+/** What a change starts from. */
+export type ChangeBase = Pick<OfflineChange, "base_revision" | "base_mark" | "base_epoch">;
+
+/** `c` starting from `base`. */
+export function startingFrom<T extends ChangeBase>(c: T, base: ChangeBase): T {
+  const { base_mark: _m, base_epoch: _e, ...rest } = c;
+  return { ...rest, ...base } as T;
 }
 
 export class OfflineRuleError extends Error {
@@ -204,6 +244,43 @@ export function mergeChange(changes: readonly OfflineChange[], incoming: NewChan
   const out = [...changes];
   out[at] = next;
   return out;
+}
+
+/**
+ * The list with the saves in `open` that a lock or a closed browser cut off, and those that found no room (`left`).
+ * One made in the unlock that still lasts (`unlock`) goes: only the worker stopped, and the popup still has its form.
+ * Nobody can be asked here: a save over another waiting change that it never saw becomes an item of its own, named with
+ * "(offline copy)", and a trash of an item that something else changed is dropped. `same`: the same content, files and
+ * times aside; `hash`: of a try's data.
+ */
+export function adoptOpen(
+  changes: readonly OfflineChange[],
+  open: readonly OpenSave[],
+  unlock: string | null,
+  newId: () => string,
+  same: (a: Item, b: Item) => boolean,
+  hash: (data: string) => string,
+): { changes: OfflineChange[]; left: OpenSave[] } {
+  let out = [...changes];
+  const left: OpenSave[] = [];
+  for (const s of open) {
+    if (s.unlock && s.unlock === unlock) continue;
+    const { id: _id, unlock: _u, shown, sent, created_at, ...change } = s;
+    const old = changeFor(out, s.item_id);
+    const over = !!old?.item && old.kind !== "trash" && !!shown && same(shown, old.item);
+    try {
+      if (!old) out = mergeChange(out, change, created_at, newId, sent);
+      else if (over) out = mergeChange(out, { ...change, earlier: [...(change.earlier ?? []), ...(sent ? [hash(sent.data)] : [])] }, created_at, newId);
+      else if (s.item && !(old.item && same(s.item, old.item))) {
+        const item = { ...stripAttachments(s.item), name: `${s.item.name || "Untitled"}${OFFLINE_COPY_SUFFIX}` };
+        out = mergeChange(out, { kind: "create", vault_id: s.vault_id, item_id: newId(), base_revision: null, item }, created_at, newId);
+      }
+    } catch (e) {
+      if (!(e instanceof OfflineRuleError)) throw e;
+      left.push({ ...s, unlock: "" });
+    }
+  }
+  return { changes: out, left };
 }
 
 /** `c` about to be sent as `body`; the attempt before it (`hash` of its data) stays known. */
@@ -329,6 +406,8 @@ export interface RowContent {
   same: boolean;
   /** It is what an attempt of this change sent (`wasSent`): this browser's own, not another device's change. */
   landed: boolean;
+  /** It is what the change started from, only encrypted again: the vault got a new key since. */
+  rekeyed?: boolean;
 }
 
 /** Whether the change's vault can be written into after this sync's checks: "wait" while no checked answer covers it. */
@@ -352,7 +431,8 @@ export type SendAction =
  *   conflict "deleted"); anything else → conflict, also when nothing is known of an attempt: an id made here is on the
  *   server only because a save of this very item arrived, and it was changed since. Never a second item.
  * - edit: no row (deleted for good) or in the trash → conflict "deleted"; the server has it → done; an own attempt, or
- *   at `base_revision` → an edit over it; otherwise → conflict.
+ *   at `base_revision` → an edit over it; otherwise → conflict. (Everywhere: a row that only the vault's new key gave
+ *   another revision counts as the one at `base_revision`, except for a trash that may have arrived.)
  * - trash: what was saved here before it and isn't there yet goes first; when another device trashed or deleted the
  *   item meanwhile → conflict "deleted". Nothing unsent: gone or in the trash → done; at `base_revision`, or an own
  *   attempt → trash; otherwise → conflict. A trash that went out over another revision may have arrived, and another
@@ -370,7 +450,7 @@ export function decideSend(change: OfflineChange, vault: VaultStanding, row: Ser
 }
 
 function decide(change: OfflineChange, row: ServerRow | null, content: () => RowContent): SendAction {
-  const { same, landed } = row ? content() : { same: false, landed: false };
+  const { same, landed, rekeyed } = row ? content() : { same: false, landed: false };
   const deleted: SendAction = { do: "conflict", reason: DELETED_REASON };
   const changed: SendAction = { do: "conflict", reason: CHANGED_REASON };
   if (change.kind === "create") {
@@ -382,12 +462,12 @@ function decide(change: OfflineChange, row: ServerRow | null, content: () => Row
   if (change.kind === "edit") {
     if (!row || row.trashed) return deleted;
     if (same) return { do: "done" };
-    return landed || row.revision === change.base_revision ? { do: "update", revision: row.revision } : changed;
+    return landed || rekeyed || row.revision === change.base_revision ? { do: "update", revision: row.revision } : changed;
   }
   const unsent = !!change.item && !same;
   if (!row) return !unsent ? { do: "done" } : change.base_revision === null ? { do: "item-first", revision: null } : deleted;
   if (row.trashed) return unsent ? deleted : { do: "done" };
-  if (row.revision !== change.base_revision && (change.trash_sent || !landed)) return changed;
+  if (row.revision !== change.base_revision && (change.trash_sent || !(landed || rekeyed))) return changed;
   return { do: unsent ? "item-first" : "trash", revision: row.revision };
 }
 
@@ -485,7 +565,7 @@ export function keepPasswords(mine: Item, theirs: Item, now: number): Item {
 export function resolveConflict(change: OfflineChange, choice: Resolution, row: ServerRow | null, newId: () => string, stored: Item | null = null, now = 0): OfflineChange | null {
   const kind = conflictKind(change, row);
   if (!RESOLUTIONS[kind].some((r) => r.id === choice)) throw new Error("That choice doesn't fit this change.");
-  const { trash_sent: _t, ...plain } = change;
+  const { trash_sent: _t, base_mark: _m, base_epoch: _b, ...plain } = change;
   const { earlier: _e, ...untried } = plain;
   // What was sent stays known: an attempt that arrives late is still this browser's own.
   const fresh = { ...plain, state: "waiting" as const, reason: null };

@@ -370,7 +370,9 @@ export const session = {
 };
 
 /** Every key in the session that belongs to the unlocked account `id`. */
-export const sessionKeysOf = (id: string): string[] => [`unlocked:${id}`, earlierKey(id), `${AVATAR_OPEN_PREFIX}${id}`, triesKey(id), passkeyTryKey(id)];
+export const sessionKeysOf = (id: string): string[] => [`unlocked:${id}`, earlierKey(id), `${AVATAR_OPEN_PREFIX}${id}`, triesKey(id), passkeyTryKey(id), unlockKey(id)];
+/** Names this unlock of the account: a save noted under another one was cut off by a lock or a closed browser (vault.ts `overLock`). */
+export const unlockKey = (id: string) => `unlock:${id}`;
 
 /** Saves that may have arrived although their answer got lost (own-tries.ts). */
 export const triesKey = (id: string) => `tries:${id}`;

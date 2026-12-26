@@ -567,13 +567,18 @@ async function keepFailed(accountId: string, passkey: Passkey, itemId: string | 
  * their own vault, named after the site's host (never the page-supplied `rp.name`).
  */
 async function storePasskey(passkey: Passkey, host: string, targetId: string, itemId: string) {
+  // (Not kept over a lock: the website is told that it failed, so nobody could ever use the passkey.)
   // Only a login that is (still) one of the choices for this site; anything else becomes a new login in the user's own vault.
   const target = targetId !== NEW_LOGIN && saveTargets(host, passkey.rp_id, "", "").some((t) => t.id === targetId) ? getEntry(targetId) : undefined;
   if (target?.item.login) {
-    await changeItem(target.id, ({ login, ...item }) => ({
-      ...item,
-      login: login && !login.passkeys.some((p) => p.credential_id === passkey.credential_id) ? { ...login, passkeys: [...login.passkeys, passkey] } : login,
-    }));
+    await changeItem(
+      target.id,
+      ({ login, ...item }) => ({
+        ...item,
+        login: login && !login.passkeys.some((p) => p.credential_id === passkey.credential_id) ? { ...login, passkeys: [...login.passkeys, passkey] } : login,
+      }),
+      false,
+    );
     return;
   }
   const now = Math.floor(Date.now() / 1000);
@@ -592,7 +597,7 @@ async function storePasskey(passkey: Passkey, host: string, targetId: string, it
     created_at: now,
     updated_at: now,
   };
-  await createItem(item, undefined, itemId);
+  await createItem(item, undefined, itemId, false);
 }
 
 /**

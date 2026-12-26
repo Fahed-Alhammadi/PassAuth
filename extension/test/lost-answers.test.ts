@@ -3,6 +3,9 @@
 // disappears without a question or an error: no password, no star, no file and no change of the other device; nothing
 // goes to the trash that nobody here has seen, or again after another device restored it; and no item is there twice.
 //
+// A new vault key encrypts every item again, under another revision: nobody changed anything, so nothing is asked that
+// wouldn't be asked without it ("newKey"; each such case with a question is played once more without the key).
+//
 // Everything goes through the popup's own requests, as the pages send them. Restore, delete for good, move and attaching
 // files exist only on the other device: the extension can't do them. "Undo" takes a waiting trash back.
 //
@@ -28,11 +31,11 @@ const STEP = 41;
 type Op = "nothing" | "create" | "edit" | "sameForm" | "star" | "trash" | "trashOldPage" | "undo";
 /** fine; stored, then a 500; the same, and the look at the vault after it fails too; stored, no answer; not stored, no answer; known to be offline. */
 type Answer = "fine" | "failedButArrived" | "failedBlind" | "lost" | "neverArrived" | "offline";
-type Other = "nothing" | "edit" | "file" | "trash" | "restore" | "delete" | "restoreAndEdit" | "move";
+type Other = "nothing" | "edit" | "file" | "trash" | "restore" | "delete" | "restoreAndEdit" | "move" | "newKey";
 type Choice = "mine" | "other" | "both" | "new" | "discard" | "trash";
 
 const ANSWERS: Answer[] = ["fine", "failedButArrived", "failedBlind", "lost", "neverArrived", "offline"];
-const OTHERS: Other[] = ["nothing", "edit", "file", "trash", "restore", "delete", "restoreAndEdit", "move"];
+const OTHERS: Other[] = ["nothing", "edit", "file", "trash", "restore", "delete", "restoreAndEdit", "move", "newKey"];
 
 let fake: FakeChrome;
 let server: FakeServer;
@@ -190,6 +193,15 @@ class Story {
   }
 
   elsewhere(o: Other) {
+    if (o === "newKey") {
+      for (const v of server.vaults) {
+        server.rotate(v.id);
+        for (const i of server.items) if (i.vault_id === v.id) i.data = JSON.stringify({ ...JSON.parse(i.data), rev: ((JSON.parse(i.data) as { rev?: number }).rev ?? 0) + 1 });
+        server.bump(v.id);
+        server.follow(v.id);
+      }
+      return;
+    }
     const now = this.there();
     const row = this.row();
     if (o === "nothing" || !now || !row) return;
@@ -269,6 +281,9 @@ class Story {
     wrong.push(`${this.what}: ${why} (server ${at ? passwords(at).join(",") : "nothing"}${this.inTrash() ? ", in the trash" : ""})`);
   }
 
+  /** Something was asked, or is still asked, along the way. */
+  question = false;
+
   /** Everything there is of the item: on the server and waiting here. */
   async check() {
     cases++;
@@ -276,6 +291,7 @@ class Story {
     const changes = await waiting();
     const c = changes.find((x) => x.item_id === this.id);
     const question = this.asked || !!c;
+    this.question = question;
     const everywhere = [...server.items.map((i) => JSON.parse(i.data) as Item), ...changes.flatMap((x) => (x.item ? [x.item] : []))].flatMap(passwords);
     for (const p of this.typed) if (!everywhere.includes(p)) this.bad(`password ${p} is gone`);
     for (const f of this.added) if (!files(at).includes(f)) this.bad(`file ${f} is gone`);
@@ -306,10 +322,16 @@ class Story {
   }
 }
 
-async function story(what: string, isNew: boolean, body: (s: Story) => Promise<unknown>) {
+/** `calm`: the same story without the new vault key; what this one asks, that one must ask too. */
+async function story(what: string, isNew: boolean, body: (s: Story) => Promise<unknown>, calm?: (s: Story) => Promise<unknown>) {
   const at = told++;
   if (!all && at % STEP) return;
   if (at % parts !== part - 1 && (all || (at / STEP) % parts !== part - 1)) return;
+  const s = await play(what, isNew, body);
+  if (calm && s.question && !(await play(`${what}, without the new key`, isNew, calm)).question) wrong.push(`${what}: a question only because of the new key`);
+}
+
+async function play(what: string, isNew: boolean, body: (s: Story) => Promise<unknown>): Promise<Story> {
   const s = new Story(what, isNew);
   try {
     if (!isNew) {
@@ -331,7 +353,14 @@ async function story(what: string, isNew: boolean, body: (s: Story) => Promise<u
   for (const id of gone) server.tombstones.push({ id, vault_id: "v-own", seq: server.bump("v-own") }, { id, vault_id: "v-two", seq: server.bump("v-two") });
   for (const v of server.vaults) server.follow(v.id);
   await vault.sync();
+  return s;
 }
+
+/**
+ * Whether this browser knows what became of a change that ended like `a`: else what the item holds under the new key may
+ * be its own try or another device's change, and a trash may have been undone by another device.
+ */
+const known = (op: Op, a: Answer) => a !== "lost" && a !== "failedBlind" && !(a === "neverArrived" && (op === "trash" || op === "trashOldPage"));
 
 /** Two changes here, the other device's in between, seen before the second one or not. */
 async function pairs(first: Op) {
@@ -342,12 +371,14 @@ async function pairs(first: Op) {
         for (const second of seconds)
           for (const h2 of second === "nothing" ? (["fine"] as Answer[]) : ANSWERS) {
             if (synced && h1 === "offline" && other === "nothing") continue;
-            await story(`${first}/${h1}, other ${other}, synced ${synced}, ${second}/${h2}`, first === "create", async (s) => {
+            const body = (o: Other) => async (s: Story) => {
               await s.act(first, h1);
-              s.elsewhere(other);
+              s.elsewhere(o);
               if (synced) await s.sending("fine");
               await s.act(second, h2);
-            });
+            };
+            const calm = other === "newKey" && known(first, h1) && (!second.startsWith("trash") || known(second, h2)) ? body("nothing") : undefined;
+            await story(`${first}/${h1}, other ${other}, synced ${synced}, ${second}/${h2}`, first === "create", body(other), calm);
           }
 }
 
@@ -362,30 +393,33 @@ async function sentLater(first: Op) {
       for (const h2 of (second === "nothing" ? ["fine"] : ["fine", "offline"]) as Answer[])
         for (const other of OTHERS)
           for (const late of [false, true])
-            for (const third of [...seconds, "trashOldPage"] as Op[])
-              await story(`${first}/offline, sent ${h1}, ${second}/${h2}, other ${other}, synced ${late}, ${third}`, first === "create", async (s) => {
+            for (const third of [...seconds, "trashOldPage"] as Op[]) {
+              const body = (o: Other) => async (s: Story) => {
                 await s.act(first, "offline");
                 if (first === "create") s.form = await s.look();
-                if (!late) s.elsewhere(other);
+                if (!late) s.elsewhere(o);
                 await s.sending(h1);
                 await s.act(second, h2);
                 if (late) {
-                  s.elsewhere(other);
+                  s.elsewhere(o);
                   await s.sending("fine");
                 }
                 await s.act(third, "fine");
-              });
+              };
+              const calm = other === "newKey" && ((!late && first !== "trash") || known(first, h1)) ? body("nothing") : undefined;
+              await story(`${first}/offline, sent ${h1}, ${second}/${h2}, other ${other}, synced ${late}, ${third}`, first === "create", body(other), calm);
+            }
 }
 
 /** A question, every answer to it, every end of that answer's request, and another change of the other device before or after. */
 async function answers() {
   const here: Op[][] = [["create"], ["edit"], ["star"], ["trash"], ["edit", "trash"], ["create", "edit", "trash"], ["star", "edit"], ["edit", "trash", "undo"]];
-  const there: Other[][] = [["edit"], ["file"], ["edit", "file"], ["trash"], ["edit", "trash"], ["delete"], ["move"], ["edit", "move"], ["trash", "restore"]];
+  const there: Other[][] = [["edit"], ["file"], ["edit", "file"], ["trash"], ["edit", "trash"], ["delete"], ["move"], ["edit", "move"], ["trash", "restore"], ["edit", "newKey"]];
   for (const ops of here)
     for (const o1 of there)
       for (const choice of ["mine", "other", "both", "new", "discard", "trash"] as Choice[])
         for (const a of ANSWERS)
-          for (const o2 of ["nothing", "edit", "file", "trash", "delete", "move"] as Other[])
+          for (const o2 of ["nothing", "edit", "file", "trash", "delete", "move", "newKey"] as Other[])
             for (const before of [false, true])
               await story(`${ops}, other ${o1}, ${choice}/${a}, then ${o2}, before ${before}`, ops[0] === "create", async (s) => {
                 // A new item arrived without an answer.
@@ -401,7 +435,8 @@ async function answers() {
                 if (!before) s.elsewhere(o2);
                 await s.settle();
                 // Asked once more: the same answer, this time without trouble.
-                await s.decide(choice, "fine");
+                const again = await s.decide(choice, "fine");
+                if (again && o2 === "newKey" && !o1.includes("newKey") && (a === "offline" || a === "fine")) s.bad("asked again only because of the new key");
               });
 }
 

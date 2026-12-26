@@ -94,6 +94,13 @@ class Life {
   agreed = new Map<string, Set<string>>();
   /** What the user moved to the trash, as it was shown; another device's restore ends it. */
   trashed = new Map<string, Set<string>>();
+  /**
+   * A trash that never went out when another device restored the item, with a new vault key: the item holds what it held,
+   * so it still goes to the trash (without the key it asks).
+   */
+  unsent = new Map<string, Set<string>>();
+  trashRequests = new Set<string>();
+  rekeyed = false;
   ours = new Map<string, Set<string>>();
   /** Saves the app called saved: they are somewhere at the end. */
   saved = new Set<string>();
@@ -112,6 +119,11 @@ class Life {
   /** How many items one login may have by now. */
   copies = new Map<string, number>();
   lastTab = 100;
+
+  /** How often the vault was locked, and the browser closed; the passwords that went out in a request. */
+  locks = 0;
+  closes = 0;
+  out = "";
 
   constructor(readonly seed: number) {}
 
@@ -161,8 +173,9 @@ class Life {
         this.note(`   trashed ${name}`);
         const seen = look(was);
         if (late) continue;
-        if (!this.trashed.get(i.id)?.size) this.bad(`${name} went to the trash, and nobody here wanted that (any more)`);
-        else if (!this.trashed.get(i.id)!.has(seen) && !this.ours.get(i.id)?.has(seen)) this.bad(`${name} went to the trash as nobody here saw it: ${seen}`);
+        const wanted = this.trashed.get(i.id)?.size ? this.trashed.get(i.id) : this.rekeyed ? this.unsent.get(i.id) : undefined;
+        if (!wanted?.size) this.bad(`${name} went to the trash, and nobody here wanted that (any more)`);
+        else if (!wanted.has(seen) && !this.ours.get(i.id)?.has(seen)) this.bad(`${name} went to the trash as nobody here saw it: ${seen}`);
         continue;
       }
       this.note(`   written ${name} ${look(was)} -> ${look(now)}${late ? " (late)" : ""}`);
@@ -193,6 +206,8 @@ class Life {
     const never = () => new Promise<Response>(() => {});
     // A worker that stopped sends nothing and hears nothing.
     if (start !== this.start) return never();
+    if (init.method === "DELETE") this.trashRequests.add(/items\/([^?/]+)/.exec(String(input))?.[1] ?? "");
+    if (init.body) this.out += String(init.body);
     if (!this.online) throw gone();
     const url = String(input);
     const method = init.method ?? "GET";
@@ -346,9 +361,26 @@ class Life {
   async save(at: number, f: Form) {
     if (this.chance(0.75) && f.item.login) f.item = { ...f.item, login: { ...f.item.login, password: this.typed("form") } };
     const password = f.item.login!.password;
+    const { locks, closes } = this;
     this.note(`form ${at}: save ${f.name} ${password}`);
     const r = f.id ? await this.ask({ type: "updateItem", id: f.id, item: f.item, base: f.stamp }) : await this.ask({ type: "createItem", item: f.item, id: f.newId });
+    if (!r.ok && this.cutOff(f.name, password, r, locks, closes)) return;
     await this.saveEnded(at, f, r, f.id ?? f.newId, password);
+  }
+
+  /**
+   * The vault was locked, or the browser closed after the request was made, while this save was on its way: nobody is told
+   * that it failed, so it must be somewhere. (An answer that came before the lock was seen.)
+   */
+  cutOff(name: string, password: string, r: Reply, locks: number, closes: number): boolean {
+    const closed = this.closes > closes && r.code === "stopped" && this.out.includes(JSON.stringify(JSON.stringify(password)).slice(1, -1));
+    const locked = this.locks > locks && r.code !== "stopped" && r.code !== "revision_conflict" && r.code !== "item_gone";
+    // Cut off over something else that waits, it becomes an item of its own.
+    if (this.locks > locks || this.closes > closes) this.copies.set(name, (this.copies.get(name) ?? 0) + 1);
+    if (!closed && !locked) return false;
+    this.note(`cut off: ${password} (${r.code} ${r.message})`);
+    this.stored(password);
+    return true;
   }
 
   /** The editor's questions (popup/editor.tsx `ask`). */
@@ -431,6 +463,7 @@ class Life {
     this.backMeanwhile.add(c.item_id);
     this.binned.delete(c.item_id);
     if (c.kind === "trash") {
+      this.unsent.delete(c.item_id);
       if (r.ok && !this.binning.has(c.item_id)) this.trashed.delete(c.item_id);
       return;
     }
@@ -488,6 +521,7 @@ class Life {
     if (how !== "mine") this.stars.delete(id);
     if (how !== "trash") {
       this.binned.delete(id);
+      this.unsent.delete(id);
       if (!this.binning.has(id)) this.trashed.delete(id);
     }
     if (how === "other" || how === "discard") this.drop(c.item);
@@ -518,7 +552,12 @@ class Life {
         counted = true;
         this.copies.set(name, this.copies.get(name)! + 1);
       }
+      const { locks, closes } = this;
       const r = await this.ask({ type: "saves:answer", id: offer.id, accept: "save", target });
+      // Locked in the very moment of the click, before the worker looked at it: like a prompt nobody answered.
+      if (!r.ok && r.code === "locked") return;
+      if (r.ok && this.locks > locks && r.data.error && !r.data.retry) return; // Offered again after the unlock.
+      if ((!r.ok || r.data.retry) && this.cutOff(name, password, r, locks, closes)) return;
       this.note(`prompt ${name} ${password} into ${String(target).slice(0, 4)}: ${JSON.stringify(r.ok ? { ...r.data, again: undefined } : r.message)}`);
       if (r.ok && (r.data.done === "saved" || r.data.done === "updated")) this.stored(password);
       if (r.ok && r.data.again) {
@@ -586,6 +625,7 @@ class Life {
     const what = this.pick(["edit", "edit", "file", "trash", "restore", "restore", "move", "delete", "rekey"] as const);
     if (what === "rekey") {
       this.server.rotate(i.vault_id);
+      this.rekeyed = true;
       // Everything is encrypted again: the same content in other bytes.
       for (const x of this.server.items) if (x.vault_id === i.vault_id) x.data += " ";
       this.server.bump(i.vault_id);
@@ -607,7 +647,11 @@ class Life {
       this.binned.delete(i.id);
       // One that is on its way right now is still meant.
       if (this.binning.has(i.id)) this.backMeanwhile.add(i.id);
-      else this.trashed.delete(i.id);
+      else {
+        const mine = this.trashed.get(i.id);
+        if (mine && !this.trashRequests.has(i.id)) this.unsent.set(i.id, mine);
+        this.trashed.delete(i.id);
+      }
       return this.note(`   elsewhere: ${name} restored`);
     }
     if (i.deleted_at) return;
@@ -646,6 +690,7 @@ class Life {
   async lock() {
     if (this.dead) return;
     this.note("locked and unlocked");
+    this.locks++;
     // Forms go with the lock screen.
     this.forms = [null, null];
     this.pages = [];
@@ -655,6 +700,23 @@ class Life {
     await storageQuiet();
     await this.fake.session.set({ "unlocked:a1": sessionKeys() });
     await Promise.race([worker.vault.ensureUnlocked().catch(() => {}), this.died]);
+  }
+
+  /** Everything stops, and the session of the browser goes with the keys. */
+  async closeBrowser() {
+    if (this.dead) return;
+    this.note("the browser was closed");
+    this.closes++;
+    this.forms = [null, null];
+    this.pages = [];
+    for (const user of ["user-1-passkey", "user-2-passkey"]) this.copies.set(user, (this.copies.get(user) ?? 0) + 1);
+    this.failedPasskeys.clear();
+    this.dead = true;
+    this.start++;
+    this.die();
+    await storageQuiet();
+    this.fake.session.data.clear();
+    await this.fake.session.set({ "unlocked:a1": sessionKeys() });
   }
 
   async step() {
@@ -669,7 +731,8 @@ class Life {
       if (r < 0.72) return this.decide();
       if (r < 0.8) return this.savePrompt();
       if (r < 0.85) return this.passkey();
-      if (r < 0.95) return this.sync();
+      if (r < 0.94) return this.sync();
+      if (r < 0.96) return this.closeBrowser();
       return this.lock();
     };
     // The weather changes.
@@ -686,7 +749,12 @@ class Life {
     }
     // Two windows at once.
     if (this.chance(0.25)) await Promise.all([act(), act()]);
-    else await act();
+    // Locked, or the browser closed, while something is on its way.
+    else if (this.chance(0.08)) {
+      const first = act();
+      for (let i = Math.floor(this.random() * 40); i > 0; i--) await new Promise((r) => setTimeout(r, 0));
+      await Promise.all([first, this.chance(0.6) ? this.lock() : this.closeBrowser()]);
+    } else await act();
     if (this.dead || this.chance(0.04)) {
       this.note("the worker starts again");
       await storageQuiet();

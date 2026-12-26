@@ -597,6 +597,8 @@ interface Waiting {
   p: Pick<PendingSave, "url" | "username" | "password" | "generated"> & Plan;
   /** Nothing to ask any more. */
   remove(): Promise<void>;
+  /** Locked before the save could begin: what was typed is offered again in the popup after the unlock. */
+  keepLocked(username: string, password: string): Promise<void>;
   /** The choices changed: keep these for the next answer (and the login as the user corrected it, and the id a new one gets). */
   replan(plan: Replan): Promise<void>;
 }
@@ -646,12 +648,16 @@ async function apply(w: Waiting, accept: "save" | "never" | "dismiss", target: s
   if (applying.has(w.key)) return { error: "Saving…", retry: true };
   applying.add(w.key);
   try {
-    if (!(await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault for a save")))) {
-      await w.remove();
-      return { error: "PassAuth is locked, so the login wasn't saved. Unlock PassAuth, then sign in on the site again.", retry: false };
-    }
+    const locked = async (): Promise<Applied> => {
+      await w.keepLocked(p.username, p.password);
+      return { error: "PassAuth is locked, so the login isn't saved yet. Unlock PassAuth and open it to save the login.", retry: false };
+    };
+    if (!(await vault.ensureUnlocked().catch(loggedAs(false, "Opening the vault for a save")))) return await locked();
+    const who = vault.owner();
     // Saving is the user at work in PassAuth: it restarts the vault timeout.
     await touch();
+    // From the moment the save itself begins, the vault keeps it over a lock (vault.ts `overLock`).
+    if (!vault.stillOwner(who)) return await locked();
     if (addTo) {
       const existing = vault.getEntry(addTo.id);
       const origin = siteOrigin(p.url);
@@ -669,8 +675,9 @@ async function apply(w: Waiting, accept: "save" | "never" | "dismiss", target: s
       if (!existing?.item.login || !vault.canWrite(existing)) return await again("That login isn't in your vault any more. Check where to save, then try again.");
       // Another password by now (another device or another window, brought in by a sync): the prompt was not about that one.
       const seen = p.seen?.[choice];
-      if (seen !== undefined && existing.item.login.password !== p.password && (await loginStamp(existing.item.login)) !== seen)
-        return await again(CHANGED_TEXT, { username: p.username, password: p.password });
+      const stamp = seen === undefined ? undefined : await loginStamp(existing.item.login);
+      if (!vault.stillOwner(who)) return await locked();
+      if (existing.item.login.password !== p.password && stamp !== seen) return await again(CHANGED_TEXT, { username: p.username, password: p.password });
       // updateItem moves the old password into the history; everything but the password (and a typed user name) stays.
       await vault.updateItem(existing, { ...existing.item, login: applyToLogin(existing.item.login, p.username, p.password) });
       return await finish("updated");
@@ -742,6 +749,10 @@ const inTab = (tabId: number, p: PendingSave): Waiting => ({
     forgetNonce(p.nonce);
     await closePrompt(tabId, p.nonce);
   },
+  async keepLocked(username, password) {
+    keepLocked({ accountId: p.accountId, url: p.url, username, password, tabId, incognito: await isPrivate(tabId) });
+    await this.remove();
+  },
   async replan(plan) {
     const id = saveId(tabId, p.url);
     if ((await saves.get(id))?.nonce !== p.nonce) return;
@@ -803,6 +814,10 @@ export async function answerFromPopup(id: string, accept: "save" | "never" | "di
       p: { ...s, ...s.plan },
       async remove() {
         removeLocked(s.id);
+      },
+      // It waits already.
+      async keepLocked(username, password) {
+        Object.assign(s, { username, password });
       },
       async replan({ itemId, username, password, ...plan }) {
         s.plan = plan;

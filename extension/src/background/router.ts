@@ -28,7 +28,9 @@ export interface Handler<Req, Res> {
   activity?: Activity;
   /** Builds the typed request from a message a web page could have shaped, or null to refuse it. */
   parse?(msg: Record<string, unknown>): Req | null;
-  run(req: Req, sender: Sender): Res | Promise<Res>;
+  /** Notes what was typed (vault.ts `holdForm`) before anything is awaited; `run` gets the same `open`. */
+  hold?(req: Req, open: vault.OpenWrite): void;
+  run(req: Req, sender: Sender, open?: vault.OpenWrite): Res | Promise<Res>;
 }
 
 /** A handler for every request type of channel `C`: checked with `satisfies`, so a missing or mistyped one doesn't compile. */
@@ -43,7 +45,8 @@ interface Route {
   unlock?: true;
   activity?: Activity;
   parse?(msg: Record<string, unknown>): unknown;
-  run(req: unknown, sender: Sender): unknown;
+  hold?(req: unknown, open: vault.OpenWrite): void;
+  run(req: unknown, sender: Sender, open?: vault.OpenWrite): unknown;
 }
 
 function table(...channels: Record<string, Route>[]): Map<string, Route> {
@@ -81,12 +84,20 @@ export async function dispatch(msg: unknown, sender: Sender): Promise<Reply<unkn
     if (!route || !isRecord(msg) || !route.from.includes(kindOf(sender))) throw notAllowed();
     const req = route.parse ? route.parse(msg) : msg;
     if (req === null) throw notAllowed();
-    // Only what the user does restarts the vault timeout; reading (an open item, its code) doesn't.
-    if (route.activity) await touch(route.activity === "force");
-    if (route.unlock && !(await vault.ensureUnlocked())) throw lockedError();
-    // The handlers use the core's site logic synchronously: it is loaded first (once per worker).
-    await initCore();
-    return { ok: true, data: (await route.run(req, sender)) ?? null };
+    const answer = async (open?: vault.OpenWrite) => {
+      // Only what the user does restarts the vault timeout; reading (an open item, its code) doesn't.
+      if (route.activity) await touch(route.activity === "force");
+      if (route.unlock && !(await vault.ensureUnlocked())) throw lockedError();
+      // The handlers use the core's site logic synchronously: it is loaded first (once per worker).
+      await initCore();
+      return route.run(req, sender, open);
+    };
+    // What was typed is held from the first moment: the vault may be locked before the handler runs.
+    const held = (open: vault.OpenWrite) => {
+      route.hold?.(req, open);
+      return answer(open);
+    };
+    return { ok: true, data: (await (route.hold ? vault.overLock(held) : answer())) ?? null };
   } catch (e) {
     const reply = failure(e);
     if (reply.code === FAILED) log.warn(`Request ${isRecord(msg) ? String(msg.type) : "?"} failed:`, e);

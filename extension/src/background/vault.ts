@@ -81,7 +81,7 @@ import { AVATAR_FEATURE, avatarSeqOf, avatars, deleteAvatar, refreshAvatar, show
 import { initCore } from "./core";
 import { type DeviceMemory, mergedDeviceMemory, readDeviceMemory } from "./device-memory";
 import { capRevMemory, emptyRevMemory, forgetRev, itemRevOf, noteServed, type RevMemory, readRevMemory, rollbackNotice } from "./item-revs";
-import { contentStamp, stableJson } from "./item-stamp";
+import { contentStamp, knownStamp, stableJson } from "./item-stamp";
 import { forgetLastUsed } from "./last-used";
 import {
   acceptedEntry,
@@ -151,9 +151,11 @@ import {
 } from "./manifests";
 import { type IndexedLogin, type MatchIndex, matchIndex } from "./match-index";
 import {
+  adoptOpen,
   afterSendError,
   BUSY_REASON,
   CHANGED_REASON,
+  type ChangeBase,
   changeFor,
   choicesFor,
   compareItems,
@@ -170,6 +172,7 @@ import {
   OFFLINE_UNREADABLE_TEXT,
   type OfflineChange,
   OfflineRuleError,
+  type OpenSave,
   statusOf as offlineStatus,
   overlay,
   parseList,
@@ -184,6 +187,7 @@ import {
   SHARING_HELD_REASON,
   sending as sendingWith,
   serializeList,
+  startingFrom,
   takeBack,
   VAULT_GONE_REASON,
   type VaultStanding,
@@ -255,6 +259,7 @@ import {
   sharesDevice,
   syncCache,
   trustMemory,
+  unlockKey,
 } from "./storage";
 import { emptyExtras, fromStored, isStale, olderAnswer, type RevisionAnswer, type RowExtras, readExtras, readRevision, STASH_CAP, type StoredSync, toStored, withSignedFields } from "./sync-rules";
 import { keyPageOffered, resetKeySignIn } from "./two-step-key";
@@ -433,6 +438,19 @@ let offlineLoading: { gen: number; p: Promise<void> } | null = null;
  * dismissible notice: `key`); "unreadable" = any other failure (kept as it is, every write to it refused).
  */
 let offlineProblem: { gen: number; kind: "dropped" | "unreadable"; key: string } | null = null;
+/**
+ * Saves on their way (`overLock`). `leftOpen`: cut off by an earlier lock, and no room for them in the list yet.
+ * `openStored`: the stored list names some. `writing`: the list being stored right now. `kept`: done when everything
+ * that was being stored at the last lock is. `finished`: those that worked after the lock.
+ */
+const openWrites = new Set<OpenWrite>();
+let leftOpen: OpenSave[] = [];
+let openStored = false;
+let writing: readonly OfflineChange[] | null = null;
+let kept: Promise<unknown> = Promise.resolve();
+const finished = new Set<string>();
+/** The name of this unlock (storage.ts `unlockKey`), once per generation. */
+let unlockName: { gen: number; p: Promise<string> } | null = null;
 let view: { from: Entry[]; changes: OfflineChange[]; entries: Entry[]; markers: Map<string, Marker> } | null = null;
 const unreachable = new Set<string>();
 /** Saves of this unlock that may have arrived although nobody here knows (own-tries.ts), read from the session once per generation. */
@@ -1474,7 +1492,10 @@ function openVault(id: string, cached?: StoredSync): Promise<void> {
       if (judged.unchecked && !(memUnreadable && unread?.full)) {
         fullNext = true;
         void sync().catch(logged("Syncing"));
-      } else void refreshIfStale().catch(logged("Checking for changes"));
+      }
+      // Something waits, maybe only since the lock that cut it off: a sync sends it, also when the server has no news.
+      else if (offline.some((c) => c.state === "waiting")) void sync().catch((e: unknown) => log.debug("Syncing for the changes waiting to sync:", e));
+      else void refreshIfStale().catch(logged("Checking for changes"));
       return;
     }
     await sync();
@@ -1520,6 +1541,8 @@ export async function clearUnlocked(id?: string) {
   await session.clear(aid);
   await scratch.remove([verifiedKey(aid), POPUP_VIEW_KEY]);
   await gone;
+  // Stored before a sign-out deletes the list.
+  await kept;
   await matchIndex.clear([aid]);
   await forgetPolicyState([aid]);
   await local.set({ persistedKeys: null }, aid);
@@ -1559,6 +1582,7 @@ export async function logout() {
 
 /** Forget the loaded keys in memory only (the session stays, so switching back is instant). `signInWaits`: see `lockAll`. */
 function unload(signInWaits = false) {
+  keepOpenWrites();
   generation++;
   for (const v of vaults) v.key.free();
   vaults = [];
@@ -1669,6 +1693,7 @@ export async function lockAll(signInWaits = false) {
   // With the timeout "never" such a restore may have put the keys from disk back into the session.
   await scratch.remove(keys);
   await matchIndex.clear(ids);
+  await kept;
 }
 
 /** Whether any account is unlocked right now (keys in memory or in the session). */
@@ -4209,6 +4234,7 @@ interface Attempt {
   stored?: boolean;
   /** The hashes of everything this save sent. */
   hashes?: Set<string>;
+  open?: OpenWrite;
 }
 
 /** Saves of an item whose end isn't known yet, by what they sent: another window's save is no failed try of this one. */
@@ -4306,9 +4332,26 @@ function latest(entry: Entry): Entry {
  * The server's revision that `entry`, as it is shown now, was made from. Under a waiting change the server may hold a
  * newer one that nobody has seen: never that one, also when the change goes away while this one is being saved.
  */
-function startedFrom(entry: Entry): number | null {
+function startedFrom(entry: Entry): ChangeBase {
   const c = changeFor(offline, entry.id);
-  return c ? c.base_revision : entry.revision;
+  return c ? startingFrom({ base_revision: null }, baseOf(c)) : baseAt(entry);
+}
+
+const baseOf = ({ base_revision, base_mark, base_epoch }: ChangeBase): ChangeBase => ({
+  base_revision,
+  ...(base_mark !== undefined && base_epoch !== undefined ? { base_mark, base_epoch } : {}),
+});
+
+/** What an item holds, whatever key and revision it has (the edit counter goes up when it is encrypted again). */
+function markOf(item: Item): string {
+  const { format: _f, rev: _r, ...rest } = item as Item & { rev?: unknown };
+  return hashOf(stableJson(rest));
+}
+
+/** A change that starts from the server's `entry` as it is now. */
+function baseAt(entry: Pick<Entry, "revision" | "item" | "vaultId">): ChangeBase {
+  const epoch = vaults.find((v) => v.id === entry.vaultId)?.epoch;
+  return { base_revision: entry.revision, ...(epoch !== undefined ? { base_mark: markOf(entry.item), base_epoch: epoch } : {}) };
 }
 
 /** After a refused write and the sync that followed: why the item can't be written as it was. */
@@ -4417,8 +4460,13 @@ function edited(old: Item, item: Item): Item {
  * user (`revision_conflict`, `item_gone`).
  * Offline (ARCHITECTURE "Offline changes"): known to be offline, or the request got no answer → the item waits in the
  * account's offline changes and is sent later; the caller sees a save that worked.
+ * `keep`: over a lock too (`overLock`); not a passkey, whose website is told that it failed.
  */
-export async function createItem(item: Item, vaultId?: string, id?: string): Promise<string> {
+export function createItem(item: Item, vaultId?: string, id?: string, keep = true, held?: OpenWrite): Promise<string> {
+  return held ? createIn(held, item, vaultId, id) : overLock((open) => createIn(open, item, vaultId, id), keep);
+}
+
+async function createIn(open: OpenWrite, item: Item, vaultId: string | undefined, id: string | undefined): Promise<string> {
   if (id !== undefined && !validItemId(id)) throw new Error("Not allowed.");
   const itemId = id ?? core.newId();
   const gen = generation;
@@ -4427,19 +4475,25 @@ export async function createItem(item: Item, vaultId?: string, id?: string): Pro
   const target = vaultId ?? personalVault().id;
   const now = nowSeconds();
   const plain: Item = { ...item, created_at: now, updated_at: now };
-  const change = async (): Promise<NewChange> => ({ kind: "create", vault_id: target, item_id: itemId, base_revision: null, item: plain, earlier: [...newItemTries(await triesOf(itemId))] });
+  const bare: NewChange = { kind: "create", vault_id: target, item_id: itemId, base_revision: null, item: plain };
+  const change = async (): Promise<NewChange> => ({ ...bare, earlier: [...newItemTries(await triesOf(itemId))] });
+  await noteOpen(open, bare, null, null);
+  if (gen !== generation || !account) throw lockedError();
   if ((await hasChange(itemId)) || knownOffline(owner)) {
     writableVault(target, vaultId !== undefined);
-    await queueOffline(await change());
+    await queueOffline(await change(), null, null, open);
     return itemId;
   }
-  const attempt: Attempt = { sent: null };
+  const attempt: Attempt = { sent: null, open };
   try {
     await createOnline(plain, itemId, target, vaultId !== undefined, gen, owner, attempt);
   } catch (e) {
-    if (gen !== generation || !account) throw e;
+    if (gen !== generation || !account) {
+      if (attempt.stored) return itemId;
+      throw e;
+    }
     if (isOfflineError(e)) {
-      await queueOffline(await change(), attempt.sent);
+      await queueOffline(await change(), attempt.sent, null, open);
       return itemId;
     }
     if (!attempt.stored && !(maybeStored(e) && (await arrivedAfterAll(itemId, attempt.sent?.data, gen)))) throw e;
@@ -4460,6 +4514,8 @@ async function createOnline(plain: Item, itemId: string, target: string, chosen:
     const sent = sentBody(enc, vault, known);
     // Known before it goes out: whatever happens to the answer (or to this worker), it is this browser's own.
     await rememberTry(itemId, sent, null, plain);
+    const earlier = [...newItemTries(await triesOf(itemId))];
+    if (attempt.open) await noteOpen(attempt.open, { kind: "create", vault_id: vault.id, item_id: itemId, base_revision: null, item: plain, earlier }, sent, null);
     if (gen !== generation || !account) throw lockedError();
     const now = writableVault(target, chosen);
     // A new vault key came in meanwhile: encrypted again.
@@ -4485,7 +4541,7 @@ async function createOnline(plain: Item, itemId: string, target: string, chosen:
         continue;
       }
       // An earlier try reached the server: the sync that found out shows it (brought up to date if it was changed here).
-      if (isCode(e, "item_exists") && (await arrivedEarlier(itemId, target, plain, gen))) return;
+      if (isCode(e, "item_exists") && (await arrivedEarlier(itemId, target, plain, gen, attempt.open))) return;
       throw e;
     }
   }
@@ -4496,7 +4552,7 @@ async function createOnline(plain: Item, itemId: string, target: string, chosen:
  * done. One of this browser's own tries: brought up to date, its password kept in the history. Anything else is what
  * another device made of it since: the user decides. False: it isn't shown here at all.
  */
-async function arrivedEarlier(id: string, vaultId: string, plain: Item, gen: number): Promise<boolean> {
+async function arrivedEarlier(id: string, vaultId: string, plain: Item, gen: number, open: OpenWrite = { id: "", save: null, keep: false }): Promise<boolean> {
   await syncFor(gen);
   const existing = serverEntry(id);
   if (!existing) {
@@ -4507,7 +4563,7 @@ async function arrivedEarlier(id: string, vaultId: string, plain: Item, gen: num
   if (sameButFiles(plain, existing.item)) return true;
   if (!newItemTries(await triesOf(id)).has(hashOf(existing.enc.data))) throw changedElsewhere();
   if (existing.vaultId !== vaultId) throw new AppError(FAILED, `An earlier try saved this item in ${vaultName(existing.vaultId)}. Choose that vault to save it again.`);
-  await updateItem(existing, { ...plain, created_at: existing.item.created_at });
+  await updateIn(open, existing, { ...plain, created_at: existing.item.created_at });
   return true;
 }
 
@@ -4519,24 +4575,30 @@ const formStamp = (i: Item) => contentStamp({ ...i, password_history: [] });
  * never gone over unseen (`revision_conflict`, or `item_gone`: the editor asks), unless it is a save of this very
  * editor that seemed to fail.
  */
-export async function saveForm(id: string, item: Item, base: string): Promise<void> {
+export async function saveForm(id: string, item: Item, base: string, held?: OpenWrite): Promise<void> {
+  const gen = generation;
+  const save = (e: Entry, mine: Item, from?: string) => {
+    if (gen !== generation || !account) throw lockedError();
+    return held ? updateIn(held, e, mine, from) : updateItem(e, mine, from);
+  };
   const e = getEntry(id);
   if (!e) throw goneElsewhere();
   const mine: Item = { ...item, created_at: e.item.created_at };
-  if ((await contentStamp(e.item)) === base) return updateItem(e, mine);
+  if ((await contentStamp(e.item)) === base) return save(e, mine);
   // Saved already (the popup lost the answer when this worker stopped): the item holds just this.
   if ((await formStamp(e.item)) === (await formStamp(mine))) return;
-  if (!(await hasChange(id)) && !rolledBack(id) && (await ownTries(id, base, mine)).has(hashOf(e.enc.data))) return updateItem(e, mine, base);
+  if (!(await hasChange(id)) && !rolledBack(id) && (await ownTries(id, base, mine)).has(hashOf(e.enc.data))) return save(e, mine, base);
+  if (gen !== generation || !account) throw lockedError();
   throw new AppError(REVISION_CONFLICT, "This item was changed while you were editing it.");
 }
 
 /** Change one thing of an item (a star, a website, a passkey) in the item as it is now: `fn` is applied again when another device changed it meanwhile. */
-export async function changeItem(id: string, fn: (item: Item) => Item): Promise<void> {
+export async function changeItem(id: string, fn: (item: Item) => Item, keep = true): Promise<void> {
   for (let tries = 1; ; tries++) {
     const e = getEntry(id);
     if (!e) throw goneElsewhere();
     try {
-      return await updateItem(e, fn(e.item));
+      return await updateItem(e, fn(e.item), undefined, keep);
     } catch (err) {
       if (codeOf(err) !== REVISION_CONFLICT || tries >= 3) throw err;
     }
@@ -4545,32 +4607,43 @@ export async function changeItem(id: string, fn: (item: Item) => Item): Promise<
 
 /**
  * Save `item` over `entry` as it was read. Offline, or for an item that already has an offline change: merged into the
- * offline changes. `from`: the content the save started from, when that isn't `entry` (`saveForm`).
+ * offline changes. `from`: the content the save started from, when that isn't `entry` (`saveForm`). `keep`: see `createItem`.
  */
-export async function updateItem(entry: Entry, item: Item, from?: string) {
+export function updateItem(entry: Entry, item: Item, from?: string, keep = true): Promise<void> {
+  return overLock((open) => updateIn(open, entry, item, from), keep);
+}
+
+async function updateIn(open: OpenWrite, entry: Entry, item: Item, from?: string): Promise<void> {
   const gen = generation;
   const owner = currentId;
+  const first = latest(entry);
+  await noteOpen(open, { kind: "edit", vault_id: first.vaultId, item_id: first.id, ...startedFrom(first), item: edited(first.item, item) }, null, first.item);
+  if (gen !== generation || !account) throw lockedError();
   const startStamp = from ?? (await contentStamp(entry.item));
   const waits = (await hasChange(entry.id)) || knownOffline(owner);
+  if (gen !== generation || !account) throw lockedError();
   const start = latest(entry);
   if (waits) {
-    const base_revision = startedFrom(start);
+    const base = startedFrom(start);
     editableVault(start.vaultId);
     const next = edited(start.item, item);
     const earlier = [...(await ownTries(start.id, startStamp, next))];
-    await queueOffline({ kind: "edit", vault_id: start.vaultId, item_id: start.id, base_revision, item: next, earlier }, null, start.item);
+    await queueOffline({ kind: "edit", vault_id: start.vaultId, item_id: start.id, ...base, item: next, earlier }, null, start.item, open);
     return;
   }
-  const attempt: Attempt & { revision: number; item: Item | null } = { sent: null, revision: start.revision, item: null };
+  const attempt: EditAttempt = { sent: null, base: baseAt(start), item: null, open };
   await whileUnderWay(attempt, async () => {
     try {
       await updateOnline(start, item, startStamp, gen, owner, attempt);
     } catch (e) {
-      if (gen !== generation || !account) throw e;
+      if (gen !== generation || !account) {
+        if (attempt.stored) return;
+        throw e;
+      }
       if (isOfflineError(e)) {
         const next = attempt.item ?? edited(start.item, item);
         const earlier = [...(await ownTries(start.id, startStamp, next, attempt.hashes))];
-        await queueOffline({ kind: "edit", vault_id: start.vaultId, item_id: start.id, base_revision: attempt.revision, item: next, earlier }, attempt.sent, start.item);
+        await queueOffline({ kind: "edit", vault_id: start.vaultId, item_id: start.id, ...attempt.base, item: next, earlier }, attempt.sent, start.item, open);
         // Saved, as far as the user knows: the change knows what went out, and for any other save it is no failed try.
         await forgetTries(start.id);
         return;
@@ -4589,7 +4662,9 @@ function editableVault(vaultId: string): Vault {
   return vault;
 }
 
-async function updateOnline(entry: Entry, item: Item, startStamp: string, gen: number, owner: string, attempt: Attempt & { revision: number; item: Item | null }) {
+type EditAttempt = Attempt & { base: ChangeBase; item: Item | null };
+
+async function updateOnline(entry: Entry, item: Item, startStamp: string, gen: number, owner: string, attempt: EditAttempt) {
   const known = !!(await serverInfo((await local.account(owner)).data?.server ?? ""));
   // The server had an older version than this browser already (item-revs.ts): shown with its warning, and no news.
   const older = rolledBack(entry.id);
@@ -4606,8 +4681,11 @@ async function updateOnline(entry: Entry, item: Item, startStamp: string, gen: n
     const vault = editableVault(base.vaultId);
     const enc = vault.key.updateItem(base.enc, next) as EncryptedItem;
     const sent = sentBody(enc, vault, known);
+    const from = baseAt(base);
     attempt.hashes?.add(hashOf(sent.data));
     await rememberTry(base.id, sent, base.item, next);
+    const earlier = [...(await ownTries(base.id, startStamp, next, attempt.hashes))];
+    if (attempt.open) await noteOpen(attempt.open, { kind: "edit", vault_id: base.vaultId, item_id: base.id, ...from, item: next, earlier }, sent, entry.item);
     if (gen !== generation || !account) throw lockedError();
     const now = editableVault(base.vaultId);
     // A new vault key came in meanwhile: encrypted again, from the row it brought.
@@ -4616,7 +4694,7 @@ async function updateOnline(entry: Entry, item: Item, startStamp: string, gen: n
       continue;
     }
     try {
-      Object.assign(attempt, { sent, revision: base.revision, item: next });
+      Object.assign(attempt, { sent, base: from, item: next });
       await putItem(now, base.id, enc, base.revision, known, owner, attempt);
       return;
     } catch (e) {
@@ -4646,33 +4724,45 @@ async function updateOnline(entry: Entry, item: Item, startStamp: string, gen: n
  * Move `entry` (as it was shown) to the trash. Offline, or for an item that already has an offline change: merged into
  * the offline changes. An item changed on another device since is not trashed unseen (`revision_conflict`).
  */
-export async function trashItem(entry: Entry) {
+export function trashItem(entry: Entry): Promise<void> {
+  return overLock((open) => trashIn(open, entry));
+}
+
+async function trashIn(open: OpenWrite, entry: Entry): Promise<void> {
   if (!canWrite(entry)) throw new Error("You can only view items in this vault.");
   const gen = generation;
   const owner = currentId;
+  const first = latest(entry);
+  if (!sameContent(entry.item, first.item, true)) throw changedElsewhere();
+  await noteOpen(open, { kind: "trash", vault_id: first.vaultId, item_id: first.id, ...startedFrom(first), item: null }, null, first.item);
+  if (gen !== generation || !account) throw lockedError();
   const startStamp = await contentStamp(entry.item);
-  const change = async (at: Entry, base_revision: number | null): Promise<NewChange> => {
+  const change = async (at: Entry, base: ChangeBase): Promise<NewChange> => {
     const earlier = await ownTries(at.id, startStamp, null);
     // What the page's own revision holds has arrived already: found at another one, somebody restored it since.
     if (at.enc.data) earlier.delete(hashOf(at.enc.data));
-    return { kind: "trash", vault_id: at.vaultId, item_id: at.id, base_revision, item: null, earlier: [...earlier] };
+    return { kind: "trash", vault_id: at.vaultId, item_id: at.id, ...base, item: null, earlier: [...earlier] };
   };
   const waits = (await hasChange(entry.id)) || knownOffline(owner);
+  if (gen !== generation || !account) throw lockedError();
   const start = latest(entry);
   // A file that came or went since counts here: nothing goes to the trash unseen.
   if (!sameContent(entry.item, start.item, true)) throw changedElsewhere();
   if (waits) {
-    await queueOffline(await change(start, startedFrom(start)), null, start.item);
+    await queueOffline(await change(start, startedFrom(start)), null, start.item, open);
     return;
   }
-  const attempt: Attempt = { sent: null };
+  const attempt: Attempt = { sent: null, open };
   try {
     await trashOnline(start, startStamp, gen, owner, attempt);
   } catch (e) {
-    if (gen !== generation || !account) throw e;
+    if (gen !== generation || !account) {
+      if (attempt.stored) return;
+      throw e;
+    }
     if (isOfflineError(e)) {
       // It may be in the trash already. Restored on another device meanwhile, it must not go there again by itself.
-      await queueOffline({ ...(await change(start, start.revision)), trash_sent: true }, null, start.item);
+      await queueOffline({ ...(await change(start, baseAt(start))), trash_sent: true }, null, start.item, open);
       return;
     }
     if (!attempt.stored && !(maybeStored(e) && (await trashedAfterAll(entry.id, gen)))) throw e;
@@ -4699,6 +4789,9 @@ async function trashOnline(entry: Entry, startStamp: string, gen: number, owner:
   for (let tries = 1; ; tries++) {
     if (gen !== generation || !account) throw lockedError();
     await manifestSettled(at.vaultId, gen);
+    if (gen !== generation || !account) throw lockedError();
+    if (attempt.open) await noteOpen(attempt.open, { kind: "trash", vault_id: at.vaultId, item_id: at.id, ...baseAt(at), item: null, trash_sent: true }, null, entry.item);
+    if (gen !== generation || !account) throw lockedError();
     // Refused here while the vault's warning is unresolved (also for an item the copy no longer lists).
     if (unresolved(manifestStates.get(at.vaultId))) throw heldError();
     if (unsettled(manifestStates.get(at.vaultId)) || logPending.has(at.vaultId)) throw uncheckedError();
@@ -4745,6 +4838,8 @@ async function loadOffline(): Promise<void> {
       if (gen === generation) offlineProblem = { gen, kind: "unreadable", key: "unreadable" };
     };
     let stored: Awaited<ReturnType<typeof offlineChanges.get>>;
+    // What was being stored when the vault was locked comes first.
+    await kept;
     try {
       stored = await offlineChanges.get(id);
     } catch (e) {
@@ -4753,6 +4848,7 @@ async function loadOffline(): Promise<void> {
     }
     if (gen !== generation) return;
     let list: OfflineChange[] = [];
+    let left: OpenSave[] = [];
     if (stored) {
       let json: string | null = null;
       try {
@@ -4782,10 +4878,26 @@ async function loadOffline(): Promise<void> {
           return unreadable();
         }
         list = read.changes;
+        if (read.open) {
+          // Saves that a lock or a closed browser cut off wait from now on. Whether they had arrived, the sender finds out.
+          const unlock = (await scratch.get<string>(unlockKey(id)).catch(() => undefined)) ?? null;
+          if (gen !== generation) return;
+          const open = read.open.filter((s) => !finished.has(s.id));
+          ({ changes: list, left } = adoptOpen(list, open, unlock, () => core.newId(), sameButFiles, hashOf));
+          try {
+            const next = sealedList(acct, list, left);
+            await offlineChanges.update(id, () => next);
+          } catch (e) {
+            log.warn("Keeping the saves that were cut off failed:", e);
+          }
+          if (gen !== generation) return;
+        }
       }
     }
     if (offlineProblem?.gen === gen && offlineProblem.kind === "unreadable") offlineProblem = null;
     offline = list;
+    leftOpen = left;
+    openStored = left.length > 0;
     offlineGen = gen;
     view = null;
     rebuildIndex();
@@ -4803,27 +4915,139 @@ async function hasChange(itemId: string): Promise<boolean> {
   return !!changeFor(offline, itemId);
 }
 
-/** Every change to the list, one after the other: `fn` gets the list and returns the new one (null: unchanged), sealed and stored before it is shown. */
+/** A save on its way. `save`: what it waits as if a lock cuts it off (null: nothing yet, or it waits in the list already). */
+export interface OpenWrite {
+  id: string;
+  save: OpenSave | null;
+  keep: boolean;
+}
+
+/**
+ * Run a save (or a trash) that a lock, or closing the browser, may cut off: then the page that would say that it failed
+ * is gone, and so is what was typed. What it is about is therefore noted, sealed beside the offline changes, before
+ * anything goes out, and until the end is known here (`noteOpen`). At a lock it stays there (`keepOpenWrites`); the next
+ * unlock puts it into the list (`adoptOpen`).
+ */
+export async function overLock<T>(run: (open: OpenWrite) => Promise<T>, keep = true): Promise<T> {
+  const gen = generation;
+  const open: OpenWrite = { id: crypto.randomUUID(), save: null, keep };
+  openWrites.add(open);
+  try {
+    const out = await run(open);
+    if (gen !== generation && keep) finished.add(open.id);
+    return out;
+  } finally {
+    openWrites.delete(open);
+    if (keep && gen === generation && openStored) await storeOpen();
+  }
+}
+
+/**
+ * A form's save as it came in (router.ts), before anything is awaited: a lock in the next moment keeps it too. An edit
+ * whose form didn't start from the item as it is now (`base`) asks when it is cut off here (`base_revision` 0: no item
+ * has it).
+ */
+export function holdForm(open: OpenWrite, item: Item, id: string, edits: boolean, vaultId?: string, base?: string) {
+  // (An item that is gone by now: any vault, the question offers a new item.)
+  const target = (edits ? getEntry(id)?.vaultId : vaultId) ?? vaults.find((v) => v.kind === "account" && v.role === "owner")?.id;
+  if (!account || !target || !validItemId(id)) return;
+  const e = edits ? getEntry(id) : undefined;
+  if (e && base !== undefined && knownStamp(e.item) === base) {
+    const next = edited(e.item, { ...item, created_at: e.item.created_at });
+    open.save = { kind: "edit", vault_id: e.vaultId, item_id: id, ...startedFrom(e), item: next, id: open.id, sent: null, created_at: Date.now(), unlock: "", shown: e.item };
+    return;
+  }
+  open.save = { kind: edits ? "edit" : "create", vault_id: target, item_id: id, base_revision: edits ? 0 : null, item, id: open.id, sent: null, created_at: Date.now(), unlock: "", shown: null };
+}
+
+/** What `open` is about from now on: `c`, made from the item as `shown`; `sent` is about to go out. In memory at once, then stored. */
+async function noteOpen(open: OpenWrite, c: NewChange, sent: SentBody | null, shown: Item | null): Promise<void> {
+  if (!open.keep || !openWrites.has(open)) return;
+  const gen = generation;
+  open.save = { ...c, id: open.id, sent, created_at: open.save?.created_at ?? Date.now(), unlock: "", shown };
+  const unlock = await nameOfUnlock();
+  if (gen !== generation || !open.save) return;
+  open.save = { ...open.save, unlock };
+  await storeOpen();
+}
+
+/** Never in the way of the save itself: an unreadable list, or no room on the disk, only means that nothing is kept. */
+const storeOpen = () => editOffline(() => ({ next: null, out: undefined }), true).catch((e: unknown) => log.debug("Noting the saves on their way failed:", e));
+
+function nameOfUnlock(): Promise<string> {
+  if (unlockName?.gen !== generation) {
+    const key = unlockKey(currentId);
+    unlockName = {
+      gen: generation,
+      p: (async () => {
+        const known = await scratch.get<string>(key);
+        if (typeof known === "string" && known) return known;
+        const name = crypto.randomUUID();
+        await scratch.set(key, name);
+        return name;
+      })().catch(() => ""),
+    };
+  }
+  return unlockName.p;
+}
+
+/** Before the keys go: what is still on its way stays in the stored list, marked as cut off. */
+function keepOpenWrites() {
+  const cut = [...openWrites].flatMap((o) => (o.save ? [{ ...o.save, unlock: "" }] : []));
+  if (account && offlineGen === generation && (cut.length || openStored)) {
+    const id = currentId;
+    try {
+      const next = sealedList(account, writing ?? offline, [...leftOpen, ...cut]);
+      offlineChain = offlineChain.then(() => offlineChanges.update(id, () => next)).catch(logged("Keeping the saves on their way"));
+    } catch (e) {
+      log.warn("Keeping the saves on their way failed:", coreCode(e));
+    }
+  }
+  openWrites.clear();
+  leftOpen = [];
+  openStored = false;
+  kept = offlineChain;
+}
+
+/** The list as it is stored. `count` is read while locked too (what a sign-out would delete). */
+function sealedList(acct: core.Account, changes: readonly OfflineChange[], open: readonly OpenSave[]): { sealed: string; count: number } | null {
+  const count = changes.length + open.length;
+  return count ? { sealed: acct.sealOfflineChanges(serializeList({ version: 1, changes: [...changes], open: [...open] })), count } : null;
+}
+
+/** Every change to the list, one after the other: `fn` gets the list and returns the new one (null: unchanged), sealed and stored before it is shown. `store`: also when it is unchanged (`openWrites` did). */
 let offlineChain: Promise<unknown> = Promise.resolve();
-function editOffline<T = void>(fn: (list: readonly OfflineChange[]) => { next: OfflineChange[] | null; out: T }): Promise<T> {
+function editOffline<T = void>(fn: (list: readonly OfflineChange[]) => { next: OfflineChange[] | null; out: T }, store = false): Promise<T> {
   const gen = generation;
   const run = async (): Promise<T> => {
+    if (gen !== generation) throw lockedError();
     await loadOffline();
     const acct = account;
     const id = currentId;
     if (gen !== generation || !acct) throw lockedError();
     if (offlineGen !== gen) throw new AppError(FAILED, offlineProblem?.gen === gen ? OFFLINE_UNREADABLE_TEXT : "PassAuth couldn't read the changes waiting to sync. Try again in a moment.", true);
-    const { next, out } = fn(offline);
-    if (!next || next === offline) return out;
-    let sealed = "";
+    const r = fn(offline);
+    const { out } = r;
+    if ((!r.next || r.next === offline) && !store) return out;
+    const next = r.next ?? offline;
+    // (One without its unlock's name is only held in memory yet.)
+    const open = [...leftOpen, ...[...openWrites].flatMap((o) => (o.save?.unlock ? [o.save] : []))];
+    let sealed: ReturnType<typeof sealedList>;
     try {
-      if (next.length) sealed = acct.sealOfflineChanges(serializeList({ version: 1, changes: next }));
+      sealed = sealedList(acct, next, open);
     } catch (e) {
       log.warn("Sealing the changes waiting to sync failed:", coreCode(e));
       throw new AppError(FAILED, "PassAuth couldn't keep this change on this device. Connect to the internet and try again.", true);
     }
-    await offlineChanges.update(id, () => (next.length ? { sealed, count: next.length } : null));
-    if (gen === generation) {
+    writing = next;
+    // From here on: a lock while this is being stored stores the list once more.
+    openStored = open.length > 0;
+    try {
+      await offlineChanges.update(id, () => sealed);
+    } finally {
+      writing = null;
+    }
+    if (gen === generation && next !== offline) {
       offline = next;
       view = null;
       rebuildIndex();
@@ -4841,9 +5065,9 @@ function editOffline<T = void>(fn: (list: readonly OfflineChange[]) => { next: O
  * trash). `shown`: the item the change was made from. When something else waits for the item by now (another window or a
  * save prompt saved it meanwhile), it isn't replaced: the user is asked, as for a change of another device. A new item
  * that waits already is left as it is when it is the same, brought up to date when it waits as this very save sent it
- * before, and asked about otherwise.
+ * before, and asked about otherwise. `open`: the save, which waits in the list from then on.
  */
-async function queueOffline(c: NewChange, sent: SentBody | null = null, shown: Item | null = null): Promise<void> {
+async function queueOffline(c: NewChange, sent: SentBody | null = null, shown: Item | null = null, open: OpenWrite | null = null): Promise<void> {
   const own = c.kind === "create" ? (await triesOf(c.item_id)).filter((t) => !t.from) : [];
   await editOffline((list) => {
     const old = changeFor(list, c.item_id);
@@ -4856,11 +5080,13 @@ async function queueOffline(c: NewChange, sent: SentBody | null = null, shown: I
     // What waited when the change was made was sent meanwhile: it goes over that.
     const now = serverEntry(c.item_id);
     const same = c.kind === "trash" ? (a: Item, b: Item) => sameContent(a, b, true) : sameButFiles;
-    if (!old && shown && now && now.vaultId === c.vault_id && !rolledBack(now.id) && same(shown, now.item)) c = { ...c, base_revision: now.revision };
+    if (!old && shown && now && now.vaultId === c.vault_id && !rolledBack(now.id) && same(shown, now.item)) c = startingFrom(c, baseAt(now));
     // An attempt that joins a change: known to it, as one of those before its own.
     const change = old && sent ? { ...c, earlier: [...(c.earlier ?? []), hashOf(sent.data)] } : c;
     try {
-      return { next: mergeChange(list, change, Date.now(), () => core.newId(), sent), out: undefined };
+      const next = mergeChange(list, change, Date.now(), () => core.newId(), sent);
+      if (open) open.save = null;
+      return { next, out: undefined };
     } catch (e) {
       if (e instanceof OfflineRuleError) throw new AppError(e.code === "trashed" ? ITEM_GONE : FAILED, e.message, true);
       throw e;
@@ -4941,9 +5167,11 @@ function contentOf(c: OfflineChange): RowContent {
   if (!row || rolledBack(c.item_id)) return { same: false, landed: false };
   const hash = typeof row.data === "string" ? hashOf(row.data) : (row.data_sha256 ?? null);
   const landed = wasSent(c, hash, hashOf);
-  if (!c.item) return { same: false, landed };
   const e = serverEntry(c.item_id);
-  if (e) return { same: sameButFiles(c.item, e.item), landed };
+  const epoch = vaults.find((v) => v.id === row.vault_id)?.epoch;
+  const rekeyed = !!e && row.vault_id === c.vault_id && c.base_epoch !== undefined && epoch !== undefined && epoch > c.base_epoch && markOf(e.item) === c.base_mark;
+  if (!c.item) return { same: false, landed, rekeyed };
+  if (e) return { same: sameButFiles(c.item, e.item), landed, rekeyed };
   // In the trash (its data isn't here): the same when it is the last attempt, and that is the item as it is now.
   const vault = vaults.find((v) => v.id === row.vault_id);
   return { same: !!vault && !!c.sent && hashOf(c.sent.data) === hash && sentHolds(vault, c, c.sent), landed };
@@ -5026,11 +5254,18 @@ async function sendChange(c: OfflineChange, action: SendAction, known: boolean, 
   }
   if (action.do === "trash") {
     // Known from now on, also when no answer comes. (What was saved before it is there by now.)
-    await patchChange(c.id, (x) => (x.kind === "trash" && x.item === c.item ? { ...x, item: null, base_revision: action.revision, trash_sent: true } : x));
+    const base = serverBase(c.item_id, action.revision);
+    await patchChange(c.id, (x) => (x.kind === "trash" && x.item === c.item ? { ...startingFrom(x, base), item: null, trash_sent: true } : x));
     stillWanted(null);
     await trashRow(vault.id, c.item_id, owner, action.revision);
   }
   return null;
+}
+
+/** A change over the server's item as it is now, at `revision`. */
+function serverBase(itemId: string, revision: number): ChangeBase {
+  const e = serverEntry(itemId);
+  return e?.revision === revision ? baseAt(e) : { base_revision: revision };
 }
 
 let sending: { id: string; p: Promise<void> } | null = null;
@@ -5161,7 +5396,9 @@ async function sendRound(id: string): Promise<void> {
         // What was saved before the trash is there: only the trash is left, over what was just sent.
         const sentNow = synced?.items.get(c.item_id)?.data === x.sent?.data ? row : null;
         next[at] =
-          same && action.do === "item-first" ? { ...x, item: null, base_revision: sentNow?.revision ?? x.base_revision, state: "waiting", reason: null } : { ...x, state: "waiting", reason: null };
+          same && action.do === "item-first"
+            ? { ...(sentNow ? startingFrom(x, serverBase(c.item_id, sentNow.revision)) : x), item: null, state: "waiting", reason: null }
+            : { ...x, state: "waiting", reason: null };
         return { next, out: true };
       });
       if (!kept) {
@@ -5238,7 +5475,9 @@ function conflictOf(itemId: string): OfflineChange {
 /** What a decision is about: the change and the server's row as the sheet showed them. */
 const seenOf = (c: OfflineChange): string => {
   const row = serverRowOf(c);
-  return hashOf(stableJson([c.kind, c.item, row?.revision ?? null, row?.trashed ?? null]));
+  // By what it holds: a new vault key gives it another revision, and nothing else to look at.
+  const theirs = serverEntry(c.item_id);
+  return hashOf(stableJson([c.kind, c.item, theirs ? [theirs.vaultId, markOf(theirs.item)] : (row?.revision ?? null), row?.trashed ?? null]));
 };
 
 const hasFiles = (item: Item | null) => readAttachments(item).length > 0;
@@ -5277,7 +5516,8 @@ export async function resolveOfflineConflict(itemId: string, choice: Resolution,
     const c = list[at];
     if (c?.state !== "conflict") throw new AppError(NOT_FOUND, "This change doesn't need a decision any more.");
     if (seen !== undefined && seen !== seenOf(c)) throw new AppError(REVISION_CONFLICT, "The item changed again. Look at both versions once more, then choose.");
-    const out = resolveConflict(c, choice, serverRowOf(c), () => core.newId(), serverEntry(itemId)?.item ?? null, nowSeconds());
+    const made = resolveConflict(c, choice, serverRowOf(c), () => core.newId(), serverEntry(itemId)?.item ?? null, nowSeconds());
+    const out = made?.item_id === itemId && made.base_revision !== null ? startingFrom(made, serverBase(itemId, made.base_revision)) : made;
     const next = [...list];
     if (out) next[at] = out;
     else next.splice(at, 1);
