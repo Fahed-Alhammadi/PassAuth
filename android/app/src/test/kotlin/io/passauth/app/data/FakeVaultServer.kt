@@ -263,6 +263,7 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
             "GET /emergency-access" -> buildJsonObject { put("as_grantor", JsonArray(emptyList())); put("as_grantee", JsonArray(emptyList())) }
             "POST /items" -> session(req).let { a ->
                 val id = body.str("id")
+                checkEpoch(a, body)
                 if (id in a.items) throw Refusal(409, "item_exists")
                 put(a, id, body)
             }
@@ -301,7 +302,11 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
                     ),
                 )
                 body.strOrNull("roster")?.let { a.rosters[parts[0]] = a.rosters[parts[0]].orEmpty() + it }
-                for (i in (body.getValue("items") as JsonArray)) put(a, i.jsonObject.str("id"), i.jsonObject)
+                for (i in (body.getValue("items") as JsonArray).map { it.jsonObject }) {
+                    val was = a.items[i.str("id")]?.get("deleted_at") ?: JsonNull
+                    put(a, i.str("id"), i)
+                    a.items[i.str("id")] = JsonObject(a.items.getValue(i.str("id")) + ("deleted_at" to was))
+                }
                 written(a, 0)
             }
             else -> throw Refusal(404, "not_found")
@@ -314,6 +319,7 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
         val parts = route.removePrefix("/items/").split('/')
         val row = a.items[parts[0]] ?: throw Refusal(404, "not_found")
         val named = query["revision"]?.toLong() ?: body.strOrNull("revision")?.toLong()
+        if (req.method == "PUT") checkEpoch(a, body)
         if (named != null && named != row.long("revision")) throw Refusal(409, "revision_conflict")
         return when {
             req.method == "PUT" -> put(a, parts[0], body)
@@ -324,6 +330,12 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
                 written(a, row.long("revision"))
             }
         }
+    }
+
+    /** As the real server: an item encrypted with a key that was replaced is refused. */
+    private fun checkEpoch(a: ServerAccount, body: JsonObject) {
+        val named = body.strOrNull("key_epoch")?.toLong() ?: return
+        if (named != vaultOf(a, body.str("vault_id")).long("key_epoch")) throw Refusal(409, "vault_key_changed")
     }
 
     private fun put(a: ServerAccount, id: String, body: JsonObject): JsonElement {

@@ -109,7 +109,7 @@ object ItemWrites {
             }
             // The item as the server has it now: the change goes ahead only on the content it was made to.
             val fresh = resync() ?: throw UserException(DELETED_ELSEWHERE)
-            if (fresh.vaultId != base.vaultId || fresh.item != base.item) throw ConflictException()
+            if (fresh.vaultId != base.vaultId || !OfflineChanges.sameContent(fresh.item, base.item)) throw ConflictException()
             entry = fresh
         }
     }

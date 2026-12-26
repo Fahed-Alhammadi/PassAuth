@@ -2352,6 +2352,7 @@ class VaultRepository(
         // The account's offline changes, opened once per unlock, go on top of what is shown.
         loadOffline(id, session)
         if (sessions[id] !== session) return
+        val was = _vault.value
         // "No record" accepted and still none: said quietly until a manifest exists again (rule T3).
         val unwatched = manifestMemory?.takeIf { it.first == id }?.second.orEmpty().filterValues { it.notChecked && it.mark == null }.keys
         _vault.value = opened.data.copy(
@@ -2366,8 +2367,34 @@ class VaultRepository(
             },
             memoryUnreadable = unreadableMemory?.takeIf { it.first == id }?.second?.offerReset == true,
         )
+        if (was != null) followNewKeys(id, was, opened.data)
         rememberUsable(id, session, opened.data.vaults.map { it.id }.toSet())
         if (!offline) vaultKeysMaybeChanged(id, opened.data.vaults)
+    }
+
+    /**
+     * A new vault key encrypts every item again, under another revision: what waits here, or was told to have failed, is
+     * still about the same item ([was]: as shown before, [now]: from this answer). Under the lock, before the sender runs.
+     */
+    private suspend fun followNewKeys(id: String, was: VaultData, now: VaultData) {
+        fun again(itemId: String): Pair<Entry, Entry>? {
+            val a = was.get(itemId)?.takeIf { itemId !in was.rolledBack } ?: return null
+            val b = now.get(itemId)?.takeIf { itemId !in now.rolledBack } ?: return null
+            return (a to b).takeIf { OfflineChanges.encryptedAgain(a, b) }
+        }
+        for ((itemId, tries) in unanswered.toMap()) {
+            val (a, b) = again(itemId) ?: continue
+            val old = SentBody.hashOf(a.enc.data)
+            unanswered[itemId] = (tries + tries.filter { it.hash == old }.map { OfflineChanges.OwnTry(SentBody.hashOf(b.enc.data), it.from, it.to) }).takeLast(16)
+        }
+        val list = offlineList?.takeIf { it.first == id }?.second ?: return
+        val next = list.copy(changes = list.changes.map { c -> again(c.itemId)?.let { (a, b) -> OfflineChanges.afterNewKey(c, a, b) } ?: c })
+        if (next == list) return
+        try {
+            saveOffline(id, next)
+        } catch (_: UserException) {
+            // Not stored: the change is asked about, as any other that finds another revision.
+        }
     }
 
     /** Vault [vaultId]'s manifest log after version [after] ([Manifests.fetchLog]). */
@@ -3515,6 +3542,8 @@ class VaultRepository(
                     base = there
                     next = over(there.item)
                 }
+                // Another version, seen here already. (The server would say the same, but [start] may not even open with the vault's new key.)
+                else -> throw ConflictException()
             }
         }
         var sent: EncryptedItem? = null
@@ -3560,7 +3589,7 @@ class VaultRepository(
                 put()
             } catch (e: ConflictException) {
                 // Changed on another device, or by this phone itself: a request that reached the server twice, or a save that was told to have failed.
-                val now = if (queued) null else ownTryAfterSync(base, attempt, if (queueable) ownTries(start, item) else emptySet())
+                val now = if (queued) null else ownTryAfterSync(base, attempt) { if (queueable) ownTries(start, item) else emptySet() }
                 if (now == null) throw e
                 if (now.enc.data == attempt?.data) return
                 base = now
@@ -3601,7 +3630,7 @@ class VaultRepository(
     }
 
     /** After a conflict over [base]: the item as the server has it now, when that is what this phone sent ([attempt], or one of [earlier], the tries before it); else null. */
-    private suspend fun ownTryAfterSync(base: Entry, attempt: SentBody?, earlier: Set<String>): Entry? {
+    private suspend fun ownTryAfterSync(base: Entry, attempt: SentBody?, earlier: () -> Set<String>): Entry? {
         try {
             syncLocked()
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -3609,7 +3638,7 @@ class VaultRepository(
         } catch (_: Exception) {
             return null
         }
-        return _vault.value?.get(base.id)?.takeIf { it.enc.data == attempt?.data || SentBody.hashOf(it.enc.data) in earlier }
+        return _vault.value?.get(base.id)?.takeIf { it.enc.data == attempt?.data || SentBody.hashOf(it.enc.data) in earlier() }
     }
 
     /**
