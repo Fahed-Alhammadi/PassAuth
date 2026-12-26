@@ -107,7 +107,7 @@ try {
       scale,
     );
   await cut("fill.png", "website/assets/page-inline.png", 400, 560, 1200, 652, 1);
-  await cut("vault.png", "screenshots/macos/vault.png", 220, 33, 880, 531, 1.35);
+  await cut("vault.png", "screenshots/macos/vault.png", 220, 33, 880, 516, 1.35);
   await cut("health.png", "screenshots/macos/password-health.png", 280, 48, 760, 476, 1.5);
 
   // Phone screens at reading size (shown about 260 px wide).
