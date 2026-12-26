@@ -64,6 +64,11 @@ Write the changes of the next server release under **Unreleased** as they land: 
 - SQLite: while a very large vault gets a new key on a slow disk, reading, syncing and the health check go on. A sign-in that has to wait longer than 10 seconds is told that the server is busy, and nobody is signed out.
 - Empty trash and Delete forever never delete an item that was restored on another device.
 - Saving again after a lost connection no longer says that another device changed the item, and no password is lost from its history.
+- If a new item was saved although an error was shown, and it was changed on another device since, saving the form again asks which version to keep. Two open forms of one item ask as well.
+- A form stays open when its item is moved to the trash or deleted elsewhere, and you can save what you typed as a new item.
+- An item that was changed on another device is not moved, trashed or deleted for good before you have seen that change.
+- A passkey, website or tag from a save that seemed to fail is no longer pushed out by the next save, and a file you attached is no longer deleted when only the server's answer got lost.
+- If the web vault locks while an item is being saved, the unlock page tells you to check that item.
 - If the answer to a new master password gets lost, PassAuth says that the change may have been made.
 - Unlocking says when the server can't be reached or is busy, instead of calling your password wrong.
 - "Mark as verified" no longer hangs, and "Verify…" no longer warns about changed keys for someone you see for the first time.

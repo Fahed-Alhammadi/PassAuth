@@ -9,6 +9,7 @@
  * Pure except for `triesStore`.
  */
 import { stripAttachments } from "@web/lib/attachments";
+import { byName } from "@web/lib/offline-changes";
 import type { Item } from "@web/lib/types";
 import { contentStamp, stableJson } from "./item-stamp";
 import { scratch, triesKey } from "./storage";
@@ -43,9 +44,14 @@ function chosen(i: Item): unknown {
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const equal = (a: unknown, b: unknown) => stableJson(a ?? null) === stableJson(b ?? null);
 
-/** Something `tried` changed in `start` is in `next` as it was in `start`. */
+/** Something `tried` changed in `start` is in `next` as it was in `start`; so is an entry it added to a list and `next` lacks. */
 function undoes(start: unknown, tried: unknown, next: unknown): boolean {
   if (equal(tried, start) || equal(next, tried)) return false;
+  if (Array.isArray(start) || Array.isArray(tried) || Array.isArray(next)) {
+    const list = (v: unknown) => (v === undefined || v === null ? {} : Array.isArray(v) ? byName(v) : null);
+    const [a, b, c] = [list(start), list(tried), list(next)];
+    return a && b && c ? undoes(a, b, c) : equal(next, start);
+  }
   if (!isObject(start) || !isObject(tried) || !isObject(next)) return equal(next, start);
   return [...new Set([...Object.keys(start), ...Object.keys(tried)])].some((k) => undoes(start[k], tried[k], next[k]));
 }

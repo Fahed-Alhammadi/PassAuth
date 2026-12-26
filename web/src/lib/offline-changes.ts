@@ -205,7 +205,7 @@ export function covered(tries: readonly OwnTry[], start: Item, next: Item | null
 }
 
 /** A list by what names its entries (a passkey, a website, a field, a tag), so that each is compared on its own. */
-function byName(list: readonly unknown[]): Record<string, unknown> {
+export function byName(list: readonly unknown[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const x of list) {
     const name = JSON.stringify(isObj(x) ? (x.credential_id ?? x.url ?? x.name ?? x) : x);
