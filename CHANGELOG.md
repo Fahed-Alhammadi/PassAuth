@@ -10,6 +10,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
+## 0.24.0 (2026-12-26)
+
 **The browser extension's PIN can keep working after a browser restart.**
 
 **Before you update:**
@@ -22,6 +24,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 - A PIN ends with its session: when you sign that browser out from another device, when the master password or Secret Key changes, and when an admin signs the user out or disables the account.
 - The activity log shows when a PIN was turned on or off, and when it was turned off after too many wrong ones.
 - `passauth-server backup` leaves these PINs out of the copy, and `reset-sync` removes them. After a restore, people set their PIN again.
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.23.0...server-0.24.0)
 
 ## 0.23.0 (2026-12-26)
 
