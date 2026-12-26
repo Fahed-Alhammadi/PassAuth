@@ -971,6 +971,105 @@ final class ManifestContractTests: XCTestCase {
         }
     }
 
+    /// The same rule from every side: two new keys, a real change among them, a move, a trash and a restore, a list from
+    /// an app without `base_mark`, and AutoFill's change made with the old key.
+    func testNewVaultKeysHideNoOtherChange() async throws {
+        for manifest in [true, false] {
+            for step in ["two keys", "change, two keys", "key, change, key", "moved", "moved and back", "trashed", "trashed and back", "old list", "AutoFill", "merged"] {
+                for trash in [false, true] where !trash || !["AutoFill", "merged"].contains(step) {
+                    let what = "\(step), trash \(trash), manifest \(manifest)"
+                    let (w, v, repo, itemId) = try await lossy(500, manifest: manifest)
+                    let second = try Vault(w.created.account, name: "Other")
+                    second.manifestSeq = manifest ? 1 : 0
+                    w.vaults.append(second)
+                    try await repo.sync()
+                    await settled(repo)
+                    let entry = try XCTUnwrap(repo.vault?.get(itemId))
+                    var mine = entry.item
+                    mine.login?.password = "pw-2"
+                    repo.networkAvailable = false
+                    var ext: VaultRepository?
+                    if step == "AutoFill" {
+                        ext = try await self.repo(w, in: store(.appExtension)) { $0.preferCache = true }
+                        ext?.networkAvailable = false
+                    } else if trash { try await repo.trashItem(entry) } else { try await repo.updateItem(entry, mine) }
+
+                    func key() throws {
+                        w.itemRevision += 1
+                        try v.rekey(w.created.account, revision: w.itemRevision)
+                    }
+                    func row(_ change: (inout [String: Any]) -> Void) {
+                        w.itemRevision += 1
+                        change(&v.rows[0])
+                        v.rows[0]["revision"] = w.itemRevision
+                        if v.manifestSeq > 0 { v.manifestSeq += 1 }
+                        v.seq += 1
+                    }
+                    func note() throws {
+                        var other = try stored(v, itemId)
+                        other.notes = "theirs"
+                        let enc = try v.key.encryptItem(itemJson: ItemCodec.encode(other), id: itemId, vaultId: v.id)
+                        row { ($0["item_key"], $0["data"]) = (enc.key, enc.data) }
+                    }
+                    func move(_ from: Vault, _ to: Vault) throws {
+                        let item = try stored(from, itemId)
+                        var r = from.rows.removeFirst()
+                        var moved = item
+                        moved.updatedAt += 60
+                        let enc = try to.key.encryptItem(itemJson: ItemCodec.encode(moved), id: itemId, vaultId: to.id)
+                        w.itemRevision += 1
+                        (r["vault_id"], r["item_key"], r["data"], r["revision"]) = (to.id, enc.key, enc.data, w.itemRevision)
+                        to.rows.append(r)
+                        for x in [from, to] {
+                            if x.manifestSeq > 0 { x.manifestSeq += 1 }
+                            x.seq += 1
+                        }
+                    }
+                    var asks = false
+                    switch step {
+                    case "two keys": try key(); try key()
+                    case "change, two keys": try note(); try key(); try key(); asks = true
+                    case "key, change, key": try key(); try note(); try key(); asks = true
+                    case "moved": try move(v, second); w.itemRevision += 1; try second.rekey(w.created.account, revision: w.itemRevision); asks = true
+                    case "moved and back": try move(v, second); try move(second, v); try key(); asks = true
+                    case "trashed": row { $0["deleted_at"] = Int64(1_800_000_000) }; try key(); asks = !trash
+                    case "trashed and back": row { $0["deleted_at"] = Int64(1_800_000_000) }; row { $0["deleted_at"] = NSNull() }; try key()
+                    case "old list":
+                        try repo.mutateOffline(repo.activeId) { $0.map { var c = $0; (c.baseMark, c.baseEpoch) = (nil, nil); return c } }
+                        try key()
+                        asks = true
+                    case "AutoFill":
+                        // The app has seen the new key, AutoFill's copy hasn't.
+                        try key()
+                        let shown = try XCTUnwrap(ext?.vault?.get(itemId))
+                        try await ext?.updateItem(shown, mine)
+                    default:
+                        // Seen here, still waiting, and typed on: the change goes on from where it started.
+                        try key()
+                        mine.notes = "more"
+                        try await repo.updateItem(try XCTUnwrap(repo.vault?.get(itemId)), mine)
+                        try key()
+                    }
+                    repo.networkAvailable = true
+                    if asks {
+                        try await repo.sync()
+                        await settled(repo)
+                        XCTAssertEqual(repo.offlineChanges.map(\.state), [.conflict], what)
+                        XCTAssertEqual(try stored(step == "moved" ? second : v, itemId).login?.password, "pw-1", what)
+                    } else {
+                        if step == "AutoFill" { try await repo.sync() }
+                        try await assertSent(repo, what)
+                        XCTAssertEqual(try stored(v, itemId).login?.password, trash ? "pw-1" : "pw-2", what)
+                        XCTAssertEqual(!(v.rows[0]["deleted_at"] is NSNull), trash, what)
+                        if step == "merged" { XCTAssertEqual(try stored(v, itemId).notes, "more", what) }
+                    }
+                    XCTAssertEqual(v.rows.count + second.rows.count, 1, what)
+                    XCTAssertEqual(w.problems, [], what)
+                }
+            }
+        }
+    }
+
     func testAFailedSaveThatArrivedThenSavedOffline() async throws { try await failedThenOffline([.sameEditor, .otherEditor]) }
     func testAFailedSaveThatArrivedThenTrashedOffline() async throws { try await failedThenOffline([.trash]) }
 
@@ -1030,6 +1129,108 @@ final class ManifestContractTests: XCTestCase {
             XCTAssertEqual(repo.offlineChanges.map(\.state), [.conflict], what)
             XCTAssertEqual(w.problems, [], what)
         }
+    }
+
+    /// The save that seemed to have failed added a passkey, a website or a field. Another one added to the item as this
+    /// phone still shows it must not push the first out: it asks. Two files are both kept.
+    func testAFailedAdditionThatArrivedIsNotPushedOutByAnother() async throws {
+        func add(_ kind: String, _ name: String, to item: Item) -> Item {
+            var i = item
+            switch kind {
+            case "passkey":
+                var p = Passkey()
+                (p.credentialId, p.rpId, p.userName) = (name, "shop.example.com", "alice")
+                i.login?.passkeys.append(p)
+            case "website": i.login?.urls.append(LoginUrl(url: "https://\(name).example.com", match: .default))
+            case "field": i.fields.append(Field(name: name, value: "v"))
+            default: return AttachmentList.add(i, [Attachment(id: name == "one" ? "11111111-1111-4111-8111-111111111111" : "22222222-2222-4222-8222-222222222222", name: name, size: 10, key: "k")])
+            }
+            return i
+        }
+        func has(_ kind: String, _ name: String, _ item: Item) -> Bool {
+            switch kind {
+            case "passkey": item.login?.passkeys.contains { $0.credentialId == name } == true
+            case "website": item.login?.urls.contains { $0.url == "https://\(name).example.com" } == true
+            case "field": item.fields.contains { $0.name == name }
+            default: AttachmentList.read(item).contains { $0.name == name }
+            }
+        }
+        for kind in ["passkey", "website", "field", "file"] {
+            // With one there from the start, or none.
+            for before in [false, true] where !before || kind != "file" {
+                let what = "\(kind), one before \(before)"
+                let (w, v, repo, itemId) = try await lossy(500, manifest: true)
+                var entry = try XCTUnwrap(repo.vault?.get(itemId))
+                if before {
+                    try await repo.updateItem(entry, add(kind, "zero", to: entry.item))
+                    entry = try XCTUnwrap(repo.vault?.get(itemId))
+                }
+                w.loseAnswers = 1
+                let first: Void? = try? await repo.updateItem(entry, add(kind, "one", to: entry.item))
+                XCTAssertNil(first, what)
+                repo.networkAvailable = false
+                try await repo.updateItem(entry, add(kind, "two", to: entry.item))
+                repo.networkAvailable = true
+                if kind == "file" {
+                    try await assertSent(repo, what)
+                    XCTAssertTrue(has(kind, "two", try stored(v, itemId)), what)
+                } else {
+                    try await repo.sync()
+                    await settled(repo)
+                    let c = try XCTUnwrap(repo.offlineChanges.first, what)
+                    XCTAssertEqual(c.state, .conflict, what)
+                    XCTAssertTrue(has(kind, "two", try XCTUnwrap(c.decodedItem)), what)
+                    XCTAssertTrue(OfflineQueue.compare(mine: c.decodedItem, theirs: repo.serverEntry(for: c)?.item).contains(where: \.differs), "the question shows it: \(what)")
+                }
+                XCTAssertTrue(has(kind, "one", try stored(v, itemId)), what)
+                XCTAssertEqual(before, has(kind, "zero", try stored(v, itemId)), what)
+                XCTAssertEqual(w.problems, [], what)
+            }
+        }
+    }
+
+    /// The app's save is on its way when AutoFill, its own process, lets a change of the same item wait. The app's request
+    /// then gets no answer: its save must not replace the waiting one unseen.
+    func testAutoFillsChangeAddedDuringARequestIsKept() async throws {
+        let (w, v, repo, itemId) = try await lossy(502, manifest: true)
+        let ext = try await self.repo(w, in: store(.appExtension)) { $0.preferCache = true }
+        ext.networkAvailable = false
+        let entry = try XCTUnwrap(repo.vault?.get(itemId)), extEntry = try XCTUnwrap(ext.vault?.get(itemId))
+        var theirs = extEntry.item
+        var key = Passkey()
+        (key.credentialId, key.rpId) = ("one", "shop.example.com")
+        theirs.login?.passkeys = [key]
+        let answer = ScriptedServer.handler
+        var saved = false
+        ScriptedServer.handler = { r in
+            guard r.method == "PUT", !saved else { return answer?(r) }
+            saved = true
+            let done = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                do { try await ext.updateItem(extEntry, theirs) } catch { XCTFail("\(error)") }
+                done.signal()
+            }
+            XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+            return (502, Data("{}".utf8))
+        }
+        var mine = entry.item
+        mine.notes = "mine"
+        let tries = OwnTries()
+        do {
+            try await repo.updateItem(entry, mine, tries: tries)
+            XCTFail("it must ask")
+        } catch is ConflictError {}
+        ScriptedServer.handler = answer
+        XCTAssertTrue(saved)
+        XCTAssertTrue(repo.changeWaitsHere(itemId), "the form says what it is about")
+        XCTAssertEqual(repo.offlineChanges.first?.decodedItem?.login?.passkeys.map(\.credentialId), ["one"])
+        repo.networkAvailable = true
+        try await assertSent(repo, "AutoFill's change")
+        XCTAssertEqual(try stored(v, itemId).login?.passkeys.map(\.credentialId), ["one"])
+        // "Keep my version" goes over it, as with any other version.
+        try await repo.overwriteItem(itemId, with: mine, tries: tries)
+        XCTAssertEqual(try stored(v, itemId).notes, "mine")
+        XCTAssertEqual(w.problems, [])
     }
 
     /// An editor opened before another device's change came in; that change is starred here, the answer
