@@ -543,6 +543,8 @@ class Story {
 
 async function story(what: string, isNew: boolean, trashed: boolean, body: (s: Story) => Promise<void>) {
   if (told++ % STEP !== 0 || !what.includes(ONLY)) return;
+  // Without manifests a device never forgets an item's counter: a new unlock now and then keeps the run fast.
+  if (cases % 500 === 499) await world(plain);
   const s = new Story(what, isNew);
   if (!isNew) {
     s.id = core.newId();
