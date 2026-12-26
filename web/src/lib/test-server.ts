@@ -60,6 +60,7 @@ interface VaultState {
   id: string;
   meta: string;
   wrapped: string;
+  epoch: number;
   seq: number;
   manifest: string | null;
   manifestSeq: number;
@@ -118,7 +119,7 @@ function syncAnswer(since: number | null) {
       wrapped_key: x.wrapped,
       key_kind: "account",
       rotation_pending: 0,
-      key_epoch: 0,
+      key_epoch: x.epoch,
       member_roster: null,
       member_roster_seq: 0,
       share: null,
@@ -156,6 +157,8 @@ export function handle(path: string, method: string, b: Record<string, unknown>)
   const [, , id = b.id as string, rest] = bare.split("/");
   if (!bare.startsWith("/items")) throw err(404, "not_found");
   const have = items.get(id);
+  // Encrypted with a key that was replaced meanwhile: refused before anything else.
+  if (typeof b.key_epoch === "number" && b.key_epoch !== vaults.get(b.vault_id as string)!.epoch) throw err(409, "vault_key_changed");
   if (bare === "/items") {
     const to = b.vault_id as string;
     if (have) {
@@ -218,7 +221,7 @@ export function elsewhere(id: string, next: { item?: Item; trashed?: boolean; to
     if (!vaultId) continue;
     const x = vaults.get(vaultId)!;
     if (x.manifestSeq > 0) {
-      const m = keys.get(vaultId)!.manifestNext(vaultId, 0, x.manifestSeq, x.manifestPrev!, x.manifest!, vaultId === from ? [line(old!)] : [], row && vaultId === to ? [line(row)] : []);
+      const m = keys.get(vaultId)!.manifestNext(vaultId, x.epoch, x.manifestSeq, x.manifestPrev!, x.manifest!, vaultId === from ? [line(old!)] : [], row && vaultId === to ? [line(row)] : []);
       setManifest(x, m as { seq: number; prev: string; sealed: string });
     }
     bump(vaultId);
@@ -226,6 +229,22 @@ export function elsewhere(id: string, next: { item?: Item; trashed?: boolean; to
   if (old && from !== to) tombs.push({ id, vault_id: from!, at: clock });
   if (row) items.set(id, { ...row, revision: clock * 1000, at: clock });
   else items.delete(id);
+}
+
+/** Another device replaces the vault's key: every item is encrypted again and gets a new revision, though nobody changed it. */
+export function newKey(vaultId: string) {
+  const x = vaults.get(vaultId)!;
+  const nv = alice.account.newVaultKey(vaultId);
+  const fresh = nv.takeKey();
+  const mine = [...items.values()].filter((r) => r.vault_id === vaultId);
+  const again = mine.map((r) => ({ ...r, ...(fresh.encryptItem(there(r.id)!, r.id, vaultId) as { key: string; data: string }) }));
+  bump(vaultId);
+  for (const { key, ...r } of again as (Row & { key: string })[]) items.set(r.id, { ...r, item_key: key, revision: clock * 1000, at: clock });
+  Object.assign(x, { epoch: x.epoch + 1, wrapped: nv.wrapped, meta: fresh.encryptMeta(vaultId, { name: vaultId === B ? "Second" : "Personal" }) });
+  if (x.manifestSeq > 0)
+    setManifest(x, fresh.manifestStart(vaultId, x.epoch, x.manifestSeq + 1, linkOf(x), again.map((r) => ({ id: r.id, data: r.data, deleted_at: r.deleted_at }))) as { seq: number; prev: string; sealed: string });
+  keys.get(vaultId)!.free();
+  keys.set(vaultId, fresh);
 }
 
 // ---------------------------------------------------------------- the line
@@ -238,10 +257,11 @@ export function ends(as: Answer) {
   net.onLine = as !== "Offline";
 }
 /** Writes that wait on the line, by their method: whatever happens until the returned function is called, happens meanwhile. */
-const gates = new Set<{ method: string; open: Promise<void> }>();
-export function holdWrites(method: "POST" | "PUT" | "DELETE"): () => void {
+const gates = new Set<{ method: string; one: boolean; open: Promise<void> }>();
+/** `one`: only the next one waits, those after it pass. */
+export function holdWrites(method: "POST" | "PUT" | "DELETE", one = false): () => void {
   let letGo = () => {};
-  const gate = { method, open: new Promise<void>((done) => (letGo = done)) };
+  const gate = { method, one, open: new Promise<void>((done) => (letGo = done)) };
   gates.add(gate);
   return () => {
     gates.delete(gate);
@@ -251,7 +271,11 @@ export function holdWrites(method: "POST" | "PUT" | "DELETE"): () => void {
 async function request(path: string, opts: Opts): Promise<unknown> {
   const method = opts.method ?? (opts.body === undefined ? "GET" : "POST");
   const write = path.startsWith("/items") && method !== "GET";
-  if (write) for (const g of gates) if (g.method === method) await g.open;
+  for (const g of write ? [...gates] : [])
+    if (g.method === method) {
+      if (g.one) gates.delete(g);
+      await g.open;
+    }
   if (how === "Offline" || down || (write && how === "NeverArrived")) throw new UnreachableError();
   const out = structuredClone(handle(path, method, structuredClone((opts.body ?? {}) as Record<string, unknown>)));
   if (!write || how === "Fine") return out;
@@ -275,7 +299,7 @@ export async function world(old: boolean) {
     [A(), first],
     [B, second],
   ]);
-  const vault = (id: string, key: core.VaultKey, wrapped: string, name: string): VaultState => ({ id, meta: key.encryptMeta(id, { name }), wrapped, seq: 1, manifest: null, manifestSeq: 0, manifestPrev: null, log: [] });
+  const vault = (id: string, key: core.VaultKey, wrapped: string, name: string): VaultState => ({ id, meta: key.encryptMeta(id, { name }), wrapped, epoch: 0, seq: 1, manifest: null, manifestSeq: 0, manifestPrev: null, log: [] });
   vaults = new Map([
     [A(), vault(A(), first, v.vault.wrappedKey, "Personal")],
     [B, vault(B, second, nv.wrapped, "Second")],

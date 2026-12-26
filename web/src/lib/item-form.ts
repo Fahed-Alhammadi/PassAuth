@@ -7,7 +7,7 @@ import { withAttachmentsOf } from "./attachments";
 import { keepingPasswords } from "./offline-changes";
 import type { ChangedHow } from "./trash";
 import type { Item, VaultEntry } from "./types";
-import { createItem, isOwnNew, newItemId, sameContent, updateItem, type OwnTries } from "./vault";
+import { createItem, getState, isOwnNew, newItemId, sameContent, updateItem, type OwnTries } from "./vault";
 
 export interface ItemForm {
   /** The item it saves. A new one keeps its id across tries, so a save whose answer got lost can't make a second copy. */
@@ -29,11 +29,14 @@ export const openForm = (entry?: VaultEntry): ItemForm => ({ id: entry?.id ?? ne
  * vault key, an upload that finished), or this form changed it.
  */
 export function sameAsForm(f: ItemForm, now: VaultEntry): boolean {
-  if (!f.base) return now.deletedAt === null && isOwnNew(now);
+  if (!f.base) return now.deletedAt === null && isOwnNew(now) && !waits(now);
   if (sameContent(now, f.base)) return true;
   const moved = (now.deletedAt === null) !== (f.base.deletedAt === null);
-  return !moved && f.tries.has(now.enc.data);
+  return !moved && f.tries.has(now.enc.data) && !waits(now);
 }
+
+/** Shown from a waiting change: another save's, on top of what the server holds. */
+const waits = (e: VaultEntry): boolean => getState().offlineChanges.some((c) => c.item_id === e.id);
 
 /** What the form asks before it saves (null: nothing). `now`: the item as it is (undefined: there is none). */
 export function formQuestion(f: ItemForm, now: VaultEntry | undefined): ChangedHow | null {
