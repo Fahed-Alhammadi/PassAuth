@@ -155,10 +155,15 @@ password, don't have the Secret Key, lost your second step, or never got the con
 ## When the server is out of reach
 
 The extension and the phone apps keep an encrypted copy of your vault on the device, and so does AutoFill on a Mac. You can unlock it and
-fill logins without the server. The web vault and the desktop app need the server.
+fill logins without the server. The web vault and the desktop app need the server to open your vault.
 
-In the extension and the phone apps you can also add, change and delete items meanwhile. They say **Waiting to sync** and are sent when
-the server answers. If an item was changed on another device too, PassAuth asks you which version to keep.
+In the extension and the phone apps you can also add, change and delete items meanwhile, and in the desktop app while your vault is open.
+They say **Waiting to sync** and are sent when the server answers. If an item was changed on another device too, PassAuth asks you which
+version to keep.
+
+If PassAuth locks while an item is being saved, the extension and the desktop app keep what you typed and finish the save after you
+unlock. If another change to that item was still waiting, it can come back as a second item with "(offline copy)" in its name: compare
+the two and delete the one you don't need.
 
 On a phone, changes that still wait are kept, encrypted, when PassAuth signs you out because the time is up, and are sent after you sign
 in again. When you sign out yourself, PassAuth first tells you how many changes would be lost.

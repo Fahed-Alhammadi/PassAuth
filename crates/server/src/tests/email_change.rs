@@ -135,7 +135,8 @@ async fn an_address_changes_with_a_code_and_a_signature() {
     );
     let code: String = {
         let inbox = inbox.lock().unwrap();
-        let text = inbox[0].split("Code: ").nth(1).unwrap();
+        // The email about the new sign-in goes out in the background and may arrive first.
+        let text = inbox.iter().find_map(|m| m.split("Code: ").nth(1)).unwrap();
         text.chars().take(6).collect()
     };
     // Nothing changed yet.

@@ -24,18 +24,26 @@ The dependencies are checked for known security problems when they change, and o
 For the current versions (server 0.23.0, extension 0.21.0, desktop 0.21.0, iPhone and iPad 0.19.0, Android 0.18.0), on development builds
 made just before the release (2026-12-25 and 26):
 
-- **Server update** from 0.22.1, on SQLite and on PostgreSQL, with 3 accounts and 500 items: sign-in worked and every item was readable.
-  The data had no shared vaults, files, Sends or two-step login
+- **Server update** from 0.22.1, on SQLite and on PostgreSQL, with 3 accounts and 309 items of every kind, a shared vault, files, Sends,
+  emergency contacts and two-step login with an authenticator: everything was the same afterwards and went on working. Going back without
+  a backup is refused and changes nothing in your vaults. Restoring the backup worked
+- **Server on ARM:** the `linux/arm64` image was built and its server started under emulation, not on ARM hardware
 - **Desktop app**, the real app with a test server: on Windows from the installer, on Linux from the `.deb` on a virtual screen, on a Mac
   as an unsigned test build. Sign in, items, files, offline changes, locking, quitting, **Change server**. On Windows and Linux also
   two-step login, a shared vault, emergency access, a changed email address, a new Secret Key, a KDBX import and a busy server; on Linux
   also a vault with 5000 items
 - **Desktop update** from 0.20.1 on Windows and Linux, by installing the new version over it. Account, settings and unsent changes stayed
-- **Web vault and browser extension** in Chromium with test servers: among others sign-in, saving and filling, import and locking
+- **Web vault and browser extension** in Chromium with test servers: among others sign-in, saving and filling, passkeys, import and locking
+- **Extension in Firefox:** connect, sign in, fill, save a login, create a passkey and lock
+- **Extension update** from 0.20.4 in Chromium, with a change that still waited: account and settings stayed, and the change was sent
+- **Older apps with the new server:** extension 0.20.4, desktop 0.20.1, iPhone 0.18.1 and Android 0.17.1 go on working, also after the email
+  address was changed
+- **Removing people from a large shared vault** (3000 items, 40 MB) behind nginx with its usual limit of 1 MB for each request
 - **Emergency access after sharing**, web vault in Chromium: a vault was shared, everyone removed, a contact confirmed on a new device, and
   the contact opened the vault. When someone had left without a new key, PassAuth asked for one first. The Android app
   (emulator) and the iPhone app (simulator) did the same with test servers: refused by name, new key, contact confirmed, vault opened
-- **Android** as a release build on an Android 15 emulator, also with a vault of 70 MB
+- **Android** as a release build on an Android 15 emulator, also with a vault of 70 MB, and updated from 0.17.1 with changes that still
+  waited. On Android 17 only starting, signing in, opening an item and locking
 - **iPhone and iPad** in the simulator, with AutoFill in Safari there: filling a login and its code, and saving a new password
 
 Earlier, and not repeated for this version:
@@ -46,13 +54,13 @@ Earlier, and not repeated for this version:
 
 ## Not tested, or not on every release
 
-- The `linux/arm64` image is built for every release, but the tests don't start it on ARM hardware
+- The `linux/arm64` image is built for every release, but the automatic tests don't start it
 - **Real phones and tablets:** the newest iPhone, iPad and Android versions ran only in the simulator and on an emulator. Face ID or
   fingerprint, the camera, notifications and autofill on a real device are where to look twice. Updating a password through AutoFill in
   Safari was not tested from start to end
 - **Desktop app:** the signed Mac app, the AppImage and the `.rpm`, the update through **Restart to update**, "On system lock" and sleep on a
   real computer, and AutoFill and the Safari extension on a Mac by hand
-- **Browser extension** in Safari, Edge and Brave, and with a real security key. In Firefox the main steps ran on an earlier build
+- **Browser extension** in Safari, Edge and Brave, and with a real security key
 - **Unlock with fingerprint, face or device PIN** in the browser extension: tested with Chromium's simulated authenticator only, not yet
   with a real Touch ID, Windows Hello or Google Password Manager, and not in Edge or Brave. Whether it works depends on where the
   passkey is saved, so PassAuth tests it when you turn it on, and your master password always works
