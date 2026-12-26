@@ -5,12 +5,15 @@
  */
 import { useEffect, useState } from "react";
 import {
+  CONFLICT_TEXT,
+  DELETED_TEXT,
   DISCARD_ACTION,
   DISCARD_BODY,
   DISCARD_TITLE,
   LIST_DROPPED,
   RESOLUTIONS,
   RESOLUTION_TEXT,
+  TRASHED_TEXT,
   diffFields,
   lostText,
   markerOf,
@@ -110,9 +113,9 @@ export function OfflineStatus() {
             busyAction="Discarding…"
             onClose={() => setDiscarding(null)}
             onConfirm={async () => {
-              await discardChange(discarding.item_id);
+              const discarded = await discardChange(discarding.item_id);
               setDiscarding(null);
-              toast("Change discarded");
+              toast(discarded ? "Change discarded" : TOO_LATE);
             }}
           >
             <p className="card-text">{DISCARD_BODY}</p>
@@ -161,9 +164,9 @@ export function ItemChangeBar({ entry }: { entry: VaultEntry }) {
           busyAction="Discarding…"
           onClose={() => setDiscarding(false)}
           onConfirm={async () => {
-            await discardChange(entry.id);
+            const discarded = await discardChange(entry.id);
             setDiscarding(false);
-            toast("Change discarded");
+            toast(discarded ? "Change discarded" : TOO_LATE);
           }}
         >
           <p className="card-text">{DISCARD_BODY}</p>
@@ -173,6 +176,8 @@ export function ItemChangeBar({ entry }: { entry: VaultEntry }) {
     </div>
   );
 }
+
+const TOO_LATE = "The change had already been sent";
 
 const PRIMARY: Record<Resolution, string> = {
   "keep-mine": "Keep mine",
@@ -275,7 +280,7 @@ export function ConflictSheet({ itemId, onClose }: { itemId: string; onClose: ()
   }
 
   return (
-    <Modal title={view.moved ? "Moved on another device" : view.kind === "trashed" ? "Moved to the trash on another device" : "Changed on another device"} subtitle={`${name} · ${subtitle}`} icon="sync" onClose={() => !busy && onClose()}>
+    <Modal title={view.moved ? "Moved on another device" : view.kind === "deleted" ? DELETED_TEXT : view.kind === "trashed" ? TRASHED_TEXT : CONFLICT_TEXT} subtitle={`${name} · ${subtitle}`} icon="sync" onClose={() => !busy && onClose()}>
       <div className="stack-s" data-conflict-sheet={view.kind}>
         <Compare
           mine={mine}

@@ -52,7 +52,16 @@ export interface OfflineChange {
    * takes the item out of the trash again (`takenBack`).
    */
   files_only?: boolean;
+  /**
+   * What the item held at `base_revision` (`StartsFrom`), and the epoch of its vault's key then: a new vault key gives every
+   * item a new revision, and one that still holds the same is no other device's change (`afterNewKey`).
+   */
+  base_mark?: string;
+  base_epoch?: number;
 }
+
+/** What a change is made to. The mark and the epoch are missing with servers without key epochs. */
+export type StartsFrom = Pick<OfflineChange, "base_revision" | "base_mark" | "base_epoch">;
 
 export interface ChangeList {
   version: 1;
@@ -126,14 +135,14 @@ function readChange(v: unknown): OfflineChange | null {
     created_at,
     state: state as ChangeState,
     reason: reason ?? null,
-    ...extras({ earlier: strings(v.earlier), trash_sent: v.trash_sent === true, restoring: typeof v.restoring === "number" ? v.restoring : undefined, files: isObj(v.files) ? { added: strings(v.files.added), removed: strings(v.files.removed) } : undefined, files_only: v.files_only === true }),
+    ...extras({ earlier: strings(v.earlier), trash_sent: v.trash_sent === true, restoring: typeof v.restoring === "number" ? v.restoring : undefined, files: isObj(v.files) ? { added: strings(v.files.added), removed: strings(v.files.removed) } : undefined, files_only: v.files_only === true, base_mark: typeof v.base_mark === "string" ? v.base_mark : undefined, base_epoch: typeof v.base_epoch === "number" ? v.base_epoch : undefined }),
   };
 }
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** The fields only this app adds, written only when they say something. */
-type Extras = Pick<OfflineChange, "earlier" | "trash_sent" | "restoring" | "files" | "files_only">;
+type Extras = Pick<OfflineChange, "earlier" | "trash_sent" | "restoring" | "files" | "files_only" | "base_mark" | "base_epoch">;
 function extras(c: Extras): Extras {
   return {
     ...(c.earlier?.length ? { earlier: c.earlier } : {}),
@@ -141,6 +150,7 @@ function extras(c: Extras): Extras {
     ...(c.restoring === undefined ? {} : { restoring: c.restoring }),
     ...(c.files ? { files: c.files } : {}),
     ...(c.files_only ? { files_only: true } : {}),
+    ...(c.base_mark !== undefined && c.base_epoch !== undefined ? { base_mark: c.base_mark, base_epoch: c.base_epoch } : {}),
   };
 }
 
@@ -194,10 +204,27 @@ export function covered(tries: readonly OwnTry[], start: Item, next: Item | null
   return out;
 }
 
-/** Something `tried` changed in `start` is in `next` as it was in `start`. */
+/** A list by what names its entries (a passkey, a website, a field, a tag), so that each is compared on its own. */
+function byName(list: readonly unknown[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const x of list) {
+    const name = JSON.stringify(isObj(x) ? (x.credential_id ?? x.url ?? x.name ?? x) : x);
+    let n = 0;
+    while (Object.hasOwn(out, `${n}${name}`)) n++;
+    out[`${n}${name}`] = x;
+  }
+  return out;
+}
+
+/** Something `tried` changed in `start` is in `next` as it was in `start`; so is an entry it added to a list and `next` lacks. */
 function undoes(start: Item, tried: Item, next: Item): boolean {
   const lost = (s: unknown, t: unknown, n: unknown): boolean => {
     if (sameValue(t, s) || sameValue(n, t)) return false;
+    if (Array.isArray(s) || Array.isArray(t) || Array.isArray(n)) {
+      const list = (x: unknown) => (x === undefined || x === null ? {} : Array.isArray(x) ? byName(x) : null);
+      const [a, b, c] = [list(s), list(t), list(n)];
+      return a && b && c ? lost(a, b, c) : sameValue(n, s);
+    }
     if (!isObj(s) || !isObj(t) || !isObj(n)) return sameValue(n, s);
     return [...new Set([...Object.keys(s), ...Object.keys(t)])].some((k) => lost(s[k], t[k], n[k]));
   };
@@ -284,6 +311,8 @@ export interface NewChange {
   earlier?: string[];
   trash_sent?: boolean;
   files?: FileDelta;
+  base_mark?: string;
+  base_epoch?: number;
 }
 
 function fresh(c: NewChange): OfflineChange {
@@ -323,6 +352,7 @@ export function mergeChange(list: ChangeList, next: NewChange): ChangeList {
     if (next.kind === "edit" && next.base_revision === null) throw new Error("an edit needs the revision it started from");
     return { version: 1, changes: [...list.changes, fresh(next)] };
   }
+  // What it started from (`base_revision`, `base_mark`, `base_epoch`) stays the first change's.
   const { earlier: _e, trash_sent: _t, restoring: _r, files: _f, files_only: _o, ...old } = list.changes[at];
   const was = list.changes[at];
   if (old.kind === "trash" && next.kind !== "trash") throw new OfflineChangeError(TRASHED_NO_EDIT);
@@ -366,6 +396,17 @@ export interface ServerRow {
   revision: number;
   data: string;
   deleted_at: number | null;
+}
+
+/**
+ * `c` as it is to be judged when its item's row is `now`: a new vault key encrypted every item again, each under another
+ * revision. While the item holds what it did when the change started and only the key's epoch is higher, nobody changed
+ * it, and the change goes on from the row there is. Not a trash that went out: another device may have restored the item.
+ */
+export function afterNewKey(c: OfflineChange, vaultId: string, now: StartsFrom): OfflineChange {
+  if (c.base_mark === undefined || c.base_epoch === undefined || now.base_epoch === undefined || now.base_epoch <= c.base_epoch) return c;
+  if (now.base_mark !== c.base_mark || vaultId !== c.vault_id || (c.kind === "trash" && c.trash_sent)) return c;
+  return { ...c, ...now };
 }
 
 export type SendStep =
@@ -544,14 +585,14 @@ export const RESOLUTION_TEXT: Record<Resolution, { title: string; sub: string }>
  * Attached files belong to one item (they are encrypted for its id): a new item never lists them. Keep mine lists the ones
  * of the server's item now (`stored`, decrypted), so a file attached or removed on another device stays so, and the ones
  * added here. With a new item, a file added here whose listing still waits is listed in the original (a change of its own).
- * `at`: seconds, for the password history.
+ * `at`: seconds, for the password history. `base`: the server's item as what the change starts from now.
  */
-export function resolveConflict(list: ChangeList, changeId: string, answer: Resolution, row: ServerRow | null, newId: string, stored: Item | null = null, at = 0): ChangeList {
+export function resolveConflict(list: ChangeList, changeId: string, answer: Resolution, row: ServerRow | null, newId: string, stored: Item | null = null, at = 0, base?: StartsFrom): ChangeList {
   const c = list.changes.find((x) => x.id === changeId);
   if (!c) return list;
   const kind = conflictKind(c, row);
   if (!RESOLUTIONS[kind].includes(answer)) throw new Error("This answer doesn't fit this change.");
-  const { earlier: _e, trash_sent: _t, restoring: _r, files: _f, ...plain } = c;
+  const { earlier: _e, trash_sent: _t, restoring: _r, files: _f, base_mark: _m, base_epoch: _p, ...plain } = c;
   /** The change again, over the server's row now; what was sent before stays known. */
   const over = (r: ServerRow): OfflineChange => ({
     ...plain,
@@ -559,7 +600,7 @@ export function resolveConflict(list: ChangeList, changeId: string, answer: Reso
     reason: null,
     sent: null,
     base_revision: r.revision,
-    ...extras({ files: c.files, earlier: union(c.earlier, c.sent ? [markOf(c.sent.data)] : []) }),
+    ...extras({ files: c.files, earlier: union(c.earlier, c.sent ? [markOf(c.sent.data)] : []), base_mark: base?.base_mark, base_epoch: base?.base_epoch }),
   });
   switch (answer) {
     case "keep-other":
@@ -636,7 +677,9 @@ const trashedAt = (c: OfflineChange) => Math.max(1, Math.floor(c.created_at / 10
 /**
  * The vault's items with the list applied on top: created items appear, edits show the new content, trashed items
  * are in the trash. An edit whose item the server no longer has is shown from the change (so it can be decided).
- * `vaults`: the vaults shown (changes into others aren't). The result is sorted with `compare`.
+ * An item shown from its change has the revision that change started from: the server may hold a newer version by now
+ * that nobody here has seen, and what is made from the shown one isn't about that. `vaults`: the vaults shown (changes
+ * into others aren't). The result is sorted with `compare`.
  */
 export function overlay(items: readonly VaultEntry[], list: ChangeList, vaults: ReadonlySet<string>, compare: (a: VaultEntry, b: VaultEntry) => number): VaultEntry[] {
   if (!list.changes.length) return items as VaultEntry[];
@@ -647,8 +690,8 @@ export function overlay(items: readonly VaultEntry[], list: ChangeList, vaults: 
     const c = byItem.get(e.id);
     shown.add(e.id);
     if (!c) out.push(e);
-    else if (c.kind === "trash") out.push({ ...e, item: c.item ?? e.item, deletedAt: e.deletedAt ?? trashedAt(c) });
-    else if (c.item) out.push({ ...e, item: c.item });
+    else if (c.kind === "trash") out.push({ ...e, revision: c.item ? (c.base_revision ?? 0) : e.revision, item: c.item ?? e.item, deletedAt: e.deletedAt ?? trashedAt(c) });
+    else if (c.item) out.push({ ...e, revision: c.base_revision ?? 0, item: c.item });
     else out.push(e);
   }
   for (const c of list.changes) {

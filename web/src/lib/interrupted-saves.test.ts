@@ -24,9 +24,10 @@ import { addAttachments, readAttachments } from "./attachments";
 import { openForm, saveForm } from "./item-form";
 import { MAX_CHANGES, OFFLINE_COPY_SUFFIX } from "./offline-changes";
 import { registerDesktop, type DesktopHooks } from "./platform";
-import { A, elsewhere, ends, holdWrites, items, there, unlock, useServer, world } from "./test-server";
-import { emptyItem, type Item, type VaultEntry } from "./types";
-import { createItem, discardChange, getState, lock, LOCKED_WHILE_SAVING, purgeItem, restoreItem, senderIdle, sync, trashItem, updateItem } from "./vault";
+import { A, elsewhere, ends, holdWrites, items, newKey, there, unlock, useServer, world } from "./test-server";
+import { ItemChanged } from "./trash";
+import { emptyItem, type Item, type Passkey, type VaultEntry } from "./types";
+import { createItem, discardChange, getState, lock, LOCKED_WHILE_SAVING, purgeItem, resolveChange, restoreItem, senderIdle, sync, trashItem, updateItem } from "./vault";
 
 const login = (password: string): Item => {
   const i = emptyItem("login");
@@ -54,6 +55,30 @@ async function settle() {
   }
 }
 
+/** Two forms of the same item, saved at the same moment: the second asks, and nothing of the first is gone. */
+async function twoForms() {
+  const e = await stored();
+  const [one, two] = [openForm(e), openForm(e)];
+  const open = holdWrites("PUT");
+  const first = saveForm(one, typed(e, "one"), A());
+  await soon();
+  const both = Promise.allSettled([first, saveForm(two, typed(e, "two"), A())]);
+  await soon();
+  open();
+  const done = await both;
+  expect(done.map((d) => d.status)).toEqual(["fulfilled", "rejected"]);
+  expect((done[1] as PromiseRejectedResult).reason).toBeInstanceOf(ItemChanged);
+  await sync();
+  expect(passwords(there(e.id))).toEqual(["one", "old"]);
+  // Its own failed try is no other form's: saved again, it goes over it.
+  const three = openForm(shown(e.id));
+  ends("FailedButArrived");
+  await expect(saveForm(three, typed(shown(e.id), "three"), A())).rejects.toThrow();
+  ends("Fine");
+  await saveForm(three, typed(three.base!, "four"), A());
+  expect(passwords(there(e.id)).sort()).toEqual(["four", "old", "one", "three"]);
+}
+
 beforeAll(() => useServer(h));
 afterAll(() => vi.unstubAllGlobals());
 
@@ -75,6 +100,20 @@ describe("the browser", () => {
     expect(getState()).toMatchObject({ status: "unlocked", lockedReason: null });
     lock();
     expect(getState().lockedReason).toBeNull();
+  });
+
+  it("asks in the second of two forms saved at the same moment", twoForms);
+
+  it("a new vault key is no question for an open form or a move to the trash", async () => {
+    const e = await stored();
+    const form = openForm(e);
+    newKey(A());
+    await saveForm(form, typed(e, "new"), A());
+    expect(passwords(there(e.id))).toEqual(["new", "old"]);
+    const page = shown(e.id);
+    newKey(A());
+    await trashItem(page);
+    expect(items.get(e.id)!.deleted_at).not.toBeNull();
   });
 
   it("says nothing about a move to the trash or a save that is done", async () => {
@@ -264,6 +303,174 @@ describe.each([
     expect(there(e.id)!.favorite).toBe(true);
     expect(items.get(e.id)!.deleted_at).not.toBeNull();
     expect(waiting()).toEqual([]);
+  });
+
+  it("asks in the second of two forms saved at the same moment", twoForms);
+
+  it("asks in an older form after a save whose answer got lost was found done", async () => {
+    const e = await stored();
+    const [one, two] = [openForm(e), openForm(e)];
+    ends("LostAndDown");
+    await saveForm(one, typed(e, "one"), A());
+    await settle();
+    expect(waiting()).toEqual([]);
+    await expect(saveForm(two, typed(e, "two"), A())).rejects.toBeInstanceOf(ItemChanged);
+    expect(passwords(there(e.id))).toEqual(["one", "old"]);
+  });
+
+  it("the end of a request says nothing about what joined the change meanwhile", async () => {
+    for (const how of ["FailedButArrived", "Fine"] as const) {
+      const e = await stored();
+      const openTrash = holdWrites("DELETE", true);
+      const trash = trashItem(e);
+      await soon();
+      ends("Offline");
+      await updateItem(e, typed(e, "typed"));
+      const openPut = holdWrites("PUT", true);
+      ends("Fine");
+      await sync();
+      ends("NeverArrived");
+      openTrash();
+      await trash;
+      expect(waiting()).toMatchObject([{ kind: "trash", state: "waiting", item: { login: { password: "typed" } } }]);
+      // The edit's own request ends now, well or with an error, which says nothing about the move to the trash.
+      ends(how);
+      const states = new Set<string>();
+      const seen = setInterval(() => states.add(waiting()[0]?.state), 0);
+      openPut();
+      await senderIdle();
+      clearInterval(seen);
+      expect(states).not.toContain("held");
+      await settle();
+      // The first request for the trash may have arrived, so it asks once the item has another revision.
+      if (how !== "Fine") {
+        expect(waiting()).toMatchObject([{ kind: "trash", state: "conflict" }]);
+        await resolveChange(e.id, "trash-anyway");
+        await settle();
+      }
+      expect(passwords(there(e.id))).toEqual(["typed", "old"]);
+      expect(items.get(e.id)!.deleted_at).not.toBeNull();
+      expect(waiting()).toEqual([]);
+    }
+  });
+
+  it("a change taken back just before its request goes out isn't sent", async () => {
+    const e = await stored();
+    const revision = () => items.get(e.id)!.revision;
+    const before = revision();
+    ends("Offline");
+    await updateItem(e, typed(e, "typed"));
+    ends("Fine");
+    // The sender stores what it is about to send first.
+    await sync();
+    expect(await discardChange(e.id)).toBe(true);
+    await senderIdle();
+    expect(waiting()).toEqual([]);
+    ends("Offline");
+    await trashItem(shown(e.id));
+    ends("Fine");
+    await sync();
+    await restoreItem(shown(e.id));
+    await settle();
+    expect(waiting()).toEqual([]);
+    expect(revision()).toBe(before);
+    // An edit and the trash after it: only the trash is taken back.
+    ends("Offline");
+    await updateItem(shown(e.id), typed(shown(e.id), "kept"));
+    await trashItem(shown(e.id));
+    ends("Fine");
+    await sync();
+    await restoreItem(shown(e.id));
+    await settle();
+    expect(passwords(there(e.id))).toEqual(["kept", "old"]);
+    expect(items.get(e.id)!.deleted_at).toBeNull();
+    expect(waiting()).toEqual([]);
+    // Out already: it says so.
+    ends("Offline");
+    await updateItem(shown(e.id), typed(shown(e.id), "sent"));
+    ends("Fine");
+    const open = holdWrites("PUT", true);
+    await sync();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5));
+    const discarded = discardChange(e.id);
+    open();
+    expect(await discarded).toBe(false);
+    expect(there(e.id)!.login!.password).toBe("sent");
+  });
+
+  it("a newer version hidden under a discarded change is never trashed or saved over unseen", async () => {
+    const e = await stored();
+    ends("Offline");
+    await updateItem(e, typed(e, "mine"));
+    elsewhere(e.id, { item: typed(e, "theirs") });
+    await settle();
+    expect(waiting()).toMatchObject([{ state: "conflict" }]);
+    // The page still shows this device's version when another window discards it.
+    const page = shown(e.id);
+    const form = openForm(page);
+    await discardChange(e.id);
+    ends("Offline");
+    await expect(saveForm(form, typed(page, "more"), A())).rejects.toBeInstanceOf(ItemChanged);
+    await trashItem(page);
+    await settle();
+    expect(items.get(e.id)!.deleted_at).toBeNull();
+    expect(there(e.id)!.login!.password).toBe("theirs");
+    expect(waiting()).toMatchObject([{ kind: "trash", state: "conflict" }]);
+  });
+
+  it("a second passkey doesn't push out the first one, which arrived without an answer", async () => {
+    const e = await stored();
+    const withKey = (id: string): Item => ({ ...e.item, login: { ...e.item.login!, passkeys: [{ credential_id: id } as Passkey] } });
+    ends("FailedButArrived");
+    await expect(updateItem(e, withKey("one"))).rejects.toThrow();
+    ends("Offline");
+    await updateItem(e, withKey("two")).catch(() => {});
+    await settle();
+    expect(there(e.id)!.login!.passkeys!.map((k) => k.credential_id)).toEqual(["one"]);
+    expect(waiting()).toMatchObject([{ state: "conflict" }]);
+  });
+
+  it("a new vault key is no question for what waits, but another device's change is", async () => {
+    const e = await stored();
+    ends("Offline");
+    await updateItem(e, typed(e, "typed"));
+    newKey(A());
+    newKey(A());
+    await settle();
+    expect(passwords(there(e.id))).toEqual(["typed", "old"]);
+    ends("Offline");
+    await updateItem(shown(e.id), { ...shown(e.id).item, favorite: true });
+    await trashItem(shown(e.id));
+    newKey(A());
+    lock();
+    ends("Fine");
+    await unlock();
+    await settle();
+    expect(there(e.id)!.favorite).toBe(true);
+    expect(items.get(e.id)!.deleted_at).not.toBeNull();
+    expect(waiting()).toEqual([]);
+    // Changed there as well, before or after the new key.
+    for (const first of [true, false]) {
+      const x = await stored();
+      ends("Offline");
+      await updateItem(x, typed(x, "typed"));
+      if (first) newKey(A());
+      elsewhere(x.id, { item: typed(x, "theirs") });
+      if (!first) newKey(A());
+      await settle();
+      expect(there(x.id)!.login!.password).toBe("theirs");
+      expect(waiting()).toMatchObject([{ kind: "edit", state: "conflict" }]);
+      await discardChange(x.id);
+    }
+    // A move to the trash that may have arrived: another device may have taken it out again.
+    const y = await stored();
+    ends("LostAndDown");
+    await trashItem(y);
+    elsewhere(y.id, { trashed: false });
+    newKey(A());
+    await settle();
+    expect(items.get(y.id)!.deleted_at).toBeNull();
+    expect(waiting()).toMatchObject([{ kind: "trash", state: "conflict" }]);
   });
 
   it("Undo of a move to the trash that arrived asks nothing about what another device did since", async () => {

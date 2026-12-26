@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  afterNewKey,
   CONFLICT_TEXT,
   DELETED_TEXT,
   MOVED_TEXT,
@@ -242,6 +243,38 @@ describe("sending", () => {
     expect([...covered([{ ...tried, from: null }], start, item("B"))]).toEqual(["m"]);
   });
 
+  it("compares lists entry by entry: what a failed save added isn't pushed out by the next one", () => {
+    const key = (id: string) => ({ credential_id: id, rp_id: "example.com" }) as Passkey;
+    const start = item("A", "pw");
+    const withKeys = (...ids: string[]): Item => ({ ...start, login: { ...start.login!, passkeys: ids.map(key) } });
+    const goes = (from: Item, to: Item, next: Item) => covered([{ mark: "m", from, to }], from, next).size === 1;
+    expect(goes(start, withKeys("one"), withKeys("two"))).toBe(false);
+    expect(goes(withKeys("old"), withKeys("old", "one"), withKeys("old", "two"))).toBe(false);
+    expect(goes(withKeys("old"), withKeys("old", "one"), withKeys("old", "one", "two"))).toBe(true);
+    // Removed by the failed save, and there again.
+    expect(goes(withKeys("old"), withKeys(), withKeys("old", "two"))).toBe(false);
+    const sites = (...l: { url: string; match?: string }[]) => ({ ...start, login: { ...start.login!, urls: l } }) as Item;
+    expect(goes(sites({ url: "a" }), sites({ url: "a" }, { url: "b" }), sites({ url: "a" }, { url: "c" }))).toBe(false);
+    expect(goes(sites({ url: "a" }), sites({ url: "a", match: "host" }), sites({ url: "a" }, { url: "c" }))).toBe(false);
+    expect(goes(sites({ url: "a" }), sites({ url: "a", match: "host" }), sites({ url: "a", match: "host" }, { url: "c" }))).toBe(true);
+    expect(goes(start, { ...start, tags: ["x"] } as Item, { ...start, tags: ["y"] } as Item)).toBe(false);
+  });
+
+  it("goes on after a new vault key only while the item holds what the change started from", () => {
+    const base = { base_revision: 5, base_mark: "held", base_epoch: 1 };
+    const now = { base_revision: 9, base_mark: "held", base_epoch: 2 };
+    const one = (over: Partial<NewChange> = {}) => mergeChange(emptyList(), make("edit", { ...base, ...over })).changes[0];
+    expect(afterNewKey(one(), "v1", now)).toMatchObject(now);
+    for (const [vault, other] of [["v1", { ...now, base_mark: "other" }], ["v1", { ...now, base_epoch: 1 }], ["v2", now], ["v1", { base_revision: 9 }]] as const) expect(afterNewKey(one(), vault, other).base_revision).toBe(5);
+    expect(afterNewKey(one({ base_mark: undefined }), "v1", now).base_revision).toBe(5);
+    const trash = mergeChange(emptyList(), make("trash", { ...base, item: null })).changes[0];
+    expect(afterNewKey(trash, "v1", now).base_revision).toBe(9);
+    expect(afterNewKey({ ...trash, trash_sent: true }, "v1", now).base_revision).toBe(5);
+    // Kept over a merge and in the stored list.
+    const merged = mergeChange({ version: 1, changes: [one()] }, make("trash", { ...now, item: null, item_id: one().item_id }));
+    expect(parseList(serializeList(merged)).changes[0]).toMatchObject({ kind: "trash", ...base });
+  });
+
   it("compares items by content, ignoring rev, format and missing vs undefined fields", () => {
     expect(sameItem(item("A"), { ...item("A"), rev: 9, format: 1 })).toBe(true);
     expect(sameItem(item("A"), { ...item("A"), notes: "x" })).toBe(false);
@@ -376,7 +409,8 @@ describe("showing", () => {
     const shown = overlay([entry("e", "Zed"), entry("t", "Tea"), entry("x", "Ant")], list, new Set(["v1"]), byName);
     expect(shown.map((e) => e.item.name)).toEqual(["Ant", "Bee", "Tea", "Zed edited"]);
     expect(shown.find((e) => e.id === "t")!.deletedAt).not.toBeNull();
-    expect(shown.find((e) => e.id === "e")!.revision).toBe(1);
+    // The version its change was made to: the server may hold one by now that nobody here has seen.
+    expect(shown.find((e) => e.id === "e")!.revision).toBe(5);
   });
 
   it("shows an edit whose item is gone from the server, so it can be decided", () => {

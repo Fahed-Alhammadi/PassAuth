@@ -193,4 +193,14 @@ describe("an answer whose connection breaks in the middle", () => {
     server.fetch = (async () => new Response(new ReadableStream({ start: (c) => c.error(new TypeError("network error")) }))) as typeof fetch;
     await expect(api("/vaults/v/rekeys/r/commit", { body: {}, auth: false })).rejects.toBeInstanceOf(UnreachableError);
   });
+
+  it("also when only the start of it came and nothing failed", async () => {
+    for (const status of [200, 409, 500]) {
+      server.fetch = (async () => new Response('{"revision": 12', { status })) as typeof fetch;
+      await expect(api("/items/i", { method: "PUT", body: {}, auth: false })).rejects.toBeInstanceOf(UnreachableError);
+    }
+    // Another page than the server's is an answer, only not one of PassAuth.
+    server.fetch = (async () => new Response("<html></html>", { status: 200 })) as typeof fetch;
+    await expect(api("/items/i", { method: "PUT", body: {}, auth: false })).rejects.toMatchObject({ code: "bad_response" });
+  });
 });

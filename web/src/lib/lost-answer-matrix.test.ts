@@ -33,7 +33,7 @@ import { listedAfterAll, listInItem } from "./files";
 import { asNewItem, formQuestion, goOnFrom, openForm, sameAsForm, saveForm, type ItemForm } from "./item-form";
 import { RESOLUTIONS, type Resolution } from "./offline-changes";
 import { registerDesktop, type DesktopHooks } from "./platform";
-import { ANSWERS, A, B, elsewhere, ends, filesGone, items, plain, there, useServer, world, type Answer } from "./test-server";
+import { ANSWERS, A, B, elsewhere, ends, filesGone, items, newKey, plain, there, useServer, world, type Answer } from "./test-server";
 import { ItemChanged } from "./trash";
 import { emptyItem, type Attachment, type Item, type VaultEntry } from "./types";
 import { conflictView, discardChange, getState, purgeItem, resolveChange, restoreItem, senderIdle, sync, trashItem, updateItem } from "./vault";
@@ -49,7 +49,7 @@ const TIMEOUT = 1_800_000;
 
 const OPS = ["Nothing", "Create", "Edit", "SameForm", "Star", "Trash", "Restore", "Purge", "File", "Move"] as const;
 type Op = (typeof OPS)[number];
-const OTHERS = ["Nothing", "Edit", "File", "Trash", "Restore", "Delete", "RestoreAndEdit", "Move"] as const;
+const OTHERS = ["Nothing", "Edit", "File", "Trash", "Restore", "Delete", "RestoreAndEdit", "Move", "NewKey"] as const;
 type Other = (typeof OTHERS)[number];
 
 const login = (name: string, password: string): Item => {
@@ -86,6 +86,10 @@ class Story {
   restoredThere = false;
   most = 1;
   n = 0;
+  /** Another device changed the item. A new vault key is no change. */
+  others = false;
+  /** A request here failed, so nobody knows whether it arrived. */
+  unsure = false;
   constructor(
     readonly what: string,
     readonly isNew: boolean,
@@ -108,6 +112,7 @@ class Story {
 
   async act(op: Op, as: Answer) {
     ends(as);
+    this.unsure ||= as !== "Fine" && as !== "Offline";
     const password = `${op}-${this.n++}`;
     const e = this.shown;
     const live = e && e.deletedAt === null ? e : undefined;
@@ -185,7 +190,11 @@ class Story {
     if (!failed && may) this.typed.add(may);
     if (!failed && name) this.added.add(name);
     if (failed && op === "Restore") this.trashedHere = null;
-    if (failed instanceof ItemChanged) this.asked = true;
+    if (failed instanceof ItemChanged) {
+      this.asked = true;
+      // The form of the start may be older than what this device itself saved since.
+      if (op !== "SameForm" && !this.others && !this.unsure) wrong.push(`${this.what}: ${op} is refused although nobody else changed the item`);
+    }
     // A programming error isn't a message for the user.
     if (failed instanceof TypeError || failed instanceof ReferenceError) throw failed;
     if (op === "Purge" && binned && !items.has(this.id) && !this.deleted) {
@@ -201,6 +210,8 @@ class Story {
   elsewhere(o: Other) {
     const now = there(this.id);
     if (o === "Nothing" || !now) return;
+    if (o === "NewKey") return newKey(items.get(this.id)!.vault_id);
+    this.others = true;
     const trashed = this.trashed;
     switch (o) {
       case "Edit":
@@ -277,6 +288,7 @@ class Story {
     const question = this.asked || !!c;
     const bad = (why: string) =>
       wrong.push(`${this.what}: ${why} (server ${at ? passwords(at).join("<") : "none"}, files ${files(at).join()}, ${this.trashed ? "in the trash" : "live"}, waits ${c?.kind} ${c?.state} ${passwords(c?.item).join("<")})`);
+    if (c && !this.others && !this.unsure) bad(`asked although nobody else changed it (${c.reason})`);
     const all = [...items.keys()].flatMap((id) => passwords(there(id)));
     for (const p of this.typed) if (!all.includes(p) && !passwords(c?.item).includes(p)) bad(`password ${p} is gone`);
     for (const f of this.added) {
@@ -330,6 +342,8 @@ async function story(what: string, isNew: boolean, trashed: boolean, body: (s: S
     await sync();
     s.open(s.shown);
     s.typed.add("old");
+    // The pages open no form of an item in the trash; saving one is a question by itself.
+    s.unsure = trashed;
   }
   try {
     await body(s);
@@ -380,6 +394,7 @@ async function sentLater(first: Op) {
                 if (first === "Create") s.open(s.shown);
                 if (!late) s.elsewhere(other);
                 if (h1 !== "Offline") {
+                  s.unsure ||= h1 !== "Fine";
                   ends(h1);
                   await sync().catch(() => {});
                   await senderIdle();
@@ -394,8 +409,8 @@ async function sentLater(first: Op) {
             }
 }
 
-const BEFORE: Other[][] = [["Edit"], ["File"], ["Edit", "File"], ["Trash"], ["Edit", "Trash"], ["Delete"], ["Move"]];
-const AFTER: Other[] = ["Nothing", "Edit", "File", "Trash", "Delete"];
+const BEFORE: Other[][] = [["Edit"], ["File"], ["Edit", "File"], ["Trash"], ["Edit", "Trash"], ["Delete"], ["Move"], ["Edit", "NewKey"], ["NewKey", "Trash"]];
+const AFTER: Other[] = ["Nothing", "Edit", "File", "Trash", "Delete", "NewKey"];
 
 /** A question about a waiting change, every answer to it, every end of that answer's request, and one more change there. */
 async function questions() {
