@@ -160,6 +160,8 @@ private struct VaultList: View {
     @State private var askingIn = ""
     /// A page opened from a notice (invitations, what the server's policies ask for).
     @State private var noticeTarget: VaultNoticeTarget?
+    @State private var deciding: OfflineQuestion?
+    @State private var reviewingCopy: VaultInfo?
     /// The vault that couldn't be loaded after signing in is asked for again.
     @State private var loading = false
 
@@ -192,8 +194,8 @@ private struct VaultList: View {
                     }
                 }
             }
-            OfflineStatusSection()
-            ManifestWarnings()
+            OfflineStatusSection(deciding: $deciding)
+            ManifestWarnings(reviewing: $reviewingCopy)
             UnopenableItems(trashed: filter.scope == .trash)
             if let r = v?.rollback {
                 Section {
@@ -278,6 +280,8 @@ private struct VaultList: View {
             ShortcutButton(title: "New login", key: "n") { editing = EditTarget.next(editing, .new(.login), editing: model.drafts.editing) }
         }
         .sheet(item: $noticeTarget) { VaultNoticeSheet(target: $0) }
+        .sheet(item: $reviewingCopy) { ServerCopySheet(vault: $0) }
+        .sheet(item: $deciding) { OfflineConflictSheet(changeId: $0.id) }
         .navigationTitle(filter.scope == .trash ? "Trash" : "Vault")
         .navigationBarTitleDisplayMode(.inline)
         .paNavBar()

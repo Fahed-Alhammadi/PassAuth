@@ -5,6 +5,7 @@
 // GET /__down closes every connection and refuses new ones, GET /__up lets them through again.
 // GET /__lose/<status>: the server gets the next change to an item, but its answer is dropped: the
 // app sees <status> instead, or for 0 a connection that broke.
+// GET /__cut: the next change to an existing item never arrives, and the proxy is down from then on.
 import http from "node:http";
 import net from "node:net";
 
@@ -12,13 +13,25 @@ const port = Number(process.argv[2]);
 const target = new URL(process.argv[3]);
 let down = false;
 let lose = null;
+let cut = false;
 const open = new Set();
 
 const server = http.createServer((req, res) => {
   if (req.url === "/__down" || req.url === "/__up") {
     down = req.url === "/__down";
+    cut = false;
     res.end("ok");
     if (down) for (const s of open) if (s !== req.socket) s.destroy();
+    return;
+  }
+  if (req.url === "/__cut") {
+    cut = true;
+    return res.end("ok");
+  }
+  if (cut && req.method === "PUT" && /^\/api\/items\/[^/]+$/.test(req.url)) {
+    down = true;
+    cut = false;
+    for (const s of open) s.destroy();
     return;
   }
   if (req.url.startsWith("/__lose/")) {

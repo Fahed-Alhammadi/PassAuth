@@ -48,6 +48,7 @@ final class ConflictUITests: UITestBase {
         try await proxy("__down")
         // A first tap can still be taken by the system's sheet.
         for _ in 0..<4 where !button("Edit").exists {
+            if let b = [app, board].map({ $0.buttons["Not Now"].firstMatch }).first(where: { $0.exists }) { b.tap() }
             item.tap()
             _ = button("Edit").waitForExistence(timeout: 3)
         }

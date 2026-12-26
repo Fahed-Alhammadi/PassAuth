@@ -147,6 +147,7 @@ extension VaultRepository {
         try changeOffline(id, c) {
             $0.item = nil
             $0.baseRevision = revision ?? $0.baseRevision
+            $0.startsFrom(c.decodedItem, epoch: c.sent?.keyEpoch)
             $0.state = .waiting
             $0.reason = nil
         }
@@ -197,8 +198,10 @@ extension VaultRepository {
         next.keepPassword(of: entry.item, at: now)
         let attempt = lastAttempt.flatMap { $0.itemId == entry.id ? $0.sent : nil }
         let kind: OfflineKind = entry.pending?.kind == .create ? .create : .edit
-        try addOffline(OfflineChange(kind: kind, vaultId: entry.vaultId, itemId: entry.id, baseRevision: kind == .create ? nil : entry.revision,
-                                     item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs, tried: knownTries(entry, item, tries)))
+        var c = OfflineChange(kind: kind, vaultId: entry.vaultId, itemId: entry.id, baseRevision: kind == .create ? nil : entry.revision,
+                              item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs, tried: knownTries(entry, item, tries))
+        if kind == .edit { c.startsFrom(entry.item, epoch: v.vaults.first { $0.id == entry.vaultId }?.keyEpoch) }
+        try addOffline(c)
     }
 
     /// Moving `entry` (as shown) to the trash, into the list. `sent`: the request went out and got no answer.
@@ -211,6 +214,7 @@ extension VaultRepository {
         var c = OfflineChange(kind: .trash, vaultId: entry.vaultId, itemId: entry.id,
                               baseRevision: entry.pending?.kind == .create ? nil : entry.revision, createdAt: nowMs, tried: knownTries(entry, nil))
         if sent { c.trashSent = true }
+        if c.baseRevision != nil { c.startsFrom(entry.item, epoch: v.vaults.first { $0.id == entry.vaultId }?.keyEpoch) }
         try addOffline(c)
     }
 
@@ -385,10 +389,13 @@ extension VaultRepository {
                 }
                 return true
             }
-            var same = false
-            if raw != nil, let mine = c.decodedItem, let theirs = v.get(c.itemId)?.item { same = OfflineQueue.holds(mine, theirs) }
+            var same = false, untouched = false
+            if let raw, let theirs = v.get(c.itemId) {
+                if let mine = c.decodedItem { same = OfflineQueue.holds(mine, theirs.item) }
+                untouched = raw.revision != c.baseRevision && c.onlyRekeyed(theirs, epoch: v.vaults.first { $0.id == raw.vaultId }?.keyEpoch)
+            }
             do {
-                switch OfflineQueue.decide(c, row: row, hold: hold, sentMatches: same || c.kind == .trash, holds: same) {
+                switch OfflineQueue.decide(c, row: row, hold: hold, sentMatches: same || c.kind == .trash, holds: same, untouched: untouched) {
                 case .done:
                     try finishSent(id, c)
                 case .hold(let reason):

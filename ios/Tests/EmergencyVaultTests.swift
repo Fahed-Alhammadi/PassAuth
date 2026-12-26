@@ -708,6 +708,34 @@ final class EmergencyVaultTests: XCTestCase {
         XCTAssertEqual(try w.bobReads(ids[0]), "Mail in Team")
     }
 
+    /// Asked again after the answer to a replacement got lost: another key, and both are remembered as given.
+    func testAReplacementAskedAgainAfterALostAnswerMakesAnotherKey() async throws {
+        let (w, ids) = try world("Team")
+        w.vaults[0].members.append((w.carol, "write"))
+        let memory = InMemorySharingMemory()
+        let repo = try await device(w, memory: memory)
+        let shown = try await repo.rotateVaultKeys(ids)
+        let digest = try XCTUnwrap(shown.review.first).review.digest
+        w.after = { $0.method == "POST" && $0.path.hasSuffix("/rotate") ? (502, "{}") : nil }
+        do {
+            try await repo.rotateVaultKeys(ids, reviewed: [ids[0]: digest])
+            XCTFail("expected the error")
+        } catch {}
+        w.after = nil
+        XCTAssertEqual(w.vaults[0].epoch, 1)
+        let first = try w.key(ids[0]).keyId(vaultId: ids[0])
+        let done = try await repo.rotateVaultKeys(ids)
+        XCTAssertEqual(done.rotated, ids)
+        XCTAssertEqual(w.vaults[0].epoch, 2)
+        let second = try w.key(ids[0]).keyId(vaultId: ids[0])
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(memory.load("acc").given[ids[0]], [first, second])
+        let sent = ScriptedServer.recorded().filter { $0.method == "POST" && $0.path.hasSuffix("/rotate") }
+        XCTAssertEqual(sent.count, 2)
+        func sealed(_ r: ScriptedServer.Request) -> Set<String> { Set((r.body["keys"] as? [[String: Any]] ?? []).compactMap { $0["wrapped_key"] as? String }) }
+        XCTAssertTrue(sealed(sent[0]).isDisjoint(with: sealed(sent[1])), "nothing of the first request is sent again")
+    }
+
     func testAKeyThatCantBeRememberedAsGivenIsntSent() async throws {
         let (w, ids) = try world("Team")
         try w.share(ids[0])

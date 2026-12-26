@@ -3307,7 +3307,8 @@ public final class VaultRepository {
         func rebase() throws -> Bool {
             guard let fresh = v.get(base.id) else { throw UserError("This item was deleted on another device.") }
             guard fresh.deletedAt == base.deletedAt else { throw ConflictError(itemId: base.id) }
-            if fresh.vaultId == entry.vaultId, fresh.item == entry.item {
+            // Not its edit counter: a new vault key raises it without changing the item.
+            if fresh.vaultId == entry.vaultId, OfflineQueue.sameContent(fresh.item, entry.item) {
                 entry = fresh
                 return false
             }

@@ -68,6 +68,10 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
     public var copyId: String?
     /// A trash went out for the item over `baseRevision`, so it may be in the trash by this device. Kept when it is restored here.
     public var trashSent: Bool?
+    /// What the item held at `baseRevision` (`OfflineQueue.contentMark`), and the epoch of its vault's key then: a new
+    /// key gives every item a new revision, and one that still says the same is no other device's change.
+    public var baseMark: String?
+    public var baseEpoch: Int64?
 
     public init(id: String = UUID().uuidString.lowercased(), kind: OfflineKind, vaultId: String, itemId: String, baseRevision: Int64? = nil,
                 item: JSON? = nil, sent: OfflineSent? = nil, createdAt: Int64, state: OfflineState = .waiting, reason: String? = nil,
@@ -87,7 +91,7 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, item, sent, state, reason, tried
-        case copyId = "copy_id", trashSent = "trash_sent"
+        case copyId = "copy_id", trashSent = "trash_sent", baseMark = "base_mark", baseEpoch = "base_epoch"
         case vaultId = "vault_id", itemId = "item_id", baseRevision = "base_revision", createdAt = "created_at"
     }
 
@@ -107,6 +111,8 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         tried = (try? c.decodeIfPresent([String].self, forKey: .tried)) ?? nil
         copyId = (try? c.decodeIfPresent(String.self, forKey: .copyId)) ?? nil
         trashSent = (try? c.decodeIfPresent(Bool.self, forKey: .trashSent)) ?? nil
+        baseMark = (try? c.decodeIfPresent(String.self, forKey: .baseMark)) ?? nil
+        baseEpoch = (try? c.decodeIfPresent(Int64.self, forKey: .baseEpoch)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -124,6 +130,8 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(tried, forKey: .tried)
         try c.encodeIfPresent(copyId, forKey: .copyId)
         try c.encodeIfPresent(trashSent, forKey: .trashSent)
+        try c.encodeIfPresent(baseMark, forKey: .baseMark)
+        try c.encodeIfPresent(baseEpoch, forKey: .baseEpoch)
     }
 
     /// `body` goes out now: what was sent before is an earlier try.
@@ -143,6 +151,18 @@ public struct OfflineChange: Codable, Equatable, Identifiable, Sendable {
     func sentHere(_ data: String?) -> Bool {
         guard let data else { return false }
         return sent?.data == data || (tried.map { $0.contains(OfflineQueue.mark(data)) } ?? false)
+    }
+
+    /// What the change is made to: `item`, in a vault whose key has `epoch`.
+    mutating func startsFrom(_ item: Item?, epoch: Int64?) {
+        baseMark = epoch == nil ? nil : item.flatMap(OfflineQueue.contentMark)
+        baseEpoch = baseMark == nil ? nil : epoch
+    }
+
+    /// The server's item `theirs`, in a vault whose key has `epoch` now, has another revision only because the vault got a new key.
+    func onlyRekeyed(_ theirs: Entry, epoch: Int64?) -> Bool {
+        guard let baseMark, let baseEpoch, let epoch, epoch > baseEpoch, theirs.vaultId == vaultId else { return false }
+        return OfflineQueue.contentMark(theirs.item) == baseMark
     }
 
     /// There is an item, readable or not.
@@ -416,6 +436,7 @@ public enum OfflineQueue {
         case (.create, .trash):
             old.kind = .trash
             old.baseRevision = nil
+            old.startsFrom(nil, epoch: nil)
         case (.edit, .trash):
             old.kind = .trash
         case (.trash, .trash):
@@ -462,8 +483,10 @@ public enum OfflineQueue {
     /// held (`hold`). `sentMatches`: the item the server holds is the change's own item (the
     /// last attempt landed with the content saved now); a change edited again after an attempt
     /// that landed goes on as an edit of the landed row. `holds`: the server's item says exactly what
-    /// the change does, whoever wrote it: nothing is left to send or to decide.
-    public static func decide(_ c: OfflineChange, row: OfflineServerRow?, hold: String?, sentMatches: Bool = true, holds: Bool = false) -> OfflineStep {
+    /// the change does, whoever wrote it: nothing is left to send or to decide. `untouched`: it still says
+    /// what the change started from, only its vault got a new key since (`onlyRekeyed`).
+    public static func decide(_ c: OfflineChange, row: OfflineServerRow?, hold: String?, sentMatches: Bool = true, holds: Bool = false,
+                              untouched: Bool = false) -> OfflineStep {
         if let hold { return .hold(hold) }
         if holds, let row, !row.trashed, c.kind != .trash { return .done }
         // Restored here while its trash may have arrived: it did.
@@ -482,7 +505,7 @@ public enum OfflineQueue {
             // An edit never goes into the trash, where the user wouldn't see it again.
             if row.trashed { return .conflict(.trashed) }
             if landed { return .edit(revision: row.revision) }
-            if row.revision == c.baseRevision { return .edit(revision: row.revision) }
+            if row.revision == c.baseRevision || untouched { return .edit(revision: row.revision) }
             return .conflict(.changed)
         case .trash:
             // What was saved here before the trash and isn't there yet: it goes first.
@@ -491,7 +514,7 @@ public enum OfflineQueue {
             guard let row else { return !unsent ? .done : c.baseRevision == nil ? .post : .conflict(.deleted) }
             if row.trashed { return unsent ? .conflict(.trashed) : .done }
             // A trash that went out over another revision may have arrived: another device restored the item since.
-            guard row.revision == c.baseRevision || (landed && c.trashSent != true) else { return .conflict(.trash) }
+            guard row.revision == c.baseRevision || ((landed || untouched) && c.trashSent != true) else { return .conflict(.trash) }
             return unsent ? .edit(revision: row.revision) : .trash(revision: row.revision)
         }
     }
@@ -583,6 +606,14 @@ public enum OfflineQueue {
         x.format = nil
         y.format = nil
         return x == y
+    }
+
+    /// Names what an item holds without keeping it: the same for items of the `sameContent`.
+    static func contentMark(_ item: Item) -> String? {
+        var i = item
+        i.rev = 0
+        i.format = nil
+        return (try? JSON.parse(ItemCodec.encode(i))).map { mark($0.text) }
     }
 
     /// The same item for the user, whenever each was saved (every try to save sets the time anew).
