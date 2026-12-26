@@ -306,7 +306,8 @@ class Life {
             ],
       ),
     ) as unknown as Worker;
-    await Promise.race([worker.vault.ensureUnlocked().catch(() => {}), this.died]);
+    // Often the first thing a new worker hears is what the user does next.
+    if (this.chance(0.5)) await Promise.race([worker.vault.ensureUnlocked().catch(() => {}), this.died]);
   }
 
   async ask(msg: Record<string, unknown>): Promise<Reply> {
@@ -362,8 +363,11 @@ class Life {
     if (this.chance(0.75) && f.item.login) f.item = { ...f.item, login: { ...f.item.login, password: this.typed("form") } };
     const password = f.item.login!.password;
     const { locks, closes } = this;
+    // The first thing a new worker hears: until it has opened the vault, there is nothing to keep the form in.
+    const asleep = !this.dead && !worker.vault.allEntries().length;
     this.note(`form ${at}: save ${f.name} ${password}`);
     const r = f.id ? await this.ask({ type: "updateItem", id: f.id, item: f.item, base: f.stamp }) : await this.ask({ type: "createItem", item: f.item, id: f.newId });
+    if (!r.ok && asleep && this.locks > locks && r.code === "locked" && !this.out.includes(password)) return this.note(`locked before the vault was open: ${password}`);
     if (!r.ok && this.cutOff(f.name, password, r, locks, closes)) return;
     await this.saveEnded(at, f, r, f.id ?? f.newId, password);
   }
@@ -574,7 +578,17 @@ class Life {
     }
   }
 
+  /** One at a time: with two windows opening at once, this couldn't tell which one is whose. */
+  asking = false;
   async passkey() {
+    if (this.asking) return;
+    this.asking = true;
+    await this.newPasskey().finally(() => {
+      this.asking = false;
+    });
+  }
+
+  async newPasskey() {
     const user = `user-${this.pick([1, 2])}-passkey`;
     const options = {
       rp: { id: "www.example.com", name: "Example" },
@@ -590,7 +604,12 @@ class Life {
       handlePasskey({ type: "passkey:create", options: options as never, origin: SITE, topLevel: true, tabId: ++this.lastTab, frameId: 0, bridgeId: "b", activated: true }) as Promise<any>,
       this.died,
     ]);
-    for (let i = 0; i < 200 && w.opened.length === before && !this.dead; i++) await new Promise((r) => setTimeout(r, 0));
+    // Until its window is there, or it is over without one. (A worker that just started takes its time.)
+    let over = false;
+    void reply.finally(() => {
+      over = true;
+    });
+    while (w.opened.length === before && !over && !this.dead) await new Promise((r) => setTimeout(r, 0));
     if (w.opened.length === before) return;
     const logins = this.server.items.filter((i) => !i.deleted_at);
     const into = logins.length && this.chance(0.5) ? this.pick(logins).id : "new";
@@ -679,6 +698,7 @@ class Life {
     const { vault } = worker;
     await Promise.race([
       (async () => {
+        await vault.ensureUnlocked().catch(() => {});
         await vault.sync().catch(() => {});
         await vault.sendOfflineChanges();
       })(),

@@ -88,6 +88,8 @@ export async function dispatch(msg: unknown, sender: Sender): Promise<Reply<unkn
       // Only what the user does restarts the vault timeout; reading (an open item, its code) doesn't.
       if (route.activity) await touch(route.activity === "force");
       if (route.unlock && !(await vault.ensureUnlocked())) throw lockedError();
+      // The worker had just started: only now is there a vault to hold it in.
+      if (open && !open.save) route.hold?.(req, open);
       // The handlers use the core's site logic synchronously: it is loaded first (once per worker).
       await initCore();
       return route.run(req, sender, open);

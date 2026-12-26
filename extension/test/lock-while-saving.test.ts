@@ -173,6 +173,74 @@ test("only the worker stops: the popup still has its form, nothing waits by itse
   expect(passwords(there())).toEqual(["old"]);
 });
 
+test.each([true, false])(
+  "the worker was asleep: locked at every moment from when the vault is open (a new item: %s)",
+  async (fresh) => {
+    let sawRequest = false;
+    let kept = 0;
+    for (let moment = 0; moment < 300 && !sawRequest; moment++) {
+      const typed = `typed-${moment}`;
+      const msg = fresh ? { type: "createItem", item: loginOf(typed), id: crypto.randomUUID() } : await edit(typed);
+      await storageQuiet();
+      await worker();
+      const h = hangs(false);
+      const reply = ask(msg);
+      for (let i = 0; i < moment; i++) await tick();
+      sawRequest = h.asked > 0;
+      const open = vault.allEntries().length > 0;
+      await vault.lockAll();
+      h.go();
+      expect((await reply).ok).toBe(false);
+      await unlock();
+      await send();
+      const conflict = (await vault.offlineList()).changes.filter((c) => c.state === "conflict");
+      // An edit cut off before it was compared with the item asks; nothing is lost.
+      for (const c of conflict) {
+        const { seen } = (await ask({ type: "offline:conflict", itemId: c.itemId })).data;
+        expect((await ask({ type: "offline:resolve", itemId: c.itemId, choice: "mine", seen })).ok).toBe(true);
+        await send();
+      }
+      expect(passwords(there()).includes(typed), `moment ${moment}`).toBe(open);
+      if (open) kept++;
+    }
+    expect(sawRequest).toBe(true);
+    expect(kept).toBeGreaterThan(3);
+  },
+  60_000,
+);
+
+test.each(["lock", "close"])("the worker was asleep when the form was saved, then %s: it is kept all the same", async (how) => {
+  const msg = await edit("typed");
+  // The popup stayed open longer than the worker: this save is the first thing the new one hears.
+  await storageQuiet();
+  await worker();
+  const h = hangs(false);
+  const reply = ask(msg);
+  while (!h.asked) await tick();
+  if (how === "lock") await vault.lockAll();
+  else {
+    fake.session.data.clear();
+    await worker();
+  }
+  if (how === "lock") {
+    h.go();
+    await reply;
+  }
+  await unlock();
+  await send();
+  expect(passwords(there())).toEqual(["typed"]);
+});
+
+test.each([true, false])("the worker was asleep when the form was saved: nothing stays noted after the answer (saved: %s)", async (works) => {
+  const msg = await edit("typed");
+  await storageQuiet();
+  await worker();
+  if (!works) server.handlers["PUT /items/:id"] = () => ({ status: 507, body: { error: "quota_exceeded", message: "full" } });
+  expect((await ask(msg)).ok).toBe(works);
+  await storageQuiet();
+  expect(fake.local.data.has("offlineChanges:a1")).toBe(false);
+});
+
 test("a save that fails before the lock was said to have failed: it doesn't come back", async () => {
   server.handlers["PUT /items/:id"] = () => ({ status: 507, body: { error: "quota_exceeded", message: "full" } });
   expect((await ask(await edit("typed"))).ok).toBe(false);
@@ -273,4 +341,78 @@ test("a trash that may have arrived asks after a new vault key; one that never w
   await send();
   expect((await vault.offlineList()).changes).toEqual([]);
   expect(there()).toEqual([]);
+});
+
+const cut = async (...msgs: Record<string, unknown>[]) => {
+  const h = hangs(false);
+  const replies = msgs.map(ask);
+  while (h.asked < msgs.length) await tick();
+  await vault.lockAll();
+  h.go();
+  await Promise.all(replies);
+};
+
+test("an edit cut off by a lock, and a new vault key before the unlock: sent without a question", async () => {
+  await cut(await edit("typed"));
+  rekey();
+  await unlock();
+  await send();
+  expect((await vault.offlineList()).changes).toEqual([]);
+  expect(passwords(there())).toEqual(["typed"]);
+});
+
+test("a new vault key and a real change while a cut-off edit waits: asked", async () => {
+  await cut(await edit("typed"));
+  server.editElsewhere(ID, { notes: "theirs", rev: 2 });
+  rekey();
+  await unlock();
+  await send();
+  expect((await vault.offlineList()).changes.map((c) => c.state)).toEqual(["conflict"]);
+  expect(there()[0]?.notes).toBe("theirs");
+});
+
+test("two windows save the same item and both are cut off: both versions are kept", async () => {
+  await cut(await edit("one"), await edit("two"));
+  await unlock();
+  await send();
+  expect((await vault.offlineList()).changes).toEqual([]);
+  expect(passwords(there()).sort()).toEqual(["one", "two"]);
+  expect(there().map((i) => i.name)).toEqual(["Bank", "Bank (offline copy)"]);
+});
+
+test("cut off, unlocked without a connection, edited again: only the last version, no question", async () => {
+  await cut(await edit("one"));
+  vi.stubGlobal("navigator", { onLine: false });
+  await unlock();
+  await offline(await edit("two"));
+  await vault.lockAll();
+  vi.stubGlobal("navigator", { onLine: true });
+  await unlock();
+  await send();
+  expect((await vault.offlineList()).changes).toEqual([]);
+  expect(passwords(there())).toEqual(["two"]);
+});
+
+test("the timeout signs out while a save hangs: it waits for the next sign-in", async () => {
+  const h = hangs(false);
+  const reply = ask(await edit("typed"));
+  while (!h.asked) await tick();
+  hang = null;
+  await vault.logoutAll();
+  h.go();
+  await reply;
+  await fake.local.set({ accounts: { a1: accountRecord() }, active: "a1" });
+  await unlock();
+  await send();
+  expect(passwords(there())).toEqual(["typed"]);
+});
+
+test("a form open since before a new vault key saves without a question, also after the worker slept", async () => {
+  const msg = await edit("typed");
+  rekey();
+  await vault.sync();
+  await storageQuiet();
+  await worker();
+  expect((await ask(msg)).ok).toBe(true);
+  expect(passwords(there())).toEqual(["typed"]);
 });

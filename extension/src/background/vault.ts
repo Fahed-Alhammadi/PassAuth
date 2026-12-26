@@ -1381,8 +1381,9 @@ export async function ensureUnlocked(): Promise<boolean> {
   const id = await activeId();
   if (!id) return false;
   if (account && currentId === id) {
+    const gen = generation;
     if (!loaded) await openVault(id);
-    return true;
+    return gen === generation;
   }
   if (restoring?.id === id) return restoring.p;
   const p = restore(id).finally(() => {
@@ -1431,8 +1432,10 @@ async function restore(id: string): Promise<boolean> {
     return false;
   }
   install(acct, s.bundle, id, fromDisk);
+  // Locked or switched while it was being opened: nothing to work with.
+  const opened = generation;
   await openVault(id);
-  return true;
+  return opened === generation;
 }
 
 /**
@@ -4929,16 +4932,15 @@ export interface OpenWrite {
  * unlock puts it into the list (`adoptOpen`).
  */
 export async function overLock<T>(run: (open: OpenWrite) => Promise<T>, keep = true): Promise<T> {
-  const gen = generation;
   const open: OpenWrite = { id: crypto.randomUUID(), save: null, keep };
   openWrites.add(open);
   try {
     const out = await run(open);
-    if (gen !== generation && keep) finished.add(open.id);
+    // Cut off by a lock meanwhile (`keepOpenWrites`), and it worked all the same.
+    if (keep && !openWrites.has(open)) finished.add(open.id);
     return out;
   } finally {
-    openWrites.delete(open);
-    if (keep && gen === generation && openStored) await storeOpen();
+    if (openWrites.delete(open) && keep && openStored) await storeOpen();
   }
 }
 
@@ -5003,7 +5005,8 @@ function keepOpenWrites() {
       log.warn("Keeping the saves on their way failed:", coreCode(e));
     }
   }
-  openWrites.clear();
+  // (Nothing was open: a form that came in before the worker had loaded the keys is still to be saved.)
+  if (account) openWrites.clear();
   leftOpen = [];
   openStored = false;
   kept = offlineChain;
