@@ -194,7 +194,7 @@ fun ConflictSheet(ctx: UiCtx, itemId: String, close: () -> Unit) {
         GroupCard {
             options.forEachIndexed { n, o ->
                 if (n > 0) RowDivider()
-                ChoiceRow(o.title, o.detail, chosen == o.choice, { chosen = o.choice }, enabled = !busy, icon = o.icon)
+                ChoiceRow(o.title, o.detail, chosen == o.choice, { chosen = o.choice }, enabled = !busy, icon = o.icon, explains = true)
             }
         }
         // Attached files stay where they are: a new item can't take them along.
