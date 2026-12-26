@@ -71,9 +71,9 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     reauth: async () => "token",
     deleteOfflineChanges: async () => {},
     logout: async () => set({ status: "logged-out", items: [] }),
-    trashItem: (id: string) => write(`trash ${id}`, id, (e) => ({ ...e, deletedAt: 1_700_000_000 })),
-    restoreItem: (id: string) => write(`restore ${id}`, id, (e) => ({ ...e, deletedAt: null })),
-    purgeItem: (id: string) => write(`purge ${id}`, id, () => null),
+    trashItem: ({ id }: VaultEntry) => write(`trash ${id}`, id, (e) => ({ ...e, deletedAt: 1_700_000_000 })),
+    restoreItem: ({ id }: VaultEntry) => write(`restore ${id}`, id, (e) => ({ ...e, deletedAt: null })),
+    purgeItem: ({ id }: VaultEntry) => write(`purge ${id}`, id, () => null),
     conflictView: (id: string) => {
       const change = (h.state.offlineChanges as { item_id: string; kind: string; state: string }[]).find((c) => c.item_id === id);
       return change?.state === "conflict" ? { change, kind: change.kind, moved: false, other: items().find((e) => e.id === id) ?? null } : null;
@@ -362,7 +362,45 @@ test("the 'changed on another device' notice needs a change a person made", asyn
   await change({ attachments: [{ id: "f", name: "x", size: 1, key: "k" }], updated_at: 9, rev: 4 });
   expect(text(".detail-pane")).not.toContain("another device");
   await change({ notes: "from the phone" });
-  expect(text(".detail-pane")).toContain("changed on another device");
+  expect(text(".detail-pane")).toContain("This item was changed meanwhile, on another device");
+});
+
+test("a form stays open when its item is trashed or deleted elsewhere, and what was typed can be saved as a new item", async () => {
+  const show = (change: (e: VaultEntry) => VaultEntry[]) =>
+    act(async () => {
+      h.state = { ...h.state, items: (h.state.items as VaultEntry[]).flatMap((e) => (e.id === "a" ? change(e) : [e])) };
+      for (const fn of h.subs) fn();
+    });
+  await open("/vault/all/a");
+  await click("Edit");
+  await type(nameField(), "Alpha 2");
+  await show((e) => [{ ...e, revision: 2, deletedAt: 1_700_000_000 }]);
+  expect(text(".detail-pane")).toContain("moved to the trash while you edited it");
+  await show(() => []);
+  expect(text(".detail-pane")).toContain("deleted while you edited it");
+  expect((nameField() as HTMLInputElement).value).toBe("Alpha 2");
+  await click("Save mine as a new item");
+  expect(text(".detail-pane")).toContain("Save adds your version as a new item.");
+  await act(async () => (document.querySelector(".detail-pane form") as HTMLFormElement).requestSubmit());
+  expect(h.calls).toEqual(["create me Alpha 2 Job"]);
+  // The new item is open now.
+  expect(at()).not.toBe("/vault/all/a");
+  expect(text(".detail-pane h1")).toBe("Alpha 2");
+});
+
+test("a form whose item is deleted elsewhere closes when what was typed is discarded", async () => {
+  const gone = () =>
+    act(async () => {
+      h.state = { ...h.state, items: (h.state.items as VaultEntry[]).filter((e) => e.id !== "a") };
+      for (const fn of h.subs) fn();
+    });
+  await open("/vault/all/a");
+  await click("Edit");
+  await type(nameField(), "Alpha 2");
+  await gone();
+  await click("Discard my changes");
+  expect(at()).toBe("/vault/all");
+  expect(document.querySelector(".detail-pane form")).toBeNull();
 });
 
 test("the form's own save isn't another device's change, whether its answer is late or lost", async () => {
