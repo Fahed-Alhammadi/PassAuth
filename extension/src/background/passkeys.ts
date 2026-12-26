@@ -344,22 +344,39 @@ export function excludedPasskeyExists(req: CreateRequest, origin: string, all: P
   return all.some((p) => p.rp_id === rpId && excluded.has(canonicalB64u(p.credential_id) ?? ""));
 }
 
+/** Whether `p` was made for the account `req` asks about, on `rpId`. */
+export const madeFor = (p: Passkey, rpId: string, req: CreateRequest): boolean => p.rp_id === rpId && p.user_handle === canonicalB64u(req.user.id);
+
+/** The key pair of a passkey made here before. */
+async function keysOf(p: Passkey): Promise<CryptoKeyPair> {
+  const privateKey = await crypto.subtle.importKey("pkcs8", b64uDecode(p.private_key), EC_P256, true, ["sign"]);
+  const { kty, crv, x, y } = await crypto.subtle.exportKey("jwk", privateKey);
+  return { privateKey, publicKey: await crypto.subtle.importKey("jwk", { kty, crv, x, y } as JsonWebKey, EC_P256, true, ["verify"]) };
+}
+
 /**
  * Create a new discoverable ES256 passkey. Call only after the user confirmed.
  * Throws PasskeyFallback when the request is unsupported (no ES256, cross-platform
  * attachment) or malformed, PasskeyError(SecurityError) for a bad origin / RP ID.
+ * `again`: a passkey made for the same site and account whose save failed; the website never got it, and it may be
+ * stored all the same, so the answer is made with it instead of a second one.
  */
-export async function createPasskey(req: CreateRequest, origin: string, { uv = true }: { uv?: boolean } = {}): Promise<{ passkey: Passkey; response: RegistrationResponseJSON }> {
+export async function createPasskey(
+  req: CreateRequest,
+  origin: string,
+  { uv = true, again }: { uv?: boolean; again?: Passkey | null } = {},
+): Promise<{ passkey: Passkey; response: RegistrationResponseJSON }> {
   checkCreateRequest(req);
   // Also checks the origin: from here on it is a canonical web origin WebAuthn may use.
   const rpId = effectiveRpId(req.rp.id, origin);
   if (!supportsCreateRequest(req)) throw new PasskeyFallback("unsupported algorithm or attachment");
 
-  const keyPair = await crypto.subtle.generateKey(EC_P256, true, ["sign", "verify"]);
+  const made = again && madeFor(again, rpId, req) ? again : null;
+  const keyPair = made ? await keysOf(made) : await crypto.subtle.generateKey(EC_P256, true, ["sign", "verify"]);
   const rawPublicKey = new Uint8Array(await crypto.subtle.exportKey("raw", keyPair.publicKey));
   const spki = new Uint8Array(await crypto.subtle.exportKey("spki", keyPair.publicKey));
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey));
-  const credentialId = crypto.getRandomValues(new Uint8Array(16));
+  const credentialId = made ? b64uDecode(made.credential_id) : crypto.getRandomValues(new Uint8Array(16));
 
   const authData = concat(await sha256(utf8(rpId)), [createFlags(uv)], u32be(0), PASSAUTH_AAGUID, [credentialId.length >> 8, credentialId.length & 255], credentialId, coseEc2Key(rawPublicKey));
   const cdj = clientDataJSON("webauthn.create", canonicalB64u(req.challenge)!, origin);

@@ -3,7 +3,7 @@
  * confirmation window). Extension pages are PassAuth's own code, so their messages arrive typed (no `parse`).
  */
 import { fromBase64 } from "@web/lib/base64";
-import type { Item, LoginUrl } from "@web/lib/types";
+import type { LoginUrl } from "@web/lib/types";
 import { AppError, NOT_FOUND, REVISION_CONFLICT } from "../../shared/errors";
 import { logged, loggedAs } from "../../shared/log";
 import type { PasskeyWindowApi, PopupApi } from "../../shared/protocol";
@@ -12,7 +12,7 @@ import type { ItemList, PopupState, Settings } from "../../shared/types";
 import { touch } from "../activity";
 import { addSite, addSiteTargets } from "../add-site";
 import { forgetFailure, SERVER_UPDATE_TEXT, serverInfo } from "../api";
-import { fileAccess, keptFiles, missingFiles, withoutFiles } from "../attachments";
+import { fileAccess, missingFiles, withoutFiles } from "../attachments";
 import { copy } from "../clipboard";
 import { afterUnlock, orderedMatches } from "../commands";
 import { createDeviceRequest, discardDeviceSession, keyDeviceTwoStep, pollDeviceRequest, startDeviceSignIn, verifyDeviceTwoStep } from "../device-sign-in";
@@ -21,7 +21,7 @@ import { fill } from "../fill";
 import { fillProblem } from "../fill-problems";
 import { noteGenerated, recentPasswords } from "../generated";
 import { ROLLBACK_ITEM_TEXT } from "../item-revs";
-import { contentStamp } from "../item-stamp";
+import { contentStamp, shownStamp } from "../item-stamp";
 import { markUsed } from "../last-used";
 import { ensureLive } from "../live-sync";
 import { decide, pendingRequest, unlockedRequest } from "../passkey-handler";
@@ -186,6 +186,7 @@ export const popupHandlers = {
       return {
         item: e.item,
         stamp: await contentStamp(e.item),
+        shown: await shownStamp(e.item),
         vaultName: vault.vaultName(e.vaultId),
         vaultId: e.vaultId,
         ...vault.vaultTrust(e.vaultId),
@@ -210,38 +211,37 @@ export const popupHandlers = {
   },
   fill: { from: POPUP, activity: "restart", run: ({ id, tabId }) => fill(id, tabId) },
   generate: { from: POPUP, activity: "restart", run: ({ mode, options }) => vault.generate(mode, options) },
-  // A new item lists no files; an edit keeps the file list as last synced (never the draft's): attachments.ts.
+  // A new item lists no files; an edit keeps the file list as last synced, never the draft's (vault.ts `edited`).
   createItem: { from: POPUP, unlock: true, activity: "restart", run: ({ item, vaultId, id }) => vault.createItem(withoutFiles(item), vaultId, id) },
   updateItem: {
     from: POPUP,
     unlock: true,
     activity: "restart",
-    async run({ id, item, base }) {
-      const e = entry(id);
-      // The item as the editor loaded it, not merely the newest copy: a change that arrived since is never overwritten
-      // unseen. (From here on the server's own revision check covers the rest.)
-      if ((await contentStamp(e.item)) !== base) {
-        // Saved already (the popup lost the answer when this worker stopped): the item holds just this.
-        const content = (i: Item) => contentStamp({ ...i, password_history: [] });
-        if ((await content(e.item)) === (await content(item))) return;
-        throw new AppError(REVISION_CONFLICT, "This item was changed on another device while you were editing it.");
-      }
-      return vault.updateItem(e, keptFiles(item, e.item));
-    },
+    // The item as the editor loaded it, not merely the newest copy: a change that arrived since is never overwritten unseen.
+    run: ({ id, item, base }) => vault.saveForm(id, item, String(base)),
   },
   // The star: only the flag, on the item as it is now.
   favorite: {
     from: POPUP,
     unlock: true,
     activity: "restart",
-    run({ id, favorite }) {
-      const e = entry(id);
-      return vault.updateItem(e, { ...e.item, favorite: favorite === true });
-    },
+    run: ({ id, favorite }) => vault.changeItem(entry(id).id, (item) => ({ ...item, favorite: favorite === true })),
   },
   "addSite:targets": { from: POPUP, unlock: true, run: ({ url }) => addSiteTargets(url) },
   addSite: { from: POPUP, unlock: true, activity: "restart", run: ({ id, url }) => addSite(id, url) },
-  trashItem: { from: POPUP, unlock: true, activity: "restart", run: ({ id }) => vault.trashItem(entry(id)) },
+  trashItem: {
+    from: POPUP,
+    unlock: true,
+    activity: "restart",
+    async run({ id, shown }) {
+      const e = vault.getEntry(id);
+      // Trashed or deleted elsewhere since the page showed it: nothing is left to do.
+      if (!e) return;
+      // What the page showed is what goes to the trash, never a version nobody here has seen.
+      if ((await shownStamp(e.item)) !== shown) throw new AppError(REVISION_CONFLICT, "Not moved to the trash: this item was changed since you opened it. Here is the latest version.");
+      return vault.trashItem(e);
+    },
+  },
   editorInfo: { from: POPUP, unlock: true, run: () => vault.editorInfo() },
   // The editor asks while the user types (debounced): at most 50 patterns, each checked by the core.
   settings: {
@@ -364,9 +364,9 @@ export const popupHandlers = {
   },
   "deviceSignIn:discard": { from: POPUP, run: ({ account, accessToken }) => discardDeviceSession(account, String(accessToken)) },
   "offline:list": { from: POPUP, unlock: true, run: () => vault.offlineList() },
-  "offline:discard": { from: POPUP, unlock: true, activity: "restart", run: ({ itemId }) => vault.discardOfflineChange(String(itemId)) },
+  "offline:discard": { from: POPUP, unlock: true, activity: "restart", run: ({ itemId, trash }) => vault.discardOfflineChange(String(itemId), trash === true) },
   "offline:conflict": { from: POPUP, unlock: true, run: ({ itemId }) => vault.offlineConflict(String(itemId)) },
-  "offline:resolve": { from: POPUP, unlock: true, activity: "restart", run: ({ itemId, choice }) => vault.resolveOfflineConflict(String(itemId), choice) },
+  "offline:resolve": { from: POPUP, unlock: true, activity: "restart", run: ({ itemId, choice, seen }) => vault.resolveOfflineConflict(String(itemId), choice, String(seen)) },
   "files:missing": { from: POPUP, unlock: true, run: ({ id }) => missingFiles(String(id)) },
   // Downloading a file is the user at work in PassAuth.
   "files:access": { from: POPUP, unlock: true, activity: "restart", run: ({ itemId, attachmentId, renew }) => fileAccess(String(itemId), String(attachmentId), renew === true) },

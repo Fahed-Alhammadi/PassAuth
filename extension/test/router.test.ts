@@ -82,6 +82,11 @@ const v = vi.hoisted(() => {
     generate: async () => "generated",
     createItem: async (..._args: unknown[]): Promise<string> => "new-id",
     updateItem: nothing,
+    // As the vault does it: one thing changed in the item as it is now.
+    changeItem: async (id: string, fn: (item: Item) => Item) => {
+      const e = v.getEntry(id) as { item: Item };
+      await (v.updateItem as (entry: unknown, item: Item) => Promise<void>)(e, fn(e.item));
+    },
     trashItem: nothing,
     editorInfo: () => ({ vaults: [], defaultVault: "", folders: [] }),
     addAccount: nothing,

@@ -251,6 +251,27 @@ export function fakeServer(base = "https://vault.test") {
       s.follow(i.vault_id);
     },
 
+    /** Another device takes an item back out of the trash. */
+    restoreElsewhere(id: string) {
+      const i = s.items.find((x) => x.id === id)!;
+      i.deleted_at = null;
+      i.revision = ++s.revision;
+      i.seq = s.bump(i.vault_id);
+      s.follow(i.vault_id);
+    },
+
+    /** Another device moves an item to another vault (encrypted under that vault's key, the same id). */
+    moveElsewhere(id: string, to: string) {
+      const i = s.items.find((x) => x.id === id)!;
+      const from = i.vault_id;
+      s.revision++;
+      s.tombstones = s.tombstones.filter((t) => t.id !== id || t.vault_id !== to);
+      s.tombstones.push({ id, vault_id: from, seq: s.bump(from) });
+      Object.assign(i, { vault_id: to, item_key: `${s.vaults.find((x) => x.id === to)!.wrapped_key}:${id}`, revision: s.revision, seq: s.bump(to) });
+      s.follow(from);
+      s.follow(to);
+    },
+
     /** Another device adds an item (encrypted under the vault's current key, like the fake core does). */
     addElsewhere(id: string, vaultId: string, data: string) {
       const v = s.vaults.find((x) => x.id === vaultId)!;

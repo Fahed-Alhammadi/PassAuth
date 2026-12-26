@@ -53,6 +53,8 @@ export const QUOTA_EXCEEDED = "quota_exceeded";
 export const INSUFFICIENT_STORAGE = "insufficient_storage";
 /** The item was changed (another device, or another window here) since the version this save started from. */
 export const REVISION_CONFLICT = "revision_conflict";
+/** The item a save is for was moved to the trash or deleted since: what was typed can only be saved as a new item. */
+export const ITEM_GONE = "item_gone";
 /** A sign-in request changed (another key or challenge under the same id) after the approval sheet showed it. */
 export const REQUEST_CHANGED = "request_changed";
 /** The background didn't answer at all (extension reloaded or stopped). */

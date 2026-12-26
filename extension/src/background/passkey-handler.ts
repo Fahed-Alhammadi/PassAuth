@@ -30,7 +30,7 @@
  */
 import type { Item, Passkey } from "@web/lib/types";
 import { isSafari } from "../shared/browser";
-import { AppError, CANT_FILL, codeOf, EXPIRED, INSUFFICIENT_STORAGE, lockedError, PASSWORD_REQUIRED, QUOTA_EXCEEDED } from "../shared/errors";
+import { AppError, CANT_FILL, codeOf, EXPIRED, INSUFFICIENT_STORAGE, ITEM_GONE, lockedError, PASSWORD_REQUIRED, QUOTA_EXCEEDED } from "../shared/errors";
 import { capPasskeyNames, PASSKEY_SEARCH_FROM } from "../shared/limits";
 import { log, logged, loggedAs } from "../shared/log";
 import { pageText } from "../shared/page-text";
@@ -47,6 +47,7 @@ import {
   errorReply,
   excludedPasskeyExists,
   getAssertion,
+  madeFor,
   matchingPasskeys,
   PasskeyError,
   supportsCreateRequest,
@@ -54,13 +55,14 @@ import {
   userVerification,
 } from "./passkeys";
 import { NEW_LOGIN, type PasskeyTarget, passkeyDefaultTarget, passkeySaveTargets } from "./site";
-import { accountKey, deviceUnlocks, local, pinCopies, quickUnlockAllowed } from "./storage";
+import { accountKey, deviceUnlocks, local, passkeyTryKey, pinCopies, quickUnlockAllowed, scratch } from "./storage";
 import { type FrameTarget, toBridge } from "./tabs";
 import { notifyTab } from "./toast";
 import { isKeyPageRequest } from "./two-step-key";
 import {
   allEntries,
   canWrite,
+  changeItem,
   createItem,
   type Entry,
   ensureUnlocked,
@@ -70,7 +72,7 @@ import {
   owner,
   passkeyVerified,
   stillOwner,
-  updateItem,
+  sync,
   vaultName,
   verifyMasterPassword,
 } from "./vault";
@@ -346,11 +348,21 @@ async function handle(msg: PasskeyMessage, slot: Slot, win: RequestWindow, locke
     ) {
       return { error: { name: "InvalidStateError", message: "A passkey for this account is already saved in PassAuth." } };
     }
-    const { passkey, response } = await createPasskey(req, msg.origin, { uv: decision.verified });
+    // Asked again after a save that failed: the same passkey, in the same new login. Its first save may have arrived.
+    const before = (await failedPasskeys(who.id)).find((f) => madeFor(f.passkey, rpId, req));
+    const { passkey, response } = await createPasskey(req, msg.origin, { uv: decision.verified, again: before?.passkey });
+    if (before) await sync().catch(logged("Syncing before a passkey is saved again"));
     if (!stillOwner(who)) return notAllowed(CHANGED);
+    const itemId = before?.itemId ?? crypto.randomUUID();
     try {
-      await storePasskey(passkey, host, decision.credentialId ?? NEW_LOGIN);
+      // Known before it goes out: this worker may be stopped while it waits for the answer.
+      await keepFailed(who.id, passkey, itemId);
+      if (!stillOwner(who)) throw lockedError();
+      if (!allPasskeys().some((x) => x.passkey.credential_id === passkey.credential_id)) await storePasskey(passkey, host, decision.credentialId ?? NEW_LOGIN, itemId);
+      await keepFailed(who.id, passkey, null);
     } catch (e) {
+      if (!stillOwner(who)) await keepFailed(who.id, passkey, null);
+      else if (codeOf(e) === ITEM_GONE) await keepFailed(who.id, passkey, crypto.randomUUID());
       const note = codeOf(e) === QUOTA_EXCEEDED ? QUOTA_NOTE : codeOf(e) === INSUFFICIENT_STORAGE ? STORAGE_NOTE : null;
       if (note) await notifyTab(msg.tabId, note).catch(logged("Showing a note in the page"));
       throw e;
@@ -521,16 +533,47 @@ function saveTargets(host: string, rpId: string, userName: string, displayName: 
   return passkeySaveTargets(logins, host, rpId, userName, displayName);
 }
 
+/** A new passkey that isn't saved yet, or whose save failed. The website was told so, and never got it; asked again, it gets this one. */
+interface FailedPasskey {
+  passkey: Passkey;
+  /** Of the new login it was to be saved in. */
+  itemId: string;
+  expires: number;
+}
+const TRY_AGAIN_MS = 10 * 60_000;
+
+const MAX_FAILED = 5;
+
+/** Those of the account, in the session next to its keys (a lock removes them). */
+async function failedPasskeys(accountId: string): Promise<FailedPasskey[]> {
+  const list = await scratch.get<FailedPasskey[]>(passkeyTryKey(accountId));
+  return Array.isArray(list) ? list.filter((f) => f.expires > Date.now()) : [];
+}
+
+/** Keep `passkey` with the id of its new login until it is saved (`itemId` null: it is, or the vault was locked). */
+async function keepFailed(accountId: string, passkey: Passkey, itemId: string | null): Promise<void> {
+  try {
+    const others = (await failedPasskeys(accountId)).filter((f) => f.passkey.credential_id !== passkey.credential_id);
+    const list = itemId ? [...others, { passkey, itemId, expires: Date.now() + TRY_AGAIN_MS }].slice(-MAX_FAILED) : others;
+    if (list.length) await scratch.set(passkeyTryKey(accountId), list);
+    else await scratch.remove(passkeyTryKey(accountId));
+  } catch (e) {
+    log.warn("Keeping a passkey until it is saved failed:", e);
+  }
+}
+
 /**
  * Save the passkey in the login the user chose (still one they can edit for this site), or in a new login in
  * their own vault, named after the site's host (never the page-supplied `rp.name`).
  */
-async function storePasskey(passkey: Passkey, host: string, targetId: string) {
+async function storePasskey(passkey: Passkey, host: string, targetId: string, itemId: string) {
   // Only a login that is (still) one of the choices for this site; anything else becomes a new login in the user's own vault.
   const target = targetId !== NEW_LOGIN && saveTargets(host, passkey.rp_id, "", "").some((t) => t.id === targetId) ? getEntry(targetId) : undefined;
   if (target?.item.login) {
-    const login = target.item.login!;
-    await updateItem(target, { ...target.item, login: { ...login, passkeys: [...login.passkeys, passkey] } });
+    await changeItem(target.id, ({ login, ...item }) => ({
+      ...item,
+      login: login && !login.passkeys.some((p) => p.credential_id === passkey.credential_id) ? { ...login, passkeys: [...login.passkeys, passkey] } : login,
+    }));
     return;
   }
   const now = Math.floor(Date.now() / 1000);
@@ -549,7 +592,7 @@ async function storePasskey(passkey: Passkey, host: string, targetId: string) {
     created_at: now,
     updated_at: now,
   };
-  await createItem(item);
+  await createItem(item, undefined, itemId);
 }
 
 /**

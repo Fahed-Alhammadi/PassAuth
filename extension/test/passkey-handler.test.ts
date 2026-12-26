@@ -36,7 +36,8 @@ const v = vi.hoisted(() => {
       data.created.push(item);
       return "id";
     },
-    updateItem: async () => {},
+    changeItem: async () => {},
+    sync: async () => {},
   };
 });
 vi.mock("../src/background/vault", () => v);

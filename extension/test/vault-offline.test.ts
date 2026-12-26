@@ -13,7 +13,7 @@ import { expectReject } from "./helpers";
 vi.mock("../src/wasm/passauth_core", async () => (await import("./fake-core")).module());
 
 const vault = await import("../src/background/vault");
-const { forgetServerFeatures } = await import("../src/background/api");
+const { forgetServerFeatures, setReachHandler } = await import("../src/background/api");
 const { MAX_OFFLINE_CHANGES, TOO_MANY_TEXT } = await import("../src/background/offline-rules");
 
 let server: FakeServer;
@@ -119,27 +119,31 @@ test("known offline (the last request got no answer): saves go to the list witho
   expect(server.items).toHaveLength(2);
 });
 
-test("one change per item: create + edit is one create; create + trash leaves nothing; a change waiting for the trash can't be edited", async () => {
+test("one change per item: create + edit is one create; create + trash is sent and trashed, sent before or not; a change waiting for the trash can't be edited", async () => {
   await signedIn();
   down();
   const id = await vault.createItem(login("Draft"));
   await vault.updateItem(vault.getEntry(id)!, { ...vault.getEntry(id)!.item, notes: "more" });
   expect(vault.offlineSummary()?.text).toBe("1 change waiting to sync");
   await vault.trashItem(vault.getEntry(id)!);
-  // The failed request may have reached the server: a trash of it waits (done without a request when it didn't).
   expect(vault.offlineSummary()?.text).toBe("1 change waiting to sync");
-  // Known offline, nothing was sent: create + trash leaves nothing.
+  // Known offline, nothing was sent: what was typed is kept too (a trashed item can be restored).
   vault.noteReach("a1", false);
   const quiet = await vault.createItem(login("Never sent"));
   await vault.trashItem(vault.getEntry(quiet)!);
-  expect(vault.offlineSummary()?.text).toBe("1 change waiting to sync");
+  expect(vault.offlineSummary()?.text).toBe("2 changes waiting to sync");
   vault.noteReach("a1", true);
   const bank = vault.allEntries()[0]!;
   await vault.trashItem(bank);
   await expectReject(vault.updateItem(bank, bank.item), (e) => /trash/.test(e.message));
   await backOnline();
   expect(server.items.filter((i) => !i.deleted_at)).toHaveLength(0);
-  expect(server.requests.filter((r) => r.method === "POST" && r.path === "/items")).toHaveLength(1);
+  // Everything is in the trash with what was typed: the bank, and both new items.
+  expect(server.items.map((i) => [JSON.parse(i.data).name, JSON.parse(i.data).notes]).sort()).toEqual([
+    ["Bank", ""],
+    ["Draft", "more"],
+    ["Never sent", ""],
+  ]);
 });
 
 test("Discard this change: removed; nothing reaches the server", async () => {
@@ -434,6 +438,26 @@ test("an edit saved while its change is being sent is kept and sent after it", a
   expect(vault.offlineSummary()).toBeNull();
   expect(vault.getEntry(bank.id)?.item.notes).toBe("two");
 });
+
+test("an edit that joins a change just as it is found to be done is kept, never dropped with it (at every moment of a sync)", async () => {
+  const bank = await signedIn();
+  setReachHandler(vault.noteReach);
+  for (let n = 0; n < 30; n++) {
+    // The edit arrives, its answer doesn't: the change still waits although the server has it.
+    server.dropReply.add("PUT /items/:id");
+    const shown = vault.getEntry(bank.id)!;
+    await vault.updateItem(shown, { ...shown.item, notes: `arrived ${n}` });
+    const now = vault.getEntry(bank.id)!;
+    const synced = vault.sync().then(() => vault.sendOfflineChanges());
+    for (let k = 0; k < n; k++) await new Promise((r) => setTimeout(r, 0));
+    await vault.updateItem(vault.getEntry(bank.id) ?? now, { ...now.item, notes: `joined ${n}` });
+    await synced;
+    await backOnline();
+    expect(notesOn(bank.id)).toBe(`joined ${n}`);
+  }
+  expect(vault.offlineSummary()).toBeNull();
+  setReachHandler(() => {});
+}, 30_000);
 
 test("a trash saved while a create is being sent: the created item goes to the trash", async () => {
   await signedIn();

@@ -202,7 +202,8 @@ test("a vault without a manifest: nothing new is sent or kept, and nothing is st
   expect(writes.map((r) => `${r.method} ${r.path}`)).toStrictEqual(["POST /items", `PUT /items/${id}`, `DELETE /items/${id}`]);
   for (const w of writes) {
     expect(w.body && "manifests" in w.body, `${w.method} ${w.path}`).toBeFalsy();
-    expect(w.query).toStrictEqual({});
+    // To the trash: the revision that was shown, nothing about a manifest.
+    expect(Object.keys(w.query)).toStrictEqual(w.method === "DELETE" ? ["revision"] : []);
   }
   expect(await versions()).toBeUndefined();
   expect(vault.manifestSummary()).toBe(null);
@@ -394,7 +395,7 @@ test("something else was written into the vault (409 manifest_conflict): sync, c
   expect(await versions()).toStrictEqual({ [V]: row().manifest_seq });
 });
 
-test("the conflict loop looks at the fresh copy first: an item trashed or gone elsewhere is done; an edited one is the usual conflict", async () => {
+test("the conflict loop looks at the fresh copy first: an item trashed elsewhere is done; an edited one is never trashed unseen; an edit of one that is gone says so", async () => {
   await signedIn({ items: 4 });
   // Trash: already in the trash elsewhere → nothing is sent again.
   const one = vault.getEntry("i1")!;
@@ -402,14 +403,14 @@ test("the conflict loop looks at the fresh copy first: an item trashed or gone e
   let before = server.requests.length;
   await vault.trashItem(one);
   expect(requestsSince(before)).toStrictEqual(["DELETE /items/i1", "GET /sync"]);
-  // Trash: the item itself was edited elsewhere (the server says so by its revision) → the fresh copy is trashed.
+  // Trash: the item itself was edited elsewhere (the server says so by its revision) → nothing is done, and it is said.
   const two = vault.getEntry("i2")!;
   server.editElsewhere("i2", { notes: "elsewhere" });
   before = server.requests.length;
-  await vault.trashItem(two);
-  expect(requestsSince(before)).toStrictEqual(["DELETE /items/i2", "GET /sync", "DELETE /items/i2"]);
-  expect(typeof serverItem("i2").deleted_at).toBe("number");
-  // Edit: the item was deleted elsewhere meanwhile → refused as changed elsewhere, nothing sent again.
+  await expectReject(vault.trashItem(two), (e) => e.code === "revision_conflict");
+  expect(requestsSince(before)).toStrictEqual(["DELETE /items/i2", "GET /sync"]);
+  expect(serverItem("i2").deleted_at).toBeNull();
+  // Edit: the item was deleted elsewhere meanwhile → refused as gone, nothing sent again.
   const three = vault.getEntry("i3")!;
   server.handlers["PUT /items/:id"] = () => {
     delete server.handlers["PUT /items/:id"];
@@ -417,7 +418,7 @@ test("the conflict loop looks at the fresh copy first: an item trashed or gone e
     return { status: 409, body: { error: "manifest_conflict", message: "the vault changed; sync and try again" } };
   };
   before = server.requests.length;
-  await expectReject(vault.updateItem(three, { ...three.item, notes: "here" }), (e) => e.code === "revision_conflict");
+  await expectReject(vault.updateItem(three, { ...three.item, notes: "here" }), (e) => e.code === "item_gone");
   expect(requestsSince(before)).toStrictEqual(["PUT /items/i3", "GET /sync"]);
   expect(vault.manifestSummary()).toBe(null);
   expect(server.manifestErrors).toStrictEqual([]);
@@ -1107,6 +1108,9 @@ test("REVIEW (the chain): when the log can't be fetched the answer isn't used: t
   expect(vault.offlineSummary()?.text).toBe("2 changes waiting to sync");
   expect(writes()).toBe(0);
   await vault.discardOfflineChange(created);
+  // The trash is taken back first, then the edit that was saved before it.
+  await vault.discardOfflineChange("i1", true);
+  expect(vault.offlineSummary()?.text).toBe("1 change waiting to sync");
   await vault.discardOfflineChange("i1");
   // The network down altogether is the same thing.
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>

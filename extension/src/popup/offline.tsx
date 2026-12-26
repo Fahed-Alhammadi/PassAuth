@@ -6,12 +6,14 @@
  */
 import { ConfirmDialog, ErrorText, Icon, SheetActions, SiteIcon } from "@web/components/ui";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { codeOf, REVISION_CONFLICT } from "../shared/errors";
 import { DISCARD_TEXT } from "../shared/offline-text";
 import { callPopup } from "../shared/protocol";
 import type { ConflictView, OfflineChangeList, OfflineMark } from "../shared/types";
 import { type Ctx, msg } from "./ctx";
 import { BrandBar, Choices, Context, Tile } from "./sheet";
 import { Page, PopOut } from "./shell";
+import { vaultChanged } from "./view-state";
 
 /** An item's marker: "Waiting to sync", "Not sent: <reason>", "Changed on another device". */
 export function OfflineBadge({ mark, className = "" }: { mark: OfflineMark; className?: string }) {
@@ -43,9 +45,20 @@ export function DiscardDialog({ itemId, name, onClose, onDone }: { itemId: strin
   );
 }
 
+/** What was saved is dropped after a question; a waiting trash is only taken back, and nothing is lost. */
+const TAKEN_BACK = "The item stays in your vault.";
+
 /** The item page's box: the marker, then Decide (a conflict) and Discard this change. */
 export function OfflineBox({ itemId, name, mark, ctx, onDiscarded }: { itemId: string; name: string; mark: OfflineMark; ctx: Ctx; onDiscarded: () => void }) {
   const [discarding, setDiscarding] = useState(false);
+  const takeBack = () =>
+    callPopup("offline:discard", { itemId, trash: true }).then(
+      () => {
+        ctx.notify(TAKEN_BACK);
+        onDiscarded();
+      },
+      (e) => ctx.notify(msg(e), "error"),
+    );
   return (
     <div className={`offline-box ${mark.state}`} role="note">
       <OfflineBadge mark={mark} />
@@ -55,9 +68,15 @@ export function OfflineBox({ itemId, name, mark, ctx, onDiscarded }: { itemId: s
             Decide…
           </button>
         )}
-        <button type="button" className="btn btn-text" onClick={() => setDiscarding(true)}>
-          Discard this change
-        </button>
+        {mark.kind === "trash" ? (
+          <button type="button" className="btn btn-text" onClick={() => void takeBack()}>
+            Don't move to trash
+          </button>
+        ) : (
+          <button type="button" className="btn btn-text" onClick={() => setDiscarding(true)}>
+            Discard this change
+          </button>
+        )}
       </div>
       {discarding && (
         <DiscardDialog
@@ -82,7 +101,24 @@ export function ChangesPage({ ctx }: { ctx: Ctx }) {
   const [discard, setDiscard] = useState<{ itemId: string; name: string } | null>(null);
   const load = useCallback(() => callPopup("offline:list").then(setData, (e) => setError(msg(e))), []);
   useEffect(() => void load(), [load]);
+  // Sent, or in need of a decision by now: the list follows (the sender goes on after the sync has answered).
+  const account = ctx.state?.activeId ?? "";
+  useEffect(() => {
+    const follow = (changes: Record<string, unknown>, area: string) => void (vaultChanged(changes, area, account) && load());
+    chrome.storage.onChanged.addListener(follow);
+    return () => chrome.storage.onChanged.removeListener(follow);
+  }, [account, load]);
   const back = () => ctx.go({ tab: "vault", page: "list" });
+  async function takeBack(itemId: string) {
+    setError(null);
+    try {
+      await callPopup("offline:discard", { itemId, trash: true });
+      ctx.notify(TAKEN_BACK);
+    } catch (e) {
+      setError(msg(e));
+    }
+    await load();
+  }
   async function syncNow() {
     setSyncing(true);
     setError(null);
@@ -113,7 +149,7 @@ export function ChangesPage({ ctx }: { ctx: Ctx }) {
         <div className="list offline-list">
           {data.changes.map((c) => (
             <div key={c.itemId} className="item-row offline-row">
-              <button type="button" className="main" disabled={c.kind === "trash"} onClick={() => ctx.go({ tab: "vault", page: "item", id: c.itemId })}>
+              <button type="button" className="main" disabled={!c.shown} onClick={() => ctx.go({ tab: "vault", page: "item", id: c.itemId })}>
                 <Tile name={c.name} />
                 <span className="txt">
                   <span className="title">
@@ -130,9 +166,21 @@ export function ChangesPage({ ctx }: { ctx: Ctx }) {
                   Decide
                 </button>
               )}
-              <button type="button" className="btn btn-icon" aria-label={`Discard the change to ${c.name}`} title="Discard this change" onClick={() => setDiscard({ itemId: c.itemId, name: c.name })}>
-                <Icon name="close" />
-              </button>
+              {c.kind === "trash" ? (
+                <button type="button" className="btn btn-icon" aria-label={`Don't move ${c.name} to the trash`} title="Don't move to trash" onClick={() => void takeBack(c.itemId)}>
+                  <Icon name="restore" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  aria-label={`Discard the change to ${c.name}`}
+                  title="Discard this change"
+                  onClick={() => setDiscard({ itemId: c.itemId, name: c.name })}
+                >
+                  <Icon name="close" />
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -155,14 +203,14 @@ export function ChangesPage({ ctx }: { ctx: Ctx }) {
 
 const TITLES: Record<ConflictView["kind"], string> = {
   edit: "Changed on another device",
-  deleted: "Deleted on another device",
+  deleted: "This item is gone",
   trash: "Changed on another device",
 };
 
 const INTRO: Record<ConflictView["kind"], string> = {
-  edit: "You changed this item while offline, and it was also changed on another device. Choose what to keep.",
-  deleted: "You changed this item while offline, but it was deleted on another device.",
-  trash: "You moved this item to the trash while offline, but it was changed on another device.",
+  edit: "You changed this item here, and it was also changed on another device. Choose what to keep.",
+  deleted: "You changed this item here, but it was moved to the trash or deleted before your change was sent.",
+  trash: "You moved this item to the trash here, but it was changed or restored on another device.",
 };
 
 /** Each choice's icon on its row. */
@@ -228,15 +276,21 @@ export function ConflictPage({ id, ctx }: { id: string; ctx: Ctx }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState<Set<string>>(new Set());
-  useEffect(() => {
-    callPopup("offline:conflict", { itemId: id }).then(
-      (v) => {
-        setView(v);
-        setChoice(v.choices[0]?.id);
-      },
-      (e) => setError(msg(e)),
-    );
-  }, [id]);
+  const load = useCallback(
+    () =>
+      callPopup("offline:conflict", { itemId: id }).then(
+        (v) => {
+          setView(v);
+          setChoice(v.choices[0]?.id);
+        },
+        (e) => {
+          setView(null);
+          setError(msg(e));
+        },
+      ),
+    [id],
+  );
+  useEffect(() => void load(), [load]);
   const done = () => ctx.go({ tab: "vault", page: "list" });
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -244,11 +298,15 @@ export function ConflictPage({ id, ctx }: { id: string; ctx: Ctx }) {
     setBusy(true);
     setError(null);
     try {
-      await callPopup("offline:resolve", { itemId: id, choice: choice as ConflictView["choices"][number]["id"] });
-      ctx.notify(choice === "other" || choice === "discard" ? "Your change was dropped." : "Saved. It's sent when your server answers.");
+      await callPopup("offline:resolve", { itemId: id, choice: choice as ConflictView["choices"][number]["id"], seen: view.seen });
+      ctx.notify(
+        choice === "other" || choice === "discard" ? "Your change was dropped." : choice === "trash" ? "It moves to the trash when your server answers." : "Saved. It's sent when your server answers.",
+      );
       done();
     } catch (err) {
       setError(msg(err));
+      // Changed again since this sheet showed it: both versions as they are now, and the choice once more.
+      if (codeOf(err) === REVISION_CONFLICT) await load();
       setBusy(false);
     }
   }

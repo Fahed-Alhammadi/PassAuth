@@ -3,10 +3,10 @@
  * an item's files the server no longer has, and what downloading one needs. The popup downloads and decrypts the
  * file itself (popup/files.tsx, the core's `FileDecryptor`): the plaintext never crosses a message, and nothing of
  * it is released before the core has checked the whole file. Adding and removing files happens in the web vault; a
- * save from here keeps the item's file list as last synced (`keptFiles`), so it never drops a file attached
- * elsewhere (the web vault's `withAttachmentsOf` rule).
+ * save from here keeps the item's file list as last synced (vault.ts `edited`), so it never drops a file attached
+ * elsewhere, and nothing can point an item at another item's files (the web vault's `withAttachmentsOf` rule).
  */
-import { missingOnServer, readAttachments, readStoredAttachments, sameId, stripAttachments, withAttachmentsOf } from "@web/lib/attachments";
+import { missingOnServer, readAttachments, readStoredAttachments, sameId, stripAttachments } from "@web/lib/attachments";
 import type { Item } from "@web/lib/types";
 import { AppError, NOT_FOUND, signedOutError } from "../shared/errors";
 import { log } from "../shared/log";
@@ -52,13 +52,6 @@ export async function fileAccess(itemId: string, attachmentId: string, renew = f
   if (!data?.server || !data.tokens) throw signedOutError();
   return { url: `${data.server}/api/attachments/${encodeURIComponent(att.id)}`, token: data.tokens.access, client: clientHeaders()["x-passauth-client"] ?? "" };
 }
-
-/**
- * An item saved from the popup's editor (or its star): with the file list of the item as last synced, never the
- * draft's. A file attached on another device while the editor was open stays listed; nothing can point an item at
- * another item's files.
- */
-export const keptFiles = (draft: Item, synced: Item): Item => withAttachmentsOf(draft, synced);
 
 /** A new item from the popup lists no files (the popup can't add any). */
 export const withoutFiles = (draft: Item): Item => stripAttachments(draft);

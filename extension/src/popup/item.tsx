@@ -7,6 +7,7 @@
 import { ConfirmDialog, Icon, SiteIcon } from "@web/components/ui";
 import { type Item, KIND_LABEL, kindOf } from "@web/lib/types";
 import { type ReactNode, useEffect, useState } from "react";
+import { codeOf, REVISION_CONFLICT } from "../shared/errors";
 import { callPopup } from "../shared/protocol";
 import { secondsLeft } from "../shared/totp";
 import type { ItemData, TotpCode, VaultSigner } from "../shared/types";
@@ -130,14 +131,14 @@ function useTotp(id: string, enabled: boolean): (Code & { remaining: number }) |
 /** Load one item (back to the list when it is gone). */
 function useItem(id: string, ctx: Ctx) {
   const [data, setData] = useState<ItemData | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: loads once per item (ctx changes with every state reload)
-  useEffect(() => {
+  const reload = () =>
     callPopup("item", { id }).then(setData, (e) => {
       ctx.go({ tab: "vault", page: "list" });
       ctx.notify(msg(e), "error");
     });
-  }, [id]);
-  return [data, setData] as const;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: loads once per item (ctx changes with every state reload)
+  useEffect(() => void reload(), [id]);
+  return [data, setData, reload] as const;
 }
 
 /**
@@ -157,7 +158,7 @@ function SignerLine({ signer }: { signer: VaultSigner }) {
 }
 
 export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
-  const [data, setData] = useItem(id, ctx);
+  const [data, setData, reload] = useItem(id, ctx);
   const [page, setPage] = useState<WebPage | null>(null);
   /** The login is saved for the page. */
   const [suggested, setSuggested] = useState(false);
@@ -210,7 +211,9 @@ export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
 
   const canFill = !!i && fillsOn({ kind, hasPassword: !!l?.password, username: l?.username ?? "" }, page, suggested);
   // One filled button per page: "Fill on this page" when the item can be filled there, else Edit.
-  const footer = data?.canWrite ? (
+  // One that waits to move to the trash (a decision, or a refused save, keeps it in the list) is decided or taken back first.
+  const canEdit = !!data?.canWrite && data.offline?.kind !== "trash";
+  const footer = canEdit ? (
     <>
       <button type="button" className={canFill ? "btn" : "btn btn-primary"} onClick={() => ctx.go({ tab: "vault", page: "edit", id })}>
         <Icon name="edit" /> Edit
@@ -231,7 +234,7 @@ export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
       onBack={back}
       actions={
         <>
-          {i && data?.canWrite && (
+          {i && canEdit && (
             <button
               type="button"
               className="btn btn-icon fav-toggle"
@@ -460,7 +463,15 @@ export function ItemPage({ id, ctx }: { id: string; ctx: Ctx }) {
               busyAction="Moving to trash…"
               onClose={() => setConfirmDelete(false)}
               onConfirm={async () => {
-                await callPopup("trashItem", { id });
+                try {
+                  await callPopup("trashItem", { id, shown: data.shown });
+                } catch (e) {
+                  if (codeOf(e) !== REVISION_CONFLICT) throw e;
+                  // Another version than the one shown here: nothing was done, and the page shows that one now.
+                  setConfirmDelete(false);
+                  ctx.notify(msg(e), "error");
+                  return reload();
+                }
                 ctx.notify("Moved to trash. You can restore it from the web vault.");
                 back();
               }}
