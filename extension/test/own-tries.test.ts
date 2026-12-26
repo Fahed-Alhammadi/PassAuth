@@ -11,11 +11,11 @@ const base: Item = {
   ...emptyItem("login"),
   name: "Mail",
   tags: ["home"],
-  fields: [{ name: "Customer", value: "1", hidden: false }],
+  fields: [{ name: "Customer", value: "1", type: "text" }],
 };
 const withLogin = (over: Partial<NonNullable<Item["login"]>>): Item => ({ ...base, login: { ...base.login!, ...over } });
 const url = (u: string) => ({ url: u, match_type: null }) as unknown as NonNullable<Item["login"]>["urls"][number];
-const field = (name: string, value: string) => ({ name, value, hidden: false }) as Item["fields"][number];
+const field = (name: string, value: string) => ({ name, value, type: "text" }) as Item["fields"][number];
 
 const asks = async (start: Item, tried: Item, next: Item) => !(await covered([{ hash: "h", from: start, to: tried }], await contentStamp(start), next)).has("h");
 
