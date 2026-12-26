@@ -4,6 +4,7 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -331,7 +332,9 @@ object OfflineChanges {
         if (shouldWait(e)) return SendFailure.Stop
         val revision = e is ConflictException || (e is ApiException && e.status == 409 && e.hasCode("revision_conflict"))
         if (revision) return if (attempt < ATTEMPTS) SendFailure.Again else SendFailure.Conflict
-        val stale = e is ItemWrites.StaleCopy || Manifests.isConflict(e) || ItemWrites.vaultKeyChanged(e) || e.message == Manifests.CHANGED_ELSEWHERE
+        val stale = e is ItemWrites.StaleCopy || Manifests.isConflict(e) || ItemWrites.vaultKeyChanged(e) || e.message == Manifests.CHANGED_ELSEWHERE ||
+            // Gone or in the trash since, found out while it was sent: that is asked about.
+            e.message == ItemWrites.DELETED_ELSEWHERE
         if (stale && attempt < ATTEMPTS) return SendFailure.Again
         return SendFailure.Held(words(e))
     }
@@ -357,7 +360,7 @@ object OfflineChanges {
      * - it was made from what [start] shows, or from such a try: else it holds another device's change that the later one
      *   never saw;
      * - [next] takes nothing of it back without knowing it: a star set on the item as it was before must not bring its old
-     *   password back.
+     *   password back, and a second passkey must not push out the first.
      */
     fun covered(tries: List<OwnTry>, start: Item, next: Item?): Set<String> {
         val known = mutableListOf(start)
@@ -377,12 +380,30 @@ object OfflineChanges {
     private fun undoes(start: Item, tried: Item, next: Item): Boolean {
         fun lost(s: JsonElement, t: JsonElement, n: JsonElement): Boolean {
             if (t == s || n == t) return false
-            if (s !is JsonObject || t !is JsonObject || n !is JsonObject) return n == s
-            return (s.keys + t.keys).any { lost(s[it] ?: JsonNull, t[it] ?: JsonNull, n[it] ?: JsonNull) }
+            if (n == s) return true
+            // Websites, passkeys, custom fields, tags: each on its own, so another one added here doesn't push out the one that was saved.
+            if (t is JsonArray || (t is JsonNull && s is JsonArray)) {
+                val (was, tried, now) = listOf(byName(s), byName(t), byName(n))
+                // One that was new in [tried] must be there as it was saved: another one can have the same name.
+                return (was.keys + tried.keys).any { if (it in was) lost(was.getValue(it), tried[it] ?: JsonNull, now[it] ?: JsonNull) else now[it] != tried[it] }
+            }
+            if (t !is JsonObject || n !is JsonObject || (s !is JsonObject && s !is JsonNull)) return false
+            val was = s as? JsonObject ?: JsonObject(emptyMap())
+            return (was.keys + t.keys).any { lost(was[it] ?: JsonNull, t[it] ?: JsonNull, n[it] ?: JsonNull) }
         }
         // Set by saving; replaced passwords and the file list are joined when the save goes over the other.
         fun content(i: Item) = JsonObject(ItemCodec.encodeJson(i) - setOf("rev", "format", "created_at", "updated_at", "password_history", "attachments"))
         return lost(content(start), content(tried), content(next))
+    }
+
+    /** The entries of a list by what tells them apart (a passkey's id, a website's address, a field's name; else the entry itself), the same one twice counted. */
+    private fun byName(list: JsonElement): JsonObject {
+        val out = mutableMapOf<String, JsonElement>()
+        for (e in list as? JsonArray ?: return JsonObject(out)) {
+            val name = (e as? JsonObject)?.let { it["credential_id"] ?: it["url"] ?: it["name"] } ?: e
+            out[generateSequence(0) { it + 1 }.map { "$name $it" }.first { it !in out }] = e
+        }
+        return JsonObject(out)
     }
 
     /** [c] about to be sent as [body]; the attempts before it stay known (the newest [MAX_ATTEMPTS_KNOWN]). */
@@ -458,7 +479,8 @@ object OfflineChanges {
             add("Setup key", ml?.totp.orEmpty(), tl?.totp.orEmpty(), secret = true)
             val mp = ml?.passkeys.orEmpty().size
             val tp = tl?.passkeys.orEmpty().size
-            if (mp + tp > 0) add("Passkeys", mp.toString(), tp.toString())
+            fun ids(l: Login?) = l?.passkeys.orEmpty().map { it.credentialId }.toSet()
+            if (mp + tp > 0) add("Passkeys", mp.toString(), if (mp == tp && ids(ml) != ids(tl)) "$tp (not the same)" else tp.toString())
         }
         val mc = mine.card
         val tc = theirs.card

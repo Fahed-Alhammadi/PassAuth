@@ -234,6 +234,67 @@ class LostAnswerTest {
         }
     }
 
+    /**
+     * A passkey, a website or a custom field was saved, the save seemed to have failed, and it arrived. Another one added to
+     * the item as the phone still shows it must not push the first one out: it is a question, or both are kept.
+     */
+    @Test
+    fun aSecondEntryDoesNotPushOutTheFirst() = phone().run {
+        val adds = mapOf<String, (Item, String) -> Item>(
+            "passkey" to { i, n -> i.copy(login = i.login!!.copy(passkeys = i.login!!.passkeys + Passkey(credentialId = n, rpId = "example.com", privateKey = "k$n"))) },
+            "website" to { i, n -> i.copy(login = i.login!!.copy(urls = i.login!!.urls + LoginUrl("https://$n.example.com"))) },
+            "field" to { i, n -> i.copy(fields = i.fields + Field(n, "value")) },
+            "field of the same name" to { i, n -> i.copy(fields = i.fields + Field("PIN", n)) },
+        )
+        val cases = adds.keys.flatMap { a -> listOf(false, true).flatMap { empty -> listOf("online", "seen", "offline", "no answer").map { Triple(a, empty, it) } } }
+        val (a, account, ids) = signedIn(*Array(cases.size) { "Mail $it" })
+        var asked = 0
+        for ((id, case) in ids.zip(cases)) {
+            val (kind, empty, how) = case
+            val add = adds.getValue(kind)
+            if (!empty) {
+                server.elsewhere(a, account, id, add(login("Mail", "old"), "zero"))
+                repo.sync()
+            }
+            val shown = repo.vault.value!!.get(id)!!
+            refuseAnswers(true)
+            assertTrue("$case", runCatching { repo.updateItem(shown, add(shown.item, "one")) }.isFailure)
+            refuseAnswers(false)
+            if (how == "seen") repo.sync()
+            if (how == "offline") repo.networkAvailable = { false }
+            if (how == "no answer") loseRequest("PUT")
+            val saved = runCatching { repo.updateItem(shown, add(shown.item, "two")) }
+            if (how == "online" || how == "seen") assertTrue("$case", saved.exceptionOrNull() is ConflictException)
+            else {
+                askedAfterSync(++asked, "$case")
+                // The question shows that they aren't the same.
+                val view = repo.conflictView(id)!!
+                assertTrue("$case", OfflineChanges.differences(view.mine!!, view.theirs!!).any { it.differs })
+            }
+            assertEquals("$case", add(shown.item, "one").let { it.login!!.passkeys to it.login!!.urls to it.fields }, server.item(a, account, id)!!.let { it.login!!.passkeys to it.login!!.urls to it.fields })
+            // On top of what arrived there is nothing to ask.
+            if (how == "seen") {
+                val now = repo.vault.value!!.get(id)!!
+                repo.updateItem(now, add(now.item, "two"))
+                assertEquals("$case", add(add(shown.item, "one"), "two").let { it.login!!.passkeys to it.login!!.urls to it.fields }, server.item(a, account, id)!!.let { it.login!!.passkeys to it.login!!.urls to it.fields })
+            }
+        }
+    }
+
+    /** The form that was told its save failed adds another entry to what it has: its own first save is no question. */
+    @Test
+    fun aFormThatAddsMoreAfterAFailureIsNotAsked() = phone().run {
+        val (a, account, ids) = signedIn("Mail")
+        val shown = repo.vault.value!!.get(ids.single())!!
+        val one = shown.item.copy(login = shown.item.login!!.copy(urls = listOf(LoginUrl("https://one.example.com"))), fields = listOf(Field("PIN", "1")))
+        refuseAnswers(true)
+        assertTrue(runCatching { repo.updateItem(shown, one) }.isFailure)
+        refuseAnswers(false)
+        repo.updateItem(shown, one.copy(login = one.login!!.copy(urls = one.login!!.urls + LoginUrl("https://two.example.com")), fields = one.fields + Field("PIN", "2")))
+        val at = server.item(a, account, shown.id)!!
+        assertEquals(2 to listOf("1", "2"), at.login!!.urls.size to at.fields.map { it.value })
+    }
+
     /** A form opened before another device's change came; that change was starred here and the star seemed to fail. The form never saw the change. */
     @Test
     fun anOwnTryOverAnotherDevicesChangeDoesNotHideIt() = phone().run {

@@ -170,6 +170,11 @@ data class VaultInfo(
     }
 }
 
+/** The server gave no clear answer to a key replacement of the vault [name], and couldn't be asked again: it may have the new key. */
+class KeyUnclearException(name: String) : UserException(
+    "The server didn't answer, so PassAuth can't tell yet whether \"$name\" got a new key. Sync again, and replace the key only if PassAuth still asks for it.",
+)
+
 /**
  * What replacing vault keys did: [rotated] vaults got a new key; [shared] (names) are shared with
  * other people, so this app can't replace their keys; [unreadable] (names) were left as they are
@@ -2298,6 +2303,8 @@ class VaultRepository(
             opened.fresh.forEach { it.destroy() }
             return
         }
+        // Before the copy is stored: the app may be ended in between, and the copy shown next would no longer tell which revision they started from.
+        _vault.value?.takeIf { copy?.first == id }?.let { followNewKeys(id, it, opened.data) }
         // Items gone for certain: deleted for good by this phone, or absent from a vault whose manifest passed for this answer.
         val forget = purged + if (fromServer || refreshed) ItemRevs.gone(priorCopy, served, states) else emptySet()
         // The copy kept: newer copies in place of older versions served; kept newer copies of items
@@ -2352,7 +2359,6 @@ class VaultRepository(
         // The account's offline changes, opened once per unlock, go on top of what is shown.
         loadOffline(id, session)
         if (sessions[id] !== session) return
-        val was = _vault.value
         // "No record" accepted and still none: said quietly until a manifest exists again (rule T3).
         val unwatched = manifestMemory?.takeIf { it.first == id }?.second.orEmpty().filterValues { it.notChecked && it.mark == null }.keys
         _vault.value = opened.data.copy(
@@ -2367,7 +2373,6 @@ class VaultRepository(
             },
             memoryUnreadable = unreadableMemory?.takeIf { it.first == id }?.second?.offerReset == true,
         )
-        if (was != null) followNewKeys(id, was, opened.data)
         rememberUsable(id, session, opened.data.vaults.map { it.id }.toSet())
         if (!offline) vaultKeysMaybeChanged(id, opened.data.vaults)
     }
@@ -3606,7 +3611,7 @@ class VaultRepository(
                 throw e
             }
             markUnreached()
-            queue(OfflineChange(core { newId() }, ChangeKind.Edit, base.vaultId, base.id, base.revision, ItemCodec.encodeJson(next), attempt, System.currentTimeMillis(), earlier = ownTries(start, item)))
+            queue(OfflineChange(core { newId() }, ChangeKind.Edit, base.vaultId, base.id, startedFrom(base, files = true), ItemCodec.encodeJson(next), attempt, System.currentTimeMillis(), earlier = ownTries(start, item)))
             return
         }
         // A move also changed the vault it left (its number isn't in the answer): sync.
@@ -5233,8 +5238,16 @@ class VaultRepository(
             }
             try {
                 api.callLarge(id, "/vaults/$enc/rotate", body)
+            } catch (e: UnreachableException) {
+                if (hasKey(vaultId, own.name, keyId!!)) return Rotation.Done
+                throw e
             } catch (e: ApiException) {
                 when {
+                    // The server, or a proxy before it, may have failed only after it stored the key.
+                    e.status >= 500 -> {
+                        if (hasKey(vaultId, own.name, keyId!!)) return Rotation.Done
+                        throw e
+                    }
                     // The server, or a proxy before it, takes no upload of this size: nothing was changed.
                     e.status == 413 -> return Rotation.TooLarge(own.name)
                     ItemWrites.vaultKeyChanged(e) -> {
@@ -5266,6 +5279,22 @@ class VaultRepository(
             return Rotation.Done
         }
         throw UserException(SignedSharing.CHANGED_JUST_NOW)
+    }
+
+    /**
+     * After a key replacement without a clear answer: a sync tells whether vault [vaultId] ([name]) has the key [keyId] made
+     * for it here (only this phone knows it, so nobody else can have set it). [KeyUnclearException]: that can't be told now.
+     */
+    private suspend fun hasKey(vaultId: String, name: String, keyId: String): Boolean {
+        try {
+            syncLocked()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw KeyUnclearException(name)
+        }
+        val key = vaultKeys[vaultId] ?: throw KeyUnclearException(name)
+        return core { key.keyId(vaultId) } == keyId
     }
 
     /** Who differs, from a 409 `members_changed` answer ([rows]: the member rows sent), named by (cleaned) email where known. */

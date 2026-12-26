@@ -215,6 +215,11 @@ class EmergencyTest {
         assertTrue(Emergency.notRekeyedText("Sam", listOf("A", "B")).startsWith("Sam was removed, but \"A\", \"B\" didn't get a new key yet."))
         assertTrue(Emergency.notRekeyedText("Sam", listOf("A", "")).contains("\"A\" and other vaults"))
         assertTrue(Emergency.notRekeyedText("Sam", listOf("")).contains("your personal vaults"))
+        assertEquals(
+            "Sam was removed. The server didn't answer, so PassAuth can't tell yet whether \"A\" got a new key. If this page still asks for a new key once you're online, choose Replace keys.",
+            Emergency.notRekeyedText("Sam", emptyList(), listOf("A")),
+        )
+        assertTrue(Emergency.notRekeyedText("Sam", listOf("A"), listOf("B")).startsWith("Sam was removed, but \"A\" didn't get a new key yet. Finish it with Replace keys on this page. The server didn't answer"))
     }
 
     @Test

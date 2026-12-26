@@ -104,9 +104,10 @@ interface EmergencyEnv {
 
 /**
  * What removing a contact did about vault keys: how many were replaced, and the names of the vaults
- * that still have the old one ("" for a vault without a name here).
+ * that still have the old one ("" for a vault without a name here). [unclear]: the server gave no answer, so they may have a
+ * new key or not.
  */
-data class Removal(val rotated: Int, val left: List<String> = emptyList())
+data class Removal(val rotated: Int, val left: List<String> = emptyList(), val unclear: List<String> = emptyList())
 
 /** The roster as the Emergency page needs it. */
 data class RosterState(
@@ -639,6 +640,7 @@ class EmergencyClient(private val env: EmergencyEnv) {
         }
         var rotated = 0
         val left = mutableListOf<String>()
+        val unclear = mutableListOf<String>()
         for (id in LinkedHashSet(Emergency.vaultsToRotate(answer))) {
             val vault = ownVault(a, id)
             // One vault that can't be replaced doesn't keep the others from it.
@@ -646,12 +648,15 @@ class EmergencyClient(private val env: EmergencyEnv) {
                 env.rotateVaultKeys(a, listOf(id)).rotated > 0
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (_: KeyUnclearException) {
+                unclear += vault?.name.orEmpty()
+                continue
             } catch (_: Exception) {
                 false
             }
             if (done) rotated++ else left += vault?.name.orEmpty()
         }
-        return Removal(rotated, left)
+        return Removal(rotated, left, unclear)
     }
 
     /** The contact steps down or declines (never replaces anyone's keys). Already gone counts as done. */

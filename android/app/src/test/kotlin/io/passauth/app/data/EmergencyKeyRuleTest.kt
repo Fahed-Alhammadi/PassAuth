@@ -352,6 +352,37 @@ class EmergencyKeyRuleTest {
         for ((id, epoch) in before) assertEquals(epoch + 1, row(id).long("key_epoch"))
     }
 
+    /** The answer to the key replacement gets lost: the vault has its new key, and a sync shows it. Without one it can't be told; one that never arrived is named. */
+    @Test
+    fun removingAContactWhenTheAnswerAboutTheNewKeyGetsLost() {
+        for (how in listOf("lost", "failed", "offline since", "never arrived")) {
+            alone()
+            phone().run {
+                val family = start()
+                confirm()
+                val before = listOf(own(), family).associateWith { row(it).long("key_epoch") }
+                val route = "/vaults/$family/rotate"
+                var out = false
+                server.on = { _, p -> if (out || (how == "never arrived" && p == route)) throw java.io.IOException("offline") }
+                server.after = { _, p -> if (p == route && how != "failed") { out = how == "offline since"; throw java.io.IOException("lost") } }
+                server.refuseAfter = { if (it == route && how == "failed") Refusal(502, "bad_gateway") else null }
+                val r = repo.emergency.removeContact(repo.emergency.listGrants().asGrantor.single())
+                server.on = { _, _ -> }
+                server.after = { _, _ -> }
+                server.refuseAfter = { null }
+                val expected = when (how) {
+                    "offline since" -> Removal(1, unclear = listOf("Family"))
+                    "never arrived" -> Removal(1, listOf("Family"))
+                    else -> Removal(2)
+                }
+                assertEquals(how, expected, r)
+                assertEquals(how, before.getValue(family) + (if (how == "never arrived") 0 else 1), row(family).long("key_epoch"))
+                synced()
+                assertFalse(how, repo.vault.value!!.vaults.any { it.rotationPending })
+            }
+        }
+    }
+
     @Test
     fun removingAContactNamesAVaultWhoseListStillNamesSomeone() = phone().run {
         val family = start()
@@ -383,11 +414,8 @@ class EmergencyKeyRuleTest {
                 Refusal(500, "internal")
             }
         }
-        try {
-            repo.rotateVaultKeys(listOf(family), approvals = mapOf(family to ReviewApproval(review.digest, emptySet(), review.emailsToPin())))
-            fail("the server said it failed")
-        } catch (_: ApiException) {
-        }
+        // The sync after it shows the very key this phone made, so it isn't said to have failed.
+        assertEquals(1, repo.rotateVaultKeys(listOf(family), approvals = mapOf(family to ReviewApproval(review.digest, emptySet(), review.emailsToPin()))).rotated)
         server.refuseAfter = { null }
         assertEquals("the server took it", epoch + 1, row(family).long("key_epoch"))
         val sealed = alice.rotations.last().getValue("keys").jsonArray.map { it.jsonObject }.single { it.str("user_id") == bob.id }
@@ -723,11 +751,7 @@ class EmergencyKeyRuleTest {
                 throw java.io.IOException("lost")
             }
         }
-        try {
-            repo.rotateVaultKeys(listOf(family), approvals = mapOf(family to ReviewApproval(review.digest, emptySet(), review.emailsToPin())))
-            fail("no answer")
-        } catch (_: UnreachableException) {
-        }
+        assertEquals(1, repo.rotateVaultKeys(listOf(family), approvals = mapOf(family to ReviewApproval(review.digest, emptySet(), review.emailsToPin()))).rotated)
         server.after = { _, _ -> }
         val bobs = open(family).keyId(family)
         synced()
