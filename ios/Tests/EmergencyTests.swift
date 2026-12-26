@@ -170,28 +170,30 @@ final class EmergencyTests: XCTestCase {
 
     private let own = Emergency.OwnVault(id: "v1", role: .owner, keyKind: "account")
 
-    func testTakesOnlyVaultsThisAppSeesAsPersonal() {
-        let me = "user-sam"
-        let alone = [me]
-        XCTAssertTrue(Emergency.isPersonal(own, members: alone, me: me))
-        XCTAssertFalse(Emergency.isPersonal(own, members: alone + ["user-alex"], me: me))
-        XCTAssertFalse(Emergency.isPersonal(own, members: ["user-alex"], me: me))
-        XCTAssertFalse(Emergency.isPersonal(own, members: [], me: me))
-        XCTAssertFalse(Emergency.isPersonal(own, members: nil, me: me))
-        XCTAssertFalse(Emergency.isPersonal(nil, members: alone, me: me))
-        XCTAssertFalse(Emergency.isPersonal(Emergency.OwnVault(id: "v1", role: .admin, keyKind: "account"), members: alone, me: me))
-        XCTAssertFalse(Emergency.isPersonal(Emergency.OwnVault(id: "v1", role: .owner, keyKind: "sealed"), members: alone, me: me))
-        XCTAssertFalse(Emergency.isPersonal(own, members: alone, me: ""))
+    func testOnlyVaultsTheAccountOwnsWithItsOwnKeyCount() {
+        XCTAssertTrue(Emergency.isOwn(own))
+        XCTAssertFalse(Emergency.isOwn(nil))
+        XCTAssertFalse(Emergency.isOwn(Emergency.OwnVault(id: "v1", role: .admin, keyKind: "account")))
+        XCTAssertFalse(Emergency.isOwn(Emergency.OwnVault(id: "v1", role: .owner, keyKind: "sealed")))
     }
 
-    func testNeverWrapsAVaultTheServerListsButThisAppSeesAsShared() {
-        let personal: Set = ["v1", "v2"]
-        let r = Emergency.vaultsToWrap(["v1", "v3", "v2", "v1"]) { personal.contains($0) }
-        XCTAssertEqual(r.wrap, ["v1", "v2"])
-        XCTAssertEqual(r.refused, ["v3"])
-        let empty = Emergency.vaultsToWrap([]) { _ in true }
-        XCTAssertEqual(empty.wrap, [])
-        XCTAssertEqual(empty.refused, [])
+    func testNamesTheVaultsAContactDoesntGet() {
+        XCTAssertEqual(Emergency.needsNewKeyText(["Team"]),
+                       "\"Team\" can't be given to an emergency contact yet: someone who was in it may still know its key. Replace its key in Settings, under Emergency access, then try again.")
+        XCTAssertEqual(Emergency.needsNewKeyText(["Team", "Home"]),
+                       "\"Team\", \"Home\" can't be given to an emergency contact yet: someone who was in them may still know their keys. Replace their keys in Settings, under Emergency access, then try again.")
+        XCTAssertNil(Emergency.leftOutText(given: [], unknown: []))
+        XCTAssertEqual(Emergency.leftOutText(given: ["Team"], unknown: []),
+                       "Your emergency contacts don't get \"Team\" yet: someone who was in it may still know its key. Replace its key below.")
+        XCTAssertEqual(Emergency.leftOutText(given: ["A", "B"], unknown: ["C"]),
+                       "Your emergency contacts don't get \"A\", \"B\" yet: someone who was in them may still know their keys. Replace their keys below. "
+                           + "PassAuth couldn't check that \"C\" is yours alone, so your emergency contacts don't get it yet.")
+        XCTAssertEqual(Emergency.leftOutText(given: [], unknown: ["C", "D"]),
+                       "PassAuth couldn't check that \"C\", \"D\" are yours alone, so your emergency contacts don't get them yet.")
+        let end = "didn't get a new key yet. Finish it in Settings, under Emergency access."
+        XCTAssertEqual(Emergency.notRekeyedText("Bea", ["Team"]), "Bea was removed, but \"Team\" \(end)")
+        XCTAssertEqual(Emergency.notRekeyedText("Bea", ["Team", ""]), "Bea was removed, but \"Team\" and other vaults \(end)")
+        XCTAssertEqual(Emergency.notRekeyedText("Bea", [""]), "Bea was removed, but your personal vaults \(end)")
     }
 
     func testAddsWrapsOnlyForAccessesThatHoldKeysHaveThisAccountsKeyAndMissVaults() {
@@ -431,12 +433,9 @@ final class EmergencyTests: XCTestCase {
 
     // MARK: which vault keys a removal replaces
 
-    func testOnlyTheVaultsTheServerNamesThatThisAppSeesAsPersonal() {
-        let personal: Set = ["v1", "v3"]
-        let answer: JSON = ["ok": true, "rotation_pending": ["v1", "v2", "v3", "v4"]]
-        XCTAssertEqual(Emergency.vaultsToReKey(answer) { personal.contains($0) }, ["v1", "v3"])
-        XCTAssertEqual(Emergency.vaultsToReKey(["ok": true]) { _ in true }, [])
-        XCTAssertEqual(Emergency.vaultsToReKey(answer) { _ in false }, [])
+    func testTheVaultsTheServerAsksNewKeysFor() {
+        XCTAssertEqual(Emergency.vaultsToRotate(["ok": true, "rotation_pending": ["v1", "v2"]]), ["v1", "v2"])
+        XCTAssertEqual(Emergency.vaultsToRotate(["ok": true]), [])
     }
 
     // MARK: using the server's list after a restore

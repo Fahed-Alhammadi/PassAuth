@@ -444,6 +444,13 @@ public struct SharingMemoryRecord: Codable, Equatable, Sendable {
     public var uploaded: Bool = true
     public var rosters: [String: String] = [:]
     public var signed: [String] = []
+    /// Per vault, the ids of the keys this device sealed to someone else, or tried to (newest last,
+    /// at most `maxGiven`): written before the request, so a key replacement whose answer says it
+    /// failed is remembered too. Emergency access never gives such a key out.
+    public private(set) var given: [String: [String]] = [:]
+    /// The ones added to this record (`giving`), not stored: what puts them last when it is merged
+    /// into what is stored, whatever an older copy of the list says.
+    private var newlyGiven: [String: [String]] = [:]
     /// The signing identity this device made (its hash, and its record, sealed with the account
     /// key), kept before uploading it: a later sync listing a record that opens to this hash counts
     /// it as made here (the upload's answer was lost), and an upload tried again sends the same one.
@@ -485,7 +492,7 @@ public struct SharingMemoryRecord: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case userId = "user_id", server, pinsSeq = "pins_seq", sealedPins = "sealed_pins", uploaded, rosters, signed
         case pendingIdentity = "pending_identity", pendingRecord = "pending_record", missing, missingDevice = "missing_device"
-        case proven, seen, candidates, settled, tombstones
+        case proven, seen, candidates, settled, tombstones, given
     }
 
     public init(from decoder: Decoder) throws {
@@ -506,6 +513,7 @@ public struct SharingMemoryRecord: Codable, Equatable, Sendable {
         candidates = try? c.decodeIfPresent([String].self, forKey: .candidates)
         settled = (try? c.decodeIfPresent(Bool.self, forKey: .settled)) ?? false
         tombstones = try? c.decodeIfPresent([String: UInt64].self, forKey: .tombstones)
+        given = (try? c.decodeIfPresent([String: [String]].self, forKey: .given)) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -526,6 +534,7 @@ public struct SharingMemoryRecord: Codable, Equatable, Sendable {
         try c.encodeIfPresent(candidates, forKey: .candidates)
         if settled { try c.encode(settled, forKey: .settled) }
         if let t = tombstones, !t.isEmpty { try c.encode(t, forKey: .tombstones) }
+        if !given.isEmpty { try c.encode(given, forKey: .given) }
     }
 
     /// An unreadable record (the Keychain refused the read).
@@ -543,6 +552,20 @@ public struct SharingMemoryRecord: Codable, Equatable, Sendable {
 
     /// At most this many vault ids in `seen` (the oldest drop first).
     static let maxSeen = 2000
+
+    /// Of a vault's keys only the one in use matters: the oldest ids in `given` drop. Key
+    /// replacements that failed count too, so it is ample.
+    static let maxGiven = 64
+
+    /// Key `keyId` of `vault` goes to someone else: last in the list, also when it was given before.
+    mutating func giving(_ keyId: String, of vault: String) {
+        given[vault] = Self.adding([keyId], to: given[vault] ?? [])
+        newlyGiven[vault] = Self.adding([keyId], to: newlyGiven[vault] ?? [])
+    }
+
+    private static func adding(_ ids: [String], to list: [String]) -> [String] {
+        Array((list.filter { !ids.contains($0) } + ids).suffix(maxGiven))
+    }
 
     /// The server's version this device's pins build on.
     var serverBase: Int64 { uploaded ? pinsSeq : max(0, pinsSeq - 1) }
@@ -594,6 +617,15 @@ public struct SharingMemoryRecord: Codable, Equatable, Sendable {
             out.rosters[vault] = roster
         }
         for v in ours.signed where !out.signed.contains(v) { out.signed.append(v) }
+        for (vault, ids) in ours.given {
+            // An older copy of the list must not push out what was stored since: what only it has goes first.
+            let have = out.given[vault] ?? []
+            out.given[vault] = Array((ids.filter { !have.contains($0) } + have).suffix(Self.maxGiven))
+        }
+        for (vault, ids) in ours.newlyGiven {
+            out.given[vault] = Self.adding(ids, to: out.given[vault] ?? [])
+            out.newlyGiven[vault] = Self.adding(ids, to: out.newlyGiven[vault] ?? [])
+        }
         if ours.pendingIdentity != nil {
             out.pendingIdentity = ours.pendingIdentity
             out.pendingRecord = ours.pendingRecord
@@ -777,8 +809,7 @@ public enum KeyPinsReader {
         pin(pins, userId).flatMap { $0.email.isEmpty ? nil : SharingText.shownEmail($0.email) }
     }
 
-    /// Whether the account's key pins remember an own identity, grandfathered vaults, and a vault's
-    /// signed history (an epoch pin with `signed_since`).
+    /// A field of the key pins, such as the own identity or the grandfathered vaults they remember.
     static func field(_ pins: String?, _ name: String) -> JSON? {
         guard let pins, let j = try? JSON.parse(pins) else { return nil }
         let v = j[name]
@@ -786,10 +817,14 @@ public enum KeyPinsReader {
         return v
     }
 
-    static func signedSince(_ pins: String?, _ vaultId: String) -> Bool {
-        guard let e = field(pins, "epochs")?[vaultId], let s = e["signed_since"] else { return false }
-        if case .null = s { return false }
-        return true
+    /// Whether a vault's epoch pin says it ever had a signed member list.
+    static func signedBefore(_ pins: String?, _ vaultId: String) -> Bool {
+        guard let e = field(pins, "epochs")?[vaultId] else { return false }
+        return ["signed_since", "roster_version_max"].contains { name in
+            guard let v = e[name] else { return false }
+            if case .null = v { return false }
+            return true
+        }
     }
 
     /// The key pins with `userId`'s pin marked verified (the pin itself unchanged) when it still is
@@ -844,6 +879,9 @@ struct SharingInputs: @unchecked Sendable {
     var keep = true
     /// The server withholds a newer list of known keys: this device's changes stay on it.
     var holdPins = false
+    /// Made for an answer of the server, with everything there to check it: sharing isn't paused, and
+    /// this device's list of known keys is the server's newest (emergency access needs all of it).
+    var settled = false
     /// This device finished the account's first signed sync (the server showed it signs, the
     /// signing identity's state is known, the grandfathered list is written): only then is an
     /// unsigned shared vault the account never accepted shown for consent; before, it is held
@@ -864,6 +902,7 @@ struct SharingOutputs: Sendable {
     var memory: SharingMemoryRecord
     var keep = true
     var holdPins = false
+    var settled = false
     var notice: String?
     /// One of the vaults in `memory.missing` asks for consent now (the notice says why).
     var missingAsks = false

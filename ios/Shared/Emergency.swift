@@ -295,35 +295,53 @@ public enum Emergency {
     /// A vault as this app's own sync shows it.
     public struct OwnVault: Equatable, Sendable {
         public var id: String
+        public var name: String
         public var role: Role
         public var keyKind: String
 
-        public init(id: String, role: Role, keyKind: String) {
+        public init(id: String, name: String = "", role: Role, keyKind: String) {
             self.id = id
+            self.name = name
             self.role = role
             self.keyKind = keyKind
         }
     }
 
-    /// Whether this app's own data says a vault is personal: owned with the account's own key, its
-    /// members (invitees included) are this account alone, and (signed sharing) it has no signed
-    /// history on this device or account (`signedHistory`: a trusted roster listing anyone else,
-    /// a share seen signed, an epoch pin with `signed_since`). Unknown vaults and lists aren't.
-    public static func isPersonal(_ vault: OwnVault?, members: [String]?, me: String, signedHistory: Bool = false) -> Bool {
-        guard let vault, vault.role == .owner, vault.keyKind == VaultInfo.accountKeyKind, !me.isEmpty, let members, !signedHistory else { return false }
-        return members == [me]
+    /// Whether the account owns a vault with its own key: the first condition for giving its key to
+    /// an emergency contact (the rest: `VaultRepository.judgeAndWrap`), and the only kind of vault
+    /// whose key is replaced after a contact was removed.
+    public static func isOwn(_ vault: OwnVault?) -> Bool { vault?.role == .owner && vault?.keyKind == VaultInfo.accountKeyKind }
+
+    private static func quoted(_ names: [String]) -> String { names.map { "\"\($0)\"" }.joined(separator: ", ") }
+
+    /// Confirming a contact stopped on these vaults: someone else may know their keys.
+    public static func needsNewKeyText(_ names: [String]) -> String {
+        names.count == 1
+            ? "\(quoted(names)) can't be given to an emergency contact yet: someone who was in it may still know its key. Replace its key in Settings, under Emergency access, then try again."
+            : "\(quoted(names)) can't be given to an emergency contact yet: someone who was in them may still know their keys. Replace their keys in Settings, under Emergency access, then try again."
     }
 
-    /// Which of the vaults the server asks to wrap this app wraps (`wrap`), and the others.
-    public static func vaultsToWrap(_ wanted: [String], personal: (String) -> Bool) -> (wrap: [String], refused: [String]) {
-        var wrap: [String] = []
-        var refused: [String] = []
-        var seen = Set<String>()
-        for id in wanted where !seen.contains(id) {
-            seen.insert(id)
-            if personal(id) { wrap.append(id) } else { refused.append(id) }
+    /// The notice on the Emergency access page (the keys are replaced right below it): these vaults
+    /// aren't open to the contacts who were confirmed already. nil: all fine.
+    public static func leftOutText(given: [String], unknown: [String]) -> String? {
+        var parts: [String] = []
+        if !given.isEmpty {
+            let why = given.count == 1 ? "it may still know its key. Replace its key below." : "them may still know their keys. Replace their keys below."
+            parts.append("Your emergency contacts don't get \(quoted(given)) yet: someone who was in \(why)")
         }
-        return (wrap, refused)
+        if !unknown.isEmpty {
+            let one = unknown.count == 1
+            parts.append("PassAuth couldn't check that \(quoted(unknown)) \(one ? "is" : "are") yours alone, so your emergency contacts don't get \(one ? "it" : "them") yet.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// After removing `who`: which vaults still have the key they held (`left`, "" for one without a
+    /// name here).
+    public static func notRekeyedText(_ who: String, _ left: [String]) -> String {
+        let names = left.filter { !$0.isEmpty }
+        let what = names.count == left.count ? quoted(names) : names.isEmpty ? "your personal vaults" : "\(quoted(names)) and other vaults"
+        return "\(who) was removed, but \(what) didn't get a new key yet. Finish it in Settings, under Emergency access."
     }
 
     /// The accesses whose wraps this account should add now.
@@ -333,11 +351,6 @@ public enum Emergency {
 
     /// The vault ids of an answer that asks for new keys (`rotation_pending`).
     public static func vaultsToRotate(_ answer: JSON?) -> [String] { strings(answer?["rotation_pending"]) }
-
-    /// The vaults whose keys the grantor's app replaces after removing a contact.
-    public static func vaultsToReKey(_ answer: JSON?, personal: (String) -> Bool) -> [String] {
-        vaultsToWrap(vaultsToRotate(answer), personal: personal).wrap
-    }
 
     // MARK: The roster
 

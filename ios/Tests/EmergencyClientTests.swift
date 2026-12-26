@@ -15,7 +15,6 @@ final class EmergencyClientTests: XCTestCase {
             self.n = n
         }
         func sealFor(contactPublicKey: String, grantorId: String, grantId: String) throws -> String { "sealed:\(grant):\(n)" }
-        func wrapVault(_ vaultId: String) throws -> String { "wrap:\(grant):\(n):\(vaultId)" }
     }
 
     private final class FakeAccount: EmergencyAccountKeys {
@@ -47,6 +46,10 @@ final class EmergencyClientTests: XCTestCase {
         var roster: String?
         var rosterSeq: Int64 = 0
         var fills: [String] = []
+        /// The vaults of the last wraps sent.
+        var wrapped: [String] = []
+        /// What removing a contact asks new keys for.
+        var rotate: [String] = []
         var confirms = 0
         var confirmHook: ((String) throws -> Void)?
 
@@ -54,6 +57,8 @@ final class EmergencyClientTests: XCTestCase {
             guard let i = grants.firstIndex(where: { $0["id"]?.string == id }) else { throw ApiError(status: 404, code: "not_found", message: "not found") }
             return i
         }
+
+        private static func vaults(_ body: JSON?) -> [String] { body?["vault_keys"]?.array.compactMap { $0["vault_id"]?.string } ?? [] }
 
         func handle(_ path: String, _ body: JSON?, _ method: String?) throws -> JSON {
             let m = method ?? (body == nil ? "GET" : "POST")
@@ -67,8 +72,13 @@ final class EmergencyClientTests: XCTestCase {
                 return ["roster_seq": .int(rosterSeq)]
             }
             let parts = path.split(separator: "/").map(String.init)
+            if m == "DELETE", parts.count == 2, parts[0] == "emergency-access" {
+                _ = try index(parts[1])
+                return ["ok": true, "rotation_pending": .array(rotate.map(JSON.string))]
+            }
             if parts.count == 3, parts[0] == "emergency-access", parts[2] == "confirm" {
                 confirms += 1
+                wrapped = Self.vaults(body)
                 let id = parts[1]
                 try confirmHook?(id)
                 let i = try index(id)
@@ -80,11 +90,9 @@ final class EmergencyClientTests: XCTestCase {
             if parts.count == 3, parts[0] == "emergency-access", parts[2] == "vault-keys" {
                 let i = try index(parts[1])
                 fills.append(parts[1])
+                wrapped = Self.vaults(body)
                 grants[i]["missing_vaults"] = []
                 return .object(grants[i])
-            }
-            if path == "/vaults/v1/members" {
-                return ["members": [["user_id": "me", "email": "me@example.com", "name": "Me", "role": "owner", "public_key": "pk-me"]]]
             }
             throw ApiError(status: 404, code: "not_found", message: "no fake for \(m) \(path)")
         }
@@ -94,6 +102,27 @@ final class EmergencyClientTests: XCTestCase {
     private var account = FakeAccount()
     private var memory = Memory()
     private var client: EmergencyClient!
+    /// What the app's sharing checks say, and what happens around them.
+    private var checks = Checks()
+
+    private final class Checks {
+        var vaults = ["v1", "v2"].map { Emergency.OwnVault(id: $0, name: "Vault \($0)", role: .owner, keyKind: "account") }
+        /// Per vault (default `.mine`), and vaults the server can't be asked about.
+        var verdicts: [String: KeyVerdict] = [:]
+        var offline = Set<String>()
+        var notice: String?
+        var synced: (() -> Void)?
+        var asked: [String] = []
+        var rotated: [[String]] = []
+        var rotate: ([String]) throws -> KeyReplacement = { KeyReplacement(rotated: $0) }
+        var unlocked = true
+    }
+
+    /// A key wrapped as the fake emergency key says it.
+    private static func wrap(_ id: String, _ key: EmergencyKeyHandle, epoch: Int64 = 0) -> EmergencyWrap {
+        guard let key = key as? FakeKey else { return .refused(.unknown) }
+        return .wrapped("wrap:\(key.grant):\(key.n):\(id)", epoch: epoch)
+    }
 
     override func setUp() async throws {
         server = Server()
@@ -101,20 +130,35 @@ final class EmergencyClientTests: XCTestCase {
         memory = Memory()
         let server = self.server
         let account = self.account
+        let checks = Checks()
+        self.checks = checks
         client = EmergencyClient(EmergencyEnvironment(
             api: { path, body, method, _ in try server.handle(path, body, method) },
-            keys: { account },
+            keys: { checks.unlocked ? account : nil },
             me: { "me" },
-            vaults: { [(vault: Emergency.OwnVault(id: "v1", role: .owner, keyKind: "account"), epoch: Int64(0))] },
+            vaults: { checks.vaults },
             features: { [emergencyAccessFeature, emergencyVaultKeysFeature] },
             reauth: { password, _ in
                 if password != "right" { throw UserError("That master password is wrong.") }
                 return "reauth-token"
             },
-            rotate: { _ in KeyReplacement() },
-            sync: {},
+            rotate: { ids in
+                checks.rotated.append(ids)
+                return try checks.rotate(ids)
+            },
+            sync: { checks.synced?() },
             memory: memory,
-            notice: { _ in }
+            notice: { checks.notice = $0 },
+            evidence: { id in
+                checks.asked.append(id)
+                if checks.offline.contains(id) { throw URLError(.notConnectedToInternet) }
+                return KeyEvidence(epoch: 0, membersRoster: 0)
+            },
+            wrap: { id, evidence, key in
+                guard evidence != nil else { return .refused(.unknown) }
+                let verdict = checks.verdicts[id] ?? .mine
+                return verdict == .mine ? Self.wrap(id, key) : .refused(verdict)
+            }
         ))
     }
 
@@ -310,9 +354,10 @@ final class EmergencyClientTests: XCTestCase {
                 return try server.handle(path, body, method)
             },
             keys: { account }, me: { "me" },
-            vaults: { [(vault: Emergency.OwnVault(id: "v1", role: .owner, keyKind: "account"), epoch: Int64(4))] },
+            vaults: { [Emergency.OwnVault(id: "v1", role: .owner, keyKind: "account")] },
             features: { [emergencyAccessFeature, emergencyVaultKeysFeature] },
-            reauth: { _, _ in "t" }, rotate: { _ in KeyReplacement() }, sync: {}, memory: memory, notice: { _ in }
+            reauth: { _, _ in "t" }, rotate: { _ in KeyReplacement() }, sync: {}, memory: memory, notice: { _ in },
+            evidence: { _ in KeyEvidence(epoch: 4, membersRoster: 0) }, wrap: { id, _, key in Self.wrap(id, key, epoch: 4) }
         ))
         try await spy.confirmContact(grant("g1", ["status": "accepted", "grantor_key": nil]))
         XCTAssertEqual(bodies.count, 1)
@@ -379,34 +424,137 @@ final class EmergencyClientTests: XCTestCase {
         XCTAssertEqual(server.rosterSeq, 1)
         // Started on the account now active, it goes through.
         let done = try await c.removeContact(grant("g1"))
-        XCTAssertEqual(done, Removal(rotated: 0, failed: nil))
+        XCTAssertEqual(done, Removal(rotated: 0))
         XCTAssertEqual(server.rosterSeq, 2)
     }
 
-    /// Removing a contact reports only the vaults whose keys were really replaced, and the shared
-    /// ones left for the web vault or the desktop app.
-    func testRemovalReportsWhatTheKeyReplacementDid() async throws {
-        server.grants = [grantJson("g1")]
+    // MARK: Which vaults a contact gets
+
+    private func confirmG1(_ vaults: [String] = ["v1", "v2"]) async throws {
+        let accepted = grantJson("g1", ["status": "accepted", "grantor_key": nil, "missing_vaults": .array(vaults.map(JSON.string))])
+        server.grants = [accepted]
+        try await client.confirmContact(Emergency.readGrant(.object(accepted))!)
+    }
+
+    func testConfirmingStopsOnAVaultWhoseKeySomeoneMayKnowAndNamesIt() async throws {
+        checks.verdicts = ["v2": .given]
+        await assertThrows("\"Vault v2\" can't be given to an emergency contact yet") { try await self.confirmG1() }
+        for why in [KeyVerdict.unknown, .others] {
+            checks.verdicts["v1"] = why
+            await assertThrows("couldn't check that every vault") { try await self.confirmG1() }
+        }
+        checks.verdicts = [:]
+        checks.vaults[0].keyKind = "sealed"
+        checks.asked = []
+        await assertThrows("couldn't check that every vault") { try await self.confirmG1() }
+        XCTAssertEqual(checks.asked, ["v2"], "nothing asked about a vault that isn't the account's own")
+        XCTAssertEqual(server.confirms, 0)
+        checks.vaults[0].keyKind = "account"
+        try await confirmG1()
+        XCTAssertEqual(server.wrapped, ["v1", "v2"])
+    }
+
+    func testAVaultThatChangedMeanwhileIsSyncedAndTriedOnceMore() async throws {
+        checks.verdicts = ["v1": .moved]
+        checks.synced = { [checks] in checks.verdicts = [:] }
+        try await confirmG1()
+        XCTAssertEqual(server.confirms, 1)
+        XCTAssertEqual(server.wrapped, ["v1", "v2"])
+        checks.verdicts = ["v1": .moved]
+        checks.synced = nil
+        await assertThrows(EmergencyText.vaultsChanged) { try await self.confirmG1() }
+        XCTAssertEqual(server.confirms, 1)
+    }
+
+    func testALostConnectionStopsConfirmingWithTheConnectionError() async throws {
+        checks.offline = ["v1"]
+        do {
+            try await confirmG1()
+            XCTFail("confirmed without asking")
+        } catch {
+            XCTAssertTrue(error is URLError, "\(error)")
+        }
+        XCTAssertEqual(server.confirms, 0)
+        checks.offline = []
+        try await confirmG1()
+        XCTAssertEqual(server.confirms, 1)
+    }
+
+    func testAFillLeavesOutOnlyTheVaultThatCantBeGivenAndNamesIt() async throws {
+        func fill() async throws {
+            server.grants = [grantJson("g1", ["missing_vaults": ["v1", "v2"]])]
+            server.wrapped = []
+            try await client.fill()
+        }
         server.roster = sealRoster(1, [entry("g1", "Name g1")])
         server.rosterSeq = 1
-        memory.store["me"] = (1, server.roster)
-        let server = self.server
-        let account = self.account
-        let c = EmergencyClient(EmergencyEnvironment(
-            api: { path, body, method, _ in
-                if method == "DELETE" && path == "/emergency-access/g1" { return ["rotation_pending": ["v1"]] }
-                return try server.handle(path, body, method)
-            },
-            keys: { account }, me: { "me" },
-            vaults: { [(vault: Emergency.OwnVault(id: "v1", role: .owner, keyKind: "account"), epoch: Int64(0))] },
+        for (why, text) in [(KeyVerdict.given, "don't get \"Vault v1\" yet"), (.unknown, "couldn't check that \"Vault v1\" is yours alone")] {
+            checks.verdicts = ["v1": why]
+            try await fill()
+            XCTAssertEqual(server.wrapped, ["v2"])
+            XCTAssertTrue(checks.notice?.contains(text) ?? false, checks.notice ?? "no notice")
+        }
+        // Just shared or just changed: the next run looks again, without a notice.
+        for why in [KeyVerdict.moved, .others] {
+            checks.verdicts = ["v1": why]
+            try await fill()
+            XCTAssertEqual(server.wrapped, ["v2"])
+            XCTAssertNil(checks.notice)
+        }
+        checks.verdicts = [:]
+        checks.offline = ["v1"]
+        try await fill()
+        XCTAssertEqual(server.wrapped, ["v2"])
+        XCTAssertNil(checks.notice)
+        checks.offline = []
+        try await fill()
+        XCTAssertEqual(server.wrapped, ["v1", "v2"])
+        XCTAssertNil(checks.notice)
+        // Nothing can be given: nothing is sent. Locked meanwhile: no vault is named.
+        checks.verdicts = ["v1": .given, "v2": .given]
+        server.fills = []
+        try await fill()
+        XCTAssertEqual(server.fills, [])
+        XCTAssertTrue(checks.notice?.contains("\"Vault v1\", \"Vault v2\"") ?? false)
+        checks.notice = nil
+        let locking = EmergencyClient(EmergencyEnvironment(
+            api: { [server] path, body, method, _ in try server.handle(path, body, method) },
+            keys: { [checks, account] in checks.unlocked ? account : nil }, me: { "me" }, vaults: { [checks] in checks.vaults },
             features: { [emergencyAccessFeature, emergencyVaultKeysFeature] },
-            reauth: { _, _ in "t" },
-            rotate: { ids in KeyReplacement(rotated: [], shared: ids.map { KeyReplacement.Shared(id: $0, name: "Family") }) },
-            sync: {}, memory: memory, notice: { _ in }
+            reauth: { _, _ in "t" }, rotate: { _ in KeyReplacement() }, sync: {}, memory: memory, notice: { [checks] in checks.notice = $0 },
+            evidence: { _ in KeyEvidence(epoch: 0, membersRoster: 0) },
+            wrap: { [checks] _, _, _ in
+                checks.unlocked = false
+                return .refused(.given)
+            }
         ))
-        let done = try await c.removeContact(grant("g1"))
-        XCTAssertEqual(done.rotated, 0)
-        XCTAssertEqual(done.shared, "Family is shared, so replace its key in the web vault or the desktop app.")
+        try await locking.fill()
+        XCTAssertFalse(checks.unlocked)
+        XCTAssertNil(checks.notice)
+    }
+
+    /// Removing a contact replaces the key of every vault owned alone, whatever the strict check
+    /// says of it, one by one, and names each vault that got no new key.
+    func testRemovalReplacesEachKeyOnItsOwnAndNamesTheRest() async throws {
+        struct Failed: Error {}
+        let ids = ["v1", "v2", "v3", "v4", "v5", "v6", "v9"]
+        checks.vaults = ids.dropLast().map { Emergency.OwnVault(id: $0, name: "Vault \($0)", role: .owner, keyKind: $0 == "v3" ? "sealed" : "account") }
+        checks.verdicts = ["v1": .given, "v2": .unknown]
+        checks.offline = Set(ids)
+        checks.rotate = { list in
+            switch list[0] {
+            case "v1": throw Failed()
+            case "v4": KeyReplacement(confirm: [KeyReplacement.Confirm(id: "v4", name: "Vault v4", people: ["a@x"])])
+            case "v5": KeyReplacement(tooLarge: [KeyReplacement.Shared(id: "v5", name: "Vault v5")])
+            case "v6": KeyReplacement()
+            default: KeyReplacement(rotated: list)
+            }
+        }
+        server.grants = [grantJson("g1")]
+        server.rotate = ids
+        let done = try await client.removeContact(grant("g1"))
+        XCTAssertEqual(done, Removal(rotated: 1, left: ["Vault v1", "Vault v3", "Vault v4", "Vault v5", "Vault v6", ""]))
+        XCTAssertEqual(checks.rotated, [["v1"], ["v2"], ["v4"], ["v5"], ["v6"]])
     }
 
     /// The answer to a request says whether the owner gets an email; older servers don't say.

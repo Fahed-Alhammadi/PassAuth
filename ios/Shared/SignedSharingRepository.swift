@@ -243,6 +243,7 @@ extension VaultRepository {
         // isn't written over (this device's changes wait on it).
         inputs.keep = keep && prepared.unavailable == nil
         inputs.holdPins = prepared.withheld || prepared.identityMismatch
+        inputs.settled = network && !session.signingPaused && prepared.unavailable == nil && !prepared.withheld && !prepared.rolledBack
         inputs.notice = notice
         inputs.firstSyncDone = firstSyncDone
         session.sharingProven = inputs.keep
@@ -723,7 +724,10 @@ extension VaultRepository {
                 memory.uploaded = true
                 return current
             } catch let e as ApiError where e.status == 409 && e.hasCode("key_pins_changed") && attempt == 0 {
-                guard let j = try? await api.call(id, "/account/key-pins"), let seq = j["seq"]?.number, seq >= memory.serverBase,
+                let j = try? await api.call(id, "/account/key-pins")
+                // Older than what this device wrote or read: rolled back.
+                if let seq = j?["seq"]?.number, seq < memory.serverBase { session.sharingSettled = false }
+                guard let j, let seq = j["seq"]?.number, seq >= memory.serverBase,
                       let s = j["key_pins"]?.string,
                       let opened = try? await core({ try account.openKeyPins(sealed: s, seq: UInt64(seq)) }),
                       let merged = try? mergePins(baseJson: opened, oursJson: current) else { return current }
@@ -764,17 +768,96 @@ extension VaultRepository {
         if !kept && !memory.uploaded { throw UserError(SharingText.memoryUnreadable) }
     }
 
-    /// Whether a vault has signed history on this device or account (emergency access counts it
-    /// as personal only without): a trusted roster listing anyone else, a share seen signed, or an
-    /// epoch pin with `signed_since`. Unknown (locked, or the memory can't be read): true.
-    func hasSignedHistory(_ vaultId: String) -> Bool {
+    // MARK: Emergency access
+
+    /// The active account's vault as the copy shown has it: its row passed the checks (a refused
+    /// vault isn't listed) and is the one its key was opened from.
+    private func checkedVault(_ vaultId: String) -> (info: VaultInfo, row: SyncVault, epoch: Int64)? {
+        guard let info = vault?.vaults.first(where: { $0.id == vaultId }), let row = copySnapshot?.vaults.first(where: { $0.id == vaultId }),
+              let epoch = info.keyEpoch, row.keyEpoch == epoch else { return nil }
+        return (info, row, epoch)
+    }
+
+    /// What the server says about a vault an emergency contact may get: every member list from
+    /// version 1 (nil: there is none, it can't be used, or the vault was judged already) and the
+    /// members. Only requests, nothing is decided here. nil: the vault didn't pass this sync's
+    /// checks, or is gone. Throws when the server can't be asked.
+    func keyEvidence(_ vaultId: String) async throws -> KeyEvidence? {
         let id = activeId
-        guard let session = sessions[id] else { return true }
+        guard let session = sessions[id], let v = checkedVault(vaultId) else { return nil }
+        let roster = v.row.memberRoster
+        var chain: [String]?
+        do {
+            if let roster, let list = listKey(roster, session), session.soleKeys[vaultId]?.list != list {
+                do {
+                    chain = try await fetchRosters(id, vault: vaultId, after: 0)
+                } catch is RosterLimit {
+                    // Too long to check stays so.
+                    session.soleKeys[vaultId] = (list, false)
+                } catch let e as UserError where e == DeltaSync.unreadable {
+                    // An answer that makes no sense is asked for again next time.
+                }
+            }
+            let answer = try await api.call(id, "/vaults/\(Self.pathPart(vaultId))/members")
+            return KeyEvidence(roster: roster, epoch: v.epoch, members: EmergencyClient.readMembers(answer), membersEpoch: answer["key_epoch"]?.number,
+                               membersRoster: answer["member_roster_seq"]?.number ?? 0, chain: chain)
+        } catch let e as ApiError where e.status == 404 {
+            return nil
+        }
+    }
+
+    /// What a verdict on `roster` is kept under: the list, and who this account is.
+    private func listKey(_ roster: String, _ session: Session) -> String? {
+        guard let me = session.signing, let hash = try? rosterHash(rosterJson: roster) else { return nil }
+        return hash + "." + me.identityHash()
+    }
+
+    /// Judge a vault's key and wrap it for an emergency contact. Not async on purpose: the one key
+    /// handle taken here is judged and wrapped with nothing awaited in between, so a key that
+    /// changed or was shared since the evidence was fetched is never wrapped.
+    func judgeAndWrap(_ vaultId: String, _ evidence: KeyEvidence?, _ emergency: EmergencyKeyHandle) -> EmergencyWrap {
+        guard let emergency = emergency as? CoreEmergencyKey, let key = vaultKeys[vaultId], let v = checkedVault(vaultId) else { return .refused(.unknown) }
+        guard v.info.role == .owner, v.info.keyKind == VaultInfo.accountKeyKind else { return .refused(.others) }
+        let verdict = judgeKey(v.row, key, epoch: v.epoch, evidence)
+        // The Emergency access page then offers a new key, also where the server doesn't ask for it.
+        if verdict == .given { keyDoubts[vaultId] = v.epoch }
+        guard verdict == .mine else { return .refused(verdict) }
+        guard let wrapped = try? emergency.key.wrapVaultKey(vaultKey: key, vaultId: vaultId) else { return .refused(.unknown) }
+        return .wrapped(wrapped, epoch: v.epoch)
+    }
+
+    /// The rule for emergency access (docs/ARCHITECTURE.md "Signed sharing", step 7), the web
+    /// vault's `judgeKey`, on the very key that is wrapped next. Anything unknown means no.
+    ///
+    /// Never shared: this sync verified the vault without a member list, and neither this device
+    /// nor the key pins ever saw one. Mine alone now: the member list this sync verified and the
+    /// vault's whole signed history say that this account made this key for itself
+    /// (`soleOwnerKey`). Either way the server lists exactly this account, at the same key and
+    /// list, and this device never sealed the key to anyone.
+    private func judgeKey(_ row: SyncVault, _ key: VaultKey, epoch: Int64, _ evidence: KeyEvidence?) -> KeyVerdict {
+        let id = activeId, vid = row.id
+        guard let session = sessions[id], session.sharingSettled, !session.signingPaused, let evidence, let members = evidence.members else { return .unknown }
         let (pins, memory) = devicePins(id, session)
-        if memory.unreadable { return true }
-        if memory.signed.contains(vaultId) || KeyPinsReader.signedSince(pins, vaultId) { return true }
-        if let roster = memory.rosters[vaultId], SignedSharing.rosterMembers(roster) != [session.meId] { return true }
-        return false
+        if memory.unreadable || (memory.sealedPins != nil && pins == nil) { return .unknown }
+        let roster = row.memberRoster
+        let version = Int64(roster.flatMap(SignedSharing.rosterVersion) ?? 0)
+        guard roster == evidence.roster, epoch == evidence.epoch, epoch == evidence.membersEpoch, version == evidence.membersRoster else { return .moved }
+        guard !session.meId.isEmpty, members == [session.meId] else { return .others }
+        guard let keyId = try? key.keyId(vaultId: vid) else { return .unknown }
+        if memory.given[vid]?.contains(keyId) == true { return .given }
+        guard let roster else {
+            let seen = memory.rosters[vid] != nil || memory.signed.contains(vid)
+                || KeyPinsReader.signedBefore(pins, vid) || KeyPinsReader.signedBefore(session.lastPins, vid)
+            return seen ? .unknown : .mine
+        }
+        // Always on this key, also with an answer from before: that one is about the key its list names.
+        guard let signing = session.signing, let list = listKey(roster, session),
+              (try? key.matchesRoster(vaultId: vid, rosterJson: roster)) == true else { return .unknown }
+        if let known = session.soleKeys[vid], known.list == list { return known.mine ? .mine : .given }
+        guard let chain = evidence.chain, let me = try? signing.publicIdentityJson(),
+              let mine = try? key.soleOwnerKey(vaultId: vid, chain: chain, latest: roster, meJson: me) else { return .unknown }
+        session.soleKeys[vid] = (list, mine)
+        return mine ? .mine : .given
     }
 
     // MARK: Decisions
@@ -910,9 +993,11 @@ extension VaultRepository {
     /// Replace a vault's key with signed sharing on (step 5), only from the state verified in this
     /// same sync (`row`: the vault's row whose checks passed, its roster the trusted one) and only
     /// with the members answer that decides everything (`members`, `answer`: its key epoch and
-    /// roster must be the verified ones). `personalOnly` (emergency access): replaced only when
-    /// that same answer says the vault is personal (owned, account key, the user alone, no signed
-    /// history), else `.shared`. No trusted roster and the user alone: replaced unsigned, sealed to
+    /// roster must be the verified ones). `personalOnly` (emergency access, after a contact was
+    /// removed): replaced only when the user owns the vault with an account key and that same answer
+    /// lists the user alone, else `.shared`. What the vault's signed history says doesn't matter:
+    /// a new key for the user alone is always safe, and people its list still names wait for the
+    /// user's confirmation like in any replacement. No trusted roster and the user alone: replaced unsigned, sealed to
     /// nobody. Otherwise the member review (`roster_review`): blocked → stop; no trusted roster →
     /// the version-1 review the user confirms (`reviewed` = the digest they confirmed; never
     /// automatic); members added or changed against the trusted roster → stop; members the roster
@@ -946,10 +1031,7 @@ extension VaultRepository {
         // Never reviewed without the account's key pins (review L3).
         if memory.unreadable { throw UserError(SharingText.memoryUnreadable) }
         if personalOnly {
-            let personal = onlyMe && info.keyKind == VaultInfo.accountKeyKind && info.role == .owner
-                && (trusted.map { SignedSharing.rosterMembers($0) == [me] } ?? true)
-                && !memory.signed.contains(vid) && !KeyPinsReader.signedSince(pins, vid)
-            guard personal else { return .shared(info.name) }
+            guard onlyMe && info.keyKind == VaultInfo.accountKeyKind && info.role == .owner else { return .shared(info.name) }
         }
         // Before anyone is asked to check its members.
         if Self.tooLargeToRekey(rows, limit: rekeyLimit) { return .tooLarge(info.name) }
@@ -998,7 +1080,7 @@ extension VaultRepository {
         let account = session.account
         let name = info.name
         let digest = review.digest
-        let made: (keys: [JSON], items: [JSON], meta: String, roster: String, epochPin: String, manifest: ManifestEntry?)
+        let made: (keys: [JSON], items: [JSON], meta: String, roster: String, epochPin: String, keyId: String, manifest: ManifestEntry?)
         do {
             made = try await core {
                 let nv = bound ? try account.newVaultKeyBound(vaultId: vid, keyEpoch: next) : try account.newVaultKey(vaultId: vid)
@@ -1019,7 +1101,7 @@ extension VaultRepository {
                 // Vault manifests: the vault's next manifest, new under the new key and epoch,
                 // naming the row's manifest as the one it replaces.
                 let manifest = try VaultManifest.rotation(row, newKey: nv.key, nextEpoch: next, rows: rows, items: items)
-                return (keys, items, meta, roster, epochPin, manifest)
+                return (keys, items, meta, roster, epochPin, try nv.key.keyId(vaultId: vid), manifest)
             }
         } catch let e as CoreError {
             if case .ReviewMismatch = e { throw moved }
@@ -1033,6 +1115,13 @@ extension VaultRepository {
             KeyPinsReader.email(pins, uid)
                 ?? members.first { $0.userId == uid }.flatMap { $0.email.isEmpty ? nil : SharingText.shownEmail($0.email) }
                 ?? SharingText.unknownMember
+        }
+        if !onlyMe {
+            // Before it is sent, and only this (neither the roster nor the signed mark): a server that
+            // took it can say it failed, then hide the others and the list. Not kept: not sent.
+            var giving = loadMemory(id, session)
+            giving.giving(made.keyId, of: vid)
+            guard saveMemory(id, session, giving) else { throw UserError(SharingText.memoryUnreadable) }
         }
         do {
             try await postRotation(id, vid, body)

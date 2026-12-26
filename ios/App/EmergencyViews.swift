@@ -188,6 +188,15 @@ struct EmergencyPage: View {
             }
             .paRow()
         }
+        // Vaults the contacts confirmed before don't get; an untrusted list has its own notice above.
+        if roster?.problem == nil, let text = model.repo.emergencyNotice, text != EmergencyText.rolledBack, text != EmergencyText.unreadable {
+            Section {
+                Notice(text: text, kind: .error)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    .accessibilityIdentifier("emergency.leftOut")
+            }
+            .paRow()
+        }
         let pending = model.repo.pendingRotations
         if !pending.isEmpty {
             let sharedIds = Set(sharedPending.shared.map(\.id)), largeIds = Set(sharedPending.tooLarge.map(\.id))
@@ -732,10 +741,9 @@ private struct EmergencySheet: View {
                 case .remove(let g):
                     let done = try await client.removeContact(g)
                     let who = Emergency.personName(g.grantee)
-                    model.notify(done.failed != nil
-                                 ? "\(who) was removed, but the keys of your personal vaults weren't changed yet. Replace them from Emergency access."
-                                 : done.shared.map { "\(who) was removed. \($0)" }
-                                 ?? (done.rotated > 0 ? "Emergency contact removed and vault keys changed." : "Emergency contact removed."))
+                    model.notify(!done.left.isEmpty
+                                 ? Emergency.notRekeyedText(who, done.left)
+                                 : done.rotated > 0 ? "Emergency contact removed and vault keys changed." : "Emergency contact removed.")
                 case .request(let g):
                     let sent = try await client.requestAccess(g.id)
                     model.notify(Emergency.requestSent(Emergency.personName(g.grantor), emailed: sent.ownerEmailed))

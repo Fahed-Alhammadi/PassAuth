@@ -415,6 +415,14 @@ final class Session {
     var identityCreated = false
     /// The last sync's checks may keep what they decide (the server has shown it signs).
     var sharingProven = false
+    /// A sync with the server was shown in this session (the copy on the device alone says too
+    /// little for emergency access).
+    var syncedOnce = false
+    /// The copy shown was checked with everything there to check it (`SharingInputs.settled`).
+    var sharingSettled = false
+    /// Emergency access: whether a vault's key is this account's alone, by the member list it was
+    /// judged with (its hash, and this account's identity). Gone with the session.
+    var soleKeys: [String: (list: String, mine: Bool)] = [:]
     /// The key pins of the last checks this unlock (read-only fallback while this device's memory
     /// can't be read).
     var lastPins: String?
@@ -639,6 +647,10 @@ public final class VaultRepository {
     /// about the contact list the server sent (nil: none). Cleared when the vault closes.
     @ObservationIgnored var emergencyClient: EmergencyClient?
     public internal(set) var emergencyNotice: String?
+    /// Own vaults whose key someone else may know although the server doesn't ask for a new one,
+    /// each with the epoch of that key (emergency access found out): listed in `pendingRotations`
+    /// until the vault has another.
+    var keyDoubts: [String: Int64] = [:]
     /// The waiting requests in the emergency access list as last read (after unlocking, after
     /// switching to the account, and on the Emergency access page): all there is with servers whose `/sync` doesn't count them.
     var emergencyListed = 0
@@ -1372,6 +1384,7 @@ public final class VaultRepository {
         offlineUnreadable = false
         emergencyNotice = nil
         emergencyListed = 0
+        keyDoubts = [:]
         firstSyncError = nil
         sharingNotice = nil
         serverProblem = nil
@@ -1794,12 +1807,15 @@ public final class VaultRepository {
     }
 
     /// The active account's vaults the server marked for a new key (`rotation_pending`: someone
-    /// who may hold the key left, or an emergency contact who held it was removed) and that this
-    /// account can replace (owner or admin).
+    /// who may hold the key left, or an emergency contact who held it was removed), or that emergency
+    /// access refused for their key (`keyDoubts`), and that this account can replace (owner or admin).
     public var pendingRotations: [VaultInfo] {
         guard let v = vault, let c = copy, c.account == activeId else { return [] }
         let marked = Set(c.snapshot.vaults.filter { ($0.rotationPending ?? 0) != 0 }.map(\.id))
-        return v.vaults.filter { marked.contains($0.id) && ($0.role == .owner || $0.role == .admin) }
+        return v.vaults.filter { info in
+            let doubted = keyDoubts[info.id].map { $0 == info.keyEpoch } ?? false
+            return (marked.contains(info.id) || doubted) && (info.role == .owner || info.role == .admin)
+        }
     }
 
     /// Where the open copy is (revision and vault numbers); nil while locked.
@@ -2346,14 +2362,19 @@ public final class VaultRepository {
         v.emergencyWaiting = snapshot.emergencyWaiting
         if queuesOffline { loadOfflineChanges(id, session) }
         served = v
+        // This device's own write says nothing new about the server's list of known keys.
+        session.sharingSettled = (opened.sharing?.settled ?? false) && (mode == .synced || (mode == .localChange && session.sharingSettled))
+        let firstSync = mode == .synced && !session.syncedOnce
+        if firstSync { session.syncedOnce = true }
         refreshIdentities()
         if let out = opened.sharing { await finishSharing(id, session, out, network: mode == .synced || mode == .localChange) }
         // What this device showed as usable: the "earlier copy" of later unlocks (rule 6).
         recordSeen(id, session, v.vaults.map(\.id))
         // A vault came or went, or a key was replaced (here or on another device): personal vaults
         // may need new emergency-access wraps. The first sync after unlocking runs it from `afterOpen`,
-        // which had no vault yet when that sync failed (`firstSyncError`): then it runs here.
-        if before.map({ $0 != Self.keyShape(v.vaults) }) ?? (firstSyncError != nil) { vaultKeysChanged() }
+        // which had no vault yet when that sync failed (`firstSyncError`), or only the copy on the
+        // device: then it runs here.
+        if before.map({ firstSync || $0 != Self.keyShape(v.vaults) }) ?? (firstSyncError != nil) { vaultKeysChanged() }
     }
 
     /// `snapshot` with the rows this device kept (rolled-back items' newer copies) in place of the served ones.
@@ -2715,7 +2736,7 @@ public final class VaultRepository {
                                  decrypt: (VaultKey, EncryptedItem) throws -> String = { try $0.decryptItem(encrypted: $1) }) -> OpenedVault {
         var keys: [String: VaultKey] = [:]
         var outputs = sharing.map { SharingOutputs(pins: $0.pins, pinsChanged: $0.pinsChanged, memory: $0.memory, keep: $0.keep, holdPins: $0.holdPins,
-                                                      notice: $0.notice) }
+                                                      settled: $0.settled, notice: $0.notice) }
         var consent: [Invitation] = []
         var headers: [String: SyncVault] = [:]
         var kept = Set<String>()
@@ -3948,8 +3969,8 @@ public final class VaultRepository {
     /// only once the user confirmed them by user id (`confirmed`; else the vault is listed in
     /// `confirm`); a shared vault without a trusted roster is never replaced automatically: it is
     /// listed in `review` and replaced only with the digest of the review the user confirmed
-    /// (`reviewed`). `personalOnly` (emergency access): only vaults the same members answer shows
-    /// as personal; others are listed in `shared`. Without signed sharing (older servers) only
+    /// (`reviewed`). `personalOnly` (emergency access): only vaults this account owns and the same
+    /// members answer shows it has alone; others are listed in `shared`. Without signed sharing (older servers) only
     /// vaults whose members are this account alone, as before: a shared one is listed in `shared`.
     ///
     /// Vaults it no longer has or can't manage are skipped. The first other failure stops it and is
@@ -4131,9 +4152,10 @@ public final class VaultRepository {
     }
 
     /// After unlocking, a change to the vaults or a key replacement: add the emergency-access wraps
-    /// the server asks for (the app only; in the background, failures ignored).
+    /// the server asks for (the app only; in the background, failures ignored). Not before the
+    /// first sync with the server: it asks again then.
     func vaultKeysChanged() {
-        guard isApp, vault != nil else { return }
+        guard isApp, vault != nil, sessions[activeId]?.syncedOnce == true else { return }
         let client = emergency
         Task { @MainActor in try? await client.fill() }
     }

@@ -154,7 +154,7 @@ final class SignedSharingTests: XCTestCase {
         XCTAssertEqual(signer.fingerprint, w.aliceSigning.fingerprint())
         XCTAssertEqual(SharingText.signedBy(signer), "Signed by alice@example.com")
         XCTAssertEqual(try pinCheck(pinsJson: after, identityJson: w.alicePub, email: nil), "match")
-        XCTAssertTrue(KeyPinsReader.signedSince(after, w.vaultId), "the first trusted roster marks the vault signed for the account")
+        XCTAssertTrue(KeyPinsReader.signedBefore(after, w.vaultId), "the first trusted roster marks the vault signed for the account")
         // A row that fails a later check pins nothing (pins come back only with `.ok`).
         XCTAssertEqual(try check(w, try bobRow(w, role: "admin"), pins: pins, remembered: w.roster), .refused(.unverified))
     }
@@ -299,7 +299,7 @@ final class SignedSharingTests: XCTestCase {
         let ok = SignedSharing.checkVault(row, key: key, me: w.aliceSelf, pins: nil, remembered: nil, newer: [w.roster], tooLarge: false, seenSigned: false, now: 1)
         guard case .ok(.own, let roster, let pins) = ok else { return XCTFail("\(ok)") }
         XCTAssertEqual(roster, w.roster)
-        XCTAssertTrue(KeyPinsReader.signedSince(pins, w.vaultId))
+        XCTAssertTrue(KeyPinsReader.signedBefore(pins, w.vaultId))
         // A key that isn't the roster's.
         let other = try w.alice.newVaultKey(vaultId: w.vaultId)
         let bad = SignedSharing.checkVault(SyncVault(id: w.vaultId, role: "owner", wrappedKey: other.wrapped, keyKind: "account", keyEpoch: 0,
@@ -612,12 +612,31 @@ final class SignedSharingTests: XCTestCase {
         XCTAssertEqual(missing.missing.map(\.userId), [w.bobId])
     }
 
-    func testEmergencyAccessCountsAVaultWithSignedHistoryAsShared() {
-        // Review M4.
-        let v = Emergency.OwnVault(id: "v", role: .owner, keyKind: VaultInfo.accountKeyKind)
-        XCTAssertTrue(Emergency.isPersonal(v, members: ["me"], me: "me"))
-        XCTAssertFalse(Emergency.isPersonal(v, members: ["me"], me: "me", signedHistory: true))
-        XCTAssertFalse(Emergency.isPersonal(v, members: ["me", "x"], me: "me"))
+    /// The keys this device sealed to someone else (emergency access never gives them out).
+    func testMemoryKeepsTheKeysItGaveAway() throws {
+        var m = SharingMemoryRecord()
+        for k in ["k1", "k2", "k1"] { m.giving(k, of: "v") }
+        XCTAssertEqual(m.given, ["v": ["k2", "k1"]], "given again: the newest again")
+        XCTAssertEqual(try JSONDecoder().decode(SharingMemoryRecord.self, from: try JSONEncoder().encode(m)).given, m.given)
+        // A record from an app before this field.
+        XCTAssertEqual(try JSONDecoder().decode(SharingMemoryRecord.self, from: Data(#"{"signed":["v"]}"#.utf8)).given, [:])
+        // A write that knows nothing of them keeps them; one that gives an older key again moves it.
+        XCTAssertEqual(m.merging(SharingMemoryRecord()).given, m.given)
+        var again = SharingMemoryRecord()
+        again.giving("k2", of: "v")
+        XCTAssertEqual(m.merging(again).given, ["v": ["k1", "k2"]])
+        // At most 64, the oldest go; an older copy written back later doesn't push out the newest.
+        var full = SharingMemoryRecord()
+        for n in 1...64 { full.giving("n\(n)", of: "v") }
+        let stale = try JSONDecoder().decode(SharingMemoryRecord.self, from: try JSONEncoder().encode(full))
+        full.giving("n65", of: "v")
+        XCTAssertEqual(full.given["v"], (2...65).map { "n\($0)" })
+        XCTAssertEqual(full.merging(stale).given, full.given)
+        // Through the Keychain store, also while a write waits.
+        let mem = InMemorySharingMemory()
+        mem.save("a", full)
+        mem.save("a", stale)
+        XCTAssertEqual(mem.load("a").given, full.given)
     }
 
     /// The second line under a known person's address: one table for every app.

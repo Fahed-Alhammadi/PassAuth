@@ -12,7 +12,8 @@ import XCTest
 /// declining), and key replacement only after the member review: members the roster doesn't
 /// know stop it, people who left need a confirmation per user id, a vault without a signed
 /// roster is never sealed to anyone the user didn't review (review C1), and emergency access
-/// replaces only what the same members answer shows as personal.
+/// replaces only what the same members answer shows the account has alone (which keys a contact
+/// may get: `EmergencyVaultTests`).
 @MainActor
 final class SignedSharingRepoTests: XCTestCase {
     private var dir: URL!
@@ -766,7 +767,6 @@ final class SignedSharingRepoTests: XCTestCase {
         XCTAssertEqual(repo.sharingNotice, SharingText.memoryUnreadable)
         XCTAssertTrue(requests("PUT", "/api/account/key-pins").isEmpty)
         XCTAssertTrue(requests("PUT", "/api/account/identity").isEmpty)
-        XCTAssertTrue(repo.hasSignedHistory(s.id), "unknown counts as signed")
         memory.failReads = false
         let kept = memory.load("acc")
         XCTAssertEqual(kept.pinsSeq, 1)
@@ -1315,13 +1315,13 @@ final class SignedSharingRepoTests: XCTestCase {
         XCTAssertEqual((post.body["keys"] as? [[String: Any]])?.count, 1)
     }
 
-    func testEmergencyAccessLeavesASignedVaultOnlyTheUserIsIn() async throws {
-        // Review M4: Alice's vault was shared before (a trusted roster listing Bob), Bob left.
-        let (alice, _, s, repo, _) = try await ownerWorld()
+    func testAfterAContactWasRemovedPeopleTheListStillNamesWaitForTheUser() async throws {
+        // Alice's vault was shared before (a trusted roster listing Bob), Bob left.
+        let (alice, bob, s, repo, _) = try await ownerWorld()
         ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200, try membersAnswer([alice.row("owner", kind: "account")], s))
-        XCTAssertTrue(repo.hasSignedHistory(s.id))
         let done = try await repo.rotateVaultKeys([s.id], personalOnly: true)
-        XCTAssertEqual(done.shared.map(\.id), [s.id])
+        XCTAssertEqual(done.confirm.map(\.userIds), [[bob.id]])
+        XCTAssertTrue(done.shared.isEmpty)
         XCTAssertTrue(requests("POST", "/api/vaults/\(s.id)/rotate").isEmpty)
     }
 

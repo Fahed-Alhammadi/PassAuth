@@ -413,7 +413,7 @@ final class SignedSharingVectorTests: XCTestCase {
         XCTAssertEqual(object(ownPins), v["keyPinsOwn"] as? NSDictionary)
         XCTAssertNotNil(KeyPinsReader.field(grandfathered, "grandfathered"))
         XCTAssertNil(KeyPinsReader.field(pins, "grandfathered"))
-        XCTAssertTrue(KeyPinsReader.signedSince(withEpoch, vaultId))
+        XCTAssertTrue(KeyPinsReader.signedBefore(withEpoch, vaultId))
         // A v2 (epoch-bound) own wrap opened at epoch 1 is recorded as `bound_since` (security round 7).
         let boundObserved = try XCTUnwrap(SignedSharing.observe(ownPins, vaultId: vaultId, kind: "account", epochPin: try key.epochPinJson(vaultId: vaultId, keyEpoch: 1),
                                                                 rosterVersion: nil, rosterHash: nil, signedShare: false, paused: false, boundWrap: true))

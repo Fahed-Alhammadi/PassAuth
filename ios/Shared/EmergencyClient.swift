@@ -4,8 +4,8 @@ import PassAuthCore
 /// Emergency access requests and keys: the web vault's `emergency-client.ts`, with the same steps
 /// and the same refusals (`Emergency` has the rules). Confirming a contact makes an emergency key
 /// for the access, after the user compared the contact's fingerprint with them: sealed to the
-/// contact, wrapped by this account's key, and wrapping the key of each personal vault. Only vaults
-/// this app's own data says are personal are ever wrapped, whatever the server lists.
+/// contact, wrapped by this account's key, and wrapping the key of each personal vault. Only keys
+/// this app found to be this account's alone are ever wrapped, whatever the server lists.
 ///
 /// The roster (sealed with the account key) lists the accesses this account's apps may add wraps
 /// for: confirming adds the access first, removing takes it out first, and every write (and every
@@ -19,8 +19,50 @@ import PassAuthCore
 /// An emergency key handle (the core's `EmergencyKey`; a fake in tests).
 public protocol EmergencyKeyHandle: AnyObject {
     func sealFor(contactPublicKey: String, grantorId: String, grantId: String) throws -> String
-    /// The current key of vault `vaultId`, wrapped with this key.
-    func wrapVault(_ vaultId: String) throws -> String
+}
+
+/// What the server says about a vault an emergency contact may get, fetched before anything is
+/// decided.
+public struct KeyEvidence: Equatable, Sendable {
+    /// What this sync had verified when it was fetched.
+    public var roster: String?
+    public var epoch: Int64
+    /// The members' user ids (nil: an answer that can't be read), with the key epoch and the
+    /// version of the member list (0: none) the same answer names.
+    public var members: [String]?
+    public var membersEpoch: Int64?
+    public var membersRoster: Int64
+    /// Every member list from version 1.
+    public var chain: [String]?
+
+    public init(roster: String? = nil, epoch: Int64, members: [String]? = nil, membersEpoch: Int64? = nil, membersRoster: Int64, chain: [String]? = nil) {
+        self.roster = roster
+        self.epoch = epoch
+        self.members = members
+        self.membersEpoch = membersEpoch
+        self.membersRoster = membersRoster
+        self.chain = chain
+    }
+}
+
+/// Whether a vault's key may go to an emergency contact. Only `mine` is a yes.
+public enum KeyVerdict: Sendable {
+    /// Only this account holds, or ever held, the key.
+    case mine
+    /// Someone else may know this key: the vault needs a new one.
+    case given
+    /// The server lists more people, or the vault isn't this account's own.
+    case others
+    /// The vault changed since the evidence was fetched.
+    case moved
+    /// It couldn't be checked.
+    case unknown
+}
+
+/// A vault's key wrapped for a contact, with the epoch of that key, or why it wasn't.
+public enum EmergencyWrap: Equatable, Sendable {
+    case wrapped(String, epoch: Int64)
+    case refused(KeyVerdict)
 }
 
 /// The account's keys as emergency access uses them (the core's `Account`; a fake in tests).
@@ -45,19 +87,21 @@ public struct EmergencyEnvironment {
     public var keys: () -> EmergencyAccountKeys?
     /// This account's user id on the server.
     public var me: () -> String
-    /// The vaults as the app's latest sync shows them, with the epoch of the key it holds.
-    public var vaults: () -> [(vault: Emergency.OwnVault, epoch: Int64?)]
+    /// The vaults as the app's latest sync shows them.
+    public var vaults: () -> [Emergency.OwnVault]
     /// The server's `/api/config` `features` (nil: couldn't be read).
     public var features: () async -> [String]?
     /// A reauth token for the master password and, when this device doesn't keep it, the typed
     /// Secret Key (throws for a wrong one).
     public var reauth: (_ password: String, _ secretKey: String?) async throws -> String
     /// Replace the keys of these vaults (after a contact who held keys was removed): only those
-    /// the replacement's own members answer shows as personal (the set that decides is the set
-    /// the replacement uses).
+    /// the replacement's own members answer shows this account has alone (the set that decides is
+    /// the set the replacement uses).
     public var rotate: (_ vaultIds: [String]) async throws -> KeyReplacement
-    /// Signed sharing: whether a vault has signed history (then it isn't personal).
-    public var signedHistory: (String) -> Bool
+    /// Ask the server about a vault (nil: it can't be judged). Throws when it can't be asked.
+    public var evidence: (_ vaultId: String) async throws -> KeyEvidence?
+    /// Judge a vault's key with that and wrap it with the emergency key, in one step.
+    public var wrap: (_ vaultId: String, KeyEvidence?, EmergencyKeyHandle) -> EmergencyWrap
     public var sync: () async throws -> Void
     public var memory: RosterMemory
     /// The vault notice about the roster (nil hides it).
@@ -69,13 +113,16 @@ public struct EmergencyEnvironment {
     public var waiting: (Int) -> Void
 
     public init(api: @escaping (String, JSON?, String?, [String: String]) async throws -> JSON, keys: @escaping () -> EmergencyAccountKeys?,
-                me: @escaping () -> String, vaults: @escaping () -> [(vault: Emergency.OwnVault, epoch: Int64?)],
+                me: @escaping () -> String, vaults: @escaping () -> [Emergency.OwnVault],
                 features: @escaping () async -> [String]?, reauth: @escaping (String, String?) async throws -> String,
                 rotate: @escaping ([String]) async throws -> KeyReplacement, sync: @escaping () async throws -> Void,
                 memory: RosterMemory, notice: @escaping (String?) -> Void, account: @escaping () -> String = { "" },
-                signedHistory: @escaping (String) -> Bool = { _ in false }, waiting: @escaping (Int) -> Void = { _ in }) {
+                evidence: @escaping (String) async throws -> KeyEvidence? = { _ in nil },
+                wrap: @escaping (String, KeyEvidence?, EmergencyKeyHandle) -> EmergencyWrap = { _, _, _ in .refused(.unknown) },
+                waiting: @escaping (Int) -> Void = { _ in }) {
         self.waiting = waiting
-        self.signedHistory = signedHistory
+        self.evidence = evidence
+        self.wrap = wrap
         self.api = api
         self.keys = keys
         self.me = me
@@ -119,14 +166,12 @@ public struct ServerRoster: Equatable, Sendable {
 public struct Removal: Equatable, Sendable {
     /// Vaults given a new key.
     public var rotated: Int
-    public var failed: String?
-    /// Vaults left for the web vault or the desktop app (`KeyReplacement.sharedText`, `tooLargeText`).
-    public var shared: String?
+    /// The names of the vaults that still have the old one ("" for a vault without a name here).
+    public var left: [String]
 
-    public init(rotated: Int, failed: String?, shared: String? = nil) {
+    public init(rotated: Int, left: [String] = []) {
         self.rotated = rotated
-        self.failed = failed
-        self.shared = shared
+        self.left = left
     }
 }
 
@@ -159,9 +204,6 @@ public enum EmergencyText {
     public static let vaultsChanged = "Your vaults changed while this was being saved. Try again."
     public static let notOurs = "This access's key wasn't made by your account. Remove the contact, then name them again."
     public static let rolledBack = "Your server sent an older list of emergency contacts, so PassAuth didn't change their access. Ask your server's admin."
-    /// A shared vault's key waits for the user to confirm that people its signed member list
-    /// names are gone (`KeyReplacement.confirm`).
-    public static let confirmMembers = "Some members of a shared vault left since its member list was signed. Replace its key from Emergency access to confirm."
     public static let unreadable = "Your server sent a list of emergency contacts that PassAuth can't open, so PassAuth didn't change their access. Ask your server's admin."
     public static let notListed = "This emergency contact is no longer on your server's list. Pull to refresh."
     public static let rosterChanged = "Your server's list of emergency contacts changed meanwhile. Check it again before you continue."
@@ -386,18 +428,45 @@ public final class EmergencyClient {
 
     // MARK: The keys
 
-    /// Of the vaults the server names, the ones this app's own data says are personal.
-    private func personalOf(_ wanted: [String]) async throws -> (wrap: [String], refused: [String]) {
-        let me = env.me()
-        let own = Dictionary(env.vaults().map { ($0.vault.id, $0.vault) }, uniquingKeysWith: { a, _ in a })
-        var members: [String: [String]] = [:]
-        for id in Set(wanted) {
-            guard let v = own[id], v.role == .owner, v.keyKind == VaultInfo.accountKeyKind else { continue }
+    private func ownVault(_ id: String) -> Emergency.OwnVault? { env.vaults().first { $0.id == id } }
+
+    /// Everything the server has to say about the vaults it names, before any key is touched.
+    /// `skipFailed`: a vault it couldn't be asked about is left out instead of stopping the rest.
+    private func gather(_ wanted: [String], skipFailed: Bool = false) async throws -> [String: KeyEvidence?] {
+        var out: [String: KeyEvidence?] = [:]
+        for id in wanted where out[id] == nil {
+            try checkPin()
             do {
-                if let list = Self.readMembers(try await call("/vaults/\(VaultRepository.pathPart(id))/members")) { members[id] = list }
-            } catch let e as ApiError where e.status == 404 {}
+                out.updateValue(Emergency.isOwn(ownVault(id)) ? try await env.evidence(id) : nil, forKey: id)
+            } catch {
+                if !skipFailed || error is CancellationError { throw error }
+            }
         }
-        return Emergency.vaultsToWrap(wanted) { Emergency.isPersonal(own[$0], members: members[$0], me: me, signedHistory: env.signedHistory($0)) }
+        return out
+    }
+
+    /// The keys of those vaults that are this account's alone, wrapped with `key`, and what became
+    /// of the others (never wrapped). Not async: nothing changes between judging and wrapping.
+    private func wrapVaults(_ key: EmergencyKeyHandle, _ ids: [String], _ evidence: [String: KeyEvidence?]) throws -> (wraps: [JSON], refused: [LeftOut]) {
+        try checkPin()
+        var wraps: [JSON] = []
+        var refused: [LeftOut] = []
+        var seen = Set<String>()
+        for id in ids where seen.insert(id).inserted {
+            let own = ownVault(id)
+            switch Emergency.isOwn(own) ? env.wrap(id, evidence[id] ?? nil, key) : .refused(.others) {
+            case .wrapped(let wrapped, let epoch): wraps.append(["vault_id": .string(id), "wrapped_key": .string(wrapped), "key_epoch": .int(epoch)])
+            case .refused(let why): refused.append(LeftOut(id: id, name: own?.name ?? "", why: why))
+            }
+        }
+        return (wraps, refused)
+    }
+
+    /// A vault whose key wasn't wrapped.
+    private struct LeftOut {
+        let id: String
+        let name: String
+        let why: KeyVerdict
     }
 
     /// The members' user ids of `GET /vaults/{id}/members`; nil when any row is malformed.
@@ -410,15 +479,6 @@ public final class EmergencyClient {
             out.append(id)
         }
         return out
-    }
-
-    /// Each vault's key wrapped with `key`, with the epoch of the key wrapped.
-    private func wrapVaults(_ key: EmergencyKeyHandle, _ ids: [String]) throws -> JSON {
-        let vaults = env.vaults()
-        return .array(try ids.map { id in
-            guard let v = vaults.first(where: { $0.vault.id == id }), let epoch = v.epoch else { throw UserError(EmergencyText.vaultsChanged) }
-            return ["vault_id": .string(id), "wrapped_key": .string(try key.wrapVault(id)), "key_epoch": .int(epoch)]
-        })
     }
 
     private static func vaultsMoved(_ e: Error) -> Bool {
@@ -460,13 +520,20 @@ public final class EmergencyClient {
         var current = fresh
         var attempt = 0
         while true {
-            let (wrap, refused) = try await personalOf(current.missingVaults)
-            if !refused.isEmpty { throw UserError(EmergencyText.notShared) }
-            let body: JSON = ["sealed_key": .string(sealed), "grantor_key": .string(made.wrapped), "vault_keys": try wrapVaults(made.key, wrap)]
+            let evidence = try await gather(current.missingVaults)
+            let (wraps, refused) = try wrapVaults(made.key, current.missingVaults, evidence)
+            // A vault that changed meanwhile: synced and tried once more, like the server's own answer.
+            let moved = refused.contains { $0.why == .moved }
+            if !refused.isEmpty && !(moved && attempt == 0) {
+                if moved { throw UserError(EmergencyText.vaultsChanged) }
+                throw UserError(refused.allSatisfy { $0.why == .given } ? Emergency.needsNewKeyText(refused.map(\.name)) : EmergencyText.notShared)
+            }
+            let body: JSON = ["sealed_key": .string(sealed), "grantor_key": .string(made.wrapped), "vault_keys": .array(wraps)]
             do {
+                if moved { throw UserError(EmergencyText.vaultsChanged) }
                 return try grantOf(try await call(Self.path(g.id, "/confirm"), body: body))
             } catch {
-                if attempt == 0 && Self.vaultsMoved(error) {
+                if attempt == 0 && (moved || Self.vaultsMoved(error)) {
                     attempt += 1
                     try await sync()
                     let again = try await currentAccess(g.id)
@@ -511,7 +578,8 @@ public final class EmergencyClient {
     }
 
     /// Add the wraps the server says are missing for the accesses the roster lists. One run at a
-    /// time, and one more when asked again meanwhile.
+    /// time, and one more when asked again meanwhile. A vault that isn't this account's alone for
+    /// sure is left out, and the notice names it; the others go on.
     public func fill() async throws {
         if let running = filling {
             fillAgain = true
@@ -541,8 +609,18 @@ public final class EmergencyClient {
             env.notice(Self.problemText(p))
             return
         }
-        env.notice(nil)
-        var roster = opened.roster
+        var leftOut: [String: LeftOut] = [:]
+        defer {
+            func named(_ why: KeyVerdict) -> [String] { leftOut.values.filter { $0.why == why && !$0.name.isEmpty }.map(\.name).sorted() }
+            // Not after a lock or an account switch: the notice has vault names.
+            if env.keys() != nil, (try? checkPin()) != nil { env.notice(Emergency.leftOutText(given: named(.given), unknown: named(.unknown))) }
+        }
+        try await fillRoster(lists, opened.roster, &leftOut)
+    }
+
+    /// The fill for a roster this device trusts; `leftOut` takes the vaults that weren't wrapped.
+    private func fillRoster(_ lists: GrantLists, _ trusted: Roster, _ leftOut: inout [String: LeftOut]) async throws {
+        var roster = trusted
         let listed = Self.listedIds(lists)
         let pruned = Emergency.pruneRoster(roster, listed: listed)
         if pruned.count < roster.accesses.count {
@@ -553,14 +631,16 @@ public final class EmergencyClient {
         for g in lists.asGrantor { if let k = g.grantorKey { hashes[k] = Emergency.sha256b64(k) } }
         let todo = Emergency.fillableAccesses(lists.asGrantor, roster, hashes: hashes)
         if todo.isEmpty { return }
-        let personal = Set(try await personalOf(todo.flatMap(\.missingVaults)).wrap)
+        let evidence = try await gather(todo.flatMap(\.missingVaults), skipFailed: true)
         for g in todo {
-            let vaults = g.missingVaults.filter { personal.contains($0) }
+            let vaults = g.missingVaults.filter { evidence[$0] != nil }
             guard !vaults.isEmpty, let gk = g.grantorKey, let k = env.keys() else { continue }
             guard let key = try? k.openEmergencyKey(grantId: g.id, wrapped: gk) else { continue }
-            let wraps = try wrapVaults(key, vaults)
+            let (wraps, refused) = try wrapVaults(key, vaults, evidence)
+            for r in refused { leftOut[r.id] = r }
+            if wraps.isEmpty { continue }
             do {
-                _ = try await call(Self.path(g.id, "/vault-keys"), body: ["vault_keys": wraps], method: "PUT")
+                _ = try await call(Self.path(g.id, "/vault-keys"), body: ["vault_keys": .array(wraps)], method: "PUT")
             } catch {
                 if !Self.vaultsMoved(error) { throw error }
             }
@@ -599,7 +679,11 @@ public final class EmergencyClient {
     public func reject(_ id: String) async throws -> Grant { try grantOf(try await call(Self.path(id, "/reject"), method: "POST")) }
 
     /// The grantor removes contact `g`: out of the roster first, then the access; when the contact
-    /// held the key, the personal vaults the server names are given new keys now.
+    /// held the key, each vault the server names that this account owns and has alone is given a new
+    /// key now. Whether it could be given to a contact doesn't matter here: a new key for this
+    /// account alone is always safe. Every vault that got none is reported (one with anyone else in
+    /// it, one whose member list still names people, one that is too large or failed); the server
+    /// keeps asking for it.
     public func removeContact(_ g: Grant) async throws -> Removal {
         try await pinned { try await removePinned(g) }
     }
@@ -610,21 +694,20 @@ public final class EmergencyClient {
         do {
             answer = try await call(Self.path(g.id), method: "DELETE")
         } catch let e as ApiError where e.status == 404 {
-            return Removal(rotated: 0, failed: nil)
+            return Removal(rotated: 0)
         }
-        let named = Emergency.vaultsToReKey(answer) { _ in true }
-        if named.isEmpty { return Removal(rotated: 0, failed: nil) }
-        do {
-            let wrap = Set(try await personalOf(named).wrap)
-            let vaults = Emergency.vaultsToReKey(answer) { wrap.contains($0) }
-            if vaults.isEmpty { return Removal(rotated: 0, failed: nil) }
-            try checkPin()
-            let done = try await env.rotate(vaults)
-            let left = [done.sharedText ?? done.confirmText.map { _ in EmergencyText.confirmMembers }, done.tooLargeText(device: DeviceWord.current)].compactMap { $0 }
-            return Removal(rotated: done.rotated.count, failed: nil, shared: left.isEmpty ? nil : left.joined(separator: " "))
-        } catch {
-            return Removal(rotated: 0, failed: errorMessage(error))
+        var out = Removal(rotated: 0)
+        let own = Dictionary(env.vaults().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var seen = Set<String>()
+        for id in Emergency.vaultsToRotate(answer) where seen.insert(id).inserted {
+            var done = false
+            if Emergency.isOwn(own[id]), (try? checkPin()) != nil {
+                // One vault that can't be replaced doesn't keep the others from it.
+                done = (try? await env.rotate([id]))?.rotated.contains(id) ?? false
+            }
+            if done { out.rotated += 1 } else { out.left.append(own[id]?.name ?? "") }
         }
+        return out
     }
 
     /// The contact steps down or declines (never replaces anyone's keys). Already gone is done.
@@ -649,43 +732,34 @@ public final class EmergencyClient {
 
 // MARK: The app's side
 
-/// The core's emergency key, wrapping vault keys the repository holds.
+/// The core's emergency key (`VaultRepository.judgeAndWrap` wraps vault keys with it).
 final class CoreEmergencyKey: EmergencyKeyHandle {
     let key: EmergencyKey
-    let vaultKey: (String) -> VaultKey?
 
-    init(_ key: EmergencyKey, vaultKey: @escaping (String) -> VaultKey?) {
+    init(_ key: EmergencyKey) {
         self.key = key
-        self.vaultKey = vaultKey
     }
 
     func sealFor(contactPublicKey: String, grantorId: String, grantId: String) throws -> String {
         try key.sealFor(contactPublicKey: contactPublicKey, grantorId: grantorId, grantId: grantId)
-    }
-
-    func wrapVault(_ vaultId: String) throws -> String {
-        guard let vk = vaultKey(vaultId) else { throw UserError(EmergencyText.vaultsChanged) }
-        return try key.wrapVaultKey(vaultKey: vk, vaultId: vaultId)
     }
 }
 
 /// The core's account as emergency access uses it.
 final class CoreEmergencyAccount: EmergencyAccountKeys {
     let account: Account
-    let vaultKey: (String) -> VaultKey?
 
-    init(_ account: Account, vaultKey: @escaping (String) -> VaultKey?) {
+    init(_ account: Account) {
         self.account = account
-        self.vaultKey = vaultKey
     }
 
     func newEmergencyKey(grantId: String) throws -> (key: EmergencyKeyHandle, wrapped: String) {
         let made = try account.newEmergencyKey(grantId: grantId)
-        return (CoreEmergencyKey(made.key, vaultKey: vaultKey), made.wrapped)
+        return (CoreEmergencyKey(made.key), made.wrapped)
     }
 
     func openEmergencyKey(grantId: String, wrapped: String) throws -> EmergencyKeyHandle {
-        CoreEmergencyKey(try account.openEmergencyKey(grantId: grantId, wrapped: wrapped), vaultKey: vaultKey)
+        CoreEmergencyKey(try account.openEmergencyKey(grantId: grantId, wrapped: wrapped))
     }
 
     func sealRoster(_ json: String) throws -> String { try account.sealEmergencyRoster(json: json) }
@@ -728,11 +802,11 @@ extension VaultRepository {
             },
             keys: { [weak self] in
                 guard let self, self.vault != nil, let s = self.sessions[self.activeId] else { return nil }
-                return CoreEmergencyAccount(s.account) { [weak self] id in self?.vaultKeys[id] }
+                return CoreEmergencyAccount(s.account)
             },
             me: { [weak self] in self?.currentUserId ?? "" },
             vaults: { [weak self] in
-                (self?.vault?.vaults ?? []).map { (Emergency.OwnVault(id: $0.id, role: $0.role, keyKind: $0.keyKind), $0.keyEpoch) }
+                (self?.vault?.vaults ?? []).map { Emergency.OwnVault(id: $0.id, name: $0.name, role: $0.role, keyKind: $0.keyKind) }
             },
             features: { [weak self] in
                 guard let self else { return nil }
@@ -747,7 +821,8 @@ extension VaultRepository {
             memory: memory,
             notice: { [weak self] text in self?.emergencyNotice = text },
             account: { [weak self] in self?.activeId ?? "" },
-            signedHistory: { [weak self] vid in self?.hasSignedHistory(vid) ?? true },
+            evidence: { [weak self] vid in try await self?.keyEvidence(vid) },
+            wrap: { [weak self] vid, evidence, key in self?.judgeAndWrap(vid, evidence, key) ?? .refused(.unknown) },
             waiting: { [weak self] n in self?.noteEmergencyRequests(n) }
         )
         let c = EmergencyClient(env)
