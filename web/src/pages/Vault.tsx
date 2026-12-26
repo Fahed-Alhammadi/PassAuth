@@ -10,37 +10,34 @@ import { ShareItemDialog, useMoveTargets } from "../components/ShareItem";
 import { TrustBadge } from "../components/SignedSharing";
 import { ConfirmDialog, CopyButton, ErrorText, Icon, Modal, SheetActions, SiteIcon, TotpView, toast, type IconName, type ToastAction } from "../components/ui";
 import { errorMessage, friendlyError, hasFeature, usePublicConfig } from "../lib/api";
-import { withAttachmentsOf } from "../lib/attachments";
+import { readAttachments } from "../lib/attachments";
 import { forGood, outOfTrash, toTrash } from "../lib/bulk";
-import { clearDraft, setEditorDirty, useDraft } from "../lib/drafts";
+import { clearDraft, hasUnsavedEdit, setEditorDirty, useDraft } from "../lib/drafts";
 import { attachFiles } from "../lib/files";
 import { isWeak } from "../lib/health";
 import { ROLLBACK_ITEM } from "../lib/item-revs";
 import { DELETE_FOR_GOOD, DELETE_NEWER_BODY, DELETE_UNOPENABLE_BODY, NEWER_ITEM, NEWER_ITEM_NOTE, UNOPENABLE_ITEM } from "../lib/manifest";
 import { itemMatches } from "../lib/item-search";
+import { asNewItem, formQuestion, goOnFrom, openForm, sameAsForm, saveForm } from "../lib/item-form";
 import { askLeave, forgetUnsaved } from "../lib/leave-guard";
 import { newItemPlace, vaultNote, type NewItemPlace } from "../lib/new-item";
 import { manageVault, NEW_VAULT, VAULT_SETTINGS } from "../lib/routes";
 import { totpKeyProblem } from "../lib/totp-key";
-import { trashedText, trashRule } from "../lib/trash";
+import { ItemChanged, trashedText, trashRule, type ChangedHow } from "../lib/trash";
 import { useBreachCheck, useHealthReport } from "../lib/health-session";
 import { authorName, passkeysMissingFrom, versionLabel, type ItemVersion } from "../lib/history";
 import { patternNote } from "../lib/patterns";
 import {
-  createItem,
   defaultVaultId,
   isPersonalVault,
   estimateBits,
   getState,
   listItemVersions,
-  newItemId,
   openItemVersion,
   purgeItem,
   purgeUnopenable,
   restoreItem,
   restoreItemVersion,
-  sameContent,
-  type OwnTries,
   totpCode,
   trashItem,
   updateItem,
@@ -135,7 +132,11 @@ export function VaultPage() {
     [unopenable, filter, deferredQuery],
   );
   const deletingRow = deleting ? unopenable.find((u) => u.id === deleting) : undefined;
-  const selected = items.find((e) => e.id === itemId);
+  const found = items.find((e) => e.id === itemId);
+  // Deleted on another device while its form is open: the form stays, so what was typed can be saved as a new item.
+  const last = useRef(found);
+  if (found) last.current = found;
+  const selected = found ?? (last.current?.id === itemId && hasUnsavedEdit() ? last.current : undefined);
   const newKind = itemId?.startsWith("new-") ? (itemId.slice(4) as ItemKind) : null;
   // A prepared edit (desktop: a verification code from a link) shows while its item's route is open.
   const drafted = draft && draft.itemId === itemId && (selected || newKind) ? draft : null;
@@ -443,7 +444,7 @@ export function VaultPage() {
           />
         ) : selected ? (
           // Keyed by id only: a sync that changes the item must not throw away an edit in progress.
-          <Detail key={selected.id} entry={selected} onClose={close} />
+          <Detail key={selected.id} entry={selected} onOpen={open} onClose={close} />
         ) : (
           <div className="empty empty-fill">
             <p>{detailHint(list.length, items)}</p>
@@ -625,14 +626,16 @@ function Row({ label, value, secret, mono, children }: { label: string; value?: 
   );
 }
 
-/** Undo for a move to the trash. None while that move waits to be sent: the item offers "Discard this change" then. */
-function undoTrash(id: string): ToastAction | undefined {
-  if (getState().offlineChanges.some((c) => c.item_id === id)) return undefined;
+/** Undo for a move to the trash, also while that move waits to be sent. */
+function undoTrash(id: string): ToastAction {
   return {
     label: "Undo",
     run: () => {
-      if (getState().status !== "unlocked") return toast("Unlock PassAuth, then restore the item from the trash.");
-      restoreItem(id).then(
+      const s = getState();
+      if (s.status !== "unlocked") return toast("Unlock PassAuth, then restore the item from the trash.");
+      const entry = s.items.find((e) => e.id === id);
+      if (!entry) return toast(new ItemChanged("deleted").message);
+      restoreItem(entry).then(
         () => toast("Item restored"),
         (e) => toast(friendlyError(e)),
       );
@@ -640,7 +643,7 @@ function undoTrash(id: string): ToastAction | undefined {
   };
 }
 
-function Detail({ entry, onClose }: { entry: VaultEntry; onClose: () => void }) {
+function Detail({ entry, onOpen, onClose }: { entry: VaultEntry; onOpen: (id: string) => void; onClose: () => void }) {
   const { vaults } = useVault();
   const showIcons = useSiteIconsShown();
   const history = hasFeature(usePublicConfig(), "item_history");
@@ -648,7 +651,8 @@ function Detail({ entry, onClose }: { entry: VaultEntry; onClose: () => void }) 
   const [editing, setEditing] = useState(() => wantsEdit && !isTrashed(entry) && vaults.some((v) => v.id === entry.vaultId && v.role !== "read"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [purging, setPurging] = useState(false);
+  // The item as it was when the user was asked: that is what is deleted, or nothing.
+  const [purging, setPurging] = useState<VaultEntry | null>(null);
   const [sharing, setSharing] = useState(false);
   const mounted = useMounted();
   const trashDays = usePublicConfig()?.trash_days;
@@ -662,7 +666,19 @@ function Detail({ entry, onClose }: { entry: VaultEntry; onClose: () => void }) 
   const vault = vaults.find((v) => v.id === entry.vaultId);
   const canWrite = vault && vault.role !== "read";
 
-  if (editing) return <Editor entry={entry} kind={kindOf(i)} onDone={() => setEditing(false)} />;
+  if (editing)
+    return (
+      <Editor
+        entry={entry}
+        kind={kindOf(i)}
+        onDone={(id) => {
+          setEditing(false);
+          // Saved as a new item, or the item is gone: there is nothing of this one to go back to.
+          if (id && id !== entry.id) onOpen(id);
+          else if (!getState().items.some((e) => e.id === entry.id)) onClose();
+        }}
+      />
+    );
 
   const run = async (fn: () => Promise<void>, msg: string | (() => string), then?: () => void, action?: () => ToastAction | undefined) => {
     setBusy(true);
@@ -701,10 +717,10 @@ function Detail({ entry, onClose }: { entry: VaultEntry; onClose: () => void }) 
           <div className="detail-actions">
             {isTrashed(entry) ? (
               <>
-                <button type="button" className="btn" disabled={busy} onClick={() => run(() => restoreItem(entry.id), "Item restored")}>
+                <button type="button" className="btn" disabled={busy} onClick={() => run(() => restoreItem(entry), "Item restored")}>
                   <Icon name="restore" /> Restore
                 </button>
-                <button type="button" className="btn btn-text btn-danger" disabled={busy} onClick={() => setPurging(true)}>
+                <button type="button" className="btn btn-text btn-danger" disabled={busy} onClick={() => setPurging(entry)}>
                   Delete forever
                 </button>
               </>
@@ -721,7 +737,7 @@ function Detail({ entry, onClose }: { entry: VaultEntry; onClose: () => void }) 
                 >
                   <Icon name="star" />
                 </button>
-                <button type="button" className="btn btn-icon btn-quiet-danger" aria-label="Move to trash" title="Move to trash" disabled={busy} onClick={() => run(() => trashItem(entry.id), () => savedText(entry.id, "Moved to trash"), onClose, () => undoTrash(entry.id))}>
+                <button type="button" className="btn btn-icon btn-quiet-danger" aria-label="Move to trash" title="Move to trash" disabled={busy} onClick={() => run(() => trashItem(entry), () => savedText(entry.id, "Moved to trash"), onClose, () => undoTrash(entry.id))}>
                   <Icon name="trash" />
                 </button>
                 <button type="button" className="btn btn-icon" aria-label="Share" title="Share" onClick={() => setSharing(true)}>
@@ -767,9 +783,9 @@ function Detail({ entry, onClose }: { entry: VaultEntry; onClose: () => void }) 
           icon={<SiteIcon host={siteHost(i)} name={i.name} enabled={showIcons} />}
           action="Delete forever"
           busyAction="Deleting…"
-          onClose={() => setPurging(false)}
+          onClose={() => setPurging(null)}
           onConfirm={async () => {
-            await purgeItem(entry.id);
+            await purgeItem(purging);
             toast("Item deleted");
             if (mounted.current) onClose();
           }}
@@ -1093,6 +1109,14 @@ function PasswordNotes({ entry, onChange }: { entry: VaultEntry; onChange?: () =
 
 // ------------------------------------------------------------------ editor
 
+/** The item isn't what the form started from any more: nothing is saved over it before the user decides. */
+const FORM_QUESTION: Record<ChangedHow, string> = {
+  changed:
+    "This item was changed meanwhile, on another device, by someone you share the vault with, or by another change on this device. If you keep yours, a password it replaces stays in the password history.",
+  trashed: "This item was moved to the trash while you edited it. What you typed is still here.",
+  deleted: "This item was deleted while you edited it. What you typed is still here.",
+};
+
 function Editor({
   entry,
   kind,
@@ -1123,45 +1147,52 @@ function Editor({
     setGenerating(null);
   };
   const folders = [...new Set(items.map((e) => e.item.folder).filter(Boolean))] as string[];
-  // The version the edit started from. Saving sends its revision, so the server refuses to overwrite a
-  // change made elsewhere in the meantime; the user then decides which version wins.
-  const [base, setBase] = useState(entry);
-  // A new item keeps its id across save attempts, so a save whose answer got lost can't create a second copy.
-  const [newId] = useState(newItemId);
+  // What it saves and asks: `lib/item-form.ts`.
+  const [form, setForm] = useState(() => openForm(entry));
+  const [saving, setSaving] = useState(false);
   // Files picked for a new item: uploaded once the item exists on the server.
   const [files, setFiles] = useState<File[]>([]);
   const [initial] = useState(() => {
     const item = entry ? structuredClone(entry.item) : { ...emptyItem(kind), folder: place?.folder ?? null };
     return prefill ? prefill(item) : item;
   });
-  const newer = !!(entry && base && entry.revision !== base.revision);
-  // What this form sent so far: a save whose answer got lost, or isn't there yet, is no other device's change.
-  const [tries] = useState<OwnTries>(() => new Set());
-  const same = useMemo(
-    () => !!(entry && base && newer && (sameContent(entry, base) || (entry.deletedAt === base.deletedAt && tries.has(entry.enc.data)))),
-    [entry, base, newer, tries],
-  );
-  // Only its encryption or its file list changed (a new vault key, an upload that finished), or this form changed it:
-  // nothing to decide.
+  const now = items.find((e) => e.id === form.id);
   useEffect(() => {
-    if (same) setBase(entry);
-  }, [same, entry]);
-  const changed = newer && !same;
+    if (form.base && now && now !== form.base && !saving && sameAsForm(form, now)) setForm(goOnFrom(form, now));
+  }, [form, now, saving]);
+  const question = useMemo(() => (saving ? null : formQuestion(form, now)), [form, now, saving]);
+  // Save was pressed, but there is something to decide first: the question may be scrolled out of sight.
+  const [refused, setRefused] = useState(0);
+  const asked = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (refused) asked.current?.scrollIntoView({ block: "center" });
+  }, [refused]);
   return (
     <>
-      {changed && (
-        <div className="alert alert-warn small notice" role="alert">
+      {question && (
+        <div className="alert alert-warn small notice" role="alert" ref={asked} data-form-question={question}>
           <div className="grow">
-            <span>This item was changed on another device or by someone you share the vault with. Saving now would fail.</span>
+            <span>{FORM_QUESTION[question]}</span>
             <div className="row">
-              <button type="button" className="link" onClick={() => setBase(entry)}>
-                Keep my changes (overwrite)
-              </button>
-              <button type="button" className="link" onClick={() => finish(entry?.id)}>
+              {question === "changed" ? (
+                <button type="button" className="link" onClick={() => setForm(goOnFrom(form, now!))}>
+                  Keep my changes (overwrite)
+                </button>
+              ) : (
+                <button type="button" className="link" onClick={() => setForm(asNewItem(form, now))}>
+                  Save mine as a new item
+                </button>
+              )}
+              <button type="button" className="link" onClick={() => finish(now?.id)}>
                 Discard my changes
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {form.copyOf && !question && (
+        <div className="alert alert-info small notice" role="status">
+          Save adds your version as a new item.{readAttachments(form.copyOf.item).length > 0 && " It doesn't have the attached files of the original."}
         </div>
       )}
       <ItemEditor
@@ -1184,21 +1215,26 @@ function Editor({
         onCancel={() => askLeave(() => finish(entry?.id))}
         extra={!entry && <NewItemFiles files={files} onChange={setFiles} />}
         onSave={async (item, vaultId) => {
-          if (base) {
-            // The editor doesn't change the file list: keep the one the item has (files may come and go meanwhile).
-            await updateItem(base, withAttachmentsOf(item, base.item), vaultId, tries);
-            toast(savedText(base.id, "Changes saved"));
-            finish(base.id);
-          } else {
-            const id = await createItem(vaultId, withAttachmentsOf(item, null), newId);
+          setSaving(true);
+          try {
+            await saveForm(form, item, vaultId);
+          } catch (e) {
+            setSaving(false);
+            if (!(e instanceof ItemChanged)) throw e;
+            setRefused((n) => n + 1);
+            throw new Error("Your changes aren't saved yet. Choose at the top of the form what to do with them.");
+          }
+          const { id } = form;
+          if (entry && !form.copyOf) toast(savedText(id, "Changes saved"));
+          else {
             const saved = `Item saved in ${writable.find((v) => v.id === vaultId)?.name ?? "your vault"}`;
             const waits = savedText(id, "") !== "";
             // The item exists now: its files upload in the background, shown on the item. An item that waits to be sent
             // can't have files yet (they need a connection).
             if (files.length && !waits) attachFiles(id, files);
             toast(waits ? (files.length ? "Saved on this device without its files. Add them again once you're online." : savedText(id, "")) : files.length ? `${saved}. Attaching files…` : saved);
-            finish(id);
           }
+          finish(id);
         }}
       />
       {generating && <GeneratorSheet onUse={answer} onClose={() => answer(null)} />}

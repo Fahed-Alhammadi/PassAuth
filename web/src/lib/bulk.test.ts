@@ -6,7 +6,7 @@ const h = vi.hoisted(() => {
   return { status: "unlocked", items: [] as unknown[], calls: [] as string[], fail: new Map<string, unknown>() };
 });
 vi.mock("./vault", () => {
-  const call = (kind: string) => async (id: string) => {
+  const call = (kind: string) => async ({ id }: { id: string }) => {
     if (h.fail.has(id)) throw h.fail.get(id);
     h.calls.push(`${kind} ${id}`);
   };
@@ -46,6 +46,13 @@ describe("one change to several items", () => {
     await runBulk(["a"], toFolder("Job"));
     await runBulk(["a"], toFolder(null));
     expect(h.calls).toEqual(["trash a", "trash c", "restore b", "update a family Job", "update b family Job", "update a me Work", "update a me null"]);
+  });
+
+  it("trashes, restores, moves and deletes the items as they were when the user was asked", async () => {
+    const asked = new Map([["a", entry("a", { revision: 7 })]]);
+    const seen: number[] = [];
+    await runBulk(["a", "b"], async (_now, shown) => void seen.push(shown.revision), { shown: asked });
+    expect(seen).toEqual([7, 1]);
   });
 
   it("names the items that failed and goes on with the rest", async () => {

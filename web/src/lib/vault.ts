@@ -70,7 +70,7 @@ import {
   type PublicConfig,
 } from "./api";
 import { EMAIL_KEY, adoptEmail, dropMoved, rememberKey, sameEmail, secretKeyKey } from "./adopt-email";
-import { stripAttachments } from "./attachments";
+import { fileDelta, stripAttachments } from "./attachments";
 import { avatars } from "./avatar";
 import { afterTwoStepSetup, isTwoStepClose, isTwoStepNotice, readPolicies, readViolations, type Violation } from "./policies";
 import { checkCode, secretKeyToKeep, type CodeOutcome } from "./device-login";
@@ -151,9 +151,12 @@ import {
   changeFor,
   classifyFailure,
   conflictKind,
+  covered,
   decideSend,
   emptyList,
   holdReason,
+  itemToSend,
+  markOf,
   mergeChange,
   overlay,
   parseList,
@@ -162,13 +165,19 @@ import {
   removeChange,
   replaceChange,
   resolveConflict,
+  sameItem,
+  savedOver,
+  sending,
   serializeList,
+  takenBack,
+  TRIES_KEPT,
   waitsAfter,
   type ChangeList,
   type ConflictKind,
   type Failure,
   type NewChange,
   type OfflineChange,
+  type OwnTry,
   type Resolution,
   type SentBody,
   type ServerRow,
@@ -190,7 +199,7 @@ import {
 import { server } from "./server";
 import { encryptedSizeBound } from "./sizes";
 import { holdPage } from "./leave-guard";
-import { NOT_IN_TRASH } from "./trash";
+import { ItemChanged, NOT_IN_TRASH } from "./trash";
 import { getCredential } from "./webauthn";
 import {
   UNEXPECTED_RESPONSE,
@@ -495,11 +504,13 @@ let offlineHint = false;
 let heldSeen = new Map<string, number>();
 /** Of those, the ones the server failed on itself (a 5xx, too many requests): tried again by the clock too. */
 let heldRetry = new Map<string, { tries: number; at: number }>();
+/** By change id: how many answers had been taken over when its last request went out (`adoptions`). */
+let attempts = new Map<string, number>();
 /**
- * Requests of this unlock that may have reached the server, by change id: the encrypted data of each, and how many
- * answers had been taken over when the last one went out (`adoptions`). The change itself keeps only the last one.
+ * The saves of this unlock since the item's last one that surely worked, by item id. The user may have been told they
+ * failed, but any of them may be stored all the same: found on the server, one is no other device's change.
  */
-let attempts = new Map<string, { data: Set<string>; at: number }>();
+let unanswered = new Map<string, OwnTry[]>();
 let adoptions = 0;
 const subs = new Set<() => void>();
 
@@ -997,6 +1008,7 @@ function dropKeys() {
   heldSeen = new Map();
   heldRetry = new Map();
   attempts = new Map();
+  unanswered = new Map();
   if (state.offlineChanges.length || state.offlineNotice) set({ offlineChanges: [], offlineNotice: null });
   if (state.unsavedSecretKey) set({ unsavedSecretKey: null });
   if (state.lockedReason) set({ lockedReason: null });
@@ -2973,8 +2985,6 @@ export function defaultVaultId(): string {
 
 const LOCKED = "The vault is locked. Unlock it and try again.";
 const KEY_CHANGED_AGAIN = "Someone replaced this vault's key just now. Try again.";
-const CHANGED_ELSEWHERE =
-  "This item was changed on another device or by someone you share the vault with, so your changes weren't saved. Choose which version to keep, then save again.";
 const ITEM_GONE = "This item is no longer in your vault. It may have been deleted on another device.";
 
 /** A vault with its key handle and that key's epoch, read together: both come from the same /sync. */
@@ -2993,6 +3003,8 @@ const keyChanged = (e: unknown) => hasErrorCode(e, "vault_key_changed");
 const revisionConflict = (e: unknown) => hasErrorCode(e, "revision_conflict");
 /** 409: a create named an id that already exists (with other content, on servers that accept repeated creates). */
 const itemExists = (e: unknown) => hasErrorCode(e, "item_exists");
+/** The server may have done what was asked all the same: no answer, one that broke off, or a failure of its own. */
+const mayHaveArrived = (e: unknown) => e instanceof UnreachableError || (e instanceof ApiError && (e.status >= 500 || e.code === "bad_response"));
 /** Worth another try after a pause: no connection, the server failing for a moment, or too many requests. */
 const transient = (e: unknown) => e instanceof UnreachableError || (e instanceof ApiError && (e.status === 429 || (e.status >= 500 && !isOutOfStorage(e))));
 
@@ -3057,9 +3069,6 @@ function storedRow(enc: EncryptedItem, answer: WriteAnswer, base: SyncItemRow | 
   return { id: enc.id, vault_id: enc.vault_id, item_key: enc.key, data: enc.data, revision: answer.revision, deleted_at: base?.deleted_at ?? null, created_at: base?.created_at ?? now, updated_at: now };
 }
 
-/** The vault an item is in, read before a write that names only the item. */
-const vaultOf = (id: string): string | undefined => synced?.items.get(id)?.vault_id ?? serverItems.find((x) => x.id === id)?.vaultId;
-
 /**
  * Send a write encrypted with a vault key. When the server has replaced that key since our last sync (409
  * vault_key_changed, nothing written), sync, which brings the new key, and send it once more. `send` must look the
@@ -3088,40 +3097,77 @@ export function writableVaults() {
 /** A new item id. The editor keeps one per new item, so saving again after a failure can't make a second copy. */
 export const newItemId = (): string => core.newId();
 
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** The server's copy of an item, as the last checked sync holds it. */
+const thereNow = (id: string): VaultEntry | undefined => serverItems.find((x) => x.id === id);
+
+/** One request of a save: what was sent, and the versions it was made from and holds. */
+interface Sent {
+  body: SentBody;
+  base: VaultEntry | null;
+  next: Item;
+}
+
+/** A save's request goes out: remembered until a save of the item surely worked (`unanswered`). */
+function noteTry(id: string, s: Sent) {
+  unanswered.set(id, [...(unanswered.get(id) ?? []), { mark: markOf(s.body.data), from: s.base?.item ?? null, to: s.next }].slice(-TRIES_KEPT));
+}
+
+/** The marks of every attempt to save the new item `id`. */
+const ownNew = (id: string): string[] => (unanswered.get(id) ?? []).map((t) => t.mark);
+
+/** `e` holds what a form for the new item `id` sent itself: no other device's change. */
+export const isOwnNew = (e: VaultEntry): boolean => e.enc.data !== "" && ownNew(e.id).includes(markOf(e.enc.data));
+
+/** The marks of the attempts a change of `entry` to `next` (null: to the trash) may go over without a question. */
+const ownTries = (entry: VaultEntry, next: Item | null): string[] => [...covered(unanswered.get(entry.id) ?? [], entry.item, next)];
+
 /**
- * Save a new item. When trying again after a failure, pass the same `id`: if the earlier try was saved and only its
- * answer got lost, the item is updated with this content instead of being saved twice.
+ * Save a new item. When trying again after a failure, pass the same `id`: if an earlier try was saved and only its
+ * answer got lost, this content goes over it instead of being saved twice. That is only while the stored item is one of
+ * these tries, or says the same: changed, moved or trashed on another device since, it is `ItemChanged`, and the user
+ * decides.
  */
 export async function createItem(vaultId: string, item: Item, id: string = newItemId()): Promise<string> {
   requireWritableServer();
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowSeconds();
   const data = { ...item, created_at: now, updated_at: now };
-  if (!offlineOn()) return postItem(vaultId, data, id);
-  const waitAs = (sent: SentBody | null) => queueChange({ kind: "create", vault_id: vaultId, item_id: id, base_revision: null, item: data, sent });
-  if (knownOffline()) {
+  const waitAs = (sent: Sent | null) =>
+    queueChange({ kind: "create", vault_id: vaultId, item_id: id, base_revision: null, item: sent?.next ?? data, sent: sent?.body ?? null, earlier: ownNew(id) });
+  await flightOf(id);
+  const known = thereNow(id);
+  if (known && !sameItem(known.item, data) && !isOwnNew(known)) throw new ItemChanged(known.deletedAt === null ? "changed" : "trashed");
+  const waiting = offlineOn() ? changeFor(changes, id) : undefined;
+  // It waits here already, with something else in it (changed again since).
+  if (waiting && !sameItem(waiting.item, data)) throw new ItemChanged(waiting.kind === "trash" ? "trashed" : "changed");
+  if (waiting || (offlineOn() && knownOffline())) {
     vaultFor(vaultId);
     await waitAs(null);
     return id;
   }
-  let body: SentBody | null = null;
+  let last: Sent | null = null;
   try {
-    return await postItem(vaultId, data, id, async (b) => {
-      body = b;
+    await postItem(vaultId, data, id, async (s) => {
+      noteTry(id, s);
+      last = s;
     });
   } catch (e) {
-    if (!waitsAfter(failureOf(e))) throw e;
+    if (!offlineOn() || !waitsAfter(failureOf(e))) throw e;
     noteOffline();
-    await waitAs(body);
+    await waitAs(last);
     return id;
   }
+  unanswered.delete(id);
+  return id;
 }
 
 /**
- * POST a new item (`data` as it is to be stored). `onBody` gets the body's encrypted part before each request is sent
- * (the offline sender keeps it as `sent`). An id that exists already with other content: the earlier try is
- * overwritten (`dedupe`, the editor's retry), or `item_exists` is thrown (the offline sender decides itself).
+ * POST a new item (`data` as it is to be stored). `onSend` is told before each request is sent (the offline sender keeps
+ * the body as `sent`). An id that exists already with other content: see `createItem` (`dedupe`), or `item_exists` is
+ * thrown (the offline sender decides itself).
  */
-async function postItem(vaultId: string, data: Item, id: string, onBody?: (b: SentBody) => Promise<void>, dedupe = true): Promise<string> {
+async function postItem(vaultId: string, data: Item, id: string, onSend?: (s: Sent) => Promise<void>, dedupe = true): Promise<void> {
   let sent: { enc: EncryptedItem; answer: WriteAnswer; manifest: ManifestEntry | null };
   try {
     sent = await manifestTries(() =>
@@ -3129,19 +3175,21 @@ async function postItem(vaultId: string, data: Item, id: string, onBody?: (b: Se
         const v = vaultFor(vaultId);
         const enc = v.key.encryptItem(data, id, vaultId) as EncryptedItem;
         const manifest = manifestFor(vaultId, v.key, [], [{ id, deleted_at: null, data: enc.data }]);
-        await onBody?.({ key: enc.key, data: enc.data, key_epoch: v.epoch ?? null });
+        await onSend?.({ body: { key: enc.key, data: enc.data, key_epoch: v.epoch ?? null }, base: null, next: data });
         return { enc, manifest, answer: await api<WriteAnswer>("/items", { body: { ...enc, ...epochOf(v), ...manifestsOf(manifest) } }) };
       }),
     );
   } catch (e) {
     if (!dedupe || !itemExists(e)) throw e;
-    // An earlier try with this id was saved. This try was encrypted afresh, so the server can't tell it's the same
-    // item: save this content over the saved one.
+    // The id is this item's own, so an earlier try with it was saved. What became of it since?
     await catchUp();
-    const saved = serverItems.find((x) => x.id === id);
+    const saved = thereNow(id);
     if (!saved) throw e;
-    await saveOver(saved, { ...data, created_at: saved.item.created_at }, vaultId);
-    return id;
+    if (saved.deletedAt !== null) throw new ItemChanged("trashed");
+    if (saved.vaultId === vaultId && sameItem(saved.item, data)) return;
+    if (!isOwnNew(saved)) throw new ItemChanged("changed");
+    await saveOver(saved, (shown) => savedOver(data, null, shown, data.updated_at), vaultId, onSend, isOwnNew);
+    return;
   }
   await settle(
     vaultId,
@@ -3152,7 +3200,6 @@ async function postItem(vaultId: string, data: Item, id: string, onBody?: (b: Se
     },
     sent.manifest,
   );
-  return id;
 }
 
 /**
@@ -3161,71 +3208,101 @@ async function postItem(vaultId: string, data: Item, id: string, onBody?: (b: Se
  */
 export type OwnTries = Set<string>;
 
-/** Save `item` over `entry` (into `vaultId`). `tries`: the open editor's own ones, for the next try after a failure. */
+/**
+ * Save `item`, made from `entry` as it was shown, over it (into `vaultId`). `tries`: the open editor's own ones, for the
+ * next try after a failure. Changed, trashed or deleted since by anyone but this device, it is `ItemChanged`: nothing is
+ * written. So is a save over a change that joined the list of waiting ones after `entry` was shown.
+ */
 export async function updateItem(entry: VaultEntry, item: Item, vaultId = entry.vaultId, tries: OwnTries = new Set()) {
-  const now = Math.floor(Date.now() / 1000);
-  const old = entry.item.login?.password;
-  const next = tries.has(entry.enc.data) ? overOwnTry({ ...item, updated_at: now }, entry.item) : { ...item, updated_at: now };
-  if (next.login && old && old !== next.login.password && next.password_history[0]?.password !== old) {
-    next.password_history = [{ password: old, changed_at: now }, ...next.password_history].slice(0, 20);
-  }
-  if (!offlineOn()) return saveOver(entry, next, vaultId, undefined, tries);
   requireWritableServer();
   // A change of this item that is being sent right now finishes first (its outcome decides where this one goes).
   await flightOf(entry.id);
-  const move = vaultId !== entry.vaultId;
-  const pending = changeFor(changes, entry.id);
-  if (pending || knownOffline()) {
-    // Moves need a connection; an item with a change waiting takes no move until that change is sent or decided.
-    if (move) throw new Error(pending ? HAS_CHANGE : NEEDS_CONNECTION);
-    return queueChange({ kind: "edit", vault_id: entry.vaultId, item_id: entry.id, base_revision: startOf(entry).revision, item: next });
+  const now = nowSeconds();
+  const typed = { ...item, updated_at: now };
+  const old = entry.item.login?.password;
+  if (typed.login && old && old !== typed.login.password && typed.password_history[0]?.password !== old) {
+    typed.password_history = [{ password: old, changed_at: now }, ...typed.password_history].slice(0, 20);
   }
-  const base = startOf(entry);
-  let body: SentBody | null = null;
+  const over = (shown: Item) => savedOver(typed, entry.item, shown, now);
+  // What this form sent, and other saves here that seemed to fail.
+  const marks = new Set([...ownTries(entry, item), ...[...tries].map(markOf)]);
+  // In the vault it was in, or the one it was to go to.
+  const own = (e: VaultEntry) => (e.vaultId === entry.vaultId || e.vaultId === vaultId) && marks.has(markOf(e.enc.data));
+  const move = vaultId !== entry.vaultId;
+  /** Into the list. `sent`: the last request went out and got no answer. */
+  const wait = async (base: VaultEntry, next: Item, sent: Sent | null) => {
+    const waiting = changeFor(changes, entry.id);
+    // A change that joined the list since `entry` was shown (another save here, a file): never replaced without a word.
+    if (waiting?.item && waiting.kind !== "trash") {
+      if (!sameItem(stripAttachments(waiting.item), stripAttachments(entry.item))) throw new ItemChanged("changed");
+      next = savedOver(next, entry.item, waiting.item, now);
+    }
+    await queueChange({
+      kind: "edit",
+      vault_id: base.vaultId,
+      item_id: entry.id,
+      base_revision: base.revision,
+      item: next,
+      sent: sent?.body ?? null,
+      earlier: [...marks],
+      files: fileDelta(entry.item, item),
+    });
+  };
+  if (offlineOn() && changeFor(changes, entry.id)) {
+    if (move) throw new Error(HAS_CHANGE);
+    return wait(entry, over(entry.item), null);
+  }
+  let base = startOf(entry, own);
+  if (offlineOn() && knownOffline()) {
+    // Moves need a connection.
+    if (move) throw new Error(NEEDS_CONNECTION);
+    return wait(base, over(base.item), null);
+  }
+  let last: Sent | null = null;
   try {
     await saveOver(
       base,
-      next,
-      vaultId,
-      async (b) => {
-        body = b;
+      over,
+      move ? vaultId : base.vaultId,
+      async (s) => {
+        noteTry(entry.id, s);
+        tries.add(s.body.data);
+        marks.add(markOf(s.body.data));
+        last = s;
       },
-      tries,
+      own,
     );
   } catch (e) {
-    if (move || !waitsAfter(failureOf(e))) throw e;
+    if (move || !offlineOn() || !waitsAfter(failureOf(e))) throw e;
     noteOffline();
-    await queueChange({ kind: "edit", vault_id: base.vaultId, item_id: base.id, base_revision: base.revision, item: next, sent: body });
+    const s = last as Sent | null;
+    base = s?.base ?? base;
+    return wait(base, s?.next ?? over(base.item), s);
   }
+  unanswered.delete(entry.id);
 }
 
 /**
- * The server's copy an edit of `entry` starts from. An item created on this device and sent meanwhile has no row of its
- * own in `entry`; one whose waiting edit was sent meanwhile (or that got a new vault key) has another revision with the
- * same content, which is nobody else's change.
+ * The server's copy a save of `entry` starts from. Shown from a waiting change that was sent meanwhile, or with a new
+ * vault key, it has another revision with the same content; an earlier try of this save (`own`) is this device's too.
+ * `ItemChanged` when it is known already that it isn't what `entry` showed any more; a newer revision this device hasn't
+ * seen is refused by the server.
  */
-function startOf(entry: VaultEntry): VaultEntry {
-  const now = serverItems.find((x) => x.id === entry.id);
-  if (!now) return entry;
-  return !entry.enc.key || (now.revision !== entry.revision && sameItem(now, entry)) ? now : entry;
-}
-
-/** `next` as saved over an own try that was stored: the password that try had, and those it put into the history, stay in the history. */
-function overOwnTry(next: Item, stored: Item): Item {
-  const mine = next.password_history;
-  const had = stored.login?.password;
-  const more = [...(had ? [{ password: had, changed_at: next.updated_at }] : []), ...stored.password_history];
-  const missing = more.filter((o) => o.password !== next.login?.password && !mine.some((m) => m.password === o.password));
-  return missing.length ? { ...next, password_history: [...mine, ...missing].sort((a, b) => b.changed_at - a.changed_at).slice(0, 20) } : next;
+function startOf(entry: VaultEntry, own: (e: VaultEntry) => boolean): VaultEntry {
+  const now = thereNow(entry.id);
+  if (!now) throw new ItemChanged("deleted");
+  if (now.deletedAt !== null && entry.deletedAt === null) throw new ItemChanged("trashed");
+  if (sameContent(now, entry) || (now.revision !== entry.revision && now.deletedAt === entry.deletedAt && own(now))) return now;
+  throw new ItemChanged("changed");
 }
 
 /** `putItem`, then show the result. A move changes two vaults but answers only the target's number: never shown as sent. */
-async function saveOver(base: VaultEntry, next: Item, vaultId: string, onBody?: (b: SentBody) => Promise<void>, tries?: OwnTries) {
+async function saveOver(base: VaultEntry, over: (shown: Item) => Item, vaultId: string, onSend?: (s: Sent) => Promise<void>, own?: (e: VaultEntry) => boolean) {
   requireWritableServer();
-  const sent = await putItem(base, next, vaultId, onBody, tries);
+  const sent = await putItem(base, over, vaultId, onSend, own);
   // An earlier try had been stored: the sync that found out already shows it.
   if (!sent) return;
-  const own =
+  const mine =
     sent.from === vaultId
       ? (vaultSeq: number): OwnWrite | null => {
           const before = synced?.items.get(sent.enc.id);
@@ -3233,7 +3310,7 @@ async function saveOver(base: VaultEntry, next: Item, vaultId: string, onBody?: 
           return row && { kind: "upsert", row, vaultSeq };
         }
       : undefined;
-  await settle(vaultId, sent.answer, own, sent.manifest);
+  await settle(vaultId, sent.answer, mine, sent.manifest);
 }
 
 /** JSON with object keys sorted, to compare items whatever order their fields were set in. */
@@ -3251,13 +3328,6 @@ function canonical(item: Item, ignore: string[] = []): string {
   const copy: Record<string, unknown> = { ...item };
   ignore.forEach((k) => delete copy[k]);
   return JSON.stringify(sort(copy));
-}
-
-/** Only the item's encryption or revision changed (e.g. its vault key was replaced), not its content or place. */
-function sameItem(a: VaultEntry, b: VaultEntry) {
-  // The core counts `rev` up and stamps `format` when it encrypts (a new vault key), without changing the content.
-  const ignore = ["rev", "format"];
-  return a.vaultId === b.vaultId && a.deletedAt === b.deletedAt && canonical(a.item, ignore) === canonical(b.item, ignore);
 }
 
 /**
@@ -3278,27 +3348,31 @@ function holds(entry: VaultEntry, next: Item, vaultId: string) {
 }
 
 /**
- * PUT `next` over `base` (into `vaultId`; another vault moves it) with the revision the edit started from. When the
- * server has newer data (a new vault key, or a newer revision), sync: if only the item's encryption changed, send it
- * again on top of the new version; if its content changed, stop, so nobody's change is overwritten unseen (the
- * synced vault shows the newer version, and the editor offers to keep or discard the user's changes). A newer version
- * that is one of the editor's own earlier `tries` (its answer got lost) is nobody else's change: sent on top of it.
+ * PUT a save over `base` (into `vaultId`; another vault moves it) with the revision it started from. `over` makes the item
+ * to send from the version it goes over (the files listed there, the passwords of both). When the server has newer data
+ * (a new vault key, or a newer revision), sync: if only the item's encryption or its file list changed, send it again on
+ * top of the new version; if its content, place or trash state changed, stop with `ItemChanged`, so nobody's change is
+ * overwritten unseen. A newer version that is one of this device's earlier tries (`own`: its answer got lost) is nobody
+ * else's change: sent on top of it.
  *
  * Vault manifests: an edit carries its vault's next manifest (the stored row out, the new `data` in, same trash state);
  * a move one for the vault it leaves (the stored row out) and one for the vault it enters (the re-encrypted row in),
  * each only when that vault has a manifest. When a vault changed meanwhile (`manifestRaced`) the same sync and checks
  * follow, and the edit is sent again while the item itself is unchanged, at most `MANIFEST_TRIES` sends in all. The
- * returned `manifest` is the item's (new) vault's.
+ * returned `manifest` is the item's (new) vault's. Null: the server had it already.
  */
 async function putItem(
   base: VaultEntry,
-  next: Item,
+  over: (shown: Item) => Item,
   vaultId: string,
-  onBody?: (b: SentBody) => Promise<void>,
-  tries?: OwnTries,
+  onSend?: (s: Sent) => Promise<void>,
+  own?: (e: VaultEntry) => boolean,
 ): Promise<{ enc: EncryptedItem; answer: WriteAnswer; from: string; manifest: ManifestEntry | null } | null> {
   let retried = false;
+  // An edit follows the item: a move of this device's may have arrived without an answer.
+  const stays = vaultId === base.vaultId;
   for (let sends = 1; ; sends++) {
+    const next = over(base.item);
     try {
       const v = vaultFor(vaultId);
       const move = vaultId !== base.vaultId;
@@ -3309,23 +3383,28 @@ async function putItem(
       const after: ManifestRow = { id: base.id, deleted_at: synced?.items.get(base.id)?.deleted_at ?? base.deletedAt ?? null, data: enc.data };
       const left = move ? manifestFor(base.vaultId, vaultFor(base.vaultId).key, [base.id], []) : null;
       const manifest = manifestFor(vaultId, v.key, move ? [] : [base.id], [after]);
-      await onBody?.({ key: enc.key, data: enc.data, key_epoch: v.epoch ?? null });
-      tries?.add(enc.data);
+      await onSend?.({ body: { key: enc.key, data: enc.data, key_epoch: v.epoch ?? null }, base, next });
       const answer = await api<WriteAnswer>(`/items/${base.id}`, { method: "PUT", body: { ...enc, revision: base.revision, ...epochOf(v), ...manifestsOf(left, manifest) } });
       return { enc, answer, from: base.vaultId, manifest };
     } catch (e) {
       const raced = mustCatchUp(e);
-      if (!keyChanged(e) && !revisionConflict(e) && !raced) throw e;
+      const gone = e instanceof ApiError && e.status === 404;
+      if (!keyChanged(e) && !revisionConflict(e) && !raced && !gone) throw e;
       if (raced && sends >= MANIFEST_TRIES) throw triesOver(e);
       await catchUp();
-      const fresh = serverItems.find((x) => x.id === base.id);
-      if (!fresh) throw new Error(ITEM_GONE);
-      if (fresh.deletedAt === base.deletedAt && holds(fresh, next, vaultId)) return null;
-      const own = !!tries?.has(fresh.enc.data) && fresh.deletedAt === base.deletedAt;
-      if (own) next = overOwnTry(next, fresh.item);
-      else if (!sameItem(fresh, base)) throw new Error(CHANGED_ELSEWHERE);
+      const fresh = thereNow(base.id);
+      if (!fresh) throw new ItemChanged("deleted");
+      // Another answer than "not there" for an item that is: said as it is.
+      if (gone) throw e;
+      if (fresh.deletedAt !== base.deletedAt && (fresh.deletedAt === null) !== (base.deletedAt === null)) throw new ItemChanged(fresh.deletedAt === null ? "changed" : "trashed");
+      if (holds(fresh, next, vaultId)) return null;
+      const mine = !!own?.(fresh);
+      if (!mine && !sameContent(fresh, base)) throw new ItemChanged("changed");
+      if (stays) vaultId = fresh.vaultId;
+      // Nothing of this save is missing in what an earlier try of it stored.
+      if (mine && holds(fresh, over(fresh.item), vaultId)) return null;
       if (!raced) {
-        if (retried) throw new Error(keyChanged(e) ? KEY_CHANGED_AGAIN : CHANGED_ELSEWHERE);
+        if (retried) throw keyChanged(e) ? new Error(KEY_CHANGED_AGAIN) : new ItemChanged("changed");
         retried = true;
       }
       base = fresh;
@@ -3334,70 +3413,106 @@ async function putItem(
 }
 
 /**
- * Move an item to the trash, back out of it, or delete it for good (requests without a body). In a vault with a
- * manifest the request names the item's revision and carries the vault's next manifest in its query; when the item or
- * the vault changed meanwhile (409 `revision_conflict` / `manifestRaced`, nothing written) it syncs and is sent again,
- * at most `MANIFEST_TRIES` sends in all, unless the item is gone or already where it should be (null: nothing to do).
- * Vaults without a manifest get the request from before, except that deleting for good names the revision there too:
- * the server deletes a live item as well, so one that was restored on another device must not be deleted from here
- * (`NOT_IN_TRASH`).
+ * Move an item to the trash, back out of it, or delete it for good (requests without a body). The request always names
+ * the item's revision, and in a vault with a manifest it carries the vault's next one in its query. `shown` is the item
+ * as the user saw it: when another device changed it since, nothing is sent and it is `ItemChanged`, so nobody trashes or
+ * deletes what they never saw. A new vault key or an earlier try of this device (`ownTries`) is no change. When the vault
+ * changed meanwhile (`manifestRaced`) it syncs, looks again and is sent again, at most `MANIFEST_TRIES` sends in all. Null: the item is already where it should be, nothing to do.
+ * One that was restored on another device is never deleted for good (`NOT_IN_TRASH`).
  */
 async function changeItemState(
-  id: string,
+  shown: VaultEntry,
   kind: "trash" | "restore" | "purge",
-  /** The offline sender: a 409 `revision_conflict` is thrown (it decides again itself) instead of tried again here. */
+  /** The offline sender: a 409 `revision_conflict` is thrown (it decides again itself) instead of looked into here. */
   once = false,
-): Promise<{ vaultId: string | undefined; answer: WriteAnswer; manifest: ManifestEntry | null } | null> {
+): Promise<{ vaultId: string; answer: WriteAnswer; manifest: ManifestEntry | null } | null> {
+  const { id } = shown;
   const path = kind === "trash" ? `/items/${id}` : kind === "restore" ? `/items/${id}/restore` : `/items/${id}/permanent`;
   const method = kind === "restore" ? "POST" : "DELETE";
   requireWritableServer();
   for (let sends = 1; ; sends++) {
     const row = synced?.items.get(id);
-    const vaultId = row?.vault_id ?? vaultOf(id);
-    const v = state.vaults.find((x) => x.id === vaultId);
+    if (!row) {
+      // Deleted for good on another device: nothing to trash or delete any more, and nothing to restore.
+      if (kind === "restore") throw new ItemChanged("deleted");
+      return null;
+    }
+    const vaultId = row.vault_id;
     let manifest: ManifestEntry | null = null;
     try {
-      if (v && vaultId) {
+      const v = state.vaults.find((x) => x.id === vaultId);
+      if (v) {
         // Only null or not counts for the trash state; the server stamps the time.
-        const after: ManifestRow[] = kind === "purge" ? [] : [{ id, deleted_at: kind === "trash" ? Math.max(1, Math.floor(Date.now() / 1000)) : null, data: row?.data }];
+        const after: ManifestRow[] = kind === "purge" ? [] : [{ id, deleted_at: kind === "trash" ? Math.max(1, nowSeconds()) : null, data: row.data }];
         manifest = manifestFor(vaultId, v.key, [id], after);
       }
-      if (kind === "purge" && row && (row.deleted_at ?? null) === null) throw new Error(NOT_IN_TRASH);
-      const named = row && (manifest || kind === "purge") ? [`revision=${row.revision}`] : [];
-      const params = manifest && row ? [...named, ...manifestQuery(manifest)] : named;
+      const binned = (row.deleted_at ?? null) !== null;
+      if (kind === "purge" && !binned) throw new Error(NOT_IN_TRASH);
+      if (kind !== "purge" && binned === (kind === "trash")) return null;
+      const now = thereNow(id);
+      const same = now ? now.vaultId === shown.vaultId && sameItem(now.item, shown.item) : row.revision === shown.revision;
+      const own = !!now && row.revision !== shown.revision && ownTries(shown, null).includes(markOf(now.enc.data));
+      if (!same && !own) throw new ItemChanged("changed");
+      const params = [`revision=${row.revision}`, ...(manifest ? manifestQuery(manifest) : [])];
       return { vaultId, manifest, answer: await api<WriteAnswer>(withQuery(path, params), { method }) };
     } catch (e) {
-      if (!mustCatchUp(e) && !((manifest || kind === "purge") && revisionConflict(e) && !once)) throw e;
-      if (sends >= MANIFEST_TRIES) throw triesOver(e);
+      const gone = e instanceof ApiError && e.status === 404;
+      if (!mustCatchUp(e) && !(revisionConflict(e) && !once) && !gone) throw e;
+      if (sends >= MANIFEST_TRIES) throw gone || revisionConflict(e) ? e : triesOver(e);
       await catchUp();
-      const fresh = synced?.items.get(id);
-      if (!fresh) return null;
-      if (kind !== "purge" && ((fresh.deleted_at ?? null) !== null) === (kind === "trash")) return null;
     }
   }
 }
 
-export async function trashItem(id: string) {
-  if (!offlineOn()) return sendTrash(id);
-  requireWritableServer();
-  await flightOf(id);
-  const waitAs = () => {
-    const vaultId = changeFor(changes, id)?.vault_id ?? vaultOf(id);
-    if (!vaultId) throw new Error(ITEM_GONE);
-    return queueChange({ kind: "trash", vault_id: vaultId, item_id: id, base_revision: synced?.items.get(id)?.revision ?? null, item: null });
-  };
-  if (changeFor(changes, id) || knownOffline()) return waitAs();
+/** The request for `kind` failed, but it may have arrived: a sync tells. */
+async function doneAfterAll(e: unknown, id: string, kind: "trash" | "restore" | "purge"): Promise<boolean> {
+  if (!mayHaveArrived(e)) return false;
   try {
-    await sendTrash(id);
+    await sync();
+  } catch {
+    return false;
+  }
+  if (state.status !== "unlocked" || !synced) return false;
+  const row = synced.items.get(id);
+  if (kind === "purge") return !row;
+  return !!row && ((row.deleted_at ?? null) !== null) === (kind === "trash");
+}
+
+/**
+ * Move `shown` (the item as the user saw it) to the trash. One that seemed to fail but arrived is done: it is looked up
+ * at once, so that nothing trashes the item a second time after another device restored it.
+ */
+export async function trashItem(shown: VaultEntry) {
+  requireWritableServer();
+  await flightOf(shown.id);
+  const waiting = offlineOn() ? changeFor(changes, shown.id) : undefined;
+  // Shown from a waiting change that was sent meanwhile, it is the item the server has now.
+  const now = thereNow(shown.id);
+  const entry = !waiting && now && now.vaultId === shown.vaultId && now.deletedAt === shown.deletedAt && sameItem(now.item, shown.item) ? now : shown;
+  const waitAs = (sent: boolean) =>
+    queueChange({
+      kind: "trash",
+      vault_id: waiting?.vault_id ?? entry.vaultId,
+      item_id: entry.id,
+      base_revision: entry.enc.key ? entry.revision : null,
+      item: null,
+      earlier: ownTries(entry, null),
+      trash_sent: sent,
+    });
+  if (waiting || (offlineOn() && knownOffline())) return waitAs(false);
+  try {
+    await sendTrash(entry);
   } catch (e) {
-    if (!waitsAfter(failureOf(e))) throw e;
-    noteOffline();
-    await waitAs();
+    if (offlineOn() && waitsAfter(failureOf(e))) {
+      noteOffline();
+      return waitAs(true);
+    }
+    if (!(await doneAfterAll(e, entry.id, "trash"))) throw e;
   }
 }
 
-async function sendTrash(id: string, once = false) {
-  const w = await changeItemState(id, "trash", once);
+async function sendTrash(entry: VaultEntry, once = false) {
+  const w = await changeItemState(entry, "trash", once);
   // The server stamps when it went to the trash, so it is fetched rather than guessed.
   if (w) await settle(w.vaultId, w.answer, undefined, w.manifest);
 }
@@ -3409,26 +3524,63 @@ function requireNoChange(id: string) {
   if (knownOffline()) throw new Error(NEEDS_CONNECTION);
 }
 
-export async function restoreItem(id: string) {
-  requireNoChange(id);
-  const w = await changeItemState(id, "restore");
+/**
+ * Take `shown` out of the trash. While its move to the trash still waits on this device, that is taken back instead, and
+ * what was saved before it waits again; this needs no connection.
+ */
+export async function restoreItem(shown: VaultEntry) {
+  await flightOf(shown.id);
+  const waiting = offlineOn() ? changeFor(changes, shown.id) : undefined;
+  if (waiting?.kind === "trash") {
+    const back = takenBack(waiting, thereNow(shown.id)?.item ?? shown.item);
+    await storeChanges(back ? replaceChange(changes, back) : removeChange(changes, waiting.id));
+    kickSender();
+    // Another device may have moved it to the trash as well: it is out of there only when the server says so.
+    if (!back && !knownOffline()) {
+      try {
+        await sync();
+      } catch {
+        return;
+      }
+      const there = thereNow(shown.id);
+      if (there && there.deletedAt !== null) await sendRestore(there);
+    }
+    return;
+  }
+  requireNoChange(shown.id);
+  try {
+    await sendRestore(shown);
+  } catch (e) {
+    if (!(await doneAfterAll(e, shown.id, "restore"))) throw e;
+  }
+}
+
+async function sendRestore(shown: VaultEntry, once = false) {
+  const w = await changeItemState(shown, "restore", once);
   if (!w) return;
   const { vaultId, answer } = w;
   await settle(
     vaultId,
     answer,
     (vaultSeq) => {
-      const before = synced?.items.get(id);
+      const before = synced?.items.get(shown.id);
       if (!before || before.vault_id !== vaultId || typeof answer?.revision !== "number") return null;
-      return { kind: "upsert", vaultSeq, row: { ...before, deleted_at: null, revision: answer.revision, updated_at: Math.floor(Date.now() / 1000) } };
+      return { kind: "upsert", vaultSeq, row: { ...before, deleted_at: null, revision: answer.revision, updated_at: nowSeconds() } };
     },
     w.manifest,
   );
 }
 
-export async function purgeItem(id: string) {
+/** Delete `shown`, an item in the trash, for good. */
+export async function purgeItem(shown: VaultEntry) {
+  const { id } = shown;
   requireNoChange(id);
-  const w = await changeItemState(id, "purge");
+  let w: Awaited<ReturnType<typeof changeItemState>> = null;
+  try {
+    w = await changeItemState(shown, "purge");
+  } catch (e) {
+    if (!(await doneAfterAll(e, id, "purge"))) throw e;
+  }
   if (!w) return;
   const { vaultId, answer } = w;
   // Deleted for good by this device: its edit counter and any copy kept for it go, however the result is shown.
@@ -3438,7 +3590,7 @@ export async function purgeItem(id: string) {
     revs.forget([id]);
     revs.flush();
   }
-  await settle(vaultId, answer, vaultId ? (vaultSeq) => ({ kind: "remove", id, vaultId, vaultSeq }) : undefined, w.manifest);
+  await settle(vaultId, answer, (vaultSeq) => ({ kind: "remove", id, vaultId, vaultSeq }), w.manifest);
 }
 
 // --------------------------------------------------------- offline changes
@@ -3501,15 +3653,13 @@ async function queueChange(c: Omit<NewChange, "id" | "created_at">): Promise<voi
   if (!account || state.status !== "unlocked") throw new Error(LOCKED);
   const next = mergeChange(changes, { ...c, id: core.newId(), created_at: Date.now() });
   const queued = changeFor(next, c.item_id);
-  if (queued && c.sent) noteAttempt(queued.id, c.sent);
+  if (queued && (c.sent || c.trash_sent)) noteAttempt(queued.id);
   await storeChanges(next);
   kickSender();
 }
 
-function noteAttempt(changeId: string, body: SentBody) {
-  const data = attempts.get(changeId)?.data ?? new Set<string>();
-  attempts.set(changeId, { data: data.add(body.data), at: adoptions });
-}
+/** A request for this change went out: a sync has to say what became of it before the next one. */
+const noteAttempt = (changeId: string) => void attempts.set(changeId, adoptions);
 
 /** The change being sent right now, by item id (a new change to that item waits for it). */
 const flights = new Map<string, Promise<unknown>>();
@@ -3555,13 +3705,24 @@ export function kickSender() {
     });
 }
 
+/** Until the sender has done what it can for now (the tests wait for it). */
+export async function senderIdle(): Promise<void> {
+  while (sendRun) await sendRun;
+}
+
 async function sendWaiting() {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   const gen = generation;
   for (const { id } of [...changes.changes]) {
     if (gen !== generation || state.status !== "unlocked") return;
     const c = changes.changes.find((x) => x.id === id);
-    if (!c || c.state === "conflict") continue;
+    if (!c) continue;
+    if (c.state === "conflict") {
+      // Nothing is sent before the user decides. Nothing is left to ask once the server says what the change does.
+      const row = serverRow(c.item_id);
+      if (state.vaults.some((v) => v.id === (row?.vault_id ?? c.vault_id)) && decideSend(c, row, thereNow(c.item_id)?.item ?? null).step === "done") await storeChanges(removeChange(changes, c.id));
+      continue;
+    }
     if (c.state === "held" && (heldSeen.get(c.id) ?? -1) >= checkedSyncs) continue;
     senderSyncs++;
     const flight: Promise<"offline" | "next"> = sendOne(c.id, gen).finally(() => {
@@ -3606,9 +3767,10 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
     attempts.delete(changeId);
     if (current()) await storeChanges(removeChange(changes, changeId));
   };
-  const keepSent = async (body: SentBody) => {
-    noteAttempt(changeId, body);
-    await update({ sent: body });
+  const keepSent = async ({ body }: Sent) => {
+    noteAttempt(changeId);
+    const c = current();
+    if (c) await storeChanges(replaceChange(changes, sending(c, body)));
   };
   let decisions = 0;
   let races = 0;
@@ -3619,7 +3781,7 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
     // An earlier try got no answer and may be stored: the server's copy says so before anything is sent again (another
     // try is encrypted afresh, so the server would take it for another item, or another device's change).
     const tried = attempts.get(changeId);
-    if (tried && tried.at >= adoptions) {
+    if (tried !== undefined && tried >= adoptions) {
       try {
         await senderSync();
       } catch (s) {
@@ -3627,10 +3789,11 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
         throw s;
       }
       // Nothing was taken over (a sync that raced with another write): later.
-      if (tried.at >= adoptions) return "offline";
+      if (tried >= adoptions) return "offline";
       continue;
     }
-    let c: OfflineChange = now;
+    // A file to list in its item follows it to another vault.
+    const c: OfflineChange = now.files_only ? { ...now, vault_id: serverRow(now.item_id)?.vault_id ?? now.vault_id } : now;
     // Never into a vault this sync didn't check and open, one that has a warning, or one this account can't write.
     const v = state.vaults.find((x) => x.id === c.vault_id);
     // Refused by signed sharing or waiting for consent: a warning, not gone.
@@ -3641,17 +3804,19 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
       await hold(held);
       return "next";
     }
-    let row = serverRow(c.item_id);
-    // In another vault now (moved on another device): changed elsewhere for an edit or trash.
-    if (row && row.vault_id !== c.vault_id && c.kind !== "create") {
+    const row = serverRow(c.item_id);
+    const base = row ? thereNow(c.item_id) : undefined;
+    const step = decideSend(c, row, base?.item ?? null);
+    // In another vault now (moved on another device): changed elsewhere, unless nothing is left to send.
+    if (row && row.vault_id !== c.vault_id && step.step !== "done" && step.step !== "new-id") {
       await conflict("moved");
       return "next";
     }
-    if (row && row.vault_id !== c.vault_id) row = { ...row, data: "" };
-    // One that arrived late, after another was sent: it is this change's all the same.
-    if (row?.data && c.sent && tried?.data.has(row.data)) c = { ...c, sent: { ...c.sent, data: row.data } };
-    const stored = row ? (serverItems.find((x) => x.id === c.item_id)?.item ?? null) : null;
-    const step = decideSend(c, row, stored);
+    // Never sent over (or trashed as) an item this device can't open.
+    if (row && !base && !["done", "conflict", "new-id"].includes(step.step)) {
+      await hold("This item can't be opened on this device, so your change can't be sent.");
+      return "next";
+    }
     try {
       switch (step.step) {
         case "done":
@@ -3667,21 +3832,35 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
             return "next";
           }
           renamed = true;
-          await update({ item_id: core.newId(), sent: null });
+          await update({ item_id: core.newId(), sent: null, earlier: undefined });
           continue;
         case "post":
           requireWritableServer();
           await postItem(c.vault_id, c.item as Item, c.item_id, keepSent, false);
           break;
-        case "put": {
-          const base = serverItems.find((x) => x.id === c.item_id);
-          if (!base || base.revision !== step.revision) throw new Error("This item can't be opened on this device, so your change can't be sent.");
-          await saveOver(base, c.item as Item, c.vault_id, keepSent);
+        case "put":
+          await saveOver(base!, (shown) => itemToSend(c, shown, nowSeconds(), row!.revision === c.base_revision), c.vault_id, keepSent);
           break;
-        }
+        case "restore":
+          // Once only: found in the trash again after this, it is another device's.
+          await update({ trash_sent: false });
+          noteAttempt(changeId);
+          await sendRestore(base!, true);
+          continue;
         case "trash":
-          await sendTrash(c.item_id, true);
+          // Known from now on, also when no answer comes.
+          await update({ base_revision: step.revision, trash_sent: true });
+          noteAttempt(changeId);
+          await sendTrash(base!, true);
           break;
+      }
+      const left = current();
+      if (c.kind === "trash" && c.item && left) {
+        // What was saved before the trash is there: only the trash is left, over what was just sent.
+        const there = serverRow(c.item_id);
+        await update({ item: null, files: undefined, base_revision: there && there.data === left.sent?.data ? there.revision : left.base_revision });
+        attempts.delete(changeId);
+        continue;
       }
       // Sent. A change merged into it meanwhile can't be (a new change to an item waits for its flight).
       await done();
@@ -3690,7 +3869,7 @@ async function sendOne(changeId: string, gen: number): Promise<"offline" | "next
       if (gen !== generation) return "next";
       const kind = classifyFailure(failureOf(e));
       if (kind === "offline") return "offline";
-      if (kind === "revision" || kind === "exists" || (e instanceof Error && (e.message === CHANGED_ELSEWHERE || e.message === ITEM_GONE))) {
+      if (kind === "revision" || kind === "exists" || e instanceof ItemChanged) {
         // Sync and decide again (a create whose id exists: done if it holds what was sent, else a new id).
         if (++decisions >= MAX_TRIES && kind !== "exists") {
           await conflict(serverRow(c.item_id) ? "changed" : "deleted");
@@ -3781,7 +3960,6 @@ export function conflictView(itemId: string): ConflictView | null {
   if (!change || change.state !== "conflict") return null;
   const row = serverRow(change.item_id);
   const kind = conflictKind(change, row);
-  if (!kind) return null;
   const moved = !!row && row.vault_id !== change.vault_id;
   return { change, kind, moved, other: row ? (serverItems.find((x) => x.id === change.item_id) ?? null) : null };
 }
@@ -3791,7 +3969,7 @@ export async function resolveChange(itemId: string, answer: Resolution): Promise
   const c = changeFor(changes, itemId);
   if (!c) return;
   const stored = serverItems.find((x) => x.id === itemId)?.item ?? null;
-  const next = resolveConflict(changes, c.id, answer, serverRow(itemId), core.newId(), stored);
+  const next = resolveConflict(changes, c.id, answer, serverRow(itemId), core.newId(), stored, nowSeconds());
   heldSeen.delete(c.id);
   await storeChanges(next);
   kickSender();

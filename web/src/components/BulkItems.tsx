@@ -61,6 +61,8 @@ export function BulkDialog({
   const [result, setResult] = useState<{ r: BulkResult; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
+  // The items as they were when the user was asked: one changed on another device since isn't trashed or deleted unseen.
+  const shown = useRef(getState().items);
   const stop = useRef(false);
   const gone = useRef(false);
   // Gone from the screen (locked, signed out): nothing more is changed behind the user's back.
@@ -80,7 +82,9 @@ export function BulkDialog({
     setRun({ ids: all, tried: 0 });
     const release = holdPage();
     try {
-      const r = await runBulk(all, act(), { progress: (tried) => setRun({ ids: all, tried }), stopped: () => stop.current });
+      const r = await runBulk(all, act(), { progress: (tried) => setRun({ ids: all, tried }), stopped: () => stop.current, shown: new Map(shown.current.map((e) => [e.id, e])) });
+      // The answer says which ones changed: trying those again is about them as they are now.
+      shown.current = getState().items;
       const complete = r.done.length === all.length;
       if (gone.current) {
         // Back or a lock took the dialog away: still say what was done.

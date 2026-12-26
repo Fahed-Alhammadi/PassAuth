@@ -16,7 +16,7 @@ import * as core from "../wasm/passauth_core";
 import { toast } from "../components/ui";
 import { ApiError, BusyError, UnreachableError, api, friendlyError, getTokens, hasErrorCode, isBusy, isOutOfStorage, renewSession, renewalError } from "./api";
 import { MANIFEST_HELD, manifestRaced } from "./manifest";
-import { addAttachments, cleanFileName, readStoredAttachments, removeAttachment as withoutAttachment, type StoredAttachment } from "./attachments";
+import { addAttachments, cleanFileName, readAttachments, readStoredAttachments, removeAttachment as withoutAttachment, sameId, type StoredAttachment } from "./attachments";
 import { clientId, getDesktop, isDesktop } from "./platform";
 import { server, type NativeAnswer, type NativeTransfers } from "./server";
 import {
@@ -32,7 +32,7 @@ import {
   type UploadBody,
   type UploadSteps,
 } from "./transfer";
-import type { Attachment } from "./types";
+import type { Attachment, Item } from "./types";
 import { getState, onVaultChange, sync, updateItem } from "./vault";
 
 /** Whether this app can move files: a browser can, and the desktop app once it is connected (its native client). */
@@ -454,9 +454,11 @@ const retrySave = (e: unknown) =>
   e instanceof ApiError ? e.status === 409 || e.status === 429 || (e.status >= 500 && !isOutOfStorage(e)) || manifestRaced(e) : !(e instanceof Error && e.message === MANIFEST_HELD);
 
 /** Save the item with `att` added to its list, starting from the item as last synced each try. */
-async function listInItem(itemId: string, att: Attachment): Promise<void> {
+export async function listInItem(itemId: string, att: Attachment): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     const entry = currentEntry(itemId);
+    // An earlier try arrived, only its answer got lost.
+    if (attempt > 1 && lists(entry.item, att.id)) return;
     try {
       await updateItem(entry, addAttachments(entry.item, [att]));
       return;
@@ -468,10 +470,32 @@ async function listInItem(itemId: string, att: Attachment): Promise<void> {
   }
 }
 
+const lists = (item: Item, id: string) => readAttachments(item).some((a) => sameId(a.id, id));
+
+/**
+ * The item couldn't be saved with the file. Whether it lists it all the same (the answer got lost) is only known from a
+ * sync: true. False: nobody could open the file, so it is deleted again. While nobody knows, it stays on the server.
+ */
+export async function listedAfterAll(itemId: string, attachmentId: string): Promise<boolean> {
+  try {
+    await sync();
+  } catch {
+    return false;
+  }
+  const s = getState();
+  if (s.status !== "unlocked") return false;
+  const entry = s.items.find((x) => x.id === itemId);
+  if (entry && lists(entry.item, attachmentId)) return true;
+  await deleteStored(attachmentId).catch(() => {});
+  return false;
+}
+
 /** Remove a file: the item is saved without it first, then the server deletes the file (a file already gone is fine). */
 export async function removeAttachment(itemId: string, attachmentId: string): Promise<void> {
   const entry = currentEntry(itemId);
   await updateItem(entry, withoutAttachment(entry.item, attachmentId));
+  // While that change waits, the item may still keep the file (another version is chosen, the change is discarded).
+  if (getState().offlineChanges.some((c) => c.item_id === itemId)) return;
   await deleteStored(attachmentId).catch(() => {});
 }
 
@@ -579,9 +603,7 @@ async function runUpload(key: string, file: File) {
     try {
       await listInItem(task.itemId, att);
     } catch (e) {
-      // The item doesn't list the file, so nobody could open it: delete it again.
-      await deleteStored(att.id).catch(() => {});
-      throw e;
+      if (!(await listedAfterAll(task.itemId, att.id))) throw e;
     }
     dropTask(key);
     toast(`"${task.name}" attached`);

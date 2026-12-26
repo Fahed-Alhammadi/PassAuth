@@ -8,8 +8,8 @@ import { NOT_IN_TRASH } from "./trash";
 import { isTrashed, type VaultEntry } from "./types";
 import { getState, purgeItem, restoreItem, trashItem, updateItem } from "./vault";
 
-/** The change to one item, given the item as it is now. */
-export type ItemAction = (entry: VaultEntry) => Promise<void>;
+/** The change to one item, given the item as it is now and as it was when the user was asked. */
+export type ItemAction = (entry: VaultEntry, shown: VaultEntry) => Promise<void>;
 
 export interface BulkResult {
   /** Ids of the items changed (or that already were as asked). */
@@ -24,7 +24,12 @@ export interface BulkResult {
 export const GONE = "It is no longer in your vault.";
 const LOCKED = "PassAuth was locked.";
 
-export async function runBulk(ids: readonly string[], act: ItemAction, o: { progress?: (tried: number) => void; stopped?: () => boolean } = {}): Promise<BulkResult> {
+/** `shown`: the items as they were when the user was asked (default: as they are now). */
+export async function runBulk(
+  ids: readonly string[],
+  act: ItemAction,
+  o: { progress?: (tried: number) => void; stopped?: () => boolean; shown?: ReadonlyMap<string, VaultEntry> } = {},
+): Promise<BulkResult> {
   const r: BulkResult = { done: [], failed: [], left: [], ended: null };
   for (const [n, id] of ids.entries()) {
     const locked = getState().status !== "unlocked";
@@ -33,7 +38,7 @@ export async function runBulk(ids: readonly string[], act: ItemAction, o: { prog
     const entry = getState().items.find((e) => e.id === id);
     try {
       if (!entry) throw new Error(GONE);
-      await act(entry);
+      await act(entry, o.shown?.get(id) ?? entry);
       r.done.push(id);
     } catch (e) {
       if (e instanceof UnreachableError) return { ...r, left: ids.slice(n), ended: errorMessage(e) };
@@ -44,21 +49,21 @@ export async function runBulk(ids: readonly string[], act: ItemAction, o: { prog
   return r;
 }
 
-export const toTrash: ItemAction = async (e) => {
-  if (!isTrashed(e)) await trashItem(e.id);
+export const toTrash: ItemAction = async (e, shown) => {
+  if (!isTrashed(e)) await trashItem(shown);
 };
-export const outOfTrash: ItemAction = async (e) => {
-  if (isTrashed(e)) await restoreItem(e.id);
+export const outOfTrash: ItemAction = async (e, shown) => {
+  if (isTrashed(e)) await restoreItem(shown);
 };
 /** Only what is still in the trash: an item someone restored meanwhile is never deleted (`purgeItem` asks the server too). */
-export const forGood: ItemAction = async (e) => {
+export const forGood: ItemAction = async (e, shown) => {
   if (!isTrashed(e)) throw new Error(NOT_IN_TRASH);
-  await purgeItem(e.id);
+  await purgeItem(shown);
 };
 export const toVault =
   (vaultId: string): ItemAction =>
-  async (e) => {
-    if (e.vaultId !== vaultId) await updateItem(e, e.item, vaultId);
+  async (e, shown) => {
+    if (e.vaultId !== vaultId) await updateItem(shown, shown.item, vaultId);
   };
 /** null: out of its folder. */
 export const toFolder =

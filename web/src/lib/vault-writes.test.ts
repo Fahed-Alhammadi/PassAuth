@@ -55,6 +55,7 @@ vi.stubGlobal("localStorage", {
 import { ApiError, UnreachableError } from "./api";
 import { RETRY_EVERY_MS } from "./offline-changes";
 import { registerDesktop, type DesktopHooks } from "./platform";
+import { ItemChanged } from "./trash";
 import { emptyItem, type Item } from "./types";
 import { createItem, defaultVaultId, discardChange, getState, login, logout, newItemId, register, restoreItem, sync, trashItem, updateItem, type OwnTries } from "./vault";
 
@@ -150,6 +151,9 @@ async function elsewhere(id: string, over: Partial<Item>) {
   rows.set(id, { ...rows.get(id)!, item_key: enc.key, data: enc.data, revision: ++world.revision });
 }
 
+/** The item as the user sees it now. */
+const shown = (id: string) => getState().items.find((e) => e.id === id)!;
+
 beforeAll(() => loadCore());
 afterAll(() => vi.unstubAllGlobals());
 
@@ -200,18 +204,29 @@ describe("the web vault: a save whose answer got lost", () => {
     expect(entry(id).item.password_history.map((p) => p.password).sort()).toEqual(["first", "second"]);
   });
 
-  it("another device's change after the lost answer is still one, and so is another editor's", async () => {
+  it("another device's change after the lost answer is still one", async () => {
     const id = await createItem(defaultVaultId(), loginItem("first"));
     const base = entry(id);
     const tries: OwnTries = new Set();
     writes = [{ lost: true }];
     await expect(updateItem(base, loginItem("second"), base.vaultId, tries)).rejects.toBeInstanceOf(UnreachableError);
-    // Not this editor's own try: nothing is overwritten unseen.
-    await expect(updateItem(base, loginItem("third"), base.vaultId)).rejects.toThrow(/changed/);
     await sync();
     await elsewhere(id, { notes: "from the phone" });
     await expect(updateItem(base, loginItem("third"), base.vaultId, tries)).rejects.toThrow(/changed/);
     expect(entry(id).item.notes).toBe("from the phone");
+  });
+
+  it("another save here goes on top of the lost one, unless it would take something of it back unseen", async () => {
+    const id = await createItem(defaultVaultId(), loginItem("first"));
+    const base = entry(id);
+    writes = [{ lost: true }];
+    await expect(updateItem(base, loginItem("second"), base.vaultId, new Set())).rejects.toBeInstanceOf(UnreachableError);
+    // A star on the item as it was still shown would bring "first" back.
+    await expect(updateItem(base, { ...base.item, favorite: true })).rejects.toBeInstanceOf(ItemChanged);
+    expect(entry(id).item.login?.password).toBe("second");
+    await updateItem(base, loginItem("third"));
+    expect(entry(id).item.login?.password).toBe("third");
+    expect(entry(id).item.password_history.map((p) => p.password).sort()).toEqual(["first", "second"]);
   });
 
   it("a new item saved again under its id is there once, with what was typed last", async () => {
@@ -227,7 +242,7 @@ describe("the web vault: a save whose answer got lost", () => {
     for (const error of [new UnreachableError(), new UnreachableError(503), new ApiError(500, "internal", "no")]) {
       writes = [{ error }, { error }, { error }];
       await expect(updateItem(entry(id), loginItem("second"))).rejects.toBe(error);
-      await expect(trashItem(id)).rejects.toBe(error);
+      await expect(trashItem(shown(id))).rejects.toBe(error);
       await expect(createItem(defaultVaultId(), loginItem("x"))).rejects.toBe(error);
     }
     expect(getState().offlineChanges).toEqual([]);
@@ -304,12 +319,12 @@ describe("the desktop app: a change the server didn't take", () => {
   it("once nothing waits any more, Restore isn't refused as offline", async () => {
     const id = await createItem(defaultVaultId(), loginItem("first"));
     const other = await createItem(defaultVaultId(), loginItem("x"));
-    await trashItem(other);
+    await trashItem(shown(other));
     writes = [{ error: new UnreachableError() }, { error: new UnreachableError() }];
     await updateItem(entry(id), loginItem("second"));
     await settled();
     await discardChange(id);
-    await restoreItem(other);
+    await restoreItem(shown(other));
     expect(entry(other).deletedAt).toBeNull();
   });
 
