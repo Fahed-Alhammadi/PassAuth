@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -247,7 +248,9 @@ class LostAnswerTest {
             refuseAnswers(false)
             if (offline) repo.networkAvailable = { false }
             val saved = runCatching { repo.updateItem(opened, typed(opened, "mine").copy(favorite = true)) }
-            if (offline) askedAfterSync(1, what) else assertTrue(what, saved.exceptionOrNull() is ConflictException)
+            // This phone has seen the other version, so it asks at once, also without a connection.
+            assertTrue(what, saved.exceptionOrNull() is ConflictException)
+            assertNull(what, repo.vault.value!!.changes.of(id))
             assertEquals(what, "Theirs", server.item(a, account, id)!!.name)
         }
     }

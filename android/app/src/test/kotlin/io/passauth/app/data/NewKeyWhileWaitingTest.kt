@@ -19,6 +19,7 @@ import org.junit.Test
 /**
  * A vault gets a new key while changes wait on this phone or a form is open: every item is encrypted again under another
  * revision, by this phone or another one. That isn't a change anyone made, so nothing is asked and nothing gets lost.
+ * Also: a screen that shows an older state than the list or the copy, without a connection.
  */
 class NewKeyWhileWaitingTest {
     private val server = FakeVaultServer()
@@ -224,6 +225,107 @@ class NewKeyWhileWaitingTest {
             assertEquals("synced $synced, failed before $failedBefore", "mine again", at.login!!.password)
             assertTrue(at.passwordHistory.any { it.password == "old" })
             assertNull(repo.vault.value!!.changes.of(id))
+        }
+    }
+
+    /** Shown while a change waited, which was sent since; without a connection again, the next change starts from what was sent. */
+    @Test
+    fun aScreenFromBeforeTheChangeWasSentIsNoQuestion() = phone.run {
+        start()
+        for (new in listOf(true, false)) for (second in listOf("edit", "star", "trash", "keep mine")) for (lost in listOf(false, true)) {
+            if (lost && second != "trash") continue
+            val what = "new $new, $second, lost $lost"
+            val id = newId()
+            if (!new) {
+                server.elsewhere(alex, keys, id, login("Item", "old"))
+                repo.sync()
+            }
+            repo.networkAvailable = { false }
+            if (new) repo.createItem(login("Item", "mine"), null, id) else repo.vault.value!!.get(id)!!.let { repo.updateItem(it, edited(it, "mine")) }
+            val shown = repo.vault.value!!.get(id)!!
+            repo.networkAvailable = { true }
+            repo.sync()
+            until("$what: sent") { repo.vault.value!!.changes.changes.isEmpty() }
+            repo.networkAvailable = { lost }
+            // Or the request itself gets no answer and never arrived.
+            if (lost) server.on = { m, _ -> if (m == "DELETE") throw IOException("gone") }
+            when (second) {
+                "edit" -> repo.updateItem(shown, edited(shown, "mine again"))
+                "star" -> repo.setFavorite(shown, true)
+                "trash" -> repo.trashItem(shown)
+                else -> assertTrue(repo.overwriteItem(id, edited(shown, "mine again")))
+            }
+            server.on = { _, _ -> }
+            assertEquals(what, 1, repo.vault.value!!.changes.changes.size)
+            repo.networkAvailable = { true }
+            repo.sync()
+            until("$what: sent or asked") { repo.vault.value!!.changes.changes.none { it.state == ChangeState.Waiting } }
+            assertNull(what, repo.vault.value!!.changes.of(id))
+            val at = server.item(alex, keys, id)!!
+            assertEquals(what, if (second == "edit" || second == "keep mine") "mine again" else "mine", at.login!!.password)
+            assertEquals(what, second == "star", at.favorite)
+            assertEquals(what, second == "trash", alex.items.getValue(id)["deleted_at"] != JsonNull)
+        }
+    }
+
+    /** Autofill saved a password while the form was open: one question, and "Keep my version" is the answer to it. */
+    @Test
+    fun keepingAFormOverWhatAutofillSavedAsksOnce() = phone.run {
+        start()
+        // The server may answer although the phone says there is no network (a VPN, a server on this device).
+        for (reachable in listOf(true, false)) repeat(3) { n ->
+            val id = newId()
+            server.elsewhere(alex, keys, id, login("Item", "old"))
+            repo.sync()
+            repo.networkAvailable = { false }
+            if (!reachable) server.on = { _, _ -> throw IOException("offline") }
+            val form = repo.vault.value!!.get(id)!!
+            repo.updateItem(form, edited(form, "autofill"))
+            try {
+                repo.updateItem(form, edited(form, "mine"))
+                fail("asks")
+            } catch (_: ConflictException) {
+            }
+            assertTrue(repo.overwriteItem(id, edited(form, "mine")))
+            // Another sync at once, as live sync makes them.
+            if (n > 0) repeat(n) { runCatching { repo.sync() } }
+            server.on = { _, _ -> }
+            repo.networkAvailable = { true }
+            repo.sync()
+            until("sent or asked") { repo.vault.value!!.changes.changes.none { it.state == ChangeState.Waiting } }
+            assertNull("reachable $reachable, $n", repo.vault.value!!.changes.of(id))
+            val at = server.item(alex, keys, id)!!
+            assertEquals("mine", at.login!!.password)
+            assertEquals(listOf("autofill", "old"), at.passwordHistory.map { it.password })
+        }
+    }
+
+    /** Another version that this phone has seen already is asked about at once, also without a connection, and never saved over later. */
+    @Test
+    fun aFormOverAVersionSeenSinceAsksAtOnceOffline() = phone.run {
+        start()
+        for (byAutofill in listOf(true, false)) for (trash in listOf(false, true)) {
+            val id = newId()
+            server.elsewhere(alex, keys, id, login("Item", "old"))
+            repo.sync()
+            val form = repo.vault.value!!.get(id)!!
+            if (byAutofill) repo.updateItem(form, edited(form, "other")) else server.elsewhere(alex, keys, id, login("Item", "other"))
+            repo.sync()
+            repo.networkAvailable = { false }
+            try {
+                if (trash) repo.trashItem(form) else repo.updateItem(form, edited(form, "mine"))
+                fail("asks")
+            } catch (_: ConflictException) {
+            }
+            assertNull(repo.vault.value!!.changes.of(id))
+            if (!trash) assertTrue(repo.overwriteItem(id, edited(form, "mine")))
+            repo.networkAvailable = { true }
+            repo.sync()
+            until("sent or asked") { repo.vault.value!!.changes.changes.none { it.state == ChangeState.Waiting } }
+            assertNull(repo.vault.value!!.changes.of(id))
+            val at = server.item(alex, keys, id)!!
+            assertEquals(if (trash) "other" else "mine", at.login!!.password)
+            if (!trash) assertEquals("other", at.passwordHistory.first().password)
         }
     }
 
