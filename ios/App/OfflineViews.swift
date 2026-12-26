@@ -186,7 +186,7 @@ struct OfflineConflictSheet: View {
         let kind = OfflineQueue.conflictKind(c, serverHasItem: other != nil, trashed: other?.deletedAt != nil)
         // A trash carries no item: the sheet shows the other device's version alone; an edit of
         // a deleted or trashed item shows this device's alone.
-        let mine = c.kind == .trash ? other?.item : c.decodedItem
+        let mine = kind == .trash ? other?.item : c.decodedItem
         let all = OfflineQueue.compare(mine: mine, theirs: kind == .trash || kind == .trashed ? mine : other?.item)
         // Two versions: only where they differ, so the answers below stay in sight.
         let differing = kind == .changed ? all.filter(\.differs) : []

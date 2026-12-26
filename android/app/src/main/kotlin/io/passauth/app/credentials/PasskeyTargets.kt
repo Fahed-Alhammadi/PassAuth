@@ -82,6 +82,8 @@ object PasskeyTargets {
     fun plan(vault: VaultData, p: Passkey, host: String, target: String): Plan {
         val e = if (target == NEW_LOGIN) null else saveTargets(vault, host, p.rpId, "").firstOrNull { it.id == target }?.entry
         val l = e?.item?.login
+        // There already: an earlier try whose answer got lost.
+        if (e != null && l != null && l.passkeys.any { it.credentialId == p.credentialId }) return Plan.Attach(e, e.item)
         if (e != null && l != null) return Plan.Attach(e, e.item.copy(login = l.copy(passkeys = l.passkeys + p)))
         return Plan.Create(
             Item(

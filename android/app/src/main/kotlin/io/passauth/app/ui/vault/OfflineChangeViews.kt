@@ -123,9 +123,11 @@ fun ConflictSheet(ctx: UiCtx, itemId: String, close: () -> Unit) {
     }
     val c = view.change
     val deleted = view.theirs == null || c.reason == OfflineChanges.DELETED
+    // What was typed before the trash, of an item another device trashed or deleted: the same question as for an edit.
+    val trash = c.kind == ChangeKind.Trash && !(deleted && c.item != null)
     data class Option(val choice: ConflictChoice, val title: String, val detail: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
     val options = when {
-        c.kind == ChangeKind.Trash -> listOf(
+        trash -> listOf(
             Option(ConflictChoice.Mine, "Move to trash anyway", "The other device's changes go to the trash with it.", Icons.Outlined.Delete),
             Option(ConflictChoice.Other, "Keep the other", "The item stays as the other device saved it.", Icons.Outlined.Devices),
         )
@@ -145,7 +147,7 @@ fun ConflictSheet(ctx: UiCtx, itemId: String, close: () -> Unit) {
     var show by remember { mutableStateOf(false) }
     DecisionSheet(
         onDismiss = close,
-        title = if (deleted && c.kind != ChangeKind.Trash) "Deleted on another device" else OfflineChanges.CONFLICT,
+        title = if (deleted && !trash) "Deleted on another device" else OfflineChanges.CONFLICT,
         subtitle = (view.mine ?: view.theirs)?.name?.ifEmpty { "Untitled" },
         tile = { Tile(icon = Icons.Outlined.Sync) },
         error = error,
@@ -184,9 +186,9 @@ fun ConflictSheet(ctx: UiCtx, itemId: String, close: () -> Unit) {
                     DiffRow(r.label, r.mine, r.theirs, r.differs, r.secret && !show)
                 }
             }
-        } else if (deleted && c.kind == ChangeKind.Edit) {
+        } else if (deleted && c.kind != ChangeKind.Create && !trash) {
             PromptText("Someone deleted this item on another device after you changed it here.")
-        } else if (c.kind == ChangeKind.Trash) {
+        } else if (trash) {
             PromptText("Someone changed this item on another device after you moved it to the trash here.")
         }
         GroupCard {

@@ -95,12 +95,56 @@ final class OfflineChangesTests: XCTestCase {
         let out = try OfflineQueue.merge([change(.edit, base: 3)], change(.trash, base: 9, at: 2))
         XCTAssertEqual(out[0].kind, .trash)
         XCTAssertEqual(out[0].baseRevision, 3)
-        XCTAssertNil(out[0].item)
+        XCTAssertEqual(out[0].decodedItem?.name, "A", "what was saved before goes to the trash with it")
     }
 
-    func testCreateThenTrashRemovesTheChange() throws {
-        let out = try OfflineQueue.merge([change(.create), change(.edit, item: "other")], change(.trash, at: 2))
-        XCTAssertEqual(out.map(\.itemId), ["other"], "nothing reaches the server")
+    /// It can be restored from the trash, here and after it was sent.
+    func testCreateThenTrashIsATrashOfTheNewItem() throws {
+        let c = try XCTUnwrap(try OfflineQueue.merge([change(.create)], change(.trash, at: 2)).first)
+        XCTAssertEqual(c.kind, .trash)
+        XCTAssertEqual(OfflineQueue.decide(c, row: nil, hold: nil), .post)
+        XCTAssertEqual(OfflineQueue.overlay(VaultData(), [c]).trash.map(\.item.name), ["A"])
+        XCTAssertEqual(OfflineQueue.restored(c, shown: nil)?.kind, .create)
+    }
+
+    /// What was saved here before the trash goes first; when that can't be, it is asked about.
+    func testTrashWithSomethingUnsent() throws {
+        var c = change(.trash, base: 3, sent: OfflineSent(key: "k", data: "D", keyEpoch: nil))
+        c.item = item("A")
+        func row(_ revision: Int64, _ data: String = "X", trashed: Bool = false) -> OfflineServerRow { OfflineServerRow(revision: revision, data: data, trashed: trashed) }
+        XCTAssertEqual(OfflineQueue.decide(c, row: row(3), hold: nil), .edit(revision: 3))
+        XCTAssertEqual(OfflineQueue.decide(c, row: row(4, "D"), hold: nil), .edit(revision: 4))
+        XCTAssertEqual(OfflineQueue.decide(c, row: row(4, "D"), hold: nil, holds: true), .trash(revision: 4))
+        XCTAssertEqual(OfflineQueue.decide(c, row: row(4), hold: nil), .conflict(.trash))
+        XCTAssertEqual(OfflineQueue.decide(c, row: row(4, trashed: true), hold: nil), .conflict(.trashed))
+        XCTAssertEqual(OfflineQueue.decide(c, row: row(4, trashed: true), hold: nil, holds: true), .done)
+        XCTAssertEqual(OfflineQueue.decide(c, row: nil, hold: nil), .conflict(.deleted))
+        XCTAssertEqual(OfflineQueue.conflictKind(c, serverHasItem: true), .trash)
+        XCTAssertEqual(OfflineQueue.conflictKind(c, serverHasItem: true, trashed: true), .trashed)
+        XCTAssertEqual(OfflineQueue.conflictKind(c, serverHasItem: false), .deleted)
+        XCTAssertEqual(OfflineQueue.restored(c, shown: nil)?.kind, .edit)
+    }
+
+    /// The trash may have arrived: restored elsewhere since, it asks; restored here, the next sync asks.
+    func testATrashThatWentOut() throws {
+        var c = change(.trash, base: 3, sent: OfflineSent(key: "k", data: "D", keyEpoch: nil))
+        XCTAssertNil(OfflineQueue.restored(c, shown: c.decodedItem), "never sent: nothing is left to send")
+        c.trashSent = true
+        XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 3, data: "D", trashed: false), hold: nil), .trash(revision: 3))
+        XCTAssertEqual(OfflineQueue.decide(c, row: OfflineServerRow(revision: 6, data: "D", trashed: false), hold: nil), .conflict(.trash))
+        let shown = try ItemCodec.decode(item("A").text)
+        let back = try XCTUnwrap(OfflineQueue.restored(c, shown: shown))
+        XCTAssertEqual(OfflineQueue.decide(back, row: OfflineServerRow(revision: 4, data: "D", trashed: true), hold: nil), .conflict(.trashed))
+        XCTAssertEqual(OfflineQueue.decide(back, row: OfflineServerRow(revision: 3, data: "D", trashed: false), hold: nil, holds: true), .done)
+        let list = try OfflineChangeList.decode(OfflineChangeList(changes: [back]).encoded())
+        XCTAssertEqual(list.changes, [back])
+    }
+
+    func testTheQuestionNamesAFileOnlyThisVersionHas() throws {
+        let theirs = try ItemCodec.decode(item("A").text)
+        let mine = AttachmentList.add(theirs, [Attachment(id: "11111111-1111-4111-8111-111111111111", name: "scan.pdf", size: 1, key: "k")])
+        XCTAssertEqual(OfflineQueue.compare(mine: mine, theirs: theirs).last?.mine, "scan.pdf")
+        XCTAssertFalse(OfflineQueue.compare(mine: theirs, theirs: mine).contains { $0.label == "Attached files" })
     }
 
     func testSentCreateThenTrashBecomesTrashWithoutBase() throws {
@@ -110,7 +154,6 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertEqual(out[0].kind, .trash)
         XCTAssertNil(out[0].baseRevision)
         XCTAssertEqual(out[0].sent, sent)
-        XCTAssertNil(out[0].item)
     }
 
     /// A create that was told to have failed before it waited may be there as well.

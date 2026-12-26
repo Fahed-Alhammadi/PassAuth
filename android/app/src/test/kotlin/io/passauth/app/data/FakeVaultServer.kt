@@ -332,9 +332,9 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
         return buildJsonObject { put("revision", revision); put("vault_seq", a.seq) }
     }
 
-    /** Another device puts [item] in place of the row [id] (or adds it), or moves it in or out of the trash. */
-    fun elsewhere(a: ServerAccount, account: Account, id: String, item: Item? = null, trashed: Boolean = false) = synchronized(this) {
-        val v = a.vaults.first()
+    /** Another device puts [item] in place of the row [id] (or adds it; [to]: in that vault), or moves it in or out of the trash. */
+    fun elsewhere(a: ServerAccount, account: Account, id: String, item: Item? = null, trashed: Boolean = false, to: String? = null) = synchronized(this) {
+        val v = vaultOf(a, to ?: a.items[id]?.str("vault_id"))
         if (item != null) {
             val key = account.openVaultKey(v.str("id"), v.str("wrapped_key"), "account", 0u, true)
             val enc = key.encryptItem(ItemCodec.encode(item), id, v.str("id"))
@@ -345,9 +345,11 @@ class FakeVaultServer(val url: String = "https://vault.example.com") : Intercept
         }
     }
 
+    private fun vaultOf(a: ServerAccount, id: String?) = a.vaults.firstOrNull { it.str("id") == id } ?: a.vaults.first()
+
     fun item(a: ServerAccount, account: Account, id: String): Item? = synchronized(this) {
         val row = a.items[id] ?: return null
-        val v = a.vaults.first()
+        val v = vaultOf(a, row.str("vault_id"))
         val key = account.openVaultKey(v.str("id"), v.str("wrapped_key"), "account", 0u, true)
         try {
             ItemCodec.decode(key.decryptItem(io.passauth.core.EncryptedItem(id, v.str("id"), row.str("item_key"), row.str("data"))))

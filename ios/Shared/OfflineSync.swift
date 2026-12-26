@@ -141,6 +141,17 @@ extension VaultRepository {
         if kept { sendAgain = true }
     }
 
+    /// What `c` holds is on the server (`revision`: its new one): the change is done, or only its trash is left to send.
+    private func itemSent(_ id: String, _ c: OfflineChange, revision: Int64?) throws {
+        guard c.kind == .trash else { return try finishSent(id, c) }
+        try changeOffline(id, c) {
+            $0.item = nil
+            $0.baseRevision = revision ?? $0.baseRevision
+            $0.state = .waiting
+            $0.reason = nil
+        }
+    }
+
     private func addOffline(_ change: OfflineChange) throws {
         do {
             try mutateOffline(activeId) { try OfflineQueue.merge($0, change) }
@@ -190,16 +201,24 @@ extension VaultRepository {
                                      item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs, tried: knownTries(entry, item, tries)))
     }
 
-    /// Moving `entry` (as shown) to the trash, into the list.
-    func queueTrash(_ entry: Entry) throws {
+    /// Moving `entry` (as shown) to the trash, into the list. `sent`: the request went out and got no answer.
+    func queueTrash(_ entry: Entry, sent: Bool = false) throws {
         guard let v = served else { throw UserError("Your vault is locked.") }
         if entry.deletedAt != nil { return }
         if let info = v.vaults.first(where: { $0.id == entry.vaultId }), info.role == .read {
             throw UserError("You can only view items in this vault.")
         }
-        try addOffline(OfflineChange(kind: .trash, vaultId: entry.vaultId, itemId: entry.id,
-                                     baseRevision: entry.pending?.kind == .create ? nil : entry.revision, createdAt: nowMs,
-                                     tried: knownTries(entry, nil)))
+        var c = OfflineChange(kind: .trash, vaultId: entry.vaultId, itemId: entry.id,
+                              baseRevision: entry.pending?.kind == .create ? nil : entry.revision, createdAt: nowMs, tried: knownTries(entry, nil))
+        if sent { c.trashSent = true }
+        try addOffline(c)
+    }
+
+    /// A trash that waits here is taken back; what was saved before it waits again.
+    func restoreQueued(_ changeId: String) throws {
+        try mutateOffline(activeId) { list in
+            list.compactMap { $0.id == changeId ? OfflineQueue.restored($0, shown: served?.get($0.itemId)?.item) : $0 }
+        }
     }
 
     /// AutoFill saves: sync first, but a server that can't be reached leaves the copy on the
@@ -236,7 +255,7 @@ extension VaultRepository {
     public func resolveOffline(_ changeId: String, _ choice: OfflineChoice) async throws {
         try await lock.run {
             let id = activeId
-            guard let c = offlineChanges.first(where: { $0.id == changeId }) else { return }
+            guard var c = offlineChanges.first(where: { $0.id == changeId }) else { return }
             switch choice {
             case .keepOther, .discardMine:
                 try removeOfflineChange(id, c.id)
@@ -250,8 +269,9 @@ extension VaultRepository {
                 // Never into the trash, where the user wouldn't see it again.
                 if entry.deletedAt != nil { throw UserError(OfflineText.trashedText) }
                 let tries = OwnTries(c.tried ?? [])
+                let files = AttachmentList.merge(entry.item.attachments, await filesOnlyHere(c, entry))
                 do {
-                    try await updateLocked(entry, AttachmentList.withAttachments(of: entry.item, item.replacing(entry.item, at: now)), targetVaultId: nil, tries: tries)
+                    try await updateLocked(entry, AttachmentList.set(item.replacing(entry.item, at: now), files), targetVaultId: nil, tries: tries)
                 } catch {
                     // It may be stored all the same: then it is no other device's change.
                     try? changeOffline(id, c) { $0.addTried(tries.marks) }
@@ -259,6 +279,13 @@ extension VaultRepository {
                 }
             case .keepBoth, .saveAsNew:
                 guard let item = c.decodedItem else { throw UserError(OfflineText.unreadable) }
+                // Files stay with the original: also one whose listing is part of this change.
+                if let entry = served?.get(c.itemId) {
+                    let files = await filesOnlyHere(c, entry)
+                    if !files.isEmpty {
+                        try await updateLocked(entry, AttachmentList.set(entry.item, AttachmentList.merge(entry.item.attachments, files)), targetVaultId: nil)
+                    }
+                }
                 let copyId: String
                 if let chosen = c.copyId { copyId = chosen } else {
                     copyId = try await core { try newId() }
@@ -267,7 +294,15 @@ extension VaultRepository {
                 _ = try await createLocked(choice == .keepBoth ? OfflineQueue.copyItem(item) : OfflineQueue.newItem(item), vaultId: c.vaultId, id: copyId)
             case .trashAnyway:
                 guard let entry = served?.get(c.itemId) else { break }
-                try await changeState(entry, .trash)
+                // A password saved here before goes to the trash with it.
+                if let mine = c.decodedItem {
+                    if entry.deletedAt == nil, let over = OfflineQueue.trashedOver(entry.item, mine, at: now) {
+                        try await updateLocked(entry, over, targetVaultId: nil)
+                    }
+                    try changeOffline(id, c) { $0.item = nil }
+                    c.item = nil
+                }
+                if let now = served?.get(c.itemId), now.deletedAt == nil { try await changeState(now, .trash) }
             case .keepOther, .discardMine:
                 break
             }
@@ -275,6 +310,17 @@ extension VaultRepository {
             try finishSent(id, c)
             if offlineChanges.contains(where: { $0.id == c.id }) { syncForOfflineChanges() }
         }
+    }
+
+    /// Files the change `c` lists and `entry` (the server's item) doesn't, whose upload the server still has: attached here,
+    /// not removed on another device. When the server doesn't say, they stay listed.
+    private func filesOnlyHere(_ c: OfflineChange, _ entry: Entry) async -> [JSON] {
+        let theirs = Set(AttachmentList.read(entry.item).map { $0.id.lowercased() })
+        let mine = AttachmentList.read(c.decodedItem).filter { !theirs.contains($0.id.lowercased()) }
+        guard !mine.isEmpty else { return [] }
+        let missing = (try? await storedAttachments(entry.id)).map { AttachmentList.missingOnServer(mine, $0) } ?? []
+        let kept = Set(mine.filter { !missing.contains($0.id) }.map { $0.id.lowercased() })
+        return (c.decodedItem?.attachments ?? []).filter { AttachmentList.entryId($0).map(kept.contains) ?? false }
     }
 
     // MARK: Sending
@@ -370,8 +416,11 @@ extension VaultRepository {
                     continue
                 case .post:
                     try await sendCreate(c, id)
+                    // Only its trash is left.
+                    if c.kind == .trash { continue }
                 case .edit(let revision):
                     try await sendEdit(c, id, revision: revision)
+                    if c.kind == .trash { continue }
                 case .trash(let revision):
                     try await sendTrash(c, id, revision: revision)
                 }
@@ -424,7 +473,7 @@ extension VaultRepository {
         c.sent = OfflineSent(key: enc.key, data: enc.data, keyEpoch: p.epoch)
         guard try markSent(id, c, c.sent) else { return }
         let answer = try await api.call(id, "/items", body: Self.body(enc, keyEpoch: p.epoch, manifests: [manifest]))
-        try finishSent(id, c)
+        try itemSent(id, c, revision: Self.number(answer["revision"]))
         let local = Self.number(answer["revision"]).map { rev in
             LocalChange.put(SyncItem(id: itemId, vaultId: vid, itemKey: enc.key, data: enc.data, revision: rev,
                                      createdAt: p.item.createdAt, updatedAt: p.item.updatedAt))
@@ -455,7 +504,7 @@ extension VaultRepository {
         guard try markSent(id, c, c.sent) else { return }
         let answer = try await api.call(id, "/items/\(entry.id)",
                                         body: Self.body(enc, keyEpoch: p.epoch, revision: revision, manifests: [manifest]), method: "PUT")
-        try finishSent(id, c)
+        try itemSent(id, c, revision: Self.number(answer["revision"]))
         let deletedAt = entry.deletedAt
         let local = Self.number(answer["revision"]).map { rev in
             LocalChange.put(SyncItem(id: entry.id, vaultId: vid, itemKey: enc.key, data: enc.data, revision: rev, deletedAt: deletedAt,
@@ -479,8 +528,12 @@ extension VaultRepository {
             added = [row]
         }
         let manifest = try await nextManifest(vid, removed: before, added: added)
-        var path = "/items/\(entry.id)"
-        if let manifest { path += "?revision=\(revision)&" + manifest.query }
+        // Known from now on, also when no answer comes.
+        try changeOffline(id, c) {
+            $0.baseRevision = revision
+            $0.trashSent = true
+        }
+        let path = "/items/\(entry.id)?revision=\(revision)" + (manifest.map { "&" + $0.query } ?? "")
         let answer = try await api.call(id, path, method: "DELETE")
         try finishSent(id, c)
         let summary = trashSummary, at = now, itemId = entry.id

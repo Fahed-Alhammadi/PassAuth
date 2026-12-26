@@ -58,6 +58,9 @@ class EditorViewModel(
     fun draft(key: String, make: () -> EditorDraft): EditorDraft =
         draft?.takeIf { this.key == key } ?: make().also { this.key = key; draft = it }
 
+    /** The draft of [key] when something was typed in it. */
+    fun typed(key: String): EditorDraft? = draft?.takeIf { this.key == key && it.changed }
+
     fun clear() {
         key = null
         draft = null
