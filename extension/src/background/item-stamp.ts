@@ -23,10 +23,17 @@ async function digest(v: unknown): Promise<string> {
   return Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** The stamps made so far, by item. */
+const stamps = new WeakMap<Item, string>();
+/** The `contentStamp` of `item`, when it was made before (a form that is open has asked for it). */
+export const knownStamp = (item: Item): string | undefined => stamps.get(item);
+
 /** The digest of `item`, without what a save doesn't take from the editor: the format, the edit counter, the time of the change and the file list. */
 export async function contentStamp(item: Item): Promise<string> {
   const { format: _f, rev: _r, updated_at: _u, ...rest } = stripAttachments(item) as Item & { rev?: unknown };
-  return digest(rest);
+  const stamp = await digest(rest);
+  stamps.set(item, stamp);
+  return stamp;
 }
 
 /** The digest of what "Save in" is about to replace in a login (save-prompt.ts). */

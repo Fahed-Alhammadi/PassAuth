@@ -212,13 +212,22 @@ export const popupHandlers = {
   fill: { from: POPUP, activity: "restart", run: ({ id, tabId }) => fill(id, tabId) },
   generate: { from: POPUP, activity: "restart", run: ({ mode, options }) => vault.generate(mode, options) },
   // A new item lists no files; an edit keeps the file list as last synced, never the draft's (vault.ts `edited`).
-  createItem: { from: POPUP, unlock: true, activity: "restart", run: ({ item, vaultId, id }) => vault.createItem(withoutFiles(item), vaultId, id) },
+  createItem: {
+    from: POPUP,
+    unlock: true,
+    activity: "restart",
+    hold({ item, vaultId, id }, open) {
+      if (id) vault.holdForm(open, withoutFiles(item), id, false, vaultId);
+    },
+    run: ({ item, vaultId, id }, _sender, open) => vault.createItem(withoutFiles(item), vaultId, id, true, open),
+  },
   updateItem: {
     from: POPUP,
     unlock: true,
     activity: "restart",
     // The item as the editor loaded it, not merely the newest copy: a change that arrived since is never overwritten unseen.
-    run: ({ id, item, base }) => vault.saveForm(id, item, String(base)),
+    hold: ({ id, item, base }, open) => vault.holdForm(open, item, id, true, undefined, String(base)),
+    run: ({ id, item, base }, _sender, open) => vault.saveForm(id, item, String(base), open),
   },
   // The star: only the flag, on the item as it is now.
   favorite: {
