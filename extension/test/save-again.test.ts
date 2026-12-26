@@ -324,3 +324,361 @@ test("covered: only tries made from the same item, or from such a try, and nothi
   expect(await over({ ...s, login: { ...s.login!, password: "c" } })).toStrictEqual(["a", "n"]);
   expect(await over(null, login("other"))).toStrictEqual(["n"]);
 });
+
+// ------------------------------------------------------------------ several of them at once (found by random-changes.test.ts)
+
+const turn = () => new Promise((r) => setTimeout(r, 0));
+const writes = (method: string) => server.requests.filter((r) => r.method === method);
+/** Everything that waits, straight from the storage. */
+const list = (): any[] => {
+  const sealed = (fake.local.data.get("offlineChanges:a1") as { sealed: string } | undefined)?.sealed;
+  return sealed ? JSON.parse(sealed.slice(sealed.indexOf(":", "offline:".length) + 1)).changes : [];
+};
+const send = async () => {
+  await vault.sync();
+  await vault.sendOfflineChanges();
+};
+const PAGE = { id: EXTENSION_ID, url: "https://www.example.com/login", origin: "https://www.example.com", frameId: 0, documentId: "d", tab: { id: 1, url: "https://www.example.com/login" } };
+/** A login typed on the page, as the popup offers it. */
+async function typedOnPage(password: string) {
+  fake.tabs.set(1, { id: 1, url: "https://elsewhere.test/", windowId: 1, active: true });
+  await dispatch({ type: "page:submitted", username: "alex", password }, PAGE as chrome.runtime.MessageSender);
+  return (await ask({ type: "saves:offer", tabId: 1 })).data;
+}
+const onPage = (password: string) => login(password, { login: { ...login(password).login!, urls: [{ url: "https://www.example.com", match: "default" }] } });
+
+test("a save prompt whose login got another password meanwhile, brought in by a sync: asked again, not gone over", async () => {
+  const id = await vault.createItem(onPage("old"));
+  const offer = await typedOnPage("typed");
+  expect(offer.selected).toBe(id);
+  server.editElsewhere(id, { rev: 2, login: { ...stored(id).login, password: "phone" } });
+  await vault.sync();
+  const asked = (await ask({ type: "saves:answer", id: offer.id, accept: "save", target: id })).data;
+  expect(asked.notice).toContain("changed meanwhile");
+  expect(stored(id).login?.password).toBe("phone");
+  expect((await ask({ type: "saves:answer", id: asked.again.id, accept: "save", target: id })).data).toStrictEqual({ done: "updated" });
+  expect(stored(id).login?.password).toBe("typed");
+  expect(history(stored(id))).toStrictEqual(["phone"]);
+  // Another change of that login (its notes) is no reason to ask: it stays.
+  const next = await typedOnPage("typed 2");
+  server.editElsewhere(id, { rev: 9, notes: "from the phone" });
+  await vault.sync();
+  expect((await ask({ type: "saves:answer", id: next.id, accept: "save", target: id })).data).toStrictEqual({ done: "updated" });
+  expect(stored(id)).toMatchObject({ notes: "from the phone", login: { password: "typed 2" } });
+});
+
+test("a new item that arrived, was changed from a save prompt, and its form is saved again offline: asked, never a second item", async () => {
+  const id = crypto.randomUUID();
+  failBlind();
+  expect((await ask({ type: "createItem", item: onPage("form"), id })).ok).toBe(false);
+  up();
+  await vault.sync();
+  // That save works, so nothing before it is remembered.
+  const offer = await typedOnPage("prompt");
+  expect((await ask({ type: "saves:answer", id: offer.id, accept: "save", target: id })).data).toStrictEqual({ done: "updated" });
+  // Known to be offline: nothing goes out that would be remembered.
+  down();
+  vault.noteReach("a1", false);
+  expect((await ask({ type: "createItem", item: onPage("form again"), id })).ok).toBe(true);
+  up();
+  vault.noteReach("a1", true);
+  await send();
+  expect(server.items).toHaveLength(1);
+  expect(stored(id).login?.password).toBe("prompt");
+  const sheet = (await ask({ type: "offline:conflict", itemId: id })).data;
+  expect(sheet.kind).toBe("edit");
+  expect((await ask({ type: "offline:resolve", itemId: id, choice: "mine", seen: sheet.seen })).ok).toBe(true);
+  await send();
+  expect(server.items).toHaveLength(1);
+  expect(stored(id).login?.password).toBe("form again");
+  expect(history(stored(id)).sort()).toStrictEqual(["form", "prompt"]);
+});
+
+test("Move to trash: a file another device added is never trashed unseen, whenever the sync brings it", async () => {
+  const id = await vault.createItem(login("old"));
+  const attachments = (name: string) => [{ id: crypto.randomUUID(), name, size: 1, key: "k" }];
+  const shown = vault.getEntry(id)!;
+  server.editElsewhere(id, { rev: 2, attachments: attachments("a.pdf") });
+  await vault.sync();
+  await expect(vault.trashItem(shown)).rejects.toMatchObject({ code: "revision_conflict" });
+  // No answer to the request, and a sync before it waits: the file came with it.
+  const page = vault.getEntry(id)!;
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
+    if (init.method !== "DELETE") return server.fetch(input, init);
+    server.editElsewhere(id, { rev: 3, attachments: attachments("b.pdf") });
+    await vault.sync();
+    throw new TypeError("Failed to fetch");
+  });
+  await vault.trashItem(page);
+  up();
+  await send();
+  expect(server.items[0]?.deleted_at).toBeNull();
+  expect(list()).toMatchObject([{ kind: "trash", state: "conflict" }]);
+});
+
+test("a change taken back while another window moves the item to the trash: a newer version under it is asked about", async () => {
+  const id = await vault.createItem(login("old"));
+  down();
+  const e = vault.getEntry(id)!;
+  await vault.updateItem(e, { ...e.item, notes: "mine" });
+  server.editElsewhere(id, { rev: 2, notes: "from the phone" });
+  up();
+  await send();
+  expect(list()).toMatchObject([{ kind: "edit", state: "conflict" }]);
+  // The page shows "mine"; nobody here has seen the phone's version yet.
+  const page = (await ask({ type: "item", id })).data;
+  expect(page.item.notes).toBe("mine");
+  for (let n = 0; n < 12; n++) {
+    const trashed = ask({ type: "trashItem", id, shown: page.shown });
+    for (let k = 0; k < n; k++) await turn();
+    await ask({ type: "offline:discard", itemId: id });
+    await trashed;
+    await send();
+    expect(server.items[0]?.deleted_at, `after ${n} turns`).toBeNull();
+    for (const c of list()) await ask({ type: "offline:discard", itemId: c.item_id, trash: c.kind === "trash" });
+    await send();
+    for (const c of list()) await ask({ type: "offline:discard", itemId: c.item_id });
+    // The same again, for the next moment.
+    down();
+    const now = vault.getEntry(id)!;
+    await vault.updateItem(now, { ...now.item, notes: "mine" });
+    server.editElsewhere(id, { rev: 3 + n, notes: `from the phone ${n}` });
+    up();
+    await send();
+    page.shown = (await ask({ type: "item", id })).data.shown;
+  }
+});
+
+test("a trash or an edit taken back while it is about to be sent doesn't go out any more (at every moment)", async () => {
+  const id = await vault.createItem(login("old"));
+  let kept = 0;
+  let goesOut = false;
+  fake.local.onChanged.addListener((changes: Record<string, { newValue?: unknown }>) => {
+    if (/"sent":\{|"trash_sent":true/.test(JSON.stringify(changes["offlineChanges:a1"]?.newValue ?? "").replace(/\\/g, ""))) goesOut = true;
+  });
+  for (const kind of ["trash", "edit"] as const)
+    for (let n = 0; n < 30; n++) {
+      if (server.items[0]!.deleted_at) server.restoreElsewhere(id);
+      await vault.sync();
+      vault.noteReach("a1", false);
+      const e = vault.getEntry(id)!;
+      if (kind === "trash") await vault.trashItem(e);
+      else await vault.updateItem(e, { ...e.item, notes: `typed ${n}` });
+      const method = kind === "trash" ? "DELETE" : "PUT";
+      const before = writes(method).length;
+      goesOut = false;
+      vault.noteReach("a1", true);
+      const sent = send();
+      for (let k = 0; k < n; k++) await turn();
+      // What goes out is stored first: a change without that note hasn't gone out.
+      const { ok } = await ask({ type: "offline:discard", itemId: id, trash: kind === "trash" });
+      const after = list()[0];
+      const noted = goesOut;
+      await sent;
+      await send();
+      if (ok && !noted && !after) {
+        kept++;
+        expect(writes(method).length, `${kind}, taken back after ${n} turns`).toBe(before);
+      }
+    }
+  expect(kept).toBeGreaterThan(5);
+}, 60_000);
+
+test("a passkey saved over an own try that added another one: both stay", async () => {
+  const s = login("s");
+  const withKeys = (...ids: string[]): Item => ({ ...s, login: { ...s.login!, passkeys: ids.map((credential_id) => ({ credential_id })) as never } });
+  const over = async (next: Item) => [...(await covered([{ hash: "a", from: s, to: withKeys("one") }], await contentStamp(s), next))];
+  expect(await over(withKeys("two"))).toStrictEqual([]);
+  expect(await over(withKeys("one", "two"))).toStrictEqual(["a"]);
+});
+
+test("a trash taken back that may have arrived goes over no own save that seemed to fail: asked", async () => {
+  const id = await vault.createItem(login("old"));
+  const e = vault.getEntry(id)!;
+  failBlind();
+  await expect(vault.updateItem(e, { ...e.item, favorite: true })).rejects.toBeTruthy();
+  down();
+  await vault.trashItem(vault.getEntry(id)!);
+  // Known to be offline: that one never went out. One whose answer got lost may have.
+  await ask({ type: "offline:discard", itemId: id, trash: true });
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
+    if (init.method === "DELETE") throw new TypeError("Failed to fetch");
+    return server.fetch(input, init);
+  });
+  const page = vault.getEntry(id)!;
+  expect(page.item.favorite).toBe(false);
+  vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
+  await vault.trashItem(page);
+  expect((await ask({ type: "offline:discard", itemId: id, trash: true })).ok).toBe(true);
+  up();
+  await send();
+  expect(stored(id).favorite).toBe(true);
+});
+
+test("the vault gets a new key while a save is prepared: saved with the new one, no raw error", async () => {
+  const id = await vault.createItem(login("old"));
+  for (let n = 0; n < 25; n++) {
+    server.rotate("v-own");
+    for (const i of server.items) i.data += " ";
+    const synced = vault.sync();
+    for (let k = 0; k < n; k++) await turn();
+    const e = vault.getEntry(id)!;
+    await vault.updateItem(e, { ...e.item, notes: `n${n}` });
+    await synced;
+    expect(stored(id).notes).toBe(`n${n}`);
+  }
+});
+
+const createOptions = (user: string) => ({
+  rp: { id: "example.com", name: "Example" },
+  user: { id: b64uEncode(new TextEncoder().encode(user)), name: user, displayName: user },
+  challenge: b64uEncode(crypto.getRandomValues(new Uint8Array(32))),
+  pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+  authenticatorSelection: { userVerification: "discouraged" },
+});
+let nextTab = 500;
+async function createIn(handler: Pick<typeof import("../src/background/passkey-handler"), "handlePasskey" | "decide">, user: string, target = "new") {
+  const before = w.opened.length;
+  const reply = handler.handlePasskey({
+    type: "passkey:create",
+    options: createOptions(user) as unknown as CreateRequest,
+    origin: "https://example.com",
+    topLevel: true,
+    tabId: ++nextTab,
+    frameId: 0,
+    bridgeId: "b",
+    activated: true,
+  });
+  await vi.waitFor(() => expect(w.opened.length).toBe(before + 1));
+  await handler.decide(/#passkey=(.+)$/.exec(w.opened.at(-1)!)![1]!, true, target);
+  return reply as Promise<{ result?: { id: string }; error?: unknown }>;
+}
+
+test("passkeys of two accounts whose saves failed: each one asked for again is still the same", async () => {
+  failBlind();
+  for (const user of ["one", "two"]) expect((await createIn({ handlePasskey, decide }, user)).error).toBeTruthy();
+  expect(server.items).toHaveLength(2);
+  up();
+  for (const user of ["one", "two"]) expect((await createIn({ handlePasskey, decide }, user)).result).toBeTruthy();
+  expect(server.items).toHaveLength(2);
+  expect(fake.session.data.has("passkeyTry:a1")).toBe(false);
+});
+
+test("the worker stops while a passkey is being saved: asked for again, it is the same one, once", async () => {
+  // The save arrives; the worker never hears of it.
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
+    const reply = await server.fetch(input, init);
+    return init.method === "POST" ? new Promise<Response>(() => {}) : reply;
+  });
+  void createIn({ handlePasskey, decide }, "one");
+  await vi.waitFor(() => expect(server.items).toHaveLength(1));
+  vi.resetModules();
+  up();
+  const fresh = await import("../src/background/passkey-handler");
+  const again = await askAgainIn(fresh);
+  expect(server.items).toHaveLength(1);
+  expect(stored(server.items[0]!.id).login!.passkeys.map((p) => p.credential_id)).toStrictEqual([again.result?.id]);
+});
+async function askAgainIn(fresh: typeof import("../src/background/passkey-handler")) {
+  const v = await import("../src/background/vault");
+  expect(await v.ensureUnlocked()).toBe(true);
+  const reply = await createIn(fresh, "one");
+  await v.lockAll();
+  return reply;
+}
+
+// ------------------------------------------------------------------ changes stored by the released version 0.20.4
+
+/** As 0.20.4 stored a change: no `earlier`, no `trash_sent`, and a trash without the item. */
+const old = (over: Record<string, unknown>) => ({
+  id: crypto.randomUUID(),
+  kind: "edit",
+  vault_id: "v-own",
+  item_id: "",
+  base_revision: null,
+  item: null,
+  sent: null,
+  created_at: 1,
+  state: "waiting",
+  reason: null,
+  ...over,
+});
+/** The browser starts with the new version and this list. */
+async function updatedWith(...changes: Record<string, unknown>[]) {
+  await vault.lockAll();
+  await fake.local.set({ "offlineChanges:a1": { sealed: `offline:u-1:${JSON.stringify({ version: 1, changes })}`, count: changes.length } });
+  await fake.session.set({ "unlocked:a1": sessionKeys() });
+  expect(await vault.ensureUnlocked()).toBe(true);
+  await send();
+  await send();
+}
+const body = (item: Item) => ({ key: "own-1:sent", data: JSON.stringify({ ...item, rev: 1 }), key_epoch: 1 });
+
+test("0.20.4: a new item that never went out, that arrived, that arrived and changed, and one the list knows nothing about", async () => {
+  const [never, arrived, changed, unknown] = ["never", "arrived", "changed", "unknown"].map((n) => ({ item_id: crypto.randomUUID(), kind: "create", item: login(n, { name: n }) })) as any[];
+  server.addElsewhere(arrived.item_id, "v-own", body(arrived.item).data);
+  server.addElsewhere(changed.item_id, "v-own", JSON.stringify({ ...changed.item, rev: 2, notes: "from the phone" }));
+  // 0.20.4 told the user that this save had failed, and forgot it.
+  server.addElsewhere(unknown.item_id, "v-own", body(login("first try", { name: "unknown" })).data);
+  await updatedWith(old(never), old({ ...arrived, sent: body(arrived.item) }), old({ ...changed, sent: body(changed.item) }), old(unknown));
+  expect(server.items).toHaveLength(4);
+  expect(stored(never.item_id).login?.password).toBe("never");
+  expect(list().map((c) => [c.item.name, c.state])).toStrictEqual([
+    ["changed", "conflict"],
+    ["unknown", "conflict"],
+  ]);
+  expect(stored(changed.item_id).notes).toBe("from the phone");
+  expect(stored(unknown.item_id).login?.password).toBe("first try");
+});
+
+test("0.20.4: edits and trashes, waiting, arrived, in conflict; every question it left open can be answered", async () => {
+  const add = (name: string, item = login(name, { name })) => {
+    const id = crypto.randomUUID();
+    server.addElsewhere(id, "v-own", JSON.stringify({ ...item, rev: 1 }));
+    return { item_id: id, base_revision: server.items.at(-1)!.revision, item };
+  };
+  const plain = add("plain");
+  const landed = add("landed");
+  const bin = add("bin");
+  const newBin = add("new, then trashed");
+  const newBinChanged = add("new, trashed, changed");
+  const asked = add("asked");
+  const askedBin = add("asked about a trash");
+  const typed = (x: { item: Item }, password: string): Item => ({ ...x.item, login: { ...x.item.login!, password } });
+  // Its edit arrived, and the user typed another one after that.
+  const first = body(typed(landed, "first"));
+  server.editElsewhere(landed.item_id, JSON.parse(first.data));
+  const newSent = body(newBin.item);
+  const changedSent = body(newBinChanged.item);
+  server.editElsewhere(newBinChanged.item_id, { rev: 2, notes: "from the phone" });
+  server.editElsewhere(asked.item_id, { rev: 2, notes: "from the phone" });
+  server.editElsewhere(askedBin.item_id, { rev: 2, notes: "from the phone" });
+  await updatedWith(
+    old({ ...plain, item: typed(plain, "typed") }),
+    old({ ...landed, item: typed(landed, "second"), sent: { ...first, data: server.items.find((i) => i.id === landed.item_id)!.data } }),
+    old({ ...bin, kind: "trash", item: null }),
+    old({ ...newBin, kind: "trash", item: null, base_revision: null, sent: { ...newSent, data: server.items.find((i) => i.id === newBin.item_id)!.data } }),
+    old({ ...newBinChanged, kind: "trash", item: null, base_revision: null, sent: changedSent }),
+    old({ ...asked, item: typed(asked, "typed"), state: "conflict", reason: "This item was changed on another device." }),
+    old({ ...askedBin, kind: "trash", item: null, state: "conflict", reason: "This item was changed on another device." }),
+  );
+  expect(stored(plain.item_id).login?.password).toBe("typed");
+  expect(stored(landed.item_id).login?.password).toBe("second");
+  expect(history(stored(landed.item_id))).toContain("first");
+  const inTrash = (x: { item_id: string }) => !!server.items.find((i) => i.id === x.item_id)?.deleted_at;
+  expect([bin, newBin, newBinChanged, askedBin].map(inTrash)).toStrictEqual([true, true, false, false]);
+  expect(list().map((c) => [c.item_id, c.state])).toStrictEqual([newBinChanged, asked, askedBin].map((x) => [x.item_id, "conflict"]));
+  for (const [x, choice] of [
+    [newBinChanged, "other"],
+    [asked, "mine"],
+    [askedBin, "trash"],
+  ] as const) {
+    const sheet = (await ask({ type: "offline:conflict", itemId: x.item_id })).data;
+    expect((await ask({ type: "offline:resolve", itemId: x.item_id, choice, seen: sheet.seen })).ok).toBe(true);
+  }
+  await send();
+  expect(list()).toStrictEqual([]);
+  expect(stored(asked.item_id).login?.password).toBe("typed");
+  expect([newBinChanged, askedBin].map(inTrash)).toStrictEqual([false, true]);
+  expect(server.items).toHaveLength(7);
+});

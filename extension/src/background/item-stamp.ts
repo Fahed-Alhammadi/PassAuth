@@ -29,6 +29,9 @@ export async function contentStamp(item: Item): Promise<string> {
   return digest(rest);
 }
 
+/** The digest of what "Save in" is about to replace in a login (save-prompt.ts). */
+export const loginStamp = (login: Pick<NonNullable<Item["login"]>, "username" | "password">): Promise<string> => digest([login.username, login.password]);
+
 /** The digest of everything a page showed of `item`, its files too: what "Move to trash" is about. */
 export function shownStamp(item: Item): Promise<string> {
   const { format: _f, rev: _r, updated_at: _u, ...rest } = item as Item & { rev?: unknown };

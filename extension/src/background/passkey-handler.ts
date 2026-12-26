@@ -47,6 +47,7 @@ import {
   errorReply,
   excludedPasskeyExists,
   getAssertion,
+  madeFor,
   matchingPasskeys,
   PasskeyError,
   supportsCreateRequest,
@@ -348,20 +349,20 @@ async function handle(msg: PasskeyMessage, slot: Slot, win: RequestWindow, locke
       return { error: { name: "InvalidStateError", message: "A passkey for this account is already saved in PassAuth." } };
     }
     // Asked again after a save that failed: the same passkey, in the same new login. Its first save may have arrived.
-    const before = await failedPasskey(who.id);
+    const before = (await failedPasskeys(who.id)).find((f) => madeFor(f.passkey, rpId, req));
     const { passkey, response } = await createPasskey(req, msg.origin, { uv: decision.verified, again: before?.passkey });
-    const again = before?.passkey.credential_id === passkey.credential_id ? before : null;
-    if (again) await sync().catch(logged("Syncing before a passkey is saved again"));
+    if (before) await sync().catch(logged("Syncing before a passkey is saved again"));
     if (!stillOwner(who)) return notAllowed(CHANGED);
-    const itemId = again?.itemId ?? crypto.randomUUID();
+    const itemId = before?.itemId ?? crypto.randomUUID();
     try {
+      // Known before it goes out: this worker may be stopped while it waits for the answer.
+      await keepFailed(who.id, passkey, itemId);
+      if (!stillOwner(who)) throw lockedError();
       if (!allPasskeys().some((x) => x.passkey.credential_id === passkey.credential_id)) await storePasskey(passkey, host, decision.credentialId ?? NEW_LOGIN, itemId);
-      if (again) await scratch.remove(passkeyTryKey(who.id));
+      await keepFailed(who.id, passkey, null);
     } catch (e) {
-      if (stillOwner(who))
-        await scratch
-          .set(passkeyTryKey(who.id), { passkey, itemId: codeOf(e) === ITEM_GONE ? crypto.randomUUID() : itemId, expires: Date.now() + TRY_AGAIN_MS } satisfies FailedPasskey)
-          .catch(logged("Keeping a passkey whose save failed"));
+      if (!stillOwner(who)) await keepFailed(who.id, passkey, null);
+      else if (codeOf(e) === ITEM_GONE) await keepFailed(who.id, passkey, crypto.randomUUID());
       const note = codeOf(e) === QUOTA_EXCEEDED ? QUOTA_NOTE : codeOf(e) === INSUFFICIENT_STORAGE ? STORAGE_NOTE : null;
       if (note) await notifyTab(msg.tabId, note).catch(logged("Showing a note in the page"));
       throw e;
@@ -532,7 +533,7 @@ function saveTargets(host: string, rpId: string, userName: string, displayName: 
   return passkeySaveTargets(logins, host, rpId, userName, displayName);
 }
 
-/** A new passkey whose save failed. The website was told so, and never got it; asked again, it gets this one. */
+/** A new passkey that isn't saved yet, or whose save failed. The website was told so, and never got it; asked again, it gets this one. */
 interface FailedPasskey {
   passkey: Passkey;
   /** Of the new login it was to be saved in. */
@@ -541,10 +542,24 @@ interface FailedPasskey {
 }
 const TRY_AGAIN_MS = 10 * 60_000;
 
-/** The last one of the account, in the session next to its keys (a lock removes it). */
-async function failedPasskey(accountId: string): Promise<FailedPasskey | null> {
-  const f = await scratch.get<FailedPasskey>(passkeyTryKey(accountId));
-  return f && f.expires > Date.now() ? f : null;
+const MAX_FAILED = 5;
+
+/** Those of the account, in the session next to its keys (a lock removes them). */
+async function failedPasskeys(accountId: string): Promise<FailedPasskey[]> {
+  const list = await scratch.get<FailedPasskey[]>(passkeyTryKey(accountId));
+  return Array.isArray(list) ? list.filter((f) => f.expires > Date.now()) : [];
+}
+
+/** Keep `passkey` with the id of its new login until it is saved (`itemId` null: it is, or the vault was locked). */
+async function keepFailed(accountId: string, passkey: Passkey, itemId: string | null): Promise<void> {
+  try {
+    const others = (await failedPasskeys(accountId)).filter((f) => f.passkey.credential_id !== passkey.credential_id);
+    const list = itemId ? [...others, { passkey, itemId, expires: Date.now() + TRY_AGAIN_MS }].slice(-MAX_FAILED) : others;
+    if (list.length) await scratch.set(passkeyTryKey(accountId), list);
+    else await scratch.remove(passkeyTryKey(accountId));
+  } catch (e) {
+    log.warn("Keeping a passkey until it is saved failed:", e);
+  }
 }
 
 /**

@@ -121,6 +121,9 @@ test("edit + edit = edit with the first base revision and the newest item", () =
 test("edit + trash = trash with the first base revision, and what was saved before it", () => {
   const out = mergeChange([change({ base_revision: 5, item: item("Typed") })], incoming({ kind: "trash", base_revision: 8, item: null }), 9, newId);
   expect(out[0]).toMatchObject({ kind: "trash", base_revision: 5, item: { name: "Typed" } });
+  // "Typed" is sent first, over the attempts it knew only.
+  const over = mergeChange([change({ earlier: ["a"] })], incoming({ kind: "trash", item: null, earlier: ["b"] }), 9, newId);
+  expect(over[0]?.earlier).toEqual(["a"]);
 });
 
 test("create + trash: a trash with no base that keeps the new item, sent before or not", () => {
@@ -155,6 +158,9 @@ test("a waiting trash taken back: what was saved before it waits again; one that
   expect(takeBack(trash({ item: item("Typed"), state: "held", reason: "x" }), "i1", item("Shown"))).toEqual([change({ item: item("Typed") })]);
   expect(takeBack(trash({ item: item("New"), base_revision: null, sent }), "i1", null)).toEqual([change({ kind: "create", base_revision: null, item: item("New"), sent })]);
   expect(takeBack(trash({ trash_sent: true }), "i1", item("Shown"))).toEqual([change({ item: item("Shown") })]);
+  // As it is shown goes over no own attempt: that one may hold a star or a password the copy doesn't show yet.
+  expect(takeBack(trash({ trash_sent: true, sent, earlier: ["a"] }), "i1", item("Shown"))).toEqual([change({ item: item("Shown") })]);
+  expect(takeBack(trash({ item: item("Typed"), earlier: ["a"] }), "i1", item("Shown"))).toEqual([change({ item: item("Typed"), earlier: ["a"] })]);
   // Anything else is discarded, and only the item asked for.
   expect(takeBack([change(), change({ id: "c2", item_id: "i2" })], "i1", item("Shown")).map((c) => c.id)).toEqual(["c2"]);
 });
@@ -270,7 +276,7 @@ test("a change that waits for the user goes when nothing is left to decide", () 
   expect(decideSend(change({ state: "conflict" }), "wait", row(), never)).toEqual({ do: "wait" });
 });
 
-test("create: no row → create; there already → done; an own attempt → an edit over it; it went out and is another one now → conflict; never sent → a new id", () => {
+test("create: no row → create; there already → done; an own attempt → an edit over it; another one now → conflict, whatever is known of an attempt", () => {
   const c = change({ kind: "create", base_revision: null });
   const s = change({ kind: "create", base_revision: null, sent });
   const e = change({ kind: "create", base_revision: null, earlier: ["h"] });
@@ -279,7 +285,9 @@ test("create: no row → create; there already → done; an own attempt → an e
   expect(decideSend(s, "ok", row({ revision: 3 }), same)).toEqual({ do: "done" });
   expect(decideSend(s, "ok", row({ revision: 3 }), own)).toEqual({ do: "update", revision: 3 });
   for (const x of [s, e]) expect(decideSend(x, "ok", row(), other)).toEqual({ do: "conflict", reason: CHANGED_REASON });
-  expect(decideSend(c, "ok", row(), other)).toEqual({ do: "new-id" });
+  // Nothing is known of an attempt (a list of version 0.20.4, or a save that worked since forgot it): never a second item.
+  expect(decideSend(c, "ok", row(), other)).toEqual({ do: "conflict", reason: CHANGED_REASON });
+  expect(decideSend(c, "ok", row({ trashed: true }), other)).toEqual({ do: "conflict", reason: DELETED_REASON });
   // Moved to the trash on another device: only what is there already needs no answer.
   expect(decideSend(s, "ok", row({ trashed: true }), same)).toEqual({ do: "done" });
   for (const x of [own, other]) expect(decideSend(s, "ok", row({ trashed: true }), x)).toEqual({ do: "conflict", reason: DELETED_REASON });

@@ -35,6 +35,7 @@ import { touch } from "./activity";
 import { siteOrigin, withSite } from "./add-site";
 import { QUOTA_TEXT, STORAGE_TEXT } from "./api";
 import { initCore } from "./core";
+import { loginStamp } from "./item-stamp";
 import { matching } from "./matching";
 import { forgetNonce, ownsNonce, thisFrame } from "./nonces";
 import { type Expiring, store } from "./pending";
@@ -58,6 +59,8 @@ interface PendingSave extends Expiring {
   target: string;
   /** The logins the user may pick instead (their own ones for this site, and shared ones under the typed user name; the save rule). */
   targets: SaveTarget[];
+  /** What those logins held when they were offered (item-stamp.ts `loginStamp`): one changed since is asked about again. */
+  seen?: Record<string, string>;
   /** Nothing saved for this site: own logins for other sites with the same user name and password ("add this site to"). */
   addTo?: AddSiteTarget[];
   /** Ties the prompt the user sees to this pending save. */
@@ -95,6 +98,9 @@ export function setSavesChangedHandler(fn: () => void) {
   savesChanged = fn;
 }
 
+/** Where a login can be saved. */
+type Plan = Pick<PendingSave, "target" | "targets" | "seen" | "addTo">;
+
 /** A login typed while PassAuth was locked. `plan`: what the popup was shown for it, after the unlock. */
 interface LockedSave extends Expiring {
   id: string;
@@ -107,7 +113,7 @@ interface LockedSave extends Expiring {
   password: string;
   /** Typed in a private window: only private tabs show the dot and offer it. */
   incognito: boolean;
-  plan?: Pick<PendingSave, "target" | "targets" | "addTo">;
+  plan?: Plan;
 }
 
 /** At most this many logins typed while locked are kept (the oldest goes first). */
@@ -286,7 +292,7 @@ export async function rememberUser(sender: Sender, username: string) {
 const MAX_SAVE_TARGETS = 12;
 
 /** The default target and the "Save in" choices for what was typed (the save rule, site.ts), or null when there is nothing to offer. */
-async function planFor(url: string, username: string, password: string): Promise<Pick<PendingSave, "target" | "targets" | "addTo"> | null> {
+async function planFor(url: string, username: string, password: string): Promise<Plan | null> {
   const host = parse(url)?.hostname ?? "";
   const candidates = (await matching(url)).flatMap((e) => {
     const login = e.item.login;
@@ -310,7 +316,9 @@ async function planFor(url: string, username: string, password: string): Promise
     .slice(0, MAX_SAVE_TARGETS)
     .map((t) => ({ ...t, username: t.username.slice(0, 256) }));
   const addTo = targets.length ? [] : sameAccountElsewhere(username, password);
-  return { target: plan.target, targets, ...(addTo.length ? { addTo } : {}) };
+  const seen: Record<string, string> = {};
+  for (const c of candidates) if (targets.some((t) => t.id === c.id)) seen[c.id] = await loginStamp(c);
+  return { target: plan.target, targets, seen, ...(addTo.length ? { addTo } : {}) };
 }
 
 const MAX_ADD_TO = 3;
@@ -586,14 +594,16 @@ interface Waiting {
   /** For `applying`. */
   key: string;
   itemId: string;
-  p: Pick<PendingSave, "url" | "username" | "password" | "target" | "targets" | "addTo" | "generated">;
+  p: Pick<PendingSave, "url" | "username" | "password" | "generated"> & Plan;
   /** Nothing to ask any more. */
   remove(): Promise<void>;
   /** The choices changed: keep these for the next answer (and the login as the user corrected it, and the id a new one gets). */
   replan(plan: Replan): Promise<void>;
 }
 
-type Replan = Pick<PendingSave, "target" | "targets" | "addTo"> & Partial<Pick<PendingSave, "itemId" | "username" | "password">>;
+type Replan = Plan & Partial<Pick<PendingSave, "itemId" | "username" | "password">>;
+
+const CHANGED_TEXT = "That login was changed meanwhile. Check where to save, then try again.";
 
 /** How applying ended; `again`: with the new choices, which `replan` stored. */
 type Applied = { done: "saved" | "updated" | "added" | "none" } | { error: string; retry: boolean } | { again: Waiting["p"]; notice: string };
@@ -657,6 +667,10 @@ async function apply(w: Waiting, accept: "save" | "never" | "dismiss", target: s
       // The login the prompt showed was removed or became read-only (a sync in between). Never save
       // somewhere the user didn't see: work the choices out again and ask again.
       if (!existing?.item.login || !vault.canWrite(existing)) return await again("That login isn't in your vault any more. Check where to save, then try again.");
+      // Another password by now (another device or another window, brought in by a sync): the prompt was not about that one.
+      const seen = p.seen?.[choice];
+      if (seen !== undefined && existing.item.login.password !== p.password && (await loginStamp(existing.item.login)) !== seen)
+        return await again(CHANGED_TEXT, { username: p.username, password: p.password });
       // updateItem moves the old password into the history; everything but the password (and a typed user name) stays.
       await vault.updateItem(existing, { ...existing.item, login: applyToLogin(existing.item.login, p.username, p.password) });
       return await finish("updated");
@@ -688,8 +702,7 @@ async function apply(w: Waiting, accept: "save" | "never" | "dismiss", target: s
     // Another device changed or trashed the login since (also a new one that an earlier try of this prompt saved): never
     // gone over unseen. Asked again with the choices as they are now; "New login" makes another one from here on.
     if (codeOf(e) === REVISION_CONFLICT || codeOf(e) === ITEM_GONE) {
-      const notice =
-        codeOf(e) === ITEM_GONE ? "That login was moved to the trash or deleted. Check where to save, then try again." : "That login was changed meanwhile. Check where to save, then try again.";
+      const notice = codeOf(e) === ITEM_GONE ? "That login was moved to the trash or deleted. Check where to save, then try again." : CHANGED_TEXT;
       return await again(notice, { itemId: crypto.randomUUID(), username: p.username, password: p.password }, "saved");
     }
     // The waiting login stays, so the user can try again from the same prompt; the reason is shown there (in PassAuth's own frame or popup), not in the page.

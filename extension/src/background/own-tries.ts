@@ -50,13 +50,20 @@ function undoes(start: unknown, tried: unknown, next: unknown): boolean {
   return [...new Set([...Object.keys(start), ...Object.keys(tried)])].some((k) => undoes(start[k], tried[k], next[k]));
 }
 
+/** `tried` added a passkey to `start` that `next` doesn't have. */
+function dropsPasskey(start: Item, tried: Item, next: Item): boolean {
+  const ids = (i: Item) => new Set((i.login?.passkeys ?? []).map((p) => p.credential_id));
+  const [before, after] = [ids(start), ids(next)];
+  return [...ids(tried)].some((id) => !before.has(id) && !after.has(id));
+}
+
 /**
  * The hashes of `tries` a later change of the same item may go over without a question. It started from the content
  * `startStamp` (item-stamp.ts) and saves `next` (null: moves the item to the trash). A new item's tries always; an
  * edit's only when
  * - it was made from that same content, or from such a try: else it holds a change that the later one never saw;
  * - `next` takes nothing of it back unknowingly: a star set on the item as it was before must not bring back its old
- *   password.
+ *   password, and a second passkey must not push out the first.
  */
 export async function covered(tries: readonly OwnTry[], startStamp: string, next: Item | null): Promise<Set<string>> {
   const known = new Set([startStamp]);
@@ -68,7 +75,7 @@ export async function covered(tries: readonly OwnTry[], startStamp: string, next
       // The first one that fits was made from the start itself.
       start ??= t.from;
       known.add(await contentStamp(t.to));
-      if (next && undoes(chosen(start), chosen(t.to), chosen(next))) continue;
+      if (next && (undoes(chosen(start), chosen(t.to), chosen(next)) || dropsPasskey(start, t.to, next))) continue;
     }
     out.add(t.hash);
   }

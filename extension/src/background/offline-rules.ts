@@ -177,7 +177,7 @@ const joinHashes = (earlier: readonly string[] | undefined, more: readonly strin
  * edit (first `base_revision`, newest item); edit or create + trash = a trash (first `base_revision`; a create's:
  * null) that keeps the item saved before it, which is sent first: a trashed item can be restored, with what was typed.
  * A change waiting to move to the trash can't be edited. A merged change is decided again (state "waiting"), and the
- * attempts known to either stay known. A new change past `MAX_OFFLINE_CHANGES` is refused. `sent`: the body of an
+ * attempts known to either stay known (a trash's own ones only without something saved before it). A new change past `MAX_OFFLINE_CHANGES` is refused. `sent`: the body of an
  * attempt that failed without an answer (a new change only).
  */
 export function mergeChange(changes: readonly OfflineChange[], incoming: NewChange, now: number, newId: () => string, sent: SentBody | null = null): OfflineChange[] {
@@ -195,7 +195,8 @@ export function mergeChange(changes: readonly OfflineChange[], incoming: NewChan
     if (incoming.kind !== "trash") throw new OfflineRuleError("trashed", TRASHED_OFFLINE_TEXT);
     next = old;
   } else if (incoming.kind === "trash") {
-    next = { ...old, ...fresh, kind: "trash", base_revision: old.kind === "create" ? null : old.base_revision, ...(trash_sent ? { trash_sent } : {}) };
+    // What was saved before it goes over the attempts it knew, not over those only the trash may take along.
+    next = { ...old, state: "waiting", reason: null, kind: "trash", base_revision: old.kind === "create" ? null : old.base_revision, ...(trash_sent ? { trash_sent } : {}) };
   } else {
     // create + edit stays a create; edit + edit keeps the first base revision.
     next = { ...old, ...fresh, item: incoming.item };
@@ -219,14 +220,16 @@ export const wasSent = (c: OfflineChange, hash: string | null, hashOf: (data: st
  * The list after "take back" of a waiting trash, or after "Discard this change" of anything else (removed). A trash
  * taken back: what was saved before it waits again. `shown`: the item as the copy has it; when the trash request may
  * have arrived, it waits as an edit, so an item that is in the trash after all is asked about and not lost from sight.
+ * That edit only says "as it was": it goes over no earlier attempt, which may hold more than the copy shows.
  */
 export function takeBack(changes: readonly OfflineChange[], itemId: string, shown: Item | null): OfflineChange[] {
   return changes.flatMap((c) => {
     if (c.item_id !== itemId) return [c];
     const item = c.kind === "trash" ? (c.item ?? (c.trash_sent ? shown : null)) : null;
     if (!item) return [];
-    const { trash_sent: _t, ...rest } = c;
-    return [{ ...rest, kind: c.base_revision === null ? ("create" as const) : ("edit" as const), item, state: "waiting" as const, reason: null }];
+    const { trash_sent: _t, earlier, ...rest } = c;
+    const own = c.item ? { ...rest, ...joinHashes(earlier, undefined) } : { ...rest, sent: null };
+    return [{ ...own, kind: c.base_revision === null ? ("create" as const) : ("edit" as const), item, state: "waiting" as const, reason: null }];
   });
 }
 
@@ -337,7 +340,6 @@ export type SendAction =
   | { do: "done" }
   | { do: "conflict"; reason: string }
   | { do: "create" }
-  | { do: "new-id" }
   | { do: "update"; revision: number }
   | { do: "trash"; revision: number }
   /** A trash with something unsent: that goes first (`revision` null: as a new item), then the trash. */
@@ -347,8 +349,8 @@ export type SendAction =
  * What to do with one change now. `row`: the server's row from the checked copy (null: none); `content`: asked only
  * when there is one.
  * - create: no row → create; the server has it → done; the row holds an own attempt → an edit over it (in the trash:
- *   conflict "deleted"); it went out before → the item is this one, changed on another device since: conflict; never
- *   sent → a new id.
+ *   conflict "deleted"); anything else → conflict, also when nothing is known of an attempt: an id made here is on the
+ *   server only because a save of this very item arrived, and it was changed since. Never a second item.
  * - edit: no row (deleted for good) or in the trash → conflict "deleted"; the server has it → done; an own attempt, or
  *   at `base_revision` → an edit over it; otherwise → conflict.
  * - trash: what was saved here before it and isn't there yet goes first; when another device trashed or deleted the
@@ -374,9 +376,8 @@ function decide(change: OfflineChange, row: ServerRow | null, content: () => Row
   if (change.kind === "create") {
     if (!row) return { do: "create" };
     if (same) return { do: "done" };
-    if (landed) return row.trashed ? deleted : { do: "update", revision: row.revision };
-    if (change.sent || change.earlier?.length) return row.trashed ? deleted : changed;
-    return { do: "new-id" };
+    if (row.trashed) return deleted;
+    return landed ? { do: "update", revision: row.revision } : changed;
   }
   if (change.kind === "edit") {
     if (!row || row.trashed) return deleted;

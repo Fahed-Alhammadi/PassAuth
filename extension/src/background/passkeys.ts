@@ -344,6 +344,9 @@ export function excludedPasskeyExists(req: CreateRequest, origin: string, all: P
   return all.some((p) => p.rp_id === rpId && excluded.has(canonicalB64u(p.credential_id) ?? ""));
 }
 
+/** Whether `p` was made for the account `req` asks about, on `rpId`. */
+export const madeFor = (p: Passkey, rpId: string, req: CreateRequest): boolean => p.rp_id === rpId && p.user_handle === canonicalB64u(req.user.id);
+
 /** The key pair of a passkey made here before. */
 async function keysOf(p: Passkey): Promise<CryptoKeyPair> {
   const privateKey = await crypto.subtle.importKey("pkcs8", b64uDecode(p.private_key), EC_P256, true, ["sign"]);
@@ -368,7 +371,7 @@ export async function createPasskey(
   const rpId = effectiveRpId(req.rp.id, origin);
   if (!supportsCreateRequest(req)) throw new PasskeyFallback("unsupported algorithm or attachment");
 
-  const made = again && again.rp_id === rpId && again.user_handle === canonicalB64u(req.user.id) ? again : null;
+  const made = again && madeFor(again, rpId, req) ? again : null;
   const keyPair = made ? await keysOf(made) : await crypto.subtle.generateKey(EC_P256, true, ["sign", "verify"]);
   const rawPublicKey = new Uint8Array(await crypto.subtle.exportKey("raw", keyPair.publicKey));
   const spki = new Uint8Array(await crypto.subtle.exportKey("spki", keyPair.publicKey));

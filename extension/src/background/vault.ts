@@ -4281,6 +4281,15 @@ function latest(entry: Entry): Entry {
   return now;
 }
 
+/**
+ * The server's revision that `entry`, as it is shown now, was made from. Under a waiting change the server may hold a
+ * newer one that nobody has seen: never that one, also when the change goes away while this one is being saved.
+ */
+function startedFrom(entry: Entry): number | null {
+  const c = changeFor(offline, entry.id);
+  return c ? c.base_revision : entry.revision;
+}
+
 /** After a refused write and the sync that followed: why the item can't be written as it was. */
 function refusedNow(itemId: string): Error {
   const row = synced?.items.get(itemId);
@@ -4524,10 +4533,11 @@ export async function updateItem(entry: Entry, item: Item, from?: string) {
   const waits = (await hasChange(entry.id)) || knownOffline(owner);
   const start = latest(entry);
   if (waits) {
+    const base_revision = startedFrom(start);
     editableVault(start.vaultId);
     const next = edited(start.item, item);
     const earlier = [...(await ownTries(start.id, startStamp, next))];
-    await queueOffline({ kind: "edit", vault_id: start.vaultId, item_id: start.id, base_revision: start.revision, item: next, earlier }, null, start.item);
+    await queueOffline({ kind: "edit", vault_id: start.vaultId, item_id: start.id, base_revision, item: next, earlier }, null, start.item);
     return;
   }
   const attempt: Attempt & { revision: number; item: Item | null } = { sent: null, revision: start.revision, item: null };
@@ -4563,6 +4573,8 @@ async function updateOnline(entry: Entry, item: Item, startStamp: string, gen: n
   for (let tries = 1; ; ) {
     if (gen !== generation || !account) throw lockedError();
     await manifestSettled(base.vaultId, gen);
+    // Another row by now (a sync meanwhile: a new vault key, a change, or the item is gone): the one shown is what counts.
+    if (serverEntry(base.id)?.enc !== base.enc) base = latest(base);
     const next = edited(base.item, item);
     // Nothing left to change: an own try found on the server holds just this.
     if (base !== entry && sameContent(next, base.item, true)) return;
@@ -4613,18 +4625,20 @@ export async function trashItem(entry: Entry) {
   const gen = generation;
   const owner = currentId;
   const startStamp = await contentStamp(entry.item);
-  const change = async (at: Entry): Promise<NewChange> => ({
+  const change = async (at: Entry, base_revision: number | null): Promise<NewChange> => ({
     kind: "trash",
     vault_id: at.vaultId,
     item_id: at.id,
-    base_revision: at.revision,
+    base_revision,
     item: null,
     earlier: [...(await ownTries(at.id, startStamp, null))],
   });
   const waits = (await hasChange(entry.id)) || knownOffline(owner);
   const start = latest(entry);
+  // A file that came or went since counts here: nothing goes to the trash unseen.
+  if (!sameContent(entry.item, start.item, true)) throw changedElsewhere();
   if (waits) {
-    await queueOffline(await change(start), null, start.item);
+    await queueOffline(await change(start, startedFrom(start)), null, start.item);
     return;
   }
   const attempt: Attempt = { sent: null };
@@ -4634,7 +4648,7 @@ export async function trashItem(entry: Entry) {
     if (gen !== generation || !account) throw e;
     if (isOfflineError(e)) {
       // It may be in the trash already. Restored on another device meanwhile, it must not go there again by itself.
-      await queueOffline({ ...(await change(start)), trash_sent: true }, null, start.item);
+      await queueOffline({ ...(await change(start, start.revision)), trash_sent: true }, null, start.item);
       return;
     }
     if (!attempt.stored && !(maybeStored(e) && (await trashedAfterAll(entry.id, gen)))) throw e;
@@ -4817,7 +4831,8 @@ async function queueOffline(c: NewChange, sent: SentBody | null = null, shown: I
     }
     // What waited when the change was made was sent meanwhile: it goes over that.
     const now = serverEntry(c.item_id);
-    if (!old && shown && now && now.vaultId === c.vault_id && !rolledBack(now.id) && sameButFiles(shown, now.item)) c = { ...c, base_revision: now.revision };
+    const same = c.kind === "trash" ? (a: Item, b: Item) => sameContent(a, b, true) : sameButFiles;
+    if (!old && shown && now && now.vaultId === c.vault_id && !rolledBack(now.id) && same(shown, now.item)) c = { ...c, base_revision: now.revision };
     // An attempt that joins a change: known to it, as one of those before its own.
     const change = old && sent ? { ...c, earlier: [...(c.earlier ?? []), hashOf(sent.data)] } : c;
     try {
@@ -4931,6 +4946,9 @@ function decideFor(c: OfflineChange): SendAction {
   return decideSend(c, standingOf(row?.vault_id ?? c.vault_id), row, () => contentOf(c));
 }
 
+/** The change isn't what it was when its request was decided: nothing was sent. */
+class ChangeMoved extends Error {}
+
 /** Whether `sent` is the encryption of `item` (`rev` and `format` aside): false when it doesn't open with `vault`'s key. */
 function sentHolds(vault: Vault, c: OfflineChange, sent: SentBody): boolean {
   if (!c.item) return false;
@@ -4950,8 +4968,15 @@ async function sendChange(c: OfflineChange, action: SendAction, known: boolean, 
   const vaultId = serverRowOf(c)?.vault_id ?? c.vault_id;
   const vault = vaults.find((v) => v.id === vaultId);
   if (!vault) throw new AppError(FAILED, VAULT_GONE_REASON, true);
-  const noteSent = (enc: EncryptedItem, item: Item | null) =>
-    patchChange(c.id, (x) => ({ ...sendingWith(x, sentBody(enc, vault, known), hashOf), ...(x.kind === c.kind && x.item === c.item ? { item } : {}) }));
+  const noteSent = async (enc: EncryptedItem, item: Item | null) => {
+    await patchChange(c.id, (x) => (x.kind === c.kind && x.item === c.item ? { ...sendingWith(x, sentBody(enc, vault, known), hashOf), item } : x));
+    stillWanted(item);
+  };
+  /** Discarded, taken back or changed again while this was being prepared: it doesn't go out, the change is decided anew. */
+  const stillWanted = (item: Item | null) => {
+    const x = offline.find((o) => o.id === c.id);
+    if (!x || x.kind !== c.kind || x.item !== item) throw new ChangeMoved();
+  };
   if (action.do === "create" || (action.do === "item-first" && action.revision === null)) {
     // An earlier attempt may have reached the server: the very same body again (a create of an existing id with the
     // same content succeeds), but only while it is the encryption of the item as it is now (not after an edit merged
@@ -4959,7 +4984,8 @@ async function sendChange(c: OfflineChange, action: SendAction, known: boolean, 
     const epoch = known && vault.epoch !== undefined ? vault.epoch : null;
     const again = c.sent && c.sent.key_epoch === epoch && sentHolds(vault, c, c.sent) ? { id: c.item_id, vault_id: vault.id, key: c.sent.key, data: c.sent.data } : null;
     const enc = again ?? (vault.key.encryptItem(c.item, c.item_id, vault.id) as EncryptedItem);
-    if (!again) await noteSent(enc, c.item);
+    if (again) stillWanted(c.item);
+    else await noteSent(enc, c.item);
     await postItem(vault, enc, known, owner);
     return c.item;
   }
@@ -4976,7 +5002,8 @@ async function sendChange(c: OfflineChange, action: SendAction, known: boolean, 
   }
   if (action.do === "trash") {
     // Known from now on, also when no answer comes. (What was saved before it is there by now.)
-    await patchChange(c.id, (x) => (x.kind === "trash" ? { ...x, item: null, base_revision: action.revision, trash_sent: true } : x));
+    await patchChange(c.id, (x) => (x.kind === "trash" && x.item === c.item ? { ...x, item: null, base_revision: action.revision, trash_sent: true } : x));
+    stillWanted(null);
     await trashRow(vault.id, c.item_id, owner, action.revision);
   }
   return null;
@@ -5030,7 +5057,7 @@ async function sendRound(id: string): Promise<void> {
   if (stale() || offlineGen !== gen || !offline.length) return;
   const known = !!(await serverInfo((await local.account(id)).data?.server ?? ""));
   for (const changeId of offline.map((c) => c.id)) {
-    const tries = { redecide: 0, retry: 0, exists: 0, renamed: false, looked: false };
+    const tries = { redecide: 0, retry: 0, exists: 0, looked: false };
     for (;;) {
       if (stale()) return;
       const c = offline.find((x) => x.id === changeId);
@@ -5052,20 +5079,12 @@ async function sendRound(id: string): Promise<void> {
         if (await decided(null)) break;
         continue;
       }
-      if (action.do === "new-id") {
-        // Never sent, and yet another item has this id on the server: the change gets a new id, once.
-        if (tries.renamed) {
-          await patchChange(changeId, (x) => ({ ...x, state: "held", reason: ID_TAKEN_REASON }));
-          break;
-        }
-        tries.renamed = await decided({ ...c, item_id: core.newId(), sent: null });
-        continue;
-      }
       let sentItem: Item | null;
       try {
         sentItem = await sendChange(c, action, known, id);
       } catch (e) {
         if (stale()) return;
+        if (e instanceof ChangeMoved) continue;
         const next = afterSendError(e, action.do === "create" || (action.do === "item-first" && action.revision === null), messageOf(e));
         if (next.do === "stop") return;
         if (next.do === "hold") {
