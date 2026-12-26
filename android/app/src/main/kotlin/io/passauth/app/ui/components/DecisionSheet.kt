@@ -209,6 +209,8 @@ fun ChoiceRow(
     enabled: Boolean = true,
     icon: ImageVector? = null,
     globe: Boolean = false,
+    /** [detail] is a sentence that explains the choice, not a name or an address: never cut. */
+    explains: Boolean = false,
 ) {
     val big = largeText()
     Row(
@@ -224,7 +226,7 @@ fun ChoiceRow(
             if (detail.isNotEmpty()) {
                 Text(
                     detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (big) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+                    maxLines = if (big || explains) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }

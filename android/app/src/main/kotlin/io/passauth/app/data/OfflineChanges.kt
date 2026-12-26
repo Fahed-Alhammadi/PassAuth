@@ -296,6 +296,19 @@ object OfflineChanges {
         return plain(a) == plain(b)
     }
 
+    /** [now] is [was] encrypted again under another revision (the vault got a new key): nobody changed the item. */
+    fun encryptedAgain(was: Entry, now: Entry): Boolean =
+        now.vaultId == was.vaultId && now.revision != was.revision && now.enc.data != was.enc.data && sameContent(now.item, was.item)
+
+    /**
+     * [c] after its item was only encrypted again ([encryptedAgain]): it started from [now] as much as from [was], and a try
+     * that is [was] is [now] too. Not a trash that went out: another device may have restored the item since.
+     */
+    fun afterNewKey(c: OfflineChange, was: Entry, now: Entry): OfflineChange = if (c.state == ChangeState.Conflict || c.trashSent) c else c.copy(
+        baseRevision = if (c.baseRevision == was.revision) now.revision else c.baseRevision,
+        earlier = if (c.hasSent(was.enc.data)) c.earlier + SentBody.hashOf(now.enc.data) else c.earlier,
+    )
+
     /**
      * A change is held, not sent, when its vault is gone, the user can no longer write to it, or the
      * vault didn't pass this sync's checks ([ManifestState.Unresolved] / [ManifestState.Unchecked];

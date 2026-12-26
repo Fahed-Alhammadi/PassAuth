@@ -640,6 +640,105 @@ class EmergencyKeyRuleTest {
         assertFalse(family in wraps)
     }
 
+    // ------------------------------------------------- with changes that wait on this phone
+
+    /** Items in both vaults, edited without a connection. */
+    private suspend fun TestPhone.editsOffline(vararg vaults: String): List<String> {
+        val ids = vaults.map { v -> io.passauth.core.newId().also { server.elsewhere(alice, keys, it, login("In $v", "old"), to = v) } }
+        synced()
+        repo.networkAvailable = { false }
+        for (id in ids) repo.vault.value!!.get(id)!!.let { e -> repo.updateItem(e, e.item.copy(login = e.item.login!!.copy(password = "mine"))) }
+        assertEquals(ids.size, repo.vault.value!!.changes.waiting)
+        return ids
+    }
+
+    private suspend fun TestPhone.sent(ids: List<String>) {
+        until("sent, and nothing asked: ${repo.vault.value!!.changes}") { repo.vault.value!!.changes.changes.isEmpty() }
+        for (id in ids) {
+            val row = alice.items.getValue(id)
+            // Opens with the key in use, whatever key there was when it was typed.
+            val item = open(row.str("vault_id")).decryptItem(io.passauth.core.EncryptedItem(id, row.str("vault_id"), row.str("item_key"), row.str("data")))
+            assertEquals("mine", ItemCodec.decode(item).login!!.password)
+        }
+    }
+
+    /** The contact's missing keys are added while the changes made offline are sent, also when an answer of either gets lost. */
+    @Test
+    fun aFillWhileOfflineChangesAreSent() {
+        for (lost in listOf(null, "/items", "/vault-keys")) {
+            alone()
+            phone().run {
+                val family = start()
+                share(family)
+                rekey(family)
+                synced()
+                confirm()
+                val ids = editsOffline(own(), family, own(), family)
+                val club = server.addVault(alice, keys, "Club")
+                asked(club, false)
+                share(club)
+                rekey(club)
+                wraps.clear()
+                repo.networkAvailable = { true }
+                val once = AtomicBoolean()
+                server.after = { m, p -> if (m == "PUT" && lost != null && lost in p && once.compareAndSet(false, true)) throw java.io.IOException("lost") }
+                repo.sync()
+                until("$lost: the contact has every key") { contactOpens(club) && contactOpens(family) && contactOpens(own()) }
+                assertEquals(lost != null, once.get())
+                server.after = { _, _ -> }
+                synced()
+                sent(ids)
+                assertNull(repo.emergencyNotice.value)
+            }
+        }
+    }
+
+    /** Removing a contact right after the connection is back: every vault gets a new key first, and what was typed goes under it. */
+    @Test
+    fun removingAContactWithOfflineChangesWaiting() = phone().run {
+        val family = start()
+        confirm()
+        val ids = editsOffline(own(), family)
+        repo.networkAvailable = { true }
+        val before = listOf(own(), family).associateWith { open(it).keyId(it) }
+        assertEquals(Removal(2), repo.emergency.removeContact(repo.emergency.listGrants().asGrantor.single()))
+        synced()
+        sent(ids)
+        for ((id, key) in before) assertFalse(key == open(id).keyId(id))
+    }
+
+    /** A key sealed to Bob in a replacement that seemed to fail stays known as his while waiting changes are sent; the next one is another key. */
+    @Test
+    fun aGivenKeyStaysKnownWhileOfflineChangesAreSent() = phone().run {
+        val family = start()
+        alice.members[family] = rows(withBob = true)
+        val review = repo.rotateVaultKeys(listOf(family)).reviews.single()
+        val ids = editsOffline(family)
+        repo.networkAvailable = { true }
+        server.after = { _, p ->
+            if (p == "/vaults/$family/rotate") {
+                // The lie starts with the lost answer: Bob and the list were never there.
+                alice.members[family] = rows(withBob = false)
+                alice.rosters -= family
+                throw java.io.IOException("lost")
+            }
+        }
+        try {
+            repo.rotateVaultKeys(listOf(family), approvals = mapOf(family to ReviewApproval(review.digest, emptySet(), review.emailsToPin())))
+            fail("no answer")
+        } catch (_: UnreachableException) {
+        }
+        server.after = { _, _ -> }
+        val bobs = open(family).keyId(family)
+        synced()
+        sent(ids)
+        refused(needsNewKey) { confirm() }
+        assertEquals(1, repo.rotateVaultKeys(listOf(family)).rotated)
+        assertFalse(bobs == open(family).keyId(family))
+        confirm()
+        assertTrue(contactOpens(family) && contactOpens(own()))
+    }
+
     private companion object {
         const val PASSWORD = "correct horse battery staple"
     }

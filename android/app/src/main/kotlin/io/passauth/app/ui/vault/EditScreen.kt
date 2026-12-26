@@ -249,12 +249,12 @@ fun EditScreen(ctx: UiCtx, id: String? = null, kind: ItemKind? = null, fromHealt
     }
 
     conflict?.let { mine ->
-        // The other version waits on this phone: autofill saved it while the form was open.
+        // The other version waits on this phone: autofill saved it while the form was open. (Sent already, it can't be told from another device's.)
         val here = v.change(entry?.id ?: draft.newItemId) != null
         val removed = entry != null && !here && v.get(entry.id) == null
         DecisionSheet(
             onDismiss = { conflict = null },
-            title = if (here) "This item was changed on this phone meanwhile" else if (removed) "This item was deleted on another device" else "This item changed on another device",
+            title = if (removed) "This item was deleted on another device" else "This item changed while you edited it",
             subtitle = mine.name.ifEmpty { "Untitled" },
             actions = {
                 PrimaryButton(if (removed) "Save mine as a new item" else "Keep my version", { keepMine(mine) })

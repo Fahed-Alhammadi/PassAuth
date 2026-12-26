@@ -2352,6 +2352,7 @@ class VaultRepository(
         // The account's offline changes, opened once per unlock, go on top of what is shown.
         loadOffline(id, session)
         if (sessions[id] !== session) return
+        val was = _vault.value
         // "No record" accepted and still none: said quietly until a manifest exists again (rule T3).
         val unwatched = manifestMemory?.takeIf { it.first == id }?.second.orEmpty().filterValues { it.notChecked && it.mark == null }.keys
         _vault.value = opened.data.copy(
@@ -2366,8 +2367,34 @@ class VaultRepository(
             },
             memoryUnreadable = unreadableMemory?.takeIf { it.first == id }?.second?.offerReset == true,
         )
+        if (was != null) followNewKeys(id, was, opened.data)
         rememberUsable(id, session, opened.data.vaults.map { it.id }.toSet())
         if (!offline) vaultKeysMaybeChanged(id, opened.data.vaults)
+    }
+
+    /**
+     * A new vault key encrypts every item again, under another revision: what waits here, or was told to have failed, is
+     * still about the same item ([was]: as shown before, [now]: from this answer). Under the lock, before the sender runs.
+     */
+    private suspend fun followNewKeys(id: String, was: VaultData, now: VaultData) {
+        fun again(itemId: String): Pair<Entry, Entry>? {
+            val a = was.get(itemId)?.takeIf { itemId !in was.rolledBack } ?: return null
+            val b = now.get(itemId)?.takeIf { itemId !in now.rolledBack } ?: return null
+            return (a to b).takeIf { OfflineChanges.encryptedAgain(a, b) }
+        }
+        for ((itemId, tries) in unanswered.toMap()) {
+            val (a, b) = again(itemId) ?: continue
+            val old = SentBody.hashOf(a.enc.data)
+            unanswered[itemId] = (tries + tries.filter { it.hash == old }.map { OfflineChanges.OwnTry(SentBody.hashOf(b.enc.data), it.from, it.to) }).takeLast(16)
+        }
+        val list = offlineList?.takeIf { it.first == id }?.second ?: return
+        val next = list.copy(changes = list.changes.map { c -> again(c.itemId)?.let { (a, b) -> OfflineChanges.afterNewKey(c, a, b) } ?: c })
+        if (next == list) return
+        try {
+            saveOffline(id, next)
+        } catch (_: UserException) {
+            // Not stored: the change is asked about, as any other that finds another revision.
+        }
     }
 
     /** Vault [vaultId]'s manifest log after version [after] ([Manifests.fetchLog]). */
@@ -3493,7 +3520,8 @@ class VaultRepository(
                 if (knownOffline(v)) throw UserException(OfflineChanges.NEEDS_CONNECTION)
             } else if (silent || pending != null || knownOffline(v)) {
                 if (!v.canWrite(start)) throw UserException("You can only view items in this vault.")
-                queue(OfflineChange(core { newId() }, ChangeKind.Edit, start.vaultId, start.id, start.revision.takeIf { it >= 0 }, ItemCodec.encodeJson(next), null, System.currentTimeMillis(), earlier = ownTries(start, next)))
+                if (pending == null && seenAnother(start, next)) throw ConflictException()
+                queue(OfflineChange(core { newId() }, ChangeKind.Edit, start.vaultId, start.id, startedFrom(start, files = true), ItemCodec.encodeJson(next), null, System.currentTimeMillis(), earlier = ownTries(start, next)))
                 return
             }
             // Not for a kept copy of an item the server rolled back: its content isn't what the server has.
@@ -3515,6 +3543,8 @@ class VaultRepository(
                     base = there
                     next = over(there.item)
                 }
+                // Another version, seen here already. (The server would say the same, but [start] may not even open with the vault's new key.)
+                else -> throw ConflictException()
             }
         }
         var sent: EncryptedItem? = null
@@ -3560,7 +3590,7 @@ class VaultRepository(
                 put()
             } catch (e: ConflictException) {
                 // Changed on another device, or by this phone itself: a request that reached the server twice, or a save that was told to have failed.
-                val now = if (queued) null else ownTryAfterSync(base, attempt, if (queueable) ownTries(start, item) else emptySet())
+                val now = if (queued) null else ownTryAfterSync(base, attempt) { if (queueable) ownTries(start, item) else emptySet() }
                 if (now == null) throw e
                 if (now.enc.data == attempt?.data) return
                 base = now
@@ -3588,6 +3618,32 @@ class VaultRepository(
     /** [theirs] is [shown] with other files: a change that waited here took the server's list when it was sent. */
     private fun onlyFilesDiffer(shown: Item, theirs: Item) = OfflineChanges.sameContent(Attachments.withListOf(shown, theirs), Attachments.withListOf(theirs, theirs))
 
+    /** [now], the item as the server has it, is what [shown] showed. [files]: also when only the files differ. */
+    private fun stillShown(shown: Entry, now: Entry, files: Boolean) =
+        OfflineChanges.sameContent(shown.item, now.item) || (files && onlyFilesDiffer(shown.item, now.item))
+
+    /** The item of [shown] as the server has it, as far as this phone knows; not a copy it kept of an item the server rolled back. */
+    private fun serverEntry(shown: Entry): Entry? =
+        _vault.value?.let { v -> v.get(shown.id)?.takeIf { it.id !in v.rolledBack && it.vaultId == shown.vaultId } }
+
+    /**
+     * This phone has seen another version since [shown] was on screen (another device's, or one saved here by autofill): a
+     * change to [next] (null: a trash) that waits would only ask later, so it asks now. Not for this phone's own tries.
+     */
+    private fun seenAnother(shown: Entry, next: Item?): Boolean {
+        val now = serverEntry(shown) ?: return false
+        return !stillShown(shown, now, files = next != null) && SentBody.hashOf(now.enc.data) !in ownTries(shown, next)
+    }
+
+    /**
+     * The server's revision a change of [shown] starts from: of the item as the server has it, when [shown] showed a change
+     * that was sent meanwhile or the vault got a new key since; null: it never had one.
+     * [files]: also when only the files differ (an edit takes the server's list when it is sent; a trash would take away a
+     * file nobody saw here).
+     */
+    private fun startedFrom(shown: Entry, files: Boolean): Long? =
+        serverEntry(shown)?.takeIf { stillShown(shown, it, files) }?.revision ?: shown.revision.takeIf { it >= 0 }
+
     /**
      * What a trash of [entry] (as shown) is about: the item as the server has it now when [entry] shows a change that was
      * sent meanwhile; null: it isn't there any more.
@@ -3601,7 +3657,7 @@ class VaultRepository(
     }
 
     /** After a conflict over [base]: the item as the server has it now, when that is what this phone sent ([attempt], or one of [earlier], the tries before it); else null. */
-    private suspend fun ownTryAfterSync(base: Entry, attempt: SentBody?, earlier: Set<String>): Entry? {
+    private suspend fun ownTryAfterSync(base: Entry, attempt: SentBody?, earlier: () -> Set<String>): Entry? {
         try {
             syncLocked()
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -3609,7 +3665,7 @@ class VaultRepository(
         } catch (_: Exception) {
             return null
         }
-        return _vault.value?.get(base.id)?.takeIf { it.enc.data == attempt?.data || SentBody.hashOf(it.enc.data) in earlier }
+        return _vault.value?.get(base.id)?.takeIf { it.enc.data == attempt?.data || SentBody.hashOf(it.enc.data) in earlier() }
     }
 
     /**
@@ -3646,9 +3702,11 @@ class VaultRepository(
         mutex.withLock {
             requireSupported()
             val v = requireVault()
-            if (serverSilent() || pendingChange(entry.id) != null || knownOffline(v)) {
+            val pending = pendingChange(entry.id)
+            if (serverSilent() || pending != null || knownOffline(v)) {
                 if (!v.canWrite(entry)) throw UserException("You can only view items in this vault.")
-                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision.takeIf { it >= 0 }, null, null, System.currentTimeMillis(), earlier = ownTries(entry, null)))
+                if (pending == null && seenAnother(entry, null)) throw ConflictException()
+                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, startedFrom(entry, files = false), null, null, System.currentTimeMillis(), earlier = ownTries(entry, null)))
                 return@withLock
             }
             try {
@@ -3662,7 +3720,8 @@ class VaultRepository(
                     throw e
                 }
                 markUnreached()
-                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, entry.revision.takeIf { it >= 0 }, null, null, System.currentTimeMillis(), earlier = ownTries(entry, null), trashSent = entry.revision >= 0))
+                val from = startedFrom(entry, files = false)
+                queue(OfflineChange(core { newId() }, ChangeKind.Trash, entry.vaultId, entry.id, from, null, null, System.currentTimeMillis(), earlier = ownTries(entry, null), trashSent = from != null))
             }
         }
     }
