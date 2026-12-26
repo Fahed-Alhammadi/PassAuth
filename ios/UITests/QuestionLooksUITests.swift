@@ -180,6 +180,81 @@ final class QuestionLooksUITests: UITestBase {
         XCTAssertEqual((item?["password_history"] as? [[String: Any]])?.compactMap { $0["password"] as? String }, ["offline-Pass-222", "first-Pass-111"])
     }
 
+    /// The two columns of an iPad: the question opened from the list while its item is shown beside it, upright and
+    /// sideways. It stays open when the iPad turns. Skipped on an iPhone. For dark pictures first run `simctl ui <id> appearance dark`.
+    func testAQuestionBesideItsItem() async throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "for an iPad")
+        let device = XCUIDevice.shared
+        device.orientation = .portrait
+        defer { device.orientation = .portrait }
+        let srv = TestServer(super.server)
+        let email = "pad\(Int(Date().timeIntervalSince1970))@example.com"
+        try await srv.register(email: email, password: password, name: "Alex Morgan")
+        let other = try await srv.login(email: email, password: password)
+        for name in ["Atlas Travel", "Copperleaf", "Harbor Health"] { try await srv.createItem(other, login(name)) }
+        open(email)
+        openItem("Copperleaf")
+        try await proxy("__down")
+        wait(button("Edit")).tap()
+        let field = app.secureTextFields["edit.password"]
+        reach(field)
+        replace(field, "offline-Pass-222")
+        app.buttons["edit.save"].tap()
+        XCTAssertTrue(app.buttons["edit.save"].waitForNonExistence(timeout: 20))
+        try await srv.editItem(other, named: "Copperleaf") { $0["notes"] = "changed there" }
+        try await proxy("__up")
+        foreground()
+        let review = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tap to decide'")).firstMatch
+        wait(review, 40)
+        look("20-pad-upright")
+        review.tap()
+        let title = app.staticTexts["Changed on another device"].firstMatch
+        wait(app.buttons["offline.apply"], 10)
+        look("21-pad-sheet-upright")
+        device.orientation = .landscapeLeft
+        sleep(3)
+        XCTAssertTrue(app.buttons["offline.apply"].exists && title.exists, "open after the turn")
+        look("22-pad-sheet-sideways")
+        button("Decide later").tap()
+        XCTAssertTrue(app.buttons["offline.apply"].waitForNonExistence(timeout: 10))
+        look("23-pad-sideways")
+        // From the list again, after the item's page asked too.
+        reach(app.buttons["offline.decide"])
+        app.buttons["offline.decide"].tap()
+        wait(app.buttons["offline.apply"], 10)
+        button("Decide later").tap()
+        XCTAssertTrue(app.buttons["offline.apply"].waitForNonExistence(timeout: 10))
+        review.tap()
+        wait(app.buttons["offline.apply"], 10)
+        // A sync that draws the list anew doesn't close it.
+        try await srv.editItem(other, named: "Atlas Travel") { $0["name"] = "Atlas Trips" }
+        foreground()
+        sleep(5)
+        XCTAssertTrue(app.buttons["offline.apply"].exists, "open after a sync")
+        pick("keepBoth")
+        look("24-pad-picked-sideways")
+        app.buttons["offline.apply"].tap()
+        XCTAssertTrue(app.buttons["offline.apply"].waitForNonExistence(timeout: 30))
+        wait(app.buttons["item:Copperleaf (offline copy)"].firstMatch, 20)
+        look("25-pad-both-sideways")
+        device.orientation = .portrait
+        sleep(2)
+        look("26-pad-both-upright")
+        let items = try await srv.items(other)
+        XCTAssertEqual(items.count, 4)
+
+        // Signed out, so the iPad can be deleted.
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        if settings.waitForExistence(timeout: 3) { settings.tap() } else { wait(app.buttons["Settings"].firstMatch).tap() }
+        reach(app.buttons["settings.account"])
+        app.buttons["settings.account"].tap()
+        reach(app.buttons["logout"])
+        app.buttons["logout"].tap()
+        reach(app.buttons["signOut.confirm"])
+        app.buttons["signOut.confirm"].tap()
+        wait(app.staticTexts["Sign in to PassAuth"], 30)
+    }
+
     /// A contact is confirmed; later someone leaves another vault and it gets no new key.
     func testAVaultTheContactDoesntGet() async throws {
         let srv = TestServer(super.server)

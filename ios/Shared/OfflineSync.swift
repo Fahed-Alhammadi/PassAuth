@@ -153,9 +153,18 @@ extension VaultRepository {
         }
     }
 
-    private func addOffline(_ change: OfflineChange) throws {
+    /// `over`: what an edit was made to. A change of the item that joined the list since (AutoFill's, while this save's own
+    /// request was on its way) is not replaced unseen: a `ConflictError`, as for a change of another device.
+    private func addOffline(_ change: OfflineChange, over: Item? = nil) throws {
         do {
-            try mutateOffline(activeId) { try OfflineQueue.merge($0, change) }
+            try mutateOffline(activeId) { list in
+                if let over, let waits = list.first(where: { $0.itemId == change.itemId && $0.kind != .trash })?.decodedItem,
+                   !OfflineQueue.sameContent(waits, over) { throw ConflictError(itemId: change.itemId) }
+                return try OfflineQueue.merge(list, change)
+            }
+        } catch let e as ConflictError {
+            if let session = sessions[activeId] { loadOfflineChanges(activeId, session) }
+            throw e
         } catch let e as OfflineQueue.MergeError {
             throw UserError(e.text)
         }
@@ -201,7 +210,7 @@ extension VaultRepository {
         var c = OfflineChange(kind: kind, vaultId: entry.vaultId, itemId: entry.id, baseRevision: kind == .create ? nil : entry.revision,
                               item: try JSON.parse(ItemCodec.encode(next)), sent: attempt, createdAt: nowMs, tried: knownTries(entry, item, tries))
         if kind == .edit { c.startsFrom(entry.item, epoch: v.vaults.first { $0.id == entry.vaultId }?.keyEpoch) }
-        try addOffline(c)
+        try addOffline(c, over: entry.item)
     }
 
     /// Moving `entry` (as shown) to the trash, into the list. `sent`: the request went out and got no answer.

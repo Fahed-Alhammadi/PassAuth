@@ -171,6 +171,29 @@ final class OfflineChangesTests: XCTestCase {
         XCTAssertEqual(OfflineQueue.decide(t, row: live, hold: nil, untouched: true), .conflict(.trash))
     }
 
+    /// Lists are compared entry by entry: what an earlier try added, removed or changed in one.
+    func testALaterChangeTakesNothingOutOfAList() throws {
+        func item(urls: [String] = [], fields: [(String, String)] = [], keys: [String] = []) -> Item {
+            var i = Item.empty(.login, now: 1)
+            i.login?.urls = urls.map { LoginUrl(url: $0, match: .default) }
+            i.fields = fields.map { Field(name: $0.0, value: $0.1) }
+            i.login?.passkeys = keys.map { var p = Passkey(); p.credentialId = $0; return p }
+            return i
+        }
+        func undoes(_ s: Item, _ t: Item, _ n: Item) -> Bool { OfflineQueue.undoes(start: s, tried: t, next: n) }
+        XCTAssertTrue(undoes(item(), item(keys: ["a"]), item(keys: ["b"])), "a second passkey")
+        XCTAssertFalse(undoes(item(), item(keys: ["a"]), item(keys: ["a", "b"])), "it knows the first")
+        XCTAssertTrue(undoes(item(urls: ["x"]), item(urls: ["x", "y"]), item(urls: ["x", "z"])))
+        XCTAssertTrue(undoes(item(urls: ["x", "y"]), item(urls: ["x"]), item(urls: ["x", "y", "z"])), "a removed one comes back")
+        XCTAssertTrue(undoes(item(fields: [("f", "1")]), item(fields: [("f", "2")]), item(fields: [("f", "1"), ("g", "1")])), "an old value comes back")
+        XCTAssertFalse(undoes(item(fields: [("f", "1")]), item(fields: [("f", "2")]), item(fields: [("f", "3")])), "typed again")
+        XCTAssertTrue(undoes(item(), item(fields: [("", "1")]), item(fields: [("", "2")])), "two fields without a name")
+        XCTAssertTrue(undoes(item(fields: [("f", "1")]), item(fields: [("f", "1"), ("f", "2")]), item(fields: [("f", "1"), ("g", "1")])), "the same name twice")
+        XCTAssertFalse(undoes(item(), item(urls: ["x"]), item(urls: ["x"], keys: ["b"])))
+        XCTAssertTrue(OfflineQueue.compare(mine: item(keys: ["a"]), theirs: item(keys: ["b"])).contains { $0.label == "Passkeys" && $0.differs })
+        XCTAssertFalse(OfflineQueue.compare(mine: item(keys: ["a"]), theirs: item(keys: ["a"])).contains(where: \.differs))
+    }
+
     func testTheQuestionNamesAFileOnlyThisVersionHas() throws {
         let theirs = try ItemCodec.decode(item("A").text)
         let mine = AttachmentList.add(theirs, [Attachment(id: "11111111-1111-4111-8111-111111111111", name: "scan.pdf", size: 1, key: "k")])

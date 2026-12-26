@@ -629,7 +629,7 @@ public enum OfflineQueue {
     /// - it was made from what `start` shows, or from such a try: else it holds another device's change that
     ///   the later one never saw;
     /// - `next` takes nothing of it back without knowing it: a star set on the item as it was before must not
-    ///   bring its old password back.
+    ///   bring its old password back, and a second passkey must not push out the first.
     static func covered(_ tries: [OwnTry], start: Item, next: Item?) -> [String] {
         var known = [start]
         var out: [String] = []
@@ -644,12 +644,30 @@ public enum OfflineQueue {
         return out
     }
 
-    /// Something `tried` changed in `start` is in `next` as it was in `start`.
+    /// Something `tried` changed in `start` is in `next` as it was in `start`: also one entry of a list that `tried`
+    /// added and `next` doesn't have, or removed and `next` still has. (Two files are both kept, `sendEdit`.)
     static func undoes(start: Item, tried: Item, next: Item) -> Bool {
-        func lost(_ s: JSON, _ t: JSON, _ n: JSON) -> Bool {
+        /// An object's fields, or a list's entries by what names them; nil: neither.
+        func parts(_ v: JSON) -> [String: JSON]? {
+            switch v {
+            case .null: return [:]
+            case .object(let o): return o
+            case .array(let list):
+                var out: [String: JSON] = [:], seen: [String: Int] = [:]
+                for e in list {
+                    let name = ["credential_id", "url", "name"].lazy.compactMap { e[$0]?.string }.first { !$0.isEmpty } ?? e.text
+                    seen[name, default: 0] += 1
+                    out["\(seen[name] ?? 0) \(name)"] = e
+                }
+                return out
+            default: return nil
+            }
+        }
+        func lost(_ s: JSON, _ t: JSON, _ n: JSON, files: Bool = false) -> Bool {
             if t == s || n == t { return false }
-            guard case .object(let so) = s, case .object(let to) = t, case .object(let no) = n else { return n == s }
-            return Set(so.keys).union(to.keys).contains { lost(so[$0] ?? .null, to[$0] ?? .null, no[$0] ?? .null) }
+            if n == s { return true }
+            guard !files, let so = parts(s), let to = parts(t), let no = parts(n) else { return false }
+            return Set(so.keys).union(to.keys).contains { lost(so[$0] ?? .null, to[$0] ?? .null, no[$0] ?? .null, files: $0 == "attachments") }
         }
         func content(_ i: Item) -> JSON? {
             guard case .object(var o)? = try? JSON.parse(ItemCodec.encode(i)) else { return nil }
@@ -678,8 +696,10 @@ public enum OfflineQueue {
         add("Password", mine?.login?.password, theirs?.login?.password, secret: true)
         add("Verification code", mine?.login?.totp, theirs?.login?.totp, secret: true)
         add("Websites", mine?.login.map { $0.urls.map(\.url).joined(separator: "\n") }, theirs?.login.map { $0.urls.map(\.url).joined(separator: "\n") })
-        add("Passkeys", mine?.login.map { "\($0.passkeys.count)" }.flatMap { $0 == "0" ? nil : $0 },
-            theirs?.login.map { "\($0.passkeys.count)" }.flatMap { $0 == "0" ? nil : $0 })
+        let myKeys = mine?.login?.passkeys ?? [], theirKeys = theirs?.login?.passkeys ?? []
+        // As many, but others: the numbers alone would look the same.
+        let otherKeys = myKeys.count == theirKeys.count && Set(myKeys.map(\.credentialId)) != Set(theirKeys.map(\.credentialId))
+        add("Passkeys", myKeys.isEmpty ? nil : "\(myKeys.count)", theirKeys.isEmpty ? nil : "\(theirKeys.count)" + (otherKeys ? " (not the same)" : ""))
         add("Cardholder name", mine?.card?.cardholderName, theirs?.card?.cardholderName)
         add("Card number", mine?.card?.number, theirs?.card?.number, secret: true)
         add("Expires", mine?.card.map { expiry($0) }, theirs?.card.map { expiry($0) })
