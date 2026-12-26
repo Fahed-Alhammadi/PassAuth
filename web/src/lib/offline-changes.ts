@@ -3,8 +3,10 @@
  * merged into it, how it is shown on top of the vault, what the sender does with each change given the server's row,
  * how errors are judged and what each conflict answer does. No I/O here: `vault.ts` stores, seals and sends.
  */
-import { stripAttachments, withAttachmentsOf } from "./attachments";
-import type { Item, VaultEntry } from "./types";
+import { applyFileDelta, fileDelta, readAttachments, setAttachments, stripAttachments, type FileDelta } from "./attachments";
+import { emptyItem, type Identity, type Item, type VaultEntry } from "./types";
+
+const emptyIdentity = emptyItem("identity").identity as Identity;
 
 export type ChangeKind = "create" | "edit" | "trash";
 export type ChangeState = "waiting" | "held" | "conflict";
@@ -23,7 +25,10 @@ export interface OfflineChange {
   item_id: string;
   /** The server revision the change started from; null for a create. */
   base_revision: number | null;
-  /** The decrypted item as the editor saved it (create/edit); null for a trash. */
+  /**
+   * The decrypted item as the editor saved it (create/edit). Of a trash: what was saved here before it and isn't on the
+   * server yet (null: nothing). That is sent first, so the item in the trash holds it.
+   */
   item: Item | null;
   sent: SentBody | null;
   /** Milliseconds. */
@@ -31,6 +36,22 @@ export interface OfflineChange {
   state: ChangeState;
   /** Shown for held and conflict, else null. */
   reason: string | null;
+  /** Marks (`markOf`) of the attempts before `sent`: any of them may have reached the server, also late. */
+  earlier?: string[];
+  /**
+   * A trash whose request went out over `base_revision`, so it may have arrived. Kept when the trash is taken back
+   * here: an item found in the trash then is restored once.
+   */
+  trash_sent?: boolean;
+  /** The trashed revision the request to take the item out again went out over: still there, it never arrived. */
+  restoring?: number;
+  /** Files added to and removed from the item here, for which the server's list isn't the newer one. */
+  files?: FileDelta;
+  /**
+   * Only lists `files.added` in the server's item, whatever it holds by now, also in the trash. Without any files: only
+   * takes the item out of the trash again (`takenBack`).
+   */
+  files_only?: boolean;
 }
 
 export interface ChangeList {
@@ -89,13 +110,143 @@ function readChange(v: unknown): OfflineChange | null {
   if (typeof vault_id !== "string" || !vault_id || typeof item_id !== "string" || !item_id) return null;
   if (base_revision !== null && typeof base_revision !== "number") return null;
   if (kind === "create" && base_revision !== null) return null;
-  if (kind === "trash" ? item !== null : !isObj(item) || typeof item.name !== "string") return null;
+  if (!(kind === "trash" && item === null) && (!isObj(item) || typeof item.name !== "string")) return null;
   if (typeof created_at !== "number" || typeof state !== "string" || !STATES.includes(state)) return null;
   if (reason !== null && typeof reason !== "string") return null;
   const sent = readSent(v.sent);
   if (sent === undefined) return null;
-  return { id, kind: kind as ChangeKind, vault_id, item_id, base_revision, item: (item as unknown as Item) ?? null, sent, created_at, state: state as ChangeState, reason: reason ?? null };
+  return {
+    id,
+    kind: kind as ChangeKind,
+    vault_id,
+    item_id,
+    base_revision,
+    item: (item as unknown as Item) ?? null,
+    sent,
+    created_at,
+    state: state as ChangeState,
+    reason: reason ?? null,
+    ...extras({ earlier: strings(v.earlier), trash_sent: v.trash_sent === true, restoring: typeof v.restoring === "number" ? v.restoring : undefined, files: isObj(v.files) ? { added: strings(v.files.added), removed: strings(v.files.removed) } : undefined, files_only: v.files_only === true }),
+  };
 }
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/** The fields only this app adds, written only when they say something. */
+type Extras = Pick<OfflineChange, "earlier" | "trash_sent" | "restoring" | "files" | "files_only">;
+function extras(c: Extras): Extras {
+  return {
+    ...(c.earlier?.length ? { earlier: c.earlier } : {}),
+    ...(c.trash_sent ? { trash_sent: true } : {}),
+    ...(c.restoring === undefined ? {} : { restoring: c.restoring }),
+    ...(c.files ? { files: c.files } : {}),
+    ...(c.files_only ? { files_only: true } : {}),
+  };
+}
+
+// ------------------------------------------------------------------- tries
+
+/** Attempts remembered per change (and per item outside the list), the newest. */
+export const TRIES_KEPT = 32;
+
+/**
+ * Names what an attempt sent without keeping it: the start of the encrypted data (its random nonce) and its end (the
+ * authentication tag). Every attempt is encrypted afresh, so no two have the same.
+ */
+export const markOf = (data: string): string => `${data.slice(0, 44)}.${data.slice(-24)}`;
+
+const union = (...lists: (readonly string[] | undefined)[]): string[] => [...new Set(lists.flatMap((l) => l ?? []))].slice(-TRIES_KEPT);
+
+/** Whether the server's `data` is what this device sent for the change, in any attempt. */
+export const sentHere = (c: OfflineChange, data: string): boolean => !!data && (data === c.sent?.data || !!c.earlier?.includes(markOf(data)));
+
+/** `c` about to be sent as `body`: what was sent before stays known. */
+export const sending = (c: OfflineChange, body: SentBody): OfflineChange => ({ ...c, ...extras({ ...c, earlier: union(c.earlier, c.sent && c.sent.data !== body.data ? [markOf(c.sent.data)] : []) }), sent: body });
+
+/** A write the user was told had failed (or one still on its way), which may be stored all the same. */
+export interface OwnTry {
+  mark: string;
+  /** The item it was made from; null: a new item's. */
+  from: Item | null;
+  to: Item;
+}
+
+/**
+ * The marks of `tries` a later change may be saved over without a question: it started from the item `start` and saves
+ * `next` (null: moves it to the trash). A new item's tries always; an edit's only when
+ * - it was made from what `start` shows, or from such a try: else it holds another device's change the later one never
+ *   saw;
+ * - `next` takes nothing of it back without knowing it: a star set on the item as it was before must not bring its old
+ *   password back.
+ */
+export function covered(tries: readonly OwnTry[], start: Item, next: Item | null): Set<string> {
+  const known = [start];
+  const out = new Set<string>();
+  for (const t of tries) {
+    if (t.from) {
+      const from = t.from;
+      if (!known.some((k) => sameItem(k, from))) continue;
+      known.push(t.to);
+      if (next && undoes(start, t.to, next)) continue;
+    }
+    out.add(t.mark);
+  }
+  return out;
+}
+
+/** Something `tried` changed in `start` is in `next` as it was in `start`. */
+function undoes(start: Item, tried: Item, next: Item): boolean {
+  const lost = (s: unknown, t: unknown, n: unknown): boolean => {
+    if (sameValue(t, s) || sameValue(n, t)) return false;
+    if (!isObj(s) || !isObj(t) || !isObj(n)) return sameValue(n, s);
+    return [...new Set([...Object.keys(s), ...Object.keys(t)])].some((k) => lost(s[k], t[k], n[k]));
+  };
+  // Set by saving; replaced passwords and the file list are joined when the save goes over the other.
+  const content = (i: Item) => ({ ...i, rev: undefined, format: undefined, created_at: undefined, updated_at: undefined, password_history: undefined, attachments: undefined });
+  return lost(content(start), content(tried), content(next));
+}
+
+// ----------------------------------------------------------------- joining
+
+const HISTORY_MAX = 20;
+
+/**
+ * `mine` going over `theirs`: no password of either is lost. The one replaced now (`at`, seconds) and those in the other
+ * version's history go into the history, newest first.
+ */
+export function keepingPasswords(mine: Item, theirs: Item, at: number): Item {
+  const history = mine.password_history ?? [];
+  const had = theirs.login?.password;
+  const more = [...(had ? [{ password: had, changed_at: at }] : []), ...(theirs.password_history ?? [])];
+  const missing = more.filter((o, n) => o.password !== mine.login?.password && !history.some((m) => m.password === o.password) && more.findIndex((x) => x.password === o.password) === n);
+  return missing.length ? { ...mine, password_history: [...history, ...missing].sort((a, b) => b.changed_at - a.changed_at).slice(0, HISTORY_MAX) } : mine;
+}
+
+/**
+ * What a save of `next` (made from `start`; null: a new item) becomes over the version `shown`: the files as they are
+ * there with what was added or removed here, and the passwords of both in the history.
+ */
+export function savedOver(next: Item, start: Item | null, shown: Item, at: number): Item {
+  const files = shown === start ? next : setAttachments(next, applyFileDelta(shown, next, fileDelta(start, next)));
+  return keepingPasswords({ ...files, created_at: next.created_at || shown.created_at }, shown, at);
+}
+
+const NO_FILES: FileDelta = { added: [], removed: [] };
+
+/**
+ * The change's item as it goes over the server's `stored` one: with the files listed there now and those added here, and
+ * the passwords of both in the history. `atBase`: that is the row the change started from.
+ */
+export function itemToSend(c: OfflineChange, stored: Item | null, at: number, atBase = false): Item {
+  const item = c.item as Item;
+  if (!stored) return item;
+  // A list from before `files` was kept: over the row it started from, the change's own file list is the newer one.
+  if (!c.files && atBase) return keepingPasswords(item, stored, at);
+  const files = applyFileDelta(stored, item, c.files ?? NO_FILES);
+  return setAttachments(c.files_only ? stored : keepingPasswords(item, stored, at), files);
+}
+
+// ---------------------------------------------------------------- the list
 
 /** The list from its JSON (as `openOfflineChanges` returns it). Changes that don't read are left out. */
 export function parseList(json: string): ChangeList {
@@ -130,6 +281,9 @@ export interface NewChange {
   item: Item | null;
   sent?: SentBody | null;
   created_at: number;
+  earlier?: string[];
+  trash_sent?: boolean;
+  files?: FileDelta;
 }
 
 function fresh(c: NewChange): OfflineChange {
@@ -144,15 +298,23 @@ function fresh(c: NewChange): OfflineChange {
     created_at: c.created_at,
     state: "waiting",
     reason: null,
+    ...extras(c),
   };
+}
+
+/** The files changed by `old`, then by `next`. */
+function joinFiles(old: FileDelta | undefined, next: FileDelta | undefined): FileDelta | undefined {
+  if (!old || !next) return old ?? next;
+  const without = (a: string[], b: string[]) => a.filter((x) => !b.includes(x));
+  return { added: [...new Set([...without(old.added, next.removed), ...next.added])], removed: [...new Set([...without(old.removed, next.added), ...next.removed])] };
 }
 
 /**
  * The list with `next` added. One change per item: a change to an item that has one already is merged into it
  * (create + edit = create with the new item; edit + edit = edit with the first base revision and the newest item; edit
- * + trash = trash with the first base revision; create + trash = removed, or a trash with no base revision when it may
- * have reached the server; a trashed item can't be edited). A merged change waits again. A new change beyond
- * `MAX_CHANGES` is refused.
+ * + trash = trash with the first base revision; create + trash = trash with no base revision; a trash keeps what was
+ * saved before it, so the item can be restored with it; a trashed item can't be edited). A merged change waits again,
+ * and what either of them sent stays known. A new change beyond `MAX_CHANGES` is refused.
  */
 export function mergeChange(list: ChangeList, next: NewChange): ChangeList {
   const at = list.changes.findIndex((c) => c.item_id === next.item_id);
@@ -161,26 +323,32 @@ export function mergeChange(list: ChangeList, next: NewChange): ChangeList {
     if (next.kind === "edit" && next.base_revision === null) throw new Error("an edit needs the revision it started from");
     return { version: 1, changes: [...list.changes, fresh(next)] };
   }
-  const old = list.changes[at];
-  const rest = (c: OfflineChange | null) => {
-    const changes = [...list.changes];
-    if (c) changes[at] = c;
-    else changes.splice(at, 1);
-    return { version: 1 as const, changes };
-  };
-  const waiting = { state: "waiting" as const, reason: null };
-  if (old.kind === "trash") {
-    if (next.kind === "trash") return rest({ ...old, ...waiting });
-    throw new OfflineChangeError(TRASHED_NO_EDIT);
-  }
-  if (next.kind === "create") throw new Error("an item with a change can't be created again");
-  if (next.kind === "edit") return rest({ ...old, item: next.item, vault_id: old.vault_id, ...waiting });
-  // A trash.
-  if (old.kind === "create") {
-    if (!old.sent) return rest(null);
-    return rest({ ...old, kind: "trash", base_revision: null, item: null, ...waiting });
-  }
-  return rest({ ...old, kind: "trash", item: null, ...waiting });
+  const { earlier: _e, trash_sent: _t, restoring: _r, files: _f, files_only: _o, ...old } = list.changes[at];
+  const was = list.changes[at];
+  if (old.kind === "trash" && next.kind !== "trash") throw new OfflineChangeError(TRASHED_NO_EDIT);
+  const sent = next.sent ?? old.sent;
+  const more = extras({
+    earlier: union(was.earlier, old.sent && old.sent !== sent ? [markOf(old.sent.data)] : [], next.earlier).filter((m) => !sent || m !== markOf(sent.data)),
+    trash_sent: was.trash_sent || next.trash_sent,
+    restoring: was.restoring,
+    files: joinFiles(was.files, next.files),
+  });
+  const merged: OfflineChange =
+    next.kind === "trash" ? { ...old, kind: "trash", item: was.files_only && !was.files?.added.length ? null : old.item, sent, state: "waiting", reason: null, ...more } : { ...old, item: next.item, sent, state: "waiting", reason: null, ...more };
+  const changes = [...list.changes];
+  changes[at] = merged;
+  return { version: 1, changes };
+}
+
+/**
+ * A waiting trash taken back: what was saved here before it waits again. Null: nothing is left to send. When the trash
+ * may have arrived, a change without content of its own waits instead (the item as `shown`), so the sender notices the
+ * item in the trash and takes it out. What another device made of the item since is no question then.
+ */
+export function takenBack(c: OfflineChange, shown: Item | null): OfflineChange | null {
+  if (c.item) return { ...c, kind: c.base_revision === null ? "create" : "edit", state: "waiting", reason: null };
+  if (!c.trash_sent || !shown) return null;
+  return { ...c, kind: "edit", item: shown, state: "waiting", reason: null, files: NO_FILES, files_only: true };
 }
 
 export const removeChange = (list: ChangeList, changeId: string): ChangeList => ({ version: 1, changes: list.changes.filter((c) => c.id !== changeId) });
@@ -202,15 +370,16 @@ export interface ServerRow {
 
 export type SendStep =
   | { step: "post" }
-  /** A create whose id is taken by another item: give it a new id once and post. */
+  /** A create that never went out, whose id is taken by another item: give it a new id once and post. */
   | { step: "new-id" }
+  /** Send the change's item over the server's row. Of a trash: what was saved before it; the trash goes after it. */
   | { step: "put"; revision: number }
   | { step: "trash"; revision: number }
+  /** Taken back here, but the trash had arrived: out of the trash again. */
+  | { step: "restore"; revision: number }
   /** Nothing (more) to send: the server already holds the change. */
   | { step: "done" }
   | { step: "conflict"; why: "changed" | "deleted" | "trashed" };
-
-const sentHere = (c: OfflineChange, row: ServerRow) => !!c.sent && row.data === c.sent.data;
 
 /** Deep equality of JSON values; a property that is undefined counts as missing. */
 function sameValue(a: unknown, b: unknown): boolean {
@@ -226,39 +395,62 @@ function sameValue(a: unknown, b: unknown): boolean {
   return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && sameValue(a[k], b[k]));
 }
 
-/** Whether two versions of an item hold the same content (`rev` and `format` are set by the core, so they don't count). */
+/**
+ * Whether two versions of an item hold the same content. What a save stamps on its own doesn't count: `rev` and `format`
+ * (set by the core) and the times (set again by every attempt).
+ */
 export function sameItem(a: Item | null, b: Item | null): boolean {
   if (!a || !b) return false;
-  const content = (i: Item) => ({ ...i, rev: undefined, format: undefined });
+  const content = (i: Item) => ({ ...i, rev: undefined, format: undefined, created_at: undefined, updated_at: undefined });
   return sameValue(content(a), content(b));
+}
+
+/** The server's item says everything the change does, whoever wrote it. */
+function says(c: OfflineChange, stored: Item | null): boolean {
+  if (!c.item || !stored) return false;
+  const there = new Set(readAttachments(stored).map((a) => a.id.toLowerCase()));
+  if (c.files && !(c.files.added.every((id) => there.has(id)) && c.files.removed.every((id) => !there.has(id)))) return false;
+  return c.files_only || sameItem(stripAttachments(c.item), stripAttachments(stored));
 }
 
 /**
  * What to send for `change`, given the server's row for its item (null: the server has no such item) and that row's
- * decrypted item (`stored`; null when this device can't open it). A row holding the last attempt (`sent`) means that
- * attempt was stored; the change is done only when its item still equals the stored one, else (the user changed it
- * since) it goes on as an edit at the row's revision.
+ * decrypted item (`stored`; null when this device can't open it). A row that says what the change does is done. One that
+ * holds an attempt of this device (`sentHere`) is this device's own: what was changed since goes on top of it. Anything
+ * else that isn't the row the change started from is another device's change, and the user decides.
  */
 export function decideSend(change: OfflineChange, row: ServerRow | null, stored: Item | null = null): SendStep {
-  const landed = (r: ServerRow): SendStep => (sameItem(change.item, stored) ? { step: "done" } : { step: "put", revision: r.revision });
+  const same = !!row && says(change, stored);
+  const landed = !!row && sentHere(change, row.data);
+  const trashed = !!row && row.deleted_at !== null;
+  // Taken back here while its trash may have arrived: it did (or the request to take it out again never arrived).
+  if (change.kind !== "trash" && row && trashed && (change.trash_sent || row.revision === change.restoring)) return { step: "restore", revision: row.revision };
+  if (change.files_only) return !row || same ? { step: "done" } : { step: "put", revision: row.revision };
   switch (change.kind) {
     case "create":
       if (!row) return { step: "post" };
-      return sentHere(change, row) ? landed(row) : { step: "new-id" };
+      if (same) return { step: "done" };
+      // It arrived, and another device moved it to the trash: what was typed here since isn't lost without asking.
+      if (landed) return trashed ? { step: "conflict", why: "trashed" } : { step: "put", revision: row.revision };
+      // It went out before, so the item is this one: another device changed it since.
+      if (change.sent || change.earlier?.length) return { step: "conflict", why: trashed ? "trashed" : "changed" };
+      return { step: "new-id" };
     case "edit":
       if (!row) return { step: "conflict", why: "deleted" };
-      if (row.revision === change.base_revision) return { step: "put", revision: row.revision };
-      if (sentHere(change, row)) {
-        const step = landed(row);
-        // The attempt landed, then the item went to the trash elsewhere: a later change doesn't go into the trash unasked.
-        if (step.step === "done" || row.deleted_at === null) return step;
-      }
-      return { step: "conflict", why: row.deleted_at === null ? "changed" : "trashed" };
-    case "trash":
-      if (!row || row.deleted_at !== null) return { step: "done" };
-      // An attempt of this device's that was stored before the trash (create or edit + trash) counts as the start too.
-      if (row.revision === change.base_revision || sentHere(change, row)) return { step: "trash", revision: row.revision };
+      if (same && (landed || !trashed)) return { step: "done" };
+      // An edit never goes into the trash, where the user wouldn't see it again.
+      if (trashed) return { step: "conflict", why: "trashed" };
+      if (landed || row.revision === change.base_revision) return { step: "put", revision: row.revision };
       return { step: "conflict", why: "changed" };
+    case "trash": {
+      const unsent = change.item !== null && !same;
+      // A new item goes first; what was saved into one another device deleted for good is asked about.
+      if (!row) return !unsent ? { step: "done" } : change.base_revision === null ? { step: "post" } : { step: "conflict", why: "deleted" };
+      if (trashed) return unsent ? { step: "conflict", why: "trashed" } : { step: "done" };
+      // A trash that went out over another revision may have arrived, and another device restored the item since.
+      if (row.revision !== change.base_revision && (change.trash_sent || !landed)) return { step: "conflict", why: "changed" };
+      return { step: unsent ? "put" : "trash", revision: row.revision };
+    }
   }
 }
 
@@ -317,14 +509,12 @@ export type ConflictKind = "edit" | "deleted" | "trashed" | "trash";
  * Which decision sheet a conflict gets: by the change's kind, and whether the server still has the item in the change's
  * vault (an edit of an item moved to another vault gets the "deleted" sheet: Keep mine there would only conflict again)
  * and outside the trash (Keep mine would save it into the trash, out of sight, so "trashed" has the answers of "deleted").
+ * A trash is asked about as an edit when what was saved before it has no item to go to any more.
  */
-export function conflictKind(change: OfflineChange, row: ServerRow | null): ConflictKind | null {
-  if (change.kind === "trash") return "trash";
-  if (change.kind === "edit") {
-    if (!row || row.vault_id !== change.vault_id) return "deleted";
-    return row.deleted_at === null ? "edit" : "trashed";
-  }
-  return null;
+export function conflictKind(change: OfflineChange, row: ServerRow | null): ConflictKind {
+  if (change.kind === "trash" && (!change.item || (row && row.deleted_at === null))) return "trash";
+  if (!row || row.vault_id !== change.vault_id) return "deleted";
+  return row.deleted_at === null ? "edit" : "trashed";
 }
 
 export type Resolution = "keep-mine" | "keep-other" | "keep-both" | "save-new" | "discard" | "trash-anyway";
@@ -351,31 +541,61 @@ export const RESOLUTION_TEXT: Record<Resolution, { title: string; sub: string }>
  * from the server's current revision; Keep both / Save mine as a new item turn the change into a create in the same
  * vault; Keep the other / Discard mine remove it.
  *
- * Attached files belong to one item (they are encrypted for its id): a new item never lists them, and Keep mine lists
- * the ones of the server's item now (`stored`, decrypted), so a file attached or removed on another device stays so.
+ * Attached files belong to one item (they are encrypted for its id): a new item never lists them. Keep mine lists the ones
+ * of the server's item now (`stored`, decrypted), so a file attached or removed on another device stays so, and the ones
+ * added here. With a new item, a file added here whose listing still waits is listed in the original (a change of its own).
+ * `at`: seconds, for the password history.
  */
-export function resolveConflict(list: ChangeList, changeId: string, answer: Resolution, row: ServerRow | null, newId: string, stored: Item | null = null): ChangeList {
+export function resolveConflict(list: ChangeList, changeId: string, answer: Resolution, row: ServerRow | null, newId: string, stored: Item | null = null, at = 0): ChangeList {
   const c = list.changes.find((x) => x.id === changeId);
   if (!c) return list;
   const kind = conflictKind(c, row);
-  if (!kind || !RESOLUTIONS[kind].includes(answer)) throw new Error("This answer doesn't fit this change.");
-  const again = { state: "waiting" as const, reason: null, sent: null };
+  if (!RESOLUTIONS[kind].includes(answer)) throw new Error("This answer doesn't fit this change.");
+  const { earlier: _e, trash_sent: _t, restoring: _r, files: _f, ...plain } = c;
+  /** The change again, over the server's row now; what was sent before stays known. */
+  const over = (r: ServerRow): OfflineChange => ({
+    ...plain,
+    state: "waiting",
+    reason: null,
+    sent: null,
+    base_revision: r.revision,
+    ...extras({ files: c.files, earlier: union(c.earlier, c.sent ? [markOf(c.sent.data)] : []) }),
+  });
   switch (answer) {
     case "keep-other":
     case "discard":
       return removeChange(list, changeId);
     case "keep-mine":
+      // A new item that arrived is an edit from here.
+      return replaceChange(list, { ...over(row!), kind: "edit", item: stored ? itemToSend(c, stored, at) : c.item });
+    case "trash-anyway": {
       if (!row) return removeChange(list, changeId);
-      return replaceChange(list, { ...c, ...again, base_revision: row.revision, item: c.item && stored ? withAttachmentsOf(c.item, stored) : c.item });
-    case "trash-anyway":
-      if (!row) return removeChange(list, changeId);
-      // Move to trash anyway follows an item moved to another vault meanwhile (it is held there if it can't go).
-      return replaceChange(list, { ...c, ...again, base_revision: row.revision, vault_id: row.vault_id });
+      // The other version goes to the trash as it is, with the password saved here in its history. It follows an item
+      // moved to another vault meanwhile (it is held there if it can't go).
+      const theirs = stored && c.item ? setAttachments(keepingPasswords(stored, c.item, at), applyFileDelta(stored, c.item, c.files ?? NO_FILES)) : null;
+      return replaceChange(list, { ...over(row), kind: "trash", vault_id: row.vault_id, item: theirs && !sameItem(theirs, stored) ? theirs : null });
+    }
     case "keep-both":
     case "save-new": {
       const item = stripAttachments(c.item as Item);
       const named = answer === "keep-both" ? { ...item, name: `${item.name}${OFFLINE_COPY_SUFFIX}` } : item;
-      return replaceChange(list, { ...c, ...again, kind: "create", item_id: newId, base_revision: null, item: named });
+      const next = replaceChange(list, { ...plain, kind: "create", item_id: newId, base_revision: null, item: named, sent: null, state: "waiting", reason: null });
+      if (!row || !stored || !c.files?.added.length) return next;
+      const listing: FileDelta = { added: c.files.added, removed: [] };
+      const original: OfflineChange = {
+        ...plain,
+        id: `${c.id}-files`,
+        kind: "edit",
+        vault_id: row.vault_id,
+        base_revision: row.revision,
+        item: setAttachments(stored, applyFileDelta(stored, c.item as Item, listing)),
+        sent: null,
+        state: "waiting",
+        reason: null,
+        files: listing,
+        files_only: true,
+      };
+      return { version: 1, changes: [...next.changes, original] };
     }
   }
 }
@@ -411,6 +631,8 @@ export function lostText(n: number | null): string {
   return plural(n, "1 change hasn't been sent and will be lost.", "N changes haven't been sent and will be lost.");
 }
 
+const trashedAt = (c: OfflineChange) => Math.max(1, Math.floor(c.created_at / 1000));
+
 /**
  * The vault's items with the list applied on top: created items appear, edits show the new content, trashed items
  * are in the trash. An edit whose item the server no longer has is shown from the change (so it can be decided).
@@ -425,13 +647,13 @@ export function overlay(items: readonly VaultEntry[], list: ChangeList, vaults: 
     const c = byItem.get(e.id);
     shown.add(e.id);
     if (!c) out.push(e);
-    else if (c.kind === "trash") out.push({ ...e, deletedAt: e.deletedAt ?? Math.max(1, Math.floor(c.created_at / 1000)) });
+    else if (c.kind === "trash") out.push({ ...e, item: c.item ?? e.item, deletedAt: e.deletedAt ?? trashedAt(c) });
     else if (c.item) out.push({ ...e, item: c.item });
     else out.push(e);
   }
   for (const c of list.changes) {
     if (shown.has(c.item_id) || !c.item || !vaults.has(c.vault_id)) continue;
-    out.push({ id: c.item_id, item: c.item, vaultId: c.vault_id, revision: 0, deletedAt: null, enc: { id: c.item_id, vault_id: c.vault_id, key: "", data: "" } });
+    out.push({ id: c.item_id, item: c.item, vaultId: c.vault_id, revision: 0, deletedAt: c.kind === "trash" ? trashedAt(c) : null, enc: { id: c.item_id, vault_id: c.vault_id, key: "", data: "" } });
   }
   return out.sort(compare);
 }
@@ -460,6 +682,11 @@ export function diffFields(mine: Item | null, other: Item | null): FieldDiff[] {
   add("Password", mine?.login?.password, other?.login?.password, true);
   add("Websites", mine?.login?.urls.map((u) => u.url).filter(Boolean).join("\n"), other?.login?.urls.map((u) => u.url).filter(Boolean).join("\n"));
   add("Setup key", mine?.login?.totp, other?.login?.totp, true);
+  const passkeys = (i: Item | null) => String(i?.login?.passkeys?.length || "");
+  const ids = (i: Item | null) => (i?.login?.passkeys ?? []).map((k) => k.credential_id).sort();
+  // As many, but not the same ones: only one version's can stay.
+  const otherKeys = !!mine && !!other && passkeys(mine) === passkeys(other) && !sameValue(ids(mine), ids(other));
+  add("Passkeys", passkeys(mine), otherKeys ? `${passkeys(other)} (not the same)` : passkeys(other));
   add("Cardholder name", mine?.card?.cardholder_name, other?.card?.cardholder_name);
   add("Card number", mine?.card?.number, other?.card?.number, true);
   const exp = (i: Item | null) => (i?.card && (i.card.exp_month || i.card.exp_year) ? `${i.card.exp_month}/${i.card.exp_year}` : "");
@@ -482,5 +709,27 @@ export function diffFields(mine: Item | null, other: Item | null): FieldDiff[] {
     const b = other?.fields.find((f) => f.name === name);
     add(name || "Field", a?.value, b?.value, a?.type === "hidden" || b?.type === "hidden");
   }
+  // Only a file the other version doesn't list: it goes with this one.
+  const theirs = readAttachments(other);
+  const here = readAttachments(mine).filter((a) => !theirs.some((b) => b.id.toLowerCase() === a.id.toLowerCase()));
+  if (here.length) add("Attached files", here.map((a) => a.name).join("\n"), theirs.map((a) => a.name).join("\n"));
+  add("Favorite", mine?.favorite ? "Yes" : "", other?.favorite ? "Yes" : "");
+  // What has no row of its own is never dropped without a word either.
+  if (mine && other && !sameValue(withoutRow(mine), withoutRow(other))) rows.push({ label: "Other details", mine: "Not the same", other: "Not the same", secret: false, differs: true });
   return rows;
+}
+
+/** What `diffFields` has no row for: how websites match, tags, the smaller fields of cards and identities, repeated field names. */
+function withoutRow(i: Item): unknown {
+  const { title: _t, first_name: _f, middle_name: _m, last_name: _l, email: _e, phone: _p, address1: _1, address2: _2, city: _c, state: _s, postal_code: _z, country: _n, ...identity } = i.identity ?? emptyIdentity;
+  const named = new Set<string>();
+  const repeated = i.fields.filter((f) => named.has(f.name) || !named.add(f.name));
+  return {
+    urls: i.login?.urls.filter((u) => u.url),
+    brand: i.card?.brand || undefined,
+    identity,
+    tags: i.tags,
+    types: i.fields.map((f) => [f.name, f.type]).sort(),
+    repeated,
+  };
 }

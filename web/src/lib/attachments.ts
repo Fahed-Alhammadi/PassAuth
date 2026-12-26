@@ -95,6 +95,30 @@ export function mergeAttachments(first: { attachments?: unknown } | null | undef
   return out;
 }
 
+/** Files added to and removed from an item's list, by id (lowercase). */
+export interface FileDelta {
+  added: string[];
+  removed: string[];
+}
+
+/** What `next` changed in the file list of `start` (null: a new item). */
+export function fileDelta(start: { attachments?: unknown } | null, next: { attachments?: unknown }): FileDelta {
+  const ids = (i: { attachments?: unknown } | null) => rawList(i).map(entryId).filter((x): x is string => x !== null);
+  const was = ids(start);
+  const now = ids(next);
+  return { added: now.filter((x) => !was.includes(x)), removed: was.filter((x) => !now.includes(x)) };
+}
+
+/** The list of `theirs` with `delta` applied to it; the entries of added files come from `mine`. */
+export function applyFileDelta(theirs: { attachments?: unknown }, mine: { attachments?: unknown }, delta: FileDelta): unknown[] {
+  if (!delta.added.length && !delta.removed.length) return rawList(theirs);
+  const has = (list: string[], raw: unknown) => {
+    const id = entryId(raw);
+    return id !== null && list.includes(id);
+  };
+  return mergeAttachments({ attachments: rawList(theirs).filter((a) => !has(delta.removed, a)) }, { attachments: rawList(mine).filter((a) => has(delta.added, a)) });
+}
+
 /** An item for an export file or an import: without its file list (and so without the files' keys). */
 export function stripAttachments<T extends object>(item: T): T {
   if (!("attachments" in item)) return item;

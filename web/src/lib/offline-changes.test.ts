@@ -15,11 +15,14 @@ import {
   WAITING_TEXT,
   classifyFailure,
   conflictKind,
+  covered,
   decideSend,
   diffFields,
   emptyList,
   holdReason,
+  itemToSend,
   lostText,
+  markOf,
   markerOf,
   mergeChange,
   overlay,
@@ -27,15 +30,19 @@ import {
   removeChange,
   resolveConflict,
   sameItem,
+  sending,
+  sentHere,
   serializeList,
   statusLines,
+  takenBack,
   waitsAfter,
   type ChangeList,
   type NewChange,
   type OfflineChange,
   type ServerRow,
 } from "./offline-changes";
-import { emptyItem, type Item, type VaultEntry } from "./types";
+import { readAttachments } from "./attachments";
+import { emptyItem, type Item, type Passkey, type VaultEntry } from "./types";
 
 const item = (name: string, password = "pw"): Item => {
   const i = emptyItem("login");
@@ -97,15 +104,38 @@ describe("merging (one change per item)", () => {
     expect(c).toMatchObject({ kind: "edit", base_revision: 3, item: { name: "C" } });
   });
 
-  it("edit + trash = trash with the first base revision", () => {
+  it("edit + trash = trash with the first base revision, keeping what was saved before it", () => {
     const c = only(add(emptyList(), make("edit", { base_revision: 3 }), make("trash", { base_revision: 9 })));
-    expect(c).toMatchObject({ kind: "trash", base_revision: 3, item: null });
+    expect(c).toMatchObject({ kind: "trash", base_revision: 3, item: { name: "A" } });
   });
 
-  it("create + trash removes the change unless it may have reached the server", () => {
-    expect(add(emptyList(), make("create"), make("trash", { base_revision: null })).changes).toEqual([]);
+  it("create + trash = a trash that keeps the new item: it can be restored with what was typed", () => {
+    expect(only(add(emptyList(), make("create"), make("trash", { base_revision: null })))).toMatchObject({ kind: "trash", base_revision: null, item: { name: "A" }, sent: null });
     const c = only(add(emptyList(), make("create", { sent: sent("S") }), make("trash", { base_revision: null })));
-    expect(c).toMatchObject({ kind: "trash", base_revision: null, item: null, sent: { data: "S" } });
+    expect(c).toMatchObject({ kind: "trash", base_revision: null, item: { name: "A" }, sent: { data: "S" } });
+  });
+
+  it("a trash taken back brings the waiting change back; without one nothing is left, unless the trash may have arrived", () => {
+    const created = only(add(emptyList(), make("create"), make("trash", { base_revision: null })));
+    expect(takenBack(created, null)).toMatchObject({ kind: "create", base_revision: null, item: { name: "A" } });
+    const edited = only(add(emptyList(), make("edit", { base_revision: 3 }), make("trash")));
+    expect(takenBack(edited, item("Server's"))).toMatchObject({ kind: "edit", base_revision: 3, item: { name: "A" } });
+    expect(takenBack(only(add(emptyList(), make("trash"))), item("Shown"))).toBeNull();
+    const went = takenBack(only(add(emptyList(), make("trash", { trash_sent: true }))), item("Shown"))!;
+    expect(went).toMatchObject({ kind: "edit", item: { name: "Shown" }, trash_sent: true });
+    // It had arrived: out of the trash again. It had not: nothing is left to send.
+    expect(decideSend(went, row({ revision: 9, deleted_at: 7 }), item("Shown"))).toEqual({ step: "restore", revision: 9 });
+    expect(decideSend(went, row(), item("Shown"))).toEqual({ step: "done" });
+  });
+
+  it("what was sent before stays known, and files added here are remembered", () => {
+    const first = make("edit", { sent: sent("first".repeat(20)), files: { added: ["f"], removed: [] } });
+    const c = only(add(emptyList(), first, make("edit", { item: item("B"), earlier: ["m"], files: { added: [], removed: ["g"] } })));
+    expect(c).toMatchObject({ sent: sent("first".repeat(20)), earlier: ["m"], files: { added: ["f"], removed: ["g"] } });
+    const again = sending(c, sent("second".repeat(20)));
+    expect(sentHere(again, "first".repeat(20)) && sentHere(again, "second".repeat(20))).toBe(true);
+    expect(sentHere(again, "third".repeat(20))).toBe(false);
+    expect(parseList(serializeList({ version: 1, changes: [again] })).changes).toEqual([again]);
   });
 
   it("a trashed item can't be edited offline; trash + trash stays a trash", () => {
@@ -142,10 +172,12 @@ describe("merging (one change per item)", () => {
 describe("sending", () => {
   const c = (kind: NewChange["kind"], over: Partial<OfflineChange> = {}): OfflineChange => ({ ...only(add(emptyList(), make(kind))), ...over });
 
-  it("create: post when the server has no such id, done when it holds what was sent, else a new id", () => {
+  it("create: post when the server has no such id, done when it says the same, a question when it went out before and another device changed it, else a new id", () => {
     expect(decideSend(c("create"), null)).toEqual({ step: "post" });
     expect(decideSend(c("create", { sent: sent("D") }), row(), item("A"))).toEqual({ step: "done" });
-    expect(decideSend(c("create", { sent: sent("X") }), row())).toEqual({ step: "new-id" });
+    expect(decideSend(c("create", { sent: sent("X") }), row(), item("Other"))).toEqual({ step: "conflict", why: "changed" });
+    expect(decideSend(c("create", { sent: sent("X"), earlier: [markOf("D")] }), row(), item("Other"))).toEqual({ step: "put", revision: 5 });
+    expect(decideSend(c("create", { sent: sent("X") }), row({ deleted_at: 9 }), item("Other"))).toEqual({ step: "conflict", why: "trashed" });
     expect(decideSend(c("create"), row())).toEqual({ step: "new-id" });
   });
 
@@ -176,9 +208,38 @@ describe("sending", () => {
     expect(decideSend(c("edit", { base_revision: 1, sent: sent("D"), item: item("A", "new") }), row({ revision: 2 }), stored)).toEqual({ step: "put", revision: 2 });
     // The stored row can't be opened here: never taken as done.
     expect(decideSend(c("create", { sent: sent("D") }), row({ revision: 2 }), null)).toEqual({ step: "put", revision: 2 });
-    // create → landed → trash: trashed at the stored row's revision.
+    // create → landed → trash: trashed at the stored row's revision, what was typed since first.
     const trashed = only(add(emptyList(), make("create", { sent: sent("D") }), make("trash", { base_revision: null })));
-    expect(decideSend(trashed, row({ revision: 2 }))).toEqual({ step: "trash", revision: 2 });
+    expect(decideSend(trashed, row({ revision: 2 }), stored)).toEqual({ step: "trash", revision: 2 });
+    expect(decideSend({ ...trashed, item: item("B") }, row({ revision: 2 }), stored)).toEqual({ step: "put", revision: 2 });
+  });
+
+  it("a trash with something unsent: that goes first, and is asked about when its item is gone or in the trash", () => {
+    const t = c("trash", { item: item("Typed") });
+    expect(decideSend(t, row(), item("A"))).toEqual({ step: "put", revision: 5 });
+    expect(decideSend(t, row(), item("Typed"))).toEqual({ step: "trash", revision: 5 });
+    expect(decideSend(t, null)).toEqual({ step: "conflict", why: "deleted" });
+    expect(decideSend({ ...t, base_revision: null }, null)).toEqual({ step: "post" });
+    expect(decideSend(t, row({ deleted_at: 9 }), item("A"))).toEqual({ step: "conflict", why: "trashed" });
+    expect(conflictKind(t, row({ deleted_at: 9 }))).toBe("trashed");
+    expect(conflictKind(t, row({ revision: 9 }))).toBe("trash");
+  });
+
+  it("a trash that went out isn't sent again after another device restored the item", () => {
+    expect(decideSend(c("trash", { trash_sent: true, sent: sent("D") }), row({ revision: 9 }), item("A"))).toEqual({ step: "conflict", why: "changed" });
+    expect(decideSend(c("trash", { trash_sent: true }), row(), item("A"))).toEqual({ step: "trash", revision: 5 });
+  });
+
+  it("an earlier try is saved over only when nothing of it is taken back unseen", () => {
+    const start = item("A", "old");
+    const tried = { mark: "m", from: start, to: item("A", "new") };
+    expect([...covered([tried], start, item("A", "newer"))]).toEqual(["m"]);
+    expect([...covered([tried], start, null)]).toEqual(["m"]);
+    // A star set on the item as it was before would bring the old password back.
+    expect([...covered([tried], start, { ...start, favorite: true })]).toEqual([]);
+    // Made from a version this change never saw.
+    expect([...covered([{ ...tried, from: item("A", "theirs") }], start, item("A", "newer"))]).toEqual([]);
+    expect([...covered([{ ...tried, from: null }], start, item("B"))]).toEqual(["m"]);
   });
 
   it("compares items by content, ignoring rev, format and missing vs undefined fields", () => {
@@ -222,7 +283,8 @@ describe("conflicts", () => {
     expect(conflictKind(change("edit").changes[0], row())).toBe("edit");
     expect(conflictKind(change("edit").changes[0], null)).toBe("deleted");
     expect(conflictKind(change("trash").changes[0], row())).toBe("trash");
-    expect(conflictKind(change("create").changes[0], null)).toBeNull();
+    // A new item that arrived and was changed elsewhere since.
+    expect(conflictKind(change("create").changes[0], row())).toBe("edit");
     // Moved to another vault: Keep mine there would only conflict again, so it gets the "deleted" sheet.
     expect(conflictKind(change("edit").changes[0], row({ vault_id: "v2" }))).toBe("deleted");
     expect(conflictKind(change("trash").changes[0], row({ vault_id: "v2" }))).toBe("trash");
@@ -272,6 +334,22 @@ describe("conflicts", () => {
     expect(rows.find((r) => r.label === "Name")).toMatchObject({ differs: false });
     expect(rows.find((r) => r.label === "Password")).toMatchObject({ differs: true, secret: true });
     expect(diffFields(item("A"), null).find((r) => r.label === "Name")).toMatchObject({ mine: "A", other: "", differs: true });
+  });
+
+  it("marks what a list of values can't show: other passkeys, and details without a row", () => {
+    const marked = (a: Item, b: Item) => diffFields(a, b).filter((r) => r.differs).map((r) => r.label);
+    const key = (credential_id: string) => ({ credential_id }) as Passkey;
+    const base = item("A", "one");
+    const withKeys = (...ids: string[]): Item => ({ ...base, login: { ...base.login!, passkeys: ids.map(key) } });
+    expect(marked(withKeys("x"), withKeys("x"))).toEqual([]);
+    expect(marked(withKeys("x"), withKeys("y"))).toEqual(["Passkeys"]);
+    const url = (match: "domain" | "never"): Item => ({ ...base, login: { ...base.login!, urls: [{ url: "https://a.example", match }] } });
+    expect(marked(url("domain"), url("never"))).toEqual(["Other details"]);
+    const field = (...values: string[]): Item => ({ ...base, fields: values.map((value) => ({ name: "Code", value, type: "text" as const })) });
+    expect(marked(field("1", "2"), field("1", "3"))).toEqual(["Other details"]);
+    const person = (company: string): Item => ({ ...emptyItem("identity"), name: "Me", identity: { ...emptyItem("identity").identity!, company } });
+    expect(marked(person("One"), person("Two"))).toEqual(["Other details"]);
+    expect(marked(base, { ...base, updated_at: 9, rev: 4, password_history: [{ password: "z", changed_at: 1 }] })).toEqual([]);
   });
 });
 
@@ -352,7 +430,8 @@ describe("an edit of an item that went to the trash on another device", () => {
 
 describe("attached files in a conflict", () => {
   const file = (id: string) => ({ id, name: `${id}.pdf`, size: 1, key: "k" });
-  const mine = { ...item("Mine"), attachments: [file("a"), file("gone")] };
+  const [A, GONE, NEW, HERE] = [1, 2, 3, 4].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
+  const mine = { ...item("Mine"), attachments: [file(A), file(GONE)] };
   const list = add(emptyList(), make("edit", { item: mine }));
   const id = list.changes[0].id;
 
@@ -365,10 +444,37 @@ describe("attached files in a conflict", () => {
       expect(only(resolveConflict(list, id, answer, at, "n1", mine)).item).not.toHaveProperty("attachments");
   });
 
+  it("a file added here whose listing waits stays with the item, whatever the answer", () => {
+    const waits = add(emptyList(), make("edit", { item: { ...item("Mine"), attachments: [file(A), file(HERE)] }, files: { added: [HERE], removed: [] } }));
+    const at = row({ revision: 9 });
+    const stored = { ...item("Other"), attachments: [file(NEW)] };
+    const names = (i: Item | null) => readAttachments(i).map((f) => f.id);
+    expect(names(only(resolveConflict(waits, waits.changes[0].id, "keep-mine", at, "x", stored)).item)).toEqual([NEW, HERE]);
+    for (const [answer, r] of [
+      ["keep-both", at],
+      ["save-new", row({ revision: 9, deleted_at: 3 })],
+    ] as const) {
+      const [copy, original] = resolveConflict(waits, waits.changes[0].id, answer, r, "n1", stored).changes;
+      expect(names(copy.item)).toEqual([]);
+      expect(original).toMatchObject({ item_id: "i1", kind: "edit", files_only: true });
+      expect(names(original.item)).toEqual([NEW, HERE]);
+      // It only adds the file: over whatever the item is by then, also in the trash.
+      expect(decideSend(original, row({ revision: 12, deleted_at: 3 }), item("Later"))).toEqual({ step: "put", revision: 12 });
+      expect(itemToSend(original, item("Later"), 1)).toMatchObject({ name: "Later", attachments: [{ id: HERE }] });
+    }
+    expect(diffFields(waits.changes[0].item, stored).find((r) => r.label === "Attached files")).toMatchObject({ differs: true });
+  });
+
+  it("Keep mine keeps both versions' passwords in the history", () => {
+    const l = add(emptyList(), make("edit", { item: { ...item("Mine", "mine"), password_history: [{ password: "old", changed_at: 1 }] } }));
+    const stored = { ...item("Other", "theirs"), password_history: [{ password: "between", changed_at: 2 }, { password: "old", changed_at: 1 }] };
+    expect(only(resolveConflict(l, l.changes[0].id, "keep-mine", row({ revision: 9 }), "x", stored, 9)).item?.password_history.map((h) => h.password)).toEqual(["theirs", "between", "old"]);
+  });
+
   it("Keep mine lists the files the server's item has now", () => {
-    const stored = { ...item("Other"), attachments: [file("a"), file("new")] };
+    const stored = { ...item("Other"), attachments: [file(A), file(NEW)] };
     const kept = only(resolveConflict(list, id, "keep-mine", row({ revision: 9 }), "x", stored));
-    expect(kept).toMatchObject({ kind: "edit", base_revision: 9, item: { name: "Mine", attachments: [{ id: "a" }, { id: "new" }] } });
+    expect(kept).toMatchObject({ kind: "edit", base_revision: 9, item: { name: "Mine", attachments: [{ id: A }, { id: NEW }] } });
     expect(only(resolveConflict(list, id, "keep-mine", row({ revision: 9 }), "x", item("Other"))).item).not.toHaveProperty("attachments");
   });
 });

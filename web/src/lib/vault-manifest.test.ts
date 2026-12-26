@@ -94,6 +94,9 @@ let alice: { id: string; account: core.Account; record: core.IdentityRecord };
 const FEATURES = ["delta_sync", "signed_sharing", "key_epoch", "vault_manifest"];
 const DAY = 86400;
 
+/** The item as the user sees it now. */
+const shown = (id: string) => getState().items.find((e) => e.id === id)!;
+
 beforeAll(async () => {
   await loadCore();
   v = await signedVectors();
@@ -537,24 +540,24 @@ describe("deleting for good meets another device", () => {
     it(`an item restored there is never deleted (${manifests ? "with" : "without"} a manifest)`, async () => {
       newWorld({ manifests });
       await signIn();
-      await trashItem("item-1");
+      await trashItem(shown("item-1"));
       w.calls = [];
       w.next.push({ path: "/items/item-1/permanent", run: () => other(null) });
-      await expect(purgeItem("item-1")).rejects.toThrow(NOT_IN_TRASH);
+      await expect(purgeItem(shown("item-1"))).rejects.toThrow(NOT_IN_TRASH);
       expect(calls((c) => c.method === "DELETE")).toHaveLength(1);
       expect(w.items.get("item-1")).toMatchObject({ deleted_at: null });
       expect(getState().items.find((i) => i.id === "item-1")?.deletedAt).toBeNull();
       // Known to be out of the trash: not even asked.
-      await expect(purgeItem("item-1")).rejects.toThrow(NOT_IN_TRASH);
+      await expect(purgeItem(shown("item-1"))).rejects.toThrow(NOT_IN_TRASH);
       expect(calls((c) => c.method === "DELETE")).toHaveLength(1);
     });
 
     it(`one that is still in the trash goes, by its new revision (${manifests ? "with" : "without"} a manifest)`, async () => {
       newWorld({ manifests });
       await signIn();
-      await trashItem("item-1");
+      await trashItem(shown("item-1"));
       w.next.push({ path: "/items/item-1/permanent", run: () => other(w.serverTime) });
-      await purgeItem("item-1");
+      await purgeItem(shown("item-1"));
       expect(w.items.has("item-1")).toBe(false);
     });
   }
@@ -563,7 +566,7 @@ describe("deleting for good meets another device", () => {
 describe("vaults without a manifest", () => {
   beforeEach(() => newWorld());
 
-  it("get exactly the requests from before: no manifests, no query, no revision on trash and restore; deleting for good names the revision", async () => {
+  it("get exactly the requests from before: no manifests; moving to the trash, restoring and deleting for good name the revision", async () => {
     await signIn();
     expect(vaultState(A()).manifestWarning).toBeUndefined();
     // The own vault is personal until it is shared.
@@ -572,16 +575,16 @@ describe("vaults without a manifest", () => {
     const id = await createItem(A(), login("Shop"));
     await updateItem(entry("Shop"), { ...entry("Shop").item, name: "Shop 2" });
     await updateItem(entry("Shop 2"), entry("Shop 2").item, B);
-    await trashItem(id);
-    await restoreItem(id);
-    await trashItem(id);
-    await purgeItem(id);
+    await trashItem(shown(id));
+    await restoreItem(shown(id));
+    await trashItem(shown(id));
+    await purgeItem(shown(id));
     await importItems(A(), [login("One"), login("Two")]);
     await rotateVaultKey(A());
     await settled();
     for (const c of w.calls) {
       expect(c.path, c.path).not.toContain("manifest");
-      if (c.path.includes("/permanent")) expect(c.path).toMatch(/\/permanent\?revision=\d+$/);
+      if (/\/(permanent|restore)|^\/items\/[^/?]+\?/.test(c.path)) expect(c.path).toMatch(/\?revision=\d+$/);
       else expect(c.path, c.path).not.toContain("revision=");
       expect((c.body as { manifests?: unknown } | undefined)?.manifests, c.path).toBeUndefined();
     }
@@ -676,16 +679,16 @@ describe("writes carry the vault's next manifest", () => {
   it("trash, restore and delete for good: the item's revision and the manifest in the query", async () => {
     await signIn();
     const rev = w.items.get("item-1")!.revision;
-    await trashItem("item-1");
+    await trashItem(shown("item-1"));
     const trash = calls((c) => c.method === "DELETE").at(-1)!;
     expect(trash.path).toMatch(new RegExp(`^/items/item-1\\?revision=${rev}&manifest_seq=2&manifest_prev=[A-Za-z0-9_-]{43}&manifest=[A-Za-z0-9_-]+$`));
     expect(trash.body).toBeUndefined();
     expect(serverCheck(A())).toMatchObject({ status: "ok", version: 2, live: 1, trashed: 1 });
-    await restoreItem("item-1");
+    await restoreItem(shown("item-1"));
     expect(calls((c) => c.method === "POST").at(-1)!.path).toMatch(/^\/items\/item-1\/restore\?revision=\d+&manifest_seq=3&manifest_prev=[A-Za-z0-9_-]{43}&manifest=/);
     expect(serverCheck(A())).toMatchObject({ status: "ok", version: 3, live: 2, trashed: 0 });
-    await trashItem("item-1");
-    await purgeItem("item-1");
+    await trashItem(shown("item-1"));
+    await purgeItem(shown("item-1"));
     expect(calls((c) => c.method === "DELETE").at(-1)!.path).toMatch(/^\/items\/item-1\/permanent\?revision=\d+&manifest_seq=5&manifest_prev=[A-Za-z0-9_-]{43}&manifest=/);
     expect(serverCheck(A())).toMatchObject({ status: "ok", version: 5, live: 1, trashed: 0 });
     expect(names()).toEqual(["Bank"]);
@@ -743,7 +746,7 @@ describe("writes carry the vault's next manifest", () => {
 
   it("a key replacement carries a whole new manifest, sealed with the new key for the new epoch", async () => {
     await signIn();
-    await trashItem("item-2");
+    await trashItem(shown("item-2"));
     await rotateVaultKey(A());
     const body = lastBody((c) => c.path === `/vaults/${A()}/rotate`);
     expect(body.manifests).toMatchObject([{ vault_id: A(), seq: 3 }]);
@@ -905,7 +908,7 @@ describe("when the vault changed on another device", () => {
   it("trash: sent again; nothing to do when the item is already in the trash or gone", async () => {
     await signIn();
     w.next.push({ path: "/items/item-1", method: "DELETE", run: () => void otherCreates(A(), "Elsewhere") });
-    await trashItem("item-1");
+    await trashItem(shown("item-1"));
     expect(calls((c) => c.method === "DELETE")).toHaveLength(2);
     expect(serverCheck(A())).toMatchObject({ status: "ok", trashed: 1 });
 
@@ -922,7 +925,7 @@ describe("when the vault changed on another device", () => {
           w.items.set(have.id, { ...have, deleted_at: w.serverTime - 5, revision: w.clock * 1000, at: w.clock });
         }),
     });
-    await trashItem("item-2");
+    await trashItem(shown("item-2"));
     expect(calls((c) => c.method === "DELETE")).toHaveLength(1);
     expect(entry("Bank").deletedAt).toBe(w.serverTime - 5);
     expect(serverCheck(A())).toMatchObject({ status: "ok", trashed: 2 });
@@ -979,9 +982,9 @@ describe("checking every sync answer", () => {
     w.calls = [];
     await expect(createItem(A(), login("Shop"))).rejects.toThrow(MANIFEST_HELD);
     await expect(updateItem(entry("Bank"), { ...entry("Bank").item, name: "Bank 2" })).rejects.toThrow(MANIFEST_HELD);
-    await expect(trashItem("item-2")).rejects.toThrow(MANIFEST_HELD);
-    await expect(restoreItem("item-2")).rejects.toThrow(MANIFEST_HELD);
-    await expect(purgeItem("item-2")).rejects.toThrow(MANIFEST_HELD);
+    await expect(trashItem(shown("item-2"))).rejects.toThrow(MANIFEST_HELD);
+    await expect(restoreItem(shown("item-2"))).rejects.toThrow(MANIFEST_HELD);
+    await expect(purgeItem(shown("item-2"))).rejects.toThrow(MANIFEST_HELD);
     await expect(importItems(A(), [login("One")])).rejects.toThrow(MANIFEST_HELD);
     await expect(updateItem(entry("Bank"), entry("Bank").item, B)).rejects.toThrow(MANIFEST_HELD);
     await expect(rotateVaultKey(A())).rejects.toThrow(MANIFEST_HELD);
@@ -1011,8 +1014,8 @@ describe("checking every sync answer", () => {
     await syncNow();
     expect(vaultState(A()).manifestWarning).toBeUndefined();
     // Deleted for good by this app, then brought back by the server.
-    await trashItem("item-2");
-    await purgeItem("item-2");
+    await trashItem(shown("item-2"));
+    await purgeItem(shown("item-2"));
     expect(vaultState(A()).manifestWarning).toBeUndefined();
     tamper(() => {
       w.items.set("item-2", { ...gone, at: w.clock });
@@ -1237,9 +1240,9 @@ describe("the chain of manifests (review 3 / core H1: fork, then join)", () => {
     same();
     await updateItem(entry("Shop"), { ...entry("Shop").item, name: "Shop 2" });
     same();
-    await trashItem(id);
+    await trashItem(shown(id));
     same();
-    await restoreItem(id);
+    await restoreItem(shown(id));
     same();
     await importItems(A(), [login("One"), login("Two")]);
     same();
@@ -1248,8 +1251,8 @@ describe("the chain of manifests (review 3 / core H1: fork, then join)", () => {
     await updateItem(entry("Shop 2"), entry("Shop 2").item, B);
     same();
     expect(rememberedLinks()[B]).toBe(serverCheck(B).link);
-    await trashItem(id);
-    await purgeItem(id);
+    await trashItem(shown(id));
+    await purgeItem(shown(id));
     expect(rememberedLinks()[B]).toBe(serverCheck(B).link);
     expect(logCalls()).toEqual([]);
     expect(getState().vaults.some((x) => x.manifestWarning)).toBe(false);
@@ -1377,7 +1380,7 @@ describe("the chain of manifests (review 3 / core H1: fork, then join)", () => {
       // Writes into that vault wait for a sync that checks it (and fail with it), nothing is sent.
       w.calls = [];
       await expect(createItem(A(), login("Shop"))).rejects.toThrow();
-      await expect(trashItem("item-1")).rejects.toThrow();
+      await expect(trashItem(shown("item-1"))).rejects.toThrow();
       expect(calls((c) => c.method !== "GET")).toEqual([]);
     }
     // The other vault is not held up.
@@ -1546,7 +1549,7 @@ describe("an item can't be hidden under a manifest that checks out (review 4)", 
 describe("the trash state is `deleted_at` not null, for the app as for the core (core M2)", () => {
   it("a trashed item served with `deleted_at: 0` is never shown as live: the vault is a mismatch and the item stays in the trash", async () => {
     await signIn();
-    await trashItem("item-1");
+    await trashItem(shown("item-1"));
     expect(entry("Mail").deletedAt).not.toBeNull();
     tamper(() => {
       w.items.set("item-1", { ...w.items.get("item-1")!, deleted_at: 0, at: w.clock });
@@ -1558,7 +1561,7 @@ describe("the trash state is `deleted_at` not null, for the app as for the core 
     // Whatever shows it: not live (`deletedAt !== null` is the rule every page goes by).
     expect(entry("Mail").deletedAt).toBe(0);
     expect(entry("Mail").deletedAt !== null).toBe(true);
-    await expect(restoreItem("item-1")).rejects.toThrow(MANIFEST_HELD);
+    await expect(restoreItem(shown("item-1"))).rejects.toThrow(MANIFEST_HELD);
   });
 
   it("a number the app can't count with (a fraction, a negative, too large) makes the whole answer invalid: nothing of it is used (R12)", async () => {
@@ -1652,7 +1655,7 @@ describe("warnings come from the server's answer, not from this app's bookkeepin
     expect(calls((c) => c.path.endsWith("/manifest"))).toEqual([]);
     w.calls = [];
     await expect(createItem(A(), login("Shop"))).rejects.toThrow(MANIFEST_UNCHECKED);
-    await expect(trashItem("item-1")).rejects.toThrow(MANIFEST_UNCHECKED);
+    await expect(trashItem(shown("item-1"))).rejects.toThrow(MANIFEST_UNCHECKED);
     await expect(rotateVaultKey(A())).rejects.toThrow(MANIFEST_UNCHECKED);
     await expect(acceptServerCopy(A())).resolves.toBe("done");
     expect(calls((c) => c.method !== "GET")).toEqual([]);
@@ -1667,7 +1670,7 @@ describe("warnings come from the server's answer, not from this app's bookkeepin
     await createItem(A(), login("Shop"));
     await signIn();
     await createItem(A(), login("Shop 2"));
-    await trashItem("item-1");
+    await trashItem(shown("item-1"));
     expect(names()).toEqual(["Bank", "Mail", "Shop", "Shop 2"]);
     expect(storage.get(manifestsKey(SCOPE()))).toBe("{broken");
     for (const c of w.calls) expect((c.body as { manifests?: unknown } | undefined)?.manifests, c.path).toBeUndefined();
@@ -2388,12 +2391,12 @@ describe("rows that don't open (final review 1, T1; replaces the hold of rerevie
 
   it("(a) holds for a trashed item, for an item kept newer than the server's copy, and across a key replacement by this device", async () => {
     await signIn();
-    await trashItem("item-1");
+    await trashItem(shown("item-1"));
     breakKey("item-1");
     await syncNow();
     expect(getState().unopenable).toEqual([]);
     expect(entry("Mail").deletedAt).not.toBeNull();
-    await restoreItem("item-1");
+    await restoreItem(shown("item-1"));
     expect(entry("Mail").deletedAt).toBeNull();
     // The served key is still the broken one: replacing the vault's key re-encrypts the item from the copy held.
     breakKey("item-1");
@@ -2441,8 +2444,8 @@ describe("rows that don't open (final review 1, T1; replaces the hold of rerevie
     expect(getState().warnings).toEqual([]);
     expect(remembered()[A()]).toBe(1);
     await createItem(A(), login("Shop"));
-    await trashItem("item-2");
-    await restoreItem("item-2");
+    await trashItem(shown("item-2"));
+    await restoreItem(shown("item-2"));
     expect(serverCheck(A())).toMatchObject({ status: "ok", version: 4, live: 3 });
     expect(vaultState(A()).manifestUnopenable).toBe(true);
     // Only a key replacement waits (it has to re-encrypt every item).
@@ -2468,7 +2471,7 @@ describe("rows that don't open (final review 1, T1; replaces the hold of rerevie
 
   it("(c) a trashed row is listed as trashed and deleted the same way", async () => {
     await signIn();
-    await trashItem("item-1");
+    await trashItem(shown("item-1"));
     await unlockedWithBrokenKey();
     expect(vaultState(A())).toMatchObject({ manifestUnopenable: true });
     expect(vaultState(A()).manifestWarning).toBeUndefined();
@@ -2502,7 +2505,7 @@ describe("rows that don't open (final review 1, T1; replaces the hold of rerevie
     expect(calls((c) => c.method !== "GET")).toEqual([]);
   });
 
-  it("(c) no first manifest is started over a vault with such a row; it is deleted with a plain request, then the manifest starts (PoC 6, unchanged)", async () => {
+  it("(c) no first manifest is started over a vault with such a row; it is deleted with a request that only names its revision, then the manifest starts (PoC 6)", async () => {
     newWorld({ ok: true });
     breakKey("item-1");
     await signIn();
@@ -2519,7 +2522,7 @@ describe("rows that don't open (final review 1, T1; replaces the hold of rerevie
     w.calls = [];
     await purgeUnopenable("item-1");
     await settled();
-    expect(calls((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/items/item-1/permanent"]);
+    expect(calls((c) => c.method === "DELETE").map((c) => c.path)).toEqual([expect.stringMatching(/^\/items\/item-1\/permanent\?revision=\d+$/)]);
     expect(getState().unopenable).toEqual([]);
     expect(calls((c) => c.path === `/vaults/${A()}/manifest`).map((c) => c.body)).toMatchObject([{ base_seq: 0, seq: 1 }]);
     expect(serverCheck(A())).toMatchObject({ status: "ok", version: 1, live: 2 });
@@ -3109,7 +3112,7 @@ describe("old trash", () => {
     otherTrashes(id, w.serverTime);
     await signIn();
     await later(29);
-    await restoreItem(id);
+    await restoreItem(shown(id));
     expect(trashSeen()).toEqual({});
     otherTrashes(id, 5);
     await later(2);

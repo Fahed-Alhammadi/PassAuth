@@ -369,7 +369,11 @@ function CombineDialog({
       const final = mergeGroup(frozen, { name, totp: frozen.differentTotp ? totp : undefined });
       await combineGroup(frozen, final, {
         update: (entry, item) => updateItem(entry, item),
-        trash: (id) => trashItem(id),
+        trash: async (id) => {
+          // As it was just compared with the list (`combineGroup`).
+          const now = getState().items.find((e) => e.id === id);
+          if (now) await trashItem(now);
+        },
         current: (id) => getState().items.find((e) => e.id === id),
         waiting: (id) => getState().offlineChanges.some((c) => c.item_id === id),
         progress: (s) =>

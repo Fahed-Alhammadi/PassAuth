@@ -1702,8 +1702,8 @@ describe("security round 7/9 (web)", () => {
   it("9: forgets the counter of an item this device deleted for good itself", async () => {
     await signIn("alice");
     expect(remembered()).toEqual({ "item-1": 1 });
-    await trashItem("item-1");
-    await purgeItem("item-1");
+    await trashItem(getState().items.find((e) => e.id === "item-1")!);
+    await purgeItem(getState().items.find((e) => e.id === "item-1")!);
     expect(getState().items).toEqual([]);
     expect(remembered()).toEqual({});
   });
