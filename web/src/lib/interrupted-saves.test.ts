@@ -473,6 +473,81 @@ describe.each([
     expect(waiting()).toMatchObject([{ kind: "trash", state: "conflict" }]);
   });
 
+  it("a new vault key while a move into or out of the trash is on the line is no question either", async () => {
+    /** Send what waits; `then` happens while its request is on the line. */
+    const during = async (method: "DELETE" | "POST", then: () => void) => {
+      ends("Fine");
+      const open = holdWrites(method, true);
+      await sync();
+      for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 5));
+      then();
+      open();
+      await senderIdle();
+      await settle();
+    };
+    const e = await stored();
+    ends("Offline");
+    await trashItem(e);
+    await during("DELETE", () => newKey(A()));
+    expect(waiting()).toEqual([]);
+    expect(items.get(e.id)!.deleted_at).not.toBeNull();
+    // Undo of one that arrived.
+    const x = await stored();
+    ends("LostAndDown");
+    await trashItem(x);
+    await restoreItem(shown(x.id));
+    await during("POST", () => newKey(A()));
+    expect(waiting()).toEqual([]);
+    expect(items.get(x.id)!.deleted_at).toBeNull();
+    // Changed there as well: that is asked about.
+    const y = await stored();
+    ends("Offline");
+    await trashItem(y);
+    await during("DELETE", () => {
+      newKey(A());
+      elsewhere(y.id, { item: typed(y, "theirs") });
+    });
+    expect(waiting()).toMatchObject([{ kind: "trash", state: "conflict" }]);
+    expect(items.get(y.id)!.deleted_at).toBeNull();
+  });
+
+  it("discarding a change never drops a file that joined it meanwhile", async () => {
+    const e = await stored();
+    ends("Offline");
+    await updateItem(e, typed(e, "typed"));
+    ends("Fine");
+    const open = holdWrites("PUT", true);
+    await sync();
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 5));
+    const discarded = expect(discardChange(e.id)).rejects.toThrow("nothing was discarded");
+    const file = updateItem(shown(e.id), addAttachments(shown(e.id).item, [{ id: core.newId(), name: "scan.pdf", size: 1, key: "k" }]));
+    ends("NeverArrived");
+    open();
+    await file;
+    await discarded;
+    await settle();
+    expect(readAttachments(there(e.id))).toHaveLength(1);
+    expect(waiting()).toEqual([]);
+  });
+
+  it("a new item that arrived while the list was full is saved again without a question", async () => {
+    disk = false;
+    ends("Offline");
+    await Promise.all(Array.from({ length: MAX_CHANGES }, (_, i) => createItem(A(), login(`${i}`))));
+    disk = true;
+    ends("Fine");
+    const form = openForm();
+    const open = holdWrites("POST", true);
+    const save = saveForm(form, login("first"), A());
+    await soon();
+    ends("LostAndDown");
+    open();
+    await expect(save).rejects.toThrow("Too many changes");
+    await settle();
+    await saveForm(form, login("second"), A());
+    expect(passwords(there(form.id))).toEqual(["second", "first"]);
+  }, 60_000);
+
   it("Undo of a move to the trash that arrived asks nothing about what another device did since", async () => {
     const e = await stored();
     ends("LostAndDown");
