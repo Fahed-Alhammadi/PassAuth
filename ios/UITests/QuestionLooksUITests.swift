@@ -63,8 +63,12 @@ final class QuestionLooksUITests: UITestBase {
         button("Sign in").tap()
         wait(app.navigationBars["Vault"], 60)
         declineSystemPasswordSave()
+        restart()
+    }
+
+    private func restart(_ sized: Bool = true) {
         app.terminate()
-        app.launchArguments = env["PA_TEXT_SIZE"].map { ["-UIPreferredContentSizeCategoryName", $0] } ?? []
+        app.launchArguments = !sized ? [] : env["PA_TEXT_SIZE"].map { ["-UIPreferredContentSizeCategoryName", $0] } ?? []
         app.launch()
         unlock()
         declineSystemPasswordSave()
@@ -97,6 +101,8 @@ final class QuestionLooksUITests: UITestBase {
         let other = try await srv.login(email: email, password: password)
         try await srv.createItem(other, login("Copperleaf"))
         open(email)
+        // At the largest text the system's photo picker covers its pictures with a message.
+        restart(false)
         openItem("Copperleaf")
         let add = app.buttons["attachments.addPhoto"]
         reach(add)
@@ -110,13 +116,15 @@ final class QuestionLooksUITests: UITestBase {
             sleep(6)
             for _ in 0..<6 where !waits.exists { app.swipeDown(velocity: .slow) }
         }
+        restart()
+        openItem("Copperleaf")
         look("01-file-waits")
         try await srv.editItem(other, named: "Copperleaf") { $0["notes"] = "changed there" }
         try await proxy("__up")
         foreground()
         let decide = app.buttons["offline.decide"]
         _ = decide.waitForExistence(timeout: 40)
-        for _ in 0..<6 where !decide.exists || !decide.isHittable { app.swipeDown(velocity: .slow) }
+        reach(decide)
         decide.tap()
         wait(app.staticTexts["Changed on another device"], 10)
         look("02-file-sheet")
@@ -211,7 +219,8 @@ final class QuestionLooksUITests: UITestBase {
         declineSystemPasswordSave()
         openEmergency()
         let left = app.descendants(matching: .any)["emergency.leftOut"].firstMatch
-        XCTAssertTrue(left.waitForExistence(timeout: 30), "the notice names the vault")
+        // At the largest text it is below the page's explanations.
+        if !left.waitForExistence(timeout: 20) { reach(left) }
         look("09-left-out")
         let rotate = app.buttons["emergency.rotate"]
         reach(rotate)
@@ -222,6 +231,8 @@ final class QuestionLooksUITests: UITestBase {
         confirm("Replace the key")
         XCTAssertTrue(rotate.waitForNonExistence(timeout: 40))
         XCTAssertTrue(left.waitForNonExistence(timeout: 30), "the contact gets the vault now")
+        let listed = try await srv.call("GET", "/emergency-access", session: adaS)["as_grantor"] as? [[String: Any]]
+        XCTAssertEqual((listed?.first?["missing_vaults"] as? [String])?.count, 0, "every vault's key was given")
         look("12-settled")
     }
 
