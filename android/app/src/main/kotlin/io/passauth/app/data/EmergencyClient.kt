@@ -158,7 +158,7 @@ class EmergencyClient(private val env: EmergencyEnv) {
         const val ROSTER_ROLLED_BACK = "Your server sent an older list of emergency contacts, so PassAuth didn't change their access. Ask your server's admin."
         const val ROSTER_UNREADABLE = "Your server sent a list of emergency contacts that PassAuth can't open, so PassAuth didn't change their access. Ask your server's admin."
         const val SIGNED_OUT = "Sign in first."
-        const val GONE = "This emergency contact is no longer on your server's list. Reload the page."
+        const val GONE = "This emergency contact is no longer on your server's list. Sync and try again."
 
         fun path(id: String, rest: String = "") = "/emergency-access/${urlPart(id)}$rest"
 
@@ -332,7 +332,7 @@ class EmergencyClient(private val env: EmergencyEnv) {
         val a = pinned()
         env.reauth(a, proof)
         val lists = grants(a)
-        if (openRoster(a, lists).problem != "unreadable") throw UserException("Your server's list of emergency contacts opens again. Reload the page.")
+        if (openRoster(a, lists).problem != "unreadable") throw UserException("Your server's list of emergency contacts opens again. Sync and try again.")
         try {
             writeRoster(a, Emergency.freshRoster(env.seenVersion(a), trustedRoster(a)), (lists.rosterSeq ?: 0) + 1)
         } catch (e: Exception) {

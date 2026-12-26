@@ -66,7 +66,7 @@ function safeFingerprint(publicKey: string): string | null {
 
 /** For the owner, on a server that sends no email. */
 const NO_EMAIL_OWNER =
-  "This server doesn't send email. When a contact asks for access, only PassAuth tells you, with a notice in the web vault. If you don't open it before the waiting period ends, they get access without you knowing. Choose a period longer than you usually stay away.";
+  "This server doesn't send email. When a contact asks for access, only PassAuth tells you, with a notice in the web vault, the desktop app and the phone apps. If you don't open it before the waiting period ends, they get access without you knowing. Choose a period longer than you usually stay away.";
 
 type Lists = { asGrantor: Grant[]; asGrantee: Grant[] };
 
