@@ -360,15 +360,22 @@ object Emergency {
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
     }
 
-    /** After removing [who]: which vaults still have the key they held ([left], "" for one without a name here). */
-    fun notRekeyedText(who: String, left: List<String>): String {
-        val names = left.filter { it.isNotEmpty() }
-        val what = when {
-            names.isEmpty() -> "your personal vaults"
-            names.size == left.size -> quoted(names)
-            else -> "${quoted(names)} and other vaults"
+    /**
+     * After removing [who]: which vaults still have the key they held ([left], "" for one without a name here), and which
+     * may have a new one ([unclear]: the server gave no answer).
+     */
+    fun notRekeyedText(who: String, left: List<String>, unclear: List<String> = emptyList()): String {
+        fun what(vaults: List<String>): String {
+            val names = vaults.filter { it.isNotEmpty() }
+            return when {
+                names.isEmpty() -> "your personal vaults"
+                names.size == vaults.size -> quoted(names)
+                else -> "${quoted(names)} and other vaults"
+            }
         }
-        return "$who was removed, but $what didn't get a new key yet. Finish it with Replace keys on this page."
+        val old = if (left.isEmpty()) "" else ", but ${what(left)} didn't get a new key yet. Finish it with Replace keys on this page"
+        val maybe = if (unclear.isEmpty()) "" else " The server didn't answer, so PassAuth can't tell yet whether ${what(unclear)} got a new key. If this page still asks for a new key once you're online, choose Replace keys."
+        return "$who was removed$old.$maybe"
     }
 
     /** The accesses whose wraps this account should add now: holding keys, with this account's `grantor_key`, vaults missing. */

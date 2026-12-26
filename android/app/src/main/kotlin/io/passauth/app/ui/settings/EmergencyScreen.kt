@@ -326,11 +326,11 @@ fun EmergencyScreen(ctx: UiCtx) {
                     val r = client.removeContact(a.g)
                     doneWithRest(
                         when {
-                            r.left.isNotEmpty() -> Emergency.notRekeyedText(who, r.left)
+                            r.left.isNotEmpty() || r.unclear.isNotEmpty() -> Emergency.notRekeyedText(who, r.left, r.unclear)
                             r.rotated > 0 -> "Emergency contact removed and vault keys changed."
                             else -> "Emergency contact removed."
                         },
-                        r.left.firstOrNull(),
+                        (r.left + r.unclear).firstOrNull(),
                     )
                 },
             ) { PromptText(Emergency.removalText(a.g)) }

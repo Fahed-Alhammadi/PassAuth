@@ -491,7 +491,9 @@ class TestPhone(vararg servers: FakeVaultServer, val dir: File = Files.createTem
     val main = executor.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + main)
     private val byHost = servers.associateBy { okhttp3.HttpUrl.Builder().scheme("https").host(it.url.removePrefix("https://")).build().host }
-    val store = SecureStore(File(dir, "files"), File(dir, "nobackup"), scope, seal = { it.copyOf() }, open = { it.copyOf() })
+    /** Before anything is written to the phone's storage: a test looks at what is there if the app is ended now. */
+    @Volatile var onWrite: () -> Unit = {}
+    val store = SecureStore(File(dir, "files"), File(dir, "nobackup"), scope, seal = { onWrite(); it.copyOf() }, open = { it.copyOf() })
     val api = ApiClient(
         store, scope,
         OkHttpClient.Builder().addInterceptor { c -> (byHost[c.request().url.host] ?: throw IOException("unknown host")).intercept(c) }.build(),
