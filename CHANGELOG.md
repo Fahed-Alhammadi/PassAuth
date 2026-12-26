@@ -10,6 +10,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
+## 0.23.0 (2026-12-26)
+
 **Change your email address, see emergency requests in the web vault, and remove people from very large vaults.**
 
 **Before you update:**
@@ -105,6 +107,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 - The web vault no longer promises to clear the clipboard after 30 seconds, because browsers often don't allow it.
 - API: while the database is busy with a long write, the answer is 503 with the code `busy` and a `Retry-After` header.
 - API: the answer to removing a member no longer has `rotation_required`, and the admin user list no longer has `items`; `item_count` stays.
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.22.1...server-0.23.0)
 
 ## 0.22.1 (2026-12-22)
 
