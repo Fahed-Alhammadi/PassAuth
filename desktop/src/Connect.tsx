@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
 import { LogoMark } from "@web/components/Logo";
 import { ErrorText, SheetActions } from "@web/components/ui";
 import { ConnectError, parseServer, probeServer } from "./server";
@@ -66,7 +66,7 @@ export function Connect({ initial = "", onConnect }: { initial?: string; onConne
         </form>
         <p className="auth-foot">
           Don't have a server yet? Ask whoever set up PassAuth for you, or{" "}
-          <button type="button" className="link" onClick={() => void openUrl(WEBSITE)}>
+          <button type="button" className="link" onClick={() => void invoke("open_link", { url: WEBSITE })}>
             run your own
           </button>
           .

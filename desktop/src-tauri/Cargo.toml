@@ -71,6 +71,8 @@ sha2 = "0.11"
 zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy", "service"] }
 # The tray icon on KDE and GNOME (src/linux_tray.rs) waits for the desktop's tray. Already in the tree.
 futures-util = { version = "0.3", default-features = false }
+# The programs that can open a link (src/links.rs). Already in the tree, through the opener plugin.
+open = "5.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

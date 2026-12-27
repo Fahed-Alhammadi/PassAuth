@@ -2840,6 +2840,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "open",
  "reqwest",
  "rustls",
  "security-framework",

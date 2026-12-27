@@ -1,7 +1,6 @@
 /** What the web vault asks the desktop app to do for it (see web/src/lib/platform.ts). */
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "@web/components/ui";
 import { forgetSecrets, type DesktopHooks } from "@web/lib/platform";
 import { EMAIL_KEY, deleteOfflineChanges, getState, logout } from "@web/lib/vault";
@@ -84,7 +83,7 @@ export async function hooks(): Promise<DesktopHooks> {
       }
     },
     copySecret: (value) => invoke("copy_secret", { value }),
-    openUrl: (url) => openUrl(url),
+    openUrl: (url) => invoke("open_link", { url }),
     securityKeyHandOff: true,
     secrets,
     vaultTimeout: vaultTimeoutHook,

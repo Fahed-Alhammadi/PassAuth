@@ -4,6 +4,7 @@
 
 mod autofill_settings;
 mod files;
+mod links;
 #[cfg(target_os = "linux")]
 mod linux_tray;
 mod offline;
@@ -763,10 +764,6 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-fn open_in_browser(url: &str) {
-    let _ = tauri_plugin_opener::open_url(url, None::<&str>);
-}
-
 /// Only the app's own pages (and in-page frames) load in the window.
 fn allowed_navigation(url: &Url) -> bool {
     match url.scheme() {
@@ -818,7 +815,7 @@ fn build_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         // Links that would open a new window go to the browser instead.
         .on_new_window(|url, _| {
             if matches!(url.scheme(), "http" | "https") {
-                open_in_browser(url.as_str());
+                links::open(url.as_str());
             }
             NewWindowResponse::Deny
         })
@@ -997,8 +994,8 @@ fn handle_menu(app: &AppHandle, id: &str) {
             show_window(app);
             let _ = app.emit(id, ());
         }
-        HELP => open_in_browser(WEBSITE),
-        REPORT => open_in_browser(ISSUES),
+        HELP => links::open(WEBSITE),
+        REPORT => links::open(ISSUES),
         ZOOM_IN | ZOOM_OUT | ZOOM_ACTUAL => change_zoom(app, id),
         QUIT => request_quit(app),
         _ => {}
@@ -1112,6 +1109,7 @@ pub fn run() {
         secret_delete,
         copy_secret,
         save_file,
+        links::open_link,
         shell_settings_get,
         shell_settings_set,
         prepare_relaunch,
@@ -1175,7 +1173,12 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        // It opens a clicked link itself, except on Linux: there the click goes to `on_new_window` (see links.rs).
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(!cfg!(target_os = "linux"))
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         // "Start at login" (Settings → This app): a login item that launches the app hidden in the tray.
         .plugin(
