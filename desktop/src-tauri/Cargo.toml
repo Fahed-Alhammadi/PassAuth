@@ -10,6 +10,11 @@ publish = false
 # Standalone: not a member of the repository's Rust workspace (the server image and tests never build it),
 # so the root workspace's release profile doesn't apply; this one mirrors it.
 [workspace]
+exclude = ["vendor"]
+
+# zbus 5 with the fix for RUSTSEC-2026-0724, for the crates that still need it: vendor/zbus/PASSAUTH.md.
+[patch.crates-io]
+zbus = { path = "vendor/zbus" }
 
 [profile.release]
 lto = true
@@ -28,6 +33,11 @@ tauri-build = { version = "2.7", features = [] }
 [dev-dependencies]
 # Command tests through the IPC on Tauri's mock runtime (the feature adds no crates).
 tauri = { version = "2.12", features = ["test"] }
+
+# The patched copy in vendor/zbus, for its test (src/zbus5_tests.rs).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus5 = { package = "zbus", version = "5.19", features = ["p2p"] }
+async-io = "2"
 
 [dependencies]
 # Clipboard with "concealed"/history-excluded text; no image support needed.
@@ -58,7 +68,7 @@ tokio = { version = "1", features = ["sync", "time"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # The checksum root compares before it installs an .rpm (src/rpm_update.rs). Already in the tree.
 sha2 = "0.11"
-zbus = "5.19"
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy", "service"] }
 # The tray icon on KDE and GNOME (src/linux_tray.rs) waits for the desktop's tray. Already in the tree.
 futures-util = { version = "0.3", default-features = false }
 

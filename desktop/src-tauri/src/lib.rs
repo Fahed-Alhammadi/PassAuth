@@ -15,6 +15,8 @@ mod shell;
 mod system_lock;
 mod transfer;
 mod tray;
+#[cfg(all(test, target_os = "linux"))]
+mod zbus5_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

@@ -30,9 +30,9 @@ pub(crate) use windows::watch;
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{Change, tell};
+    use futures_util::StreamExt;
     use tauri::AppHandle;
-    use zbus::blocking::{Connection, MessageIterator, fdo::DBusProxy};
-    use zbus::{MatchRule, message::Type};
+    use zbus::{Connection, MatchRule, MessageStream, fdo::DBusProxy, message::Type};
 
     const LOGIND: &str = "org.freedesktop.login1";
     /// (interface, member) of the signals listened to.
@@ -51,9 +51,9 @@ mod linux {
     /// Starts the observers without holding up the app. "On system lock" is offered only when both the sleep and the
     /// screen lock are really seen; sleep and wake count on their own too.
     pub(crate) fn watch(app: AppHandle) {
-        std::thread::spawn(move || {
-            let sleep = watch_logind(&app);
-            let screen = watch_screen(&app);
+        tauri::async_runtime::spawn(async move {
+            let sleep = watch_logind(&app).await;
+            let screen = watch_screen(&app).await;
             if let Err(e) = &sleep {
                 eprintln!("sleep isn't observed: {e}");
             }
@@ -64,44 +64,51 @@ mod linux {
         });
     }
 
-    fn watch_logind(app: &AppHandle) -> zbus::Result<()> {
-        let bus = Connection::system()?;
-        if !DBusProxy::new(&bus)?.name_has_owner(LOGIND.try_into()?)? {
+    async fn watch_logind(app: &AppHandle) -> zbus::Result<()> {
+        let bus = Connection::system().await?;
+        if !DBusProxy::new(&bus)
+            .await?
+            .name_has_owner(LOGIND.try_into()?)
+            .await?
+        {
             return Err(zbus::Error::Failure("logind isn't running".into()));
         }
-        listen(app, bus, &SYSTEM_SIGNALS)
+        listen(app, bus, &SYSTEM_SIGNALS).await
     }
 
-    fn watch_screen(app: &AppHandle) -> zbus::Result<()> {
-        let bus = Connection::session()?;
-        let proxy = DBusProxy::new(&bus)?;
+    async fn watch_screen(app: &AppHandle) -> zbus::Result<()> {
+        let bus = Connection::session().await?;
+        let proxy = DBusProxy::new(&bus).await?;
         // Some are started only when they are needed.
-        let mut names = proxy.list_names()?;
-        names.extend(proxy.list_activatable_names()?);
+        let mut names = proxy.list_names().await?;
+        names.extend(proxy.list_activatable_names().await?);
         if !names.iter().any(|n| SCREEN_SAVERS.contains(&n.as_str())) {
             return Err(zbus::Error::Failure(
                 "this desktop has no screen lock service".into(),
             ));
         }
-        listen(app, bus, &SCREEN_SAVERS.map(|name| (name, "ActiveChanged")))
+        listen(app, bus, &SCREEN_SAVERS.map(|name| (name, "ActiveChanged"))).await
     }
 
-    /// Returns once the bus sends the signals; a thread passes them on. If the bus goes away, so does the option.
-    fn listen(app: &AppHandle, bus: Connection, signals: &[(&str, &str)]) -> zbus::Result<()> {
-        let messages = MessageIterator::from(&bus);
-        let proxy = DBusProxy::new(&bus)?;
+    /// Returns once the bus sends the signals; a task passes them on. If the bus goes away, so does the option.
+    async fn listen(
+        app: &AppHandle,
+        bus: Connection,
+        signals: &[(&str, &str)],
+    ) -> zbus::Result<()> {
+        let mut messages = MessageStream::from(&bus);
+        let proxy = DBusProxy::new(&bus).await?;
         for (interface, member) in signals {
-            proxy.add_match_rule(
-                MatchRule::builder()
-                    .msg_type(Type::Signal)
-                    .interface(*interface)?
-                    .member(*member)?
-                    .build(),
-            )?;
+            let rule = MatchRule::builder()
+                .msg_type(Type::Signal)
+                .interface(*interface)
+                .member(*member)
+                .build()?;
+            proxy.add_match_rule(rule).await?;
         }
         let app = app.clone();
-        std::thread::spawn(move || {
-            for message in messages.map_while(Result::ok) {
+        tauri::async_runtime::spawn(async move {
+            while let Some(Ok(message)) = messages.next().await {
                 let header = message.header();
                 if header.message_type() != Type::Signal {
                     continue;
@@ -114,7 +121,10 @@ mod linux {
                     continue;
                 };
                 // logind tells everyone about every session: another user's lock is not this one's.
-                if member.as_str() == "Lock" && header.path().is_some_and(|p| !mine(&bus, p)) {
+                if member.as_str() == "Lock"
+                    && let Some(path) = header.path()
+                    && !mine(&bus, path).await
+                {
                     continue;
                 }
                 tell(&app, change);
@@ -140,9 +150,9 @@ mod linux {
     }
 
     /// Whether the logind session at `path` is one of this user's; yes when logind doesn't say (locking is the safe side).
-    fn mine(bus: &Connection, path: &zbus::zvariant::ObjectPath<'_>) -> bool {
+    async fn mine(bus: &Connection, path: &zbus::ObjectPath<'_>) -> bool {
         use std::os::unix::fs::MetadataExt;
-        use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+        use zbus::{OwnedObjectPath, OwnedVariant};
         let owner = bus
             .call_method(
                 Some(LOGIND),
@@ -151,8 +161,9 @@ mod linux {
                 "Get",
                 &("org.freedesktop.login1.Session", "User"),
             )
+            .await
             .ok()
-            .and_then(|reply| reply.body().deserialize::<OwnedValue>().ok())
+            .and_then(|reply| reply.body().deserialize::<OwnedVariant>().ok())
             .and_then(|value| <(u32, OwnedObjectPath)>::try_from(value).ok())
             .map(|(uid, _)| uid);
         let me = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();

@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Rect};
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{ObjectPath, OwnedValue, StructureBuilder, Value};
-use zbus::{Connection, connection, fdo, interface};
+use zbus::{Connection, ObjectPath, OwnedVariant, Structure, Variant, connection, fdo, interface};
 
 use crate::tray::{Entry, entries};
 
@@ -88,9 +87,9 @@ pub fn create(app: &AppHandle) -> Option<Handle> {
 impl Handle {
     async fn serve(&self) -> zbus::Result<()> {
         use futures_util::StreamExt as _;
-        let conn = connection::Builder::session()?
-            .serve_at(ITEM, Item(self.state.clone()))?
-            .serve_at(MENU, Menu(self.state.clone()))?
+        let conn = connection::Builder::session()
+            .serve_at(ITEM, Item(self.state.clone()))
+            .serve_at(MENU, Menu(self.state.clone()))
             .build()
             .await?;
         let _ = self.conn.set(conn.clone());
@@ -295,9 +294,9 @@ impl Item {
 
 // ---------------------------------------------------------------- the menu GNOME draws
 
-type Props = HashMap<String, OwnedValue>;
+type Props = HashMap<String, OwnedVariant>;
 /// (number, properties, children)
-type Node = (i32, Props, Vec<Value<'static>>);
+type Node = (i32, Props, Vec<Variant<'static>>);
 
 /// The entries with their numbers: the root is 0, then counted from the top.
 fn numbered(entries: &[Entry]) -> Vec<(i32, Entry)> {
@@ -306,7 +305,7 @@ fn numbered(entries: &[Entry]) -> Vec<(i32, Entry)> {
 
 fn props(e: &Entry) -> Props {
     let mut p = Props::new();
-    let mut set = |k: &str, v: Value<'_>| {
+    let mut set = |k: &str, v: Variant<'_>| {
         if let Ok(v) = v.try_to_owned() {
             p.insert(k.into(), v);
         }
@@ -320,17 +319,17 @@ fn props(e: &Entry) -> Props {
     p
 }
 
-fn nodes(entries: &[Entry]) -> Vec<Value<'static>> {
+fn nodes(entries: &[Entry]) -> Vec<Variant<'static>> {
     numbered(entries)
         .iter()
         .filter_map(|(id, e)| {
-            StructureBuilder::new()
+            Structure::builder()
                 .add_field(*id)
                 .add_field(props(e))
-                .add_field(Vec::<Value<'static>>::new())
+                .add_field(Vec::<Variant<'static>>::new())
                 .build()
                 .ok()
-                .map(Value::from)
+                .map(Variant::from)
         })
         .collect()
 }
@@ -359,7 +358,7 @@ impl Menu {
                 nodes(&self.0.entries.lock().unwrap())
             };
             let mut p = Props::new();
-            if let Ok(v) = Value::from("submenu").try_to_owned() {
+            if let Ok(v) = Variant::from("submenu").try_to_owned() {
                 p.insert("children-display".into(), v);
             }
             return Ok((revision, (0, p, children)));
@@ -384,7 +383,7 @@ impl Menu {
             .collect()
     }
 
-    fn get_property(&self, id: i32, name: &str) -> fdo::Result<OwnedValue> {
+    fn get_property(&self, id: i32, name: &str) -> fdo::Result<OwnedVariant> {
         self.all()
             .iter()
             .find(|(i, _)| *i == id)
@@ -392,7 +391,7 @@ impl Menu {
             .ok_or_else(|| fdo::Error::InvalidArgs("no such property".into()))
     }
 
-    fn event(&self, id: i32, event_id: &str, _data: Value<'_>, _timestamp: u32) {
+    fn event(&self, id: i32, event_id: &str, _data: Variant<'_>, _timestamp: u32) {
         if event_id != "clicked" {
             return;
         }
@@ -408,7 +407,7 @@ impl Menu {
         }
     }
 
-    fn event_group(&self, events: Vec<(i32, String, OwnedValue, u32)>) -> Vec<i32> {
+    fn event_group(&self, events: Vec<(i32, String, OwnedVariant, u32)>) -> Vec<i32> {
         for (id, kind, data, time) in events {
             self.event(id, &kind, data.into(), time);
         }

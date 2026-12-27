@@ -4443,7 +4443,9 @@ extension ManifestContractTests {
         }
 
         func sent() async throws {
-            for _ in 0..<500 {
+            // Usually a few milliseconds; a busy CI runner once stood still for more than a second.
+            let end = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < end {
                 if !repo.sendingOffline, repo.vault?.offline == true || !repo.offlineChanges.contains(where: { $0.state == .waiting }) { return }
                 try await Task.sleep(for: .milliseconds(2))
             }
