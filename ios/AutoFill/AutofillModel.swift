@@ -187,6 +187,10 @@ final class AutofillModel {
     // MARK: Start
 
     func start() async {
+        if let r = registration, PasskeyLogic.opensPassAuth(rpId: r.rpId, userName: r.user) {
+            return message("Save this one in Passwords",
+                           "This passkey unlocks PassAuth in your browser, so PassAuth can't keep it. Close this window, turn on Passwords in System Settings → General → AutoFill & Passwords, then try again and choose Passwords.")
+        }
         repo.store.load()
         #if os(macOS)
         // A newer "Website matching" picked in the desktop app's Settings.

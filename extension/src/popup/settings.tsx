@@ -10,7 +10,7 @@ import { callPopup } from "../shared/protocol";
 import type { PopupState, SecurityKey, SecurityKeys, Settings, SharingIdentity, VaultTimeout } from "../shared/types";
 import { avatarJpeg } from "./avatar-image";
 import { type Ctx, isPopOut, msg, type Notify, seconds } from "./ctx";
-import { DEVICE_UNLOCK, deviceUnlockOff, deviceWindow, onMac, PASSKEY_NAME, setUpDeviceUnlock } from "./device-unlock";
+import { DEVICE_UNLOCK, deviceUnlockOff, deviceWindow, MAC_PLACE, onMac, PASSKEY_NAME, setUpDeviceUnlock } from "./device-unlock";
 import { Account, AccountPicture, openPopOut, Page, PopOut } from "./shell";
 import { applyTheme } from "./theme";
 
@@ -160,7 +160,7 @@ function DeviceDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
     <Modal title="Turn on quick unlock" icon="lock" onClose={() => !busy && onClose()}>
       <form onSubmit={submit}>
         <p className="card-text">Enter your master password. Your computer then asks you twice: once to create a passkey for PassAuth, and once to test it.</p>
-        {onMac() && <p className="card-text">When it asks where to save the passkey, choose iCloud Keychain or Passwords, not PassAuth. PassAuth can't unlock itself with a passkey it keeps.</p>}
+        {onMac() && <p className="card-text">Save the passkey in Apple's Passwords (iCloud Keychain), not in PassAuth or Chrome: PassAuth can't unlock itself with a passkey it keeps. {MAC_PLACE}</p>}
         <div className="field">
           <label htmlFor="quick-master">Master password</label>
           <input

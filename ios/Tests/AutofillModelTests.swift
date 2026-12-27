@@ -84,7 +84,7 @@ final class AutofillModelTests: XCTestCase {
         return w
     }
 
-    private func model(_ w: World, _ request: AutofillRequest) async throws -> (AutofillModel, RecordingContext) {
+    private func model(_ w: World, _ request: AutofillRequest, asksToUnlock: Bool = true) async throws -> (AutofillModel, RecordingContext) {
         let store = SecureStore(directory: dir, role: .app)
         store.load()
         store.update { s in
@@ -101,7 +101,7 @@ final class AutofillModelTests: XCTestCase {
         let context = RecordingContext()
         model.context = context
         await model.start()
-        XCTAssertEqual(model.screen, .unlock)
+        if asksToUnlock { XCTAssertEqual(model.screen, .unlock) }
         return (model, context)
     }
 
@@ -235,6 +235,19 @@ final class AutofillModelTests: XCTestCase {
 
     private func posts() -> [ScriptedServer.Request] {
         ScriptedServer.recorded().filter { $0.method == "POST" && $0.path == "/api/items" }
+    }
+
+    /// The browser extension's own unlock passkey: refused before anything is unlocked, with the right place to save it.
+    func testThePasskeyThatUnlocksPassAuthIsNotKeptInPassAuth() async throws {
+        let id = ASPasskeyCredentialIdentity(relyingPartyIdentifier: "chrome-extension://abcdefghijklmnop", userName: "PassAuth quick unlock",
+                                             credentialID: Data(), userHandle: Data("u1".utf8), recordIdentifier: nil)
+        let (m, context) = try await model(try World(password: password), .registerPasskey(
+            ASPasskeyCredentialRequest(credentialIdentity: id, clientDataHash: Data(repeating: 7, count: 32), userVerificationPreference: .required, supportedAlgorithms: [.ES256])),
+                                           asksToUnlock: false)
+        guard case .message(let title, let text) = m.screen else { return XCTFail("\(m.screen)") }
+        XCTAssertEqual(title, "Save this one in Passwords")
+        XCTAssertTrue(text.contains("AutoFill & Passwords"))
+        XCTAssertNil(context.registration)
     }
 
     /// The server stored the new login but its answer was lost: pressing Save again finishes

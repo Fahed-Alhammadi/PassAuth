@@ -92,9 +92,12 @@ async function secretOf(credentialId: string): Promise<string> {
 /** The user said no, the prompt timed out or another one is open. (The browser doesn't say which.) */
 const cancelled = (e: unknown) => (e instanceof PromptError ? e.kind === "cancelled" : e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "AbortError"));
 
+/** On a Mac only Apple's Passwords gives a passkey's secret, and macOS offers it only when it is switched on there. */
+export const MAC_PLACE = "If you aren't asked, or Passwords isn't offered, turn on Passwords in System Settings → General → AutoFill & Passwords first.";
+
 const unusableText = () =>
   onMac()
-    ? `This passkey can't unlock PassAuth, so nothing was turned on. Try again and choose iCloud Keychain or Passwords, not PassAuth, as the place to save it, or set a PIN. ${DELETE_HINT}`
+    ? `This passkey can't unlock PassAuth, so nothing was turned on. Try again and save it in Passwords (iCloud Keychain), not in PassAuth or Chrome. ${MAC_PLACE} Or set a PIN. ${DELETE_HINT}`
     : `This passkey can't unlock PassAuth, so nothing was turned on. Try another place to save it, or set a PIN. ${DELETE_HINT}`;
 
 /**

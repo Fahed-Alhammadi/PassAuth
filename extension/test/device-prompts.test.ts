@@ -114,10 +114,10 @@ test.each<[string, () => unknown]>([
   expect(sent).toStrictEqual([]);
 });
 
-test("on a Mac the text names iCloud Keychain and Passwords, not PassAuth", async () => {
+test("on a Mac the text names Passwords, not PassAuth, and where to turn it on", async () => {
   get = () => answer({ prf: undefined });
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
-  await expectReject(setup(), (e) => e.message.includes("choose iCloud Keychain or Passwords, not PassAuth"));
+  await expectReject(setup(), (e) => e.message.includes("save it in Passwords (iCloud Keychain), not in PassAuth") && e.message.includes("System Settings → General → AutoFill & Passwords"));
 });
 
 test("cancelled: at the first prompt nothing exists; at the second the passkey can be deleted", async () => {

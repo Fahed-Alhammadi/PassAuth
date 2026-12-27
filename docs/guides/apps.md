@@ -46,8 +46,9 @@ the new device.
   with the browser, and with "Lock after" on **Never** there is no PIN.
 - In Chrome, Edge and Brave you can also turn on **Unlock with fingerprint, face or device PIN** there. It keeps working after you
   restart the browser. PassAuth creates a passkey for this and tests it at once; if your computer or the place where you save the
-  passkey can't do it, nothing is turned on. On a Mac, save it in iCloud Keychain or Passwords, not in PassAuth. Your master password
-  always works. Anyone who can pass your computer's check, also with its PIN or password, can open your vault. Firefox and Safari don't
+  passkey can't do it, nothing is turned on. On a Mac, save it in Apple's Passwords
+  (iCloud Keychain), not in PassAuth or Chrome. If Passwords isn't offered, turn it on in **System Settings → General → AutoFill &
+  Passwords**. Your master password always works. Anyone who can pass your computer's check, also with its PIN or password, can open your vault. Firefox and Safari don't
   offer this to extensions.
 - If PassAuth was locked while you signed in, or the site sent you on to another one, a dot shows on its toolbar icon. Unlock and open
   PassAuth within two minutes to save the login.

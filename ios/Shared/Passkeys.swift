@@ -9,6 +9,13 @@ import PassAuthCore
 public enum PasskeyLogic {
     public static let es256 = -7
 
+    /// Whether this new passkey is the one the browser extension makes to unlock PassAuth with a fingerprint (its name:
+    /// `PASSKEY_NAME` in extension/src/popup/device-unlock.ts; its owner is an extension, never a website). Kept here it
+    /// would be locked in the vault it is meant to open.
+    public static func opensPassAuth(rpId: String, userName: String) -> Bool {
+        userName == "PassAuth quick unlock" && (rpId.hasPrefix("chrome-extension://") || !rpId.contains("."))
+    }
+
     public static func b64url(_ d: Data) -> String {
         d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
