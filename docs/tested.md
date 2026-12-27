@@ -66,6 +66,9 @@ For desktop 0.22.1 (2026-12-27), with test builds and test servers:
 - **The short menu** on XFCE, MATE, LXQt and Cinnamon. On MATE and LXQt it opens with the right button only
 - **Lock while something runs**: during an upload, a change to 155 items and a vault key replacement it asks first, and both answers do what they say
 - **PIN after a restart** in Safari
+- **Links** that open in the browser: from the released AppImage and `.deb` in KDE Plasma 6 with Wayland, and with test builds from a vault item
+  and the Help menu on Linux and from the app on Windows 11
+- **Touch ID unlock of the browser extension** (0.22.1) in Chrome on a real Mac, with the passkey saved in Apple's Passwords
 
 Earlier, and not repeated for this version:
 
@@ -82,8 +85,8 @@ Earlier, and not repeated for this version:
 - **Desktop app:** the signed Mac app, a panel on a Mac with two screens, "On system lock" and sleep on a
   real computer, and AutoFill and the Safari extension on a Mac by hand
 - **Browser extension** in Safari, Edge and Brave, and with a real security key
-- **Unlock with fingerprint, face or device PIN** in the browser extension: tested with Chromium's simulated authenticator only, not yet
-  with a real Touch ID, Windows Hello or Google Password Manager, and not in Edge or Brave. Whether it works depends on where the
+- **Unlock with fingerprint, face or device PIN** in the browser extension: tested with Chromium's simulated authenticator and
+  with Touch ID on one Mac, not yet with Windows Hello or Google Password Manager, and not in Edge or Brave. Whether it works depends on where the
   passkey is saved, so PassAuth tests it when you turn it on, and your master password always works
 - PassAuth has had no independent security audit
 
