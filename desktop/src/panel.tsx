@@ -210,21 +210,20 @@ async function load() {
 // shell opens the window, and no button under the pointer may take it (Copy password, Lock, Quit).
 // It is on the screen a moment before the shell's answer above.
 window.addEventListener("focus", () => (shownAt = performance.now()));
-document.addEventListener(
-  "click",
-  (e) => {
-    // detail 0: the keyboard.
-    if (e.detail === 0 || performance.now() - shownAt > secondClick) return;
-    e.stopPropagation();
-    e.preventDefault();
-    act("second");
-  },
-  true,
-);
+const second = (e: MouseEvent) => {
+  if (performance.now() - shownAt > secondClick) return false;
+  e.stopPropagation();
+  e.preventDefault();
+  act("second");
+  return true;
+};
+// detail 0: the keyboard.
+document.addEventListener("click", (e) => void (e.detail !== 0 && second(e)), true);
+// The right button too; and the web view's own menu has nothing for this page.
+document.addEventListener("contextmenu", (e) => void (second(e) || (import.meta.env.DEV ? 0 : e.preventDefault())), true);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") act("hide");
 });
-if (!import.meta.env.DEV) document.addEventListener("contextmenu", (e) => e.preventDefault());
 
 const news = new Channel<null>();
 news.onmessage = () => void load();

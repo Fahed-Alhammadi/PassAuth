@@ -63,6 +63,7 @@ For desktop 0.22.1 (2026-12-27), with test builds and test servers:
 - **Restart to update**, a real update from one test version to the next: on a Mac, on Windows with the installer, and on Linux with the
   AppImage, the `.deb` on Debian 13 and the `.rpm` on Fedora 43 and 45. The new version started once, after the old one had ended
 - **The panel** on Linux with Wayland (KDE, and the short menu of GNOME), on two screens in KDE, and with display scaling on Windows and Linux
+- **The short menu** on XFCE, MATE, LXQt and Cinnamon. On MATE and LXQt it opens with the right button only
 - **Lock while something runs**: during an upload, a change to 155 items and a vault key replacement it asks first, and both answers do what they say
 - **PIN after a restart** in Safari
 
