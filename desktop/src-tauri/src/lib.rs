@@ -9,6 +9,7 @@ mod linux_tray;
 mod offline;
 mod panel;
 mod restart;
+mod rpm_update;
 mod shell;
 #[cfg(any(windows, target_os = "linux"))]
 mod system_lock;
@@ -1113,6 +1114,7 @@ pub fn run() {
         shell_settings_set,
         prepare_relaunch,
         restart::restart_after_update,
+        rpm_update::install_strict_rpm,
         quit_answer,
         close_notice_answer,
         system_lock_watched,

@@ -58,6 +58,14 @@ For desktop 0.22.0 (2026-12-27), a release with one new feature, only that featu
   lock. On Windows 11 with a release build, on a Mac as an unsigned test build, on Linux in KDE Plasma 6 and with the short menu of GNOME 48,
   both on a virtual X11 screen. On Windows also with the lock time over and after the vault's page had crashed: no names were shown
 
+For desktop 0.22.1 (2026-12-27), with test builds and test servers:
+
+- **Restart to update**, a real update from one test version to the next: on a Mac, on Windows with the installer, and on Linux with the
+  AppImage, the `.deb` on Debian 13 and the `.rpm` on Fedora 43 and 45. The new version started once, after the old one had ended
+- **The panel** on Linux with Wayland (KDE, and the short menu of GNOME), on two screens in KDE, and with display scaling on Windows and Linux
+- **Lock while something runs**: during an upload, a change to 155 items and a vault key replacement it asks first, and both answers do what they say
+- **PIN after a restart** in Safari
+
 Earlier, and not repeated for this version:
 
 - The commands under [Quick start](../README.md#quick-start) and the backup command, with server 0.22.1 on an x86-64 Linux machine in a
@@ -70,8 +78,7 @@ Earlier, and not repeated for this version:
 - **Real phones and tablets:** the newest iPhone, iPad and Android versions ran only in the simulator and on an emulator. Face ID or
   fingerprint, the camera, notifications and autofill on a real device are where to look twice. Updating a password through AutoFill in
   Safari was not tested from start to end
-- **The desktop panel** on Linux with Wayland (there the desktop decides where it opens), with several screens and with display scaling
-- **Desktop app:** the signed Mac app, the AppImage and the `.rpm`, the update through **Restart to update**, "On system lock" and sleep on a
+- **Desktop app:** the signed Mac app, a panel on a Mac with two screens, "On system lock" and sleep on a
   real computer, and AutoFill and the Safari extension on a Mac by hand
 - **Browser extension** in Safari, Edge and Brave, and with a real security key
 - **Unlock with fingerprint, face or device PIN** in the browser extension: tested with Chromium's simulated authenticator only, not yet

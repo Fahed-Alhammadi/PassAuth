@@ -193,7 +193,8 @@ export async function installUpdate() {
     // app started by the login item would come back hidden in the tray. Ask the shell to show the window once on the
     // next launch; it also clears a copied secret now.
     await invoke("prepare_relaunch", { show: true }).catch(() => {});
-    await update.install();
+    // Fedora's `rpm` refuses packages without an OpenPGP signature: the shell installs those itself.
+    if (!(await invoke<boolean>("install_strict_rpm", { version: update.version }))) await update.install();
     await invoke("restart_after_update");
   } catch (e) {
     await invoke("prepare_relaunch", { show: false }).catch(() => {});

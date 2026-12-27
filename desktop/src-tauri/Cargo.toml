@@ -56,6 +56,8 @@ tokio = { version = "1", features = ["sync", "time"] }
 
 # Lock after "On system lock": the screen lock, sleep and session switches. Same versions the tree already has.
 [target.'cfg(target_os = "linux")'.dependencies]
+# The checksum root compares before it installs an .rpm (src/rpm_update.rs). Already in the tree.
+sha2 = "0.11"
 zbus = "5.19"
 # The tray icon on KDE and GNOME (src/linux_tray.rs) waits for the desktop's tray. Already in the tree.
 futures-util = { version = "0.3", default-features = false }
