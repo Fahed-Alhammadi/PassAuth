@@ -12,6 +12,7 @@ import { AddCodeHost } from "./AddCode";
 import { ClosingDialog } from "./closing";
 import { Connect } from "./Connect";
 import { pinServerPolicy } from "./csp";
+import { panelStarted } from "./panel-host";
 import { setSecretsHost } from "./secrets";
 import { connectServer, rememberServer, savedServer } from "./server";
 import { KEYS_KEY, applyTimeoutAtStart } from "./timeout";
@@ -81,6 +82,8 @@ export function Root() {
       cancelled = true;
     };
   }, [stage]);
+
+  useEffect(() => panelStarted(stage.kind === "app"), [stage]);
 
   useEffect(
     () =>

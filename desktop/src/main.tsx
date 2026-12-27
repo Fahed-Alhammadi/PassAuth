@@ -26,6 +26,7 @@ import { installClosing } from "./closing";
 import { installKeys } from "./keys";
 import { installBackgroundSync } from "./app";
 import { installAutofillHandoff } from "./handoff";
+import { installPanelHost } from "./panel-host";
 import { installVaultTimeout } from "./timeout";
 import { installUpdateChecks } from "./updater";
 
@@ -40,6 +41,7 @@ installVaultTimeout();
 installBackgroundSync();
 installAutofillHandoff();
 installUpdateChecks();
+installPanelHost();
 
 const root = document.getElementById("root")!;
 try {

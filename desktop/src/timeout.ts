@@ -309,6 +309,9 @@ function check() {
   if (deadline && Date.now() >= deadline) void timeout();
 }
 
+/** The tray panel was opened or used: its clicks are no activity here, but time that is up counts at once. */
+export const lockIfExpired = check;
+
 function arm() {
   disarm();
   const m = minutes();

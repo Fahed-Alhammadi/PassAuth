@@ -52,6 +52,10 @@ function setPhase(p: Phase) {
   subs.forEach((fn) => fn());
 }
 
+/** For the tray panel: a downloaded update waits for the restart. */
+export const updateStaged = () => staged !== null && !installing;
+export const onUpdatePhase = (fn: () => void) => void subs.add(fn);
+
 const detailOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Is the daily check (with its background download) on? A check the user starts always runs. */
@@ -137,6 +141,7 @@ function downloadInBackground(update: Update) {
     .download()
     .then(() => {
       staged = update;
+      subs.forEach((fn) => fn());
       offerStaged();
     })
     .catch(() => {
@@ -158,6 +163,7 @@ function postpone() {
 /** Download and install the update from the last check (checking first if there is none), then restart. */
 export async function installUpdate() {
   if (installing) return;
+  found ??= staged;
   if (!found) {
     await runCheck("all");
     if (!found) return;

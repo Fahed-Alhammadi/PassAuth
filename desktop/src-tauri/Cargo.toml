@@ -58,9 +58,11 @@ tokio = { version = "1", features = ["sync", "time"] }
 # Lock after "On system lock": the screen lock, sleep and session switches. Same versions the tree already has.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5.19"
+# The tray icon on KDE and GNOME (src/linux_tray.rs) waits for the desktop's tray. Already in the tree.
+futures-util = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Data-protection Keychain item in the AutoFill extension's access group (server/email/Secret Key hand-off).
@@ -69,5 +71,7 @@ core-foundation = "0.10"
 block2 = "0.6"
 # setxattr: the quarantine mark on saved attachments (src/files.rs). Already in the tree through Tauri.
 libc = "0.2"
+# The tray panel's round corners and the double-click time (src/panel.rs). Already in the tree.
+objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSDistributedNotificationCenter", "NSString", "NSOperation", "block2"] }

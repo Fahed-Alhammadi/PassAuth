@@ -45,6 +45,7 @@ import {
   writableVaults,
 } from "../lib/vault";
 import { useSiteIconsShown } from "../lib/site-icons";
+import { subtitle } from "../lib/item-subtitle";
 import { emptyItem, isTrashed, KIND_LABEL, kindOf, safeHref, siteHost, type Item, type ItemKind, type LoginUrl, type VaultEntry } from "../lib/types";
 import * as core from "../wasm/passauth_core";
 import type { HealthLinkState } from "./Health";
@@ -60,15 +61,6 @@ function matches(e: VaultEntry, filter: string): boolean {
   return kindOf(e.item) === filter;
 }
 
-function subtitle(i: Item): string {
-  if (i.login) return i.login.username || hostOf(i.login.urls[0]?.url ?? "");
-  if (i.card) return i.card.number ? `•••• ${i.card.number.slice(-4)}` : i.card.brand;
-  if (i.identity) return [i.identity.first_name, i.identity.last_name].filter(Boolean).join(" ") || i.identity.email;
-  if (i.ssh_key) return i.ssh_key.fingerprint;
-  // Never the note itself: the list is what others see over your shoulder.
-  return KIND_LABEL.note;
-}
-
 const KIND_ICON: Record<ItemKind, IconName> = { login: "globe", note: "note", card: "card", identity: "person", ssh_key: "terminal" };
 const KIND_HINT: Record<ItemKind, string> = {
   login: "Password, verification codes and passkeys for a site or app",
@@ -82,14 +74,6 @@ const KIND_PLURAL: Record<ItemKind, string> = { login: "Logins", note: "Secure n
 
 const formatWhen = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const formatDay = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
-
-function hostOf(url: string) {
-  try {
-    return new URL(url.includes("://") ? url : `https://${url}`).host;
-  } catch {
-    return url;
-  }
-}
 
 /** What the empty details column says: with something in the list (also the trash) there is something to select. */
 export const detailHint = (listed: number, items: VaultEntry[]) =>

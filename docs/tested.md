@@ -52,6 +52,12 @@ For server 0.24.0 and extension 0.22.0 (2026-12-27), a release with one new feat
   the server switched off, with 5 wrong PINs and a restart in between, and with server 0.23.0, where the PIN still ends with the browser
 - **Server update** of an empty test account from 0.23.0, and a backup, which leaves the PINs out
 
+For desktop 0.22.0 (2026-12-27), a release with one new feature, only that feature was tried by hand, with a test server:
+
+- **The panel at the tray or menu bar icon**: open and close it with either mouse button, a double click, open an item, copy a password and
+  lock. On Windows 11 with a release build, on a Mac as an unsigned test build, on Linux in KDE Plasma 6 and with the short menu of GNOME 48,
+  both on a virtual X11 screen. On Windows also with the lock time over and after the vault's page had crashed: no names were shown
+
 Earlier, and not repeated for this version:
 
 - The commands under [Quick start](../README.md#quick-start) and the backup command, with server 0.22.1 on an x86-64 Linux machine in a
@@ -64,6 +70,7 @@ Earlier, and not repeated for this version:
 - **Real phones and tablets:** the newest iPhone, iPad and Android versions ran only in the simulator and on an emulator. Face ID or
   fingerprint, the camera, notifications and autofill on a real device are where to look twice. Updating a password through AutoFill in
   Safari was not tested from start to end
+- **The desktop panel** on Linux with Wayland (there the desktop decides where it opens), with several screens and with display scaling
 - **Desktop app:** the signed Mac app, the AppImage and the `.rpm`, the update through **Restart to update**, "On system lock" and sleep on a
   real computer, and AutoFill and the Safari extension on a Mac by hand
 - **Browser extension** in Safari, Edge and Brave, and with a real security key

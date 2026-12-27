@@ -15,7 +15,7 @@ import { checkForUpdates } from "./updater";
  * behind the "requires two-step login" screen while it holds the keys (server policy), and while a sign-in or unlock is
  * on its way.
  */
-const lockNow = async () => {
+export const lockNow = async () => {
   if (!canLock()) return;
   lock(false);
   await clearPersistedKeys();
@@ -41,7 +41,7 @@ export function navigateTo(path: string) {
 }
 
 /** The vault isn't open, or a dialog is: it keeps the window to itself (what it shows may be shown only once). */
-const blocked = () => getState().status !== "unlocked" || dialogOpen();
+export const blocked = () => getState().status !== "unlocked" || dialogOpen();
 
 const usable = (el: HTMLElement | null) => (el?.offsetParent ? el : null);
 

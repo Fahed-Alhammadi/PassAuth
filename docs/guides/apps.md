@@ -84,6 +84,9 @@ and your Secret Key on the computer, never your master password. **Change server
 - **In the background.** It lives in the menu bar (macOS) or system tray (Windows, Linux), can start at login, and keeps running
   when you close the window. It says so the first time. Quitting asks first if something isn't saved yet. On macOS the Dock icon
   is optional. It syncs every 2 hours by default; change that in **Settings → Preferences → This app**.
+- **The icon in the menu bar or tray.** A click opens a small panel: whether the vault is open, your first four favorites with a
+  button to copy the password, and Search, New item, Generator, Lock and Settings. A double click opens the window. While the vault is
+  locked, the panel shows no names. Desktops that draw the menu themselves, such as GNOME, show a short menu instead.
 - **Keyboard.** Find (Ctrl+F), New Item (Ctrl+N), Lock Vault (Ctrl+L) and Settings (Ctrl+,). Make the text larger or smaller with
   Ctrl and + or -, back with Ctrl+0. On a Mac use ⌘ instead of Ctrl. All of it is in the menus too.
 - **Saving a file** while the vault locks: a save dialog that was still open then saves nothing, and the app says so.

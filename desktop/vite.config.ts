@@ -12,7 +12,7 @@ export default defineConfig({
   base: "/",
   clearScreen: false,
   resolve: { alias: { "@web": at("../web/src") }, dedupe: ["react", "react-dom"] },
-  build: { target: "es2022", sourcemap: false, assetsInlineLimit: 0 },
+  build: { target: "es2022", sourcemap: false, assetsInlineLimit: 0, rolldownOptions: { input: { main: at("index.html"), panel: at("panel.html") } } },
   // The dev server may serve only the two source trees (and the two license texts About bundles); never anything under Keys/ or a key file.
   server: {
     port: 1420,

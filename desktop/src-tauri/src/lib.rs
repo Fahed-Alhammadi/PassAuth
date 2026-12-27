@@ -4,11 +4,15 @@
 
 mod autofill_settings;
 mod files;
+#[cfg(target_os = "linux")]
+mod linux_tray;
 mod offline;
+mod panel;
 mod shell;
 #[cfg(any(windows, target_os = "linux"))]
 mod system_lock;
 mod transfer;
+mod tray;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -22,7 +26,6 @@ use tauri::menu::{
     AboutMetadataBuilder, Menu, MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem,
     Submenu, SubmenuBuilder,
 };
-use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
 use tauri::webview::PageLoadEvent;
 use tauri::{
@@ -99,8 +102,8 @@ struct Server {
     client: reqwest::Client,
 }
 
-/// "Lock Vault" in the app menu and the tray: enabled only while the keys are open.
-struct LockItems(Vec<MenuItem<tauri::Wry>>);
+/// "Lock Vault" in the app menu: enabled only while the keys are open.
+struct LockItem(MenuItem<tauri::Wry>);
 /// Find, New Item and Settings: enabled only while the vault itself is open (nothing else can show them).
 struct VaultItems(Vec<MenuItem<tauri::Wry>>);
 
@@ -821,6 +824,9 @@ fn build_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         .browser_accelerator_keys(cfg!(debug_assertions))
         // Some web views start every page at 100%.
         .on_page_load(|window, page| {
+            if page.event() == PageLoadEvent::Started {
+                panel::forget(window.app_handle());
+            }
             if page.event() == PageLoadEvent::Finished {
                 let zoom = window.state::<ShellSettings>().zoom.load(Ordering::Relaxed);
                 let _ = window.set_zoom(f64::from(zoom) / 100.0);
@@ -977,39 +983,6 @@ fn build_menu(
     }
 }
 
-fn build_tray(app: &AppHandle, lock: &MenuItem<tauri::Wry>) -> tauri::Result<()> {
-    let menu = MenuBuilder::new(app)
-        .item(&MenuItemBuilder::with_id(SHOW, "Open PassAuth").build(app)?)
-        .item(lock)
-        .separator()
-        .item(&MenuItemBuilder::with_id(CHECK_UPDATES, "Check for Updates…").build(app)?)
-        .separator()
-        .item(&MenuItemBuilder::with_id(QUIT, "Quit PassAuth").build(app)?)
-        .build()?;
-    let tray = TrayIconBuilder::with_id("main")
-        .menu(&menu)
-        .show_menu_on_left_click(true)
-        .tooltip("PassAuth")
-        // Receives every menu event (app menu included), so this is the one menu handler.
-        .on_menu_event(|app, event| {
-            if !app
-                .state::<MenuKeys>()
-                .0
-                .repeated(event.id().as_ref(), false)
-            {
-                handle_menu(app, event.id().as_ref());
-            }
-        });
-    #[cfg(target_os = "macos")]
-    let tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
-        "../icons/tray-template.png"
-    ))?);
-    #[cfg(not(target_os = "macos"))]
-    let tray = tray.icon(app.default_window_icon().cloned().expect("bundle icon"));
-    tray.build(app)?;
-    Ok(())
-}
-
 fn handle_menu(app: &AppHandle, id: &str) {
     match id {
         SHOW => show_window(app),
@@ -1100,6 +1073,15 @@ async fn system_lock_watched(app: AppHandle) -> bool {
     matches!(answer.await, Ok(Ok(v)) if *v == Some(true))
 }
 
+/// Which window may call `command`: the vault window all but the panel's, the tray panel only its own.
+fn may_call(window: &str, command: &str) -> bool {
+    match window {
+        WINDOW => !panel::PANEL_COMMANDS.contains(&command),
+        panel::LABEL => panel::PANEL_COMMANDS.contains(&command),
+        _ => false,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // reqwest is built without a TLS provider (like the updater); ring serves both.
@@ -1118,7 +1100,45 @@ pub fn run() {
         .build()
         .expect("http client");
 
+    let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        set_server,
+        api_fetch,
+        secret_get,
+        secret_set,
+        secret_delete,
+        copy_secret,
+        save_file,
+        shell_settings_get,
+        shell_settings_set,
+        prepare_relaunch,
+        quit_answer,
+        close_notice_answer,
+        system_lock_watched,
+        autofill_handoff,
+        autofill_handoff_clear,
+        autofill_settings::autofill_settings_get,
+        autofill_settings::autofill_settings_set,
+        offline::offline_changes_get,
+        offline::offline_changes_set,
+        transfer::upload_start,
+        transfer::upload_chunk,
+        transfer::upload_finish,
+        transfer::download_start,
+        transfer::download_read,
+        transfer::save_start,
+        transfer::save_chunk,
+        transfer::save_finish,
+        transfer::transfer_cancel,
+        panel::panel_publish,
+        panel::panel_open_app,
+        panel::panel_watch,
+        panel::panel_model,
+        panel::panel_ready,
+        panel::panel_do
+    ];
+
     tauri::Builder::default()
+        .manage(panel::Panel::default())
         .manage(Server {
             base: Mutex::new(None),
             client,
@@ -1145,6 +1165,7 @@ pub fn run() {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::all() - StateFlags::VISIBLE)
+                .with_denylist(&[panel::LABEL])
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
@@ -1157,36 +1178,24 @@ pub fn run() {
                 .args([HIDDEN_ARG])
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![
-            set_server,
-            api_fetch,
-            secret_get,
-            secret_set,
-            secret_delete,
-            copy_secret,
-            save_file,
-            shell_settings_get,
-            shell_settings_set,
-            prepare_relaunch,
-            quit_answer,
-            close_notice_answer,
-            system_lock_watched,
-            autofill_handoff,
-            autofill_handoff_clear,
-            autofill_settings::autofill_settings_get,
-            autofill_settings::autofill_settings_set,
-            offline::offline_changes_get,
-            offline::offline_changes_set,
-            transfer::upload_start,
-            transfer::upload_chunk,
-            transfer::upload_finish,
-            transfer::download_start,
-            transfer::download_read,
-            transfer::save_start,
-            transfer::save_chunk,
-            transfer::save_finish,
-            transfer::transfer_cancel
-        ])
+        // The tray panel's page gets its own few commands and nothing else (no keychain, no server, no files).
+        .invoke_handler(move |invoke| {
+            if !may_call(
+                invoke.message.webview_ref().label(),
+                invoke.message.command(),
+            ) {
+                invoke.resolver.reject("not allowed here");
+                return true;
+            }
+            commands(invoke)
+        })
+        // Every menu's events: the app menu, and the tray's own on Linux.
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            if !app.state::<MenuKeys>().0.repeated(id, false) {
+                handle_menu(app, id);
+            }
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             let hidden = launched_hidden(&handle);
@@ -1197,15 +1206,14 @@ pub fn run() {
             });
             app.manage(shell::CloseNotice::new(saved.close_notice_seen));
             let menu_lock = lock_item(&handle)?;
-            let tray_lock = lock_item(&handle)?;
             let vault_items = vault_items(&handle)?;
             app.set_menu(build_menu(&handle, &menu_lock, &vault_items)?)?;
-            build_tray(&handle, &tray_lock)?;
+            app.manage(tray::build(&handle)?);
             build_window(&handle, hidden)?;
             if hidden {
                 apply_dock(&handle, false);
             }
-            app.manage(LockItems(vec![menu_lock, tray_lock]));
+            app.manage(LockItem(menu_lock));
             app.manage(VaultItems(vault_items.into()));
             #[cfg(target_os = "macos")]
             {
@@ -1245,9 +1253,7 @@ pub fn run() {
                 let state: shell::VaultState =
                     serde_json::from_str(event.payload()).unwrap_or_default();
                 handle.state::<shell::VaultOpen>().set(state.lockable);
-                for item in &handle.state::<LockItems>().0 {
-                    let _ = item.set_enabled(state.lockable);
-                }
+                let _ = handle.state::<LockItem>().0.set_enabled(state.lockable);
                 for item in &handle.state::<VaultItems>().0 {
                     let _ = item.set_enabled(state.open);
                 }
@@ -1258,6 +1264,9 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let app = window.app_handle();
+                if window.label() == panel::LABEL {
+                    return panel::hide(app);
+                }
                 if app.state::<shell::CloseNotice>().asks() {
                     let _ = window.emit(CLOSE_NOTICE, ());
                 } else {
@@ -1282,6 +1291,24 @@ pub fn run() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_tray_panel_may_call_only_its_own_commands() {
+        for command in [
+            "secret_get",
+            "copy_secret",
+            "api_fetch",
+            "panel_publish",
+            "save_file",
+        ] {
+            assert!(may_call(WINDOW, command));
+            assert!(!may_call(panel::LABEL, command), "{command}");
+        }
+        for command in panel::PANEL_COMMANDS {
+            assert!(may_call(panel::LABEL, command) && !may_call(WINDOW, command));
+        }
+        assert!(!may_call("other", "secret_get"));
+    }
 
     #[test]
     fn only_the_newest_copy_clears_the_clipboard() {

@@ -82,6 +82,10 @@ impl Quit {
         self.unsaved.store(unsaved, Ordering::SeqCst);
     }
 
+    pub fn unsaved(&self) -> bool {
+        self.unsaved.load(Ordering::SeqCst)
+    }
+
     /// `None`: nothing would be lost, quit now. Else the number of the question to put to the webview.
     pub fn ask(&self) -> Option<u64> {
         self.unsaved
