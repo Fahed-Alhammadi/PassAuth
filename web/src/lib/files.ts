@@ -15,6 +15,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import * as core from "../wasm/passauth_core";
 import { toast } from "../components/ui";
 import { ApiError, BusyError, UnreachableError, api, friendlyError, getTokens, hasErrorCode, isBusy, isOutOfStorage, renewSession, renewalError } from "./api";
+import { holdPage, type LeaveQuestion } from "./leave-guard";
 import { MANIFEST_HELD, manifestRaced } from "./manifest";
 import { addAttachments, cleanFileName, readAttachments, readStoredAttachments, removeAttachment as withoutAttachment, sameId, type StoredAttachment } from "./attachments";
 import { clientId, getDesktop, isDesktop } from "./platform";
@@ -535,8 +536,23 @@ const controllers = new Map<string, AbortController>();
 const taskSubs = new Set<() => void>();
 let queue: Promise<void> = Promise.resolve();
 
+export const STOP_UPLOAD: LeaveQuestion = {
+  title: "Stop the upload?",
+  body: "A file is still being uploaded. It won't be attached if you stop now.",
+  action: "Stop the upload",
+  cancel: "Keep uploading",
+};
+let releaseUploads: (() => void) | null = null;
+
 function setTasks(next: UploadTask[]) {
   tasks = next;
+  // A lock ends an upload, except one that is only being saved into its item: that is finished all the same.
+  const stops = tasks.some((t) => t.state !== "failed" && t.state !== "saving");
+  if (stops) releaseUploads ??= holdPage(STOP_UPLOAD);
+  else {
+    releaseUploads?.();
+    releaseUploads = null;
+  }
   taskSubs.forEach((fn) => fn());
 }
 const patchTask = (key: string, patch: Partial<UploadTask>) => setTasks(tasks.map((t) => (t.key === key ? { ...t, ...patch } : t)));

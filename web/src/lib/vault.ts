@@ -193,6 +193,7 @@ import {
   ONE_REQUEST_MAX,
   REKEY_LOCKED,
   REKEY_RUNNING,
+  STOP_REKEY,
   RekeyStopped,
   RekeyUnknown,
   STAGE_ABOVE,
@@ -5154,7 +5155,7 @@ async function rotateInParts(vaultId: string, gen: number, without: string | und
   };
   show(0, first?.items.length ?? serverItems.filter((e) => e.vaultId === vaultId).length, "items");
   set({ rekeyNotice: null });
-  const release = holdPage();
+  const release = holdPage(STOP_REKEY);
   try {
     await replaceInParts(
       {

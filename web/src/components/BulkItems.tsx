@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { matchPath, useLocation, useNavigate } from "react-router";
 import { runBulk, toFolder, toVault, type BulkResult, type ItemAction } from "../lib/bulk";
-import { holdPage } from "../lib/leave-guard";
+import { holdPage, type LeaveQuestion } from "../lib/leave-guard";
 import { filterPath } from "../lib/routes";
 import { isTrashed } from "../lib/types";
 import { getState, useVault } from "../lib/vault";
@@ -14,6 +14,13 @@ import "../styles/tools.css";
 const NAMES_SHOWN = 20;
 const fmt = (n: number) => n.toLocaleString();
 export const itemsText = (n: number) => `${fmt(n)} ${n === 1 ? "item" : "items"}`;
+
+const STOP_BULK: LeaveQuestion = {
+  title: "Stop the changes?",
+  body: "PassAuth is still changing the items you selected. What isn't done yet stays as it is if you stop now.",
+  action: "Stop the changes",
+  cancel: "Keep going",
+};
 
 /** What a run that didn't change everything says first. */
 export function partialText(r: BulkResult, total: number): string {
@@ -80,7 +87,7 @@ export function BulkDialog({
     // The list behind changes while the items do: this run keeps the ones that were confirmed.
     const all = [...ids];
     setRun({ ids: all, tried: 0 });
-    const release = holdPage();
+    const release = holdPage(STOP_BULK);
     try {
       const r = await runBulk(all, act(), { progress: (tried) => setRun({ ids: all, tried }), stopped: () => stop.current, shown: new Map(shown.current.map((e) => [e.id, e])) });
       // The answer says which ones changed: trying those again is about them as they are now.

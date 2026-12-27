@@ -46,21 +46,23 @@ export const blocksLeaving = (o: { currentLocation: { pathname: string }; nextLo
   o.currentLocation.pathname !== o.nextLocation.pathname && leaveQuestion() !== null;
 
 let working = 0;
-/** What to ask before the running work is ended, on whatever page the user is now. */
-let workQuestion: LeaveQuestion | null = null;
+/** What to ask before the running work is ended, on whatever page the user is now: the newest work's question. */
+let workQuestions: LeaveQuestion[] = [];
 /**
- * Work that ends with the tab has started (an import, a change to several items); call the result once when it ends.
- * `question`: also asked before Lock, Sign out and Change server, which end it too.
+ * Work that ends with the tab has started (an import, a change to several items, an upload); call the result once when it
+ * ends. `question`: also asked before Lock, Sign out and Change server, which end it too.
  */
 export function holdPage(question?: LeaveQuestion): () => void {
   let held = true;
   working++;
-  if (question) workQuestion = question;
+  // A copy: the same question can be held twice, and each hold takes its own back.
+  const mine = question && { ...question };
+  if (mine) workQuestions = [...workQuestions, mine];
   unsavedChanged();
   return () => {
     if (held) working--;
     held = false;
-    if (question && workQuestion === question) workQuestion = null;
+    workQuestions = workQuestions.filter((q) => q !== mine);
     unsavedChanged();
   };
 }
@@ -73,6 +75,7 @@ export type Ending = "lock" | "sign out" | "change server" | "quit" | "update";
 
 /** What to ask before the vault closes, which also ends running work; null: nothing would be lost. */
 export function endQuestion(ending: Ending): LeaveQuestion | null {
+  const workQuestion = workQuestions.at(-1);
   if (!workQuestion) return leaveQuestion();
   const body = hasUnsavedEdit() ? `${workQuestion.body} What you typed in the open item isn't saved either.` : workQuestion.body;
   return { ...workQuestion, body, action: `Stop and ${ending}`, stops: true };

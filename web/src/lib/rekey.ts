@@ -13,6 +13,7 @@
  * refused the commit or none was sent.
  */
 import { ApiError, UnreachableError, hasErrorCode, isOutOfStorage } from "./api";
+import type { LeaveQuestion } from "./leave-guard";
 import { KEY_REPLACEMENTS_LIMIT } from "./signing";
 
 /** Vaults up to this stored size (item keys and data) are sent in one request, as ever. */
@@ -31,6 +32,13 @@ const COMMIT_EVERY = 2000;
 /** Answers in a row with an internal error before the commit's end counts as unknown. */
 const COMMIT_ERRORS = 5;
 
+/** Asked before Lock, Sign out, Change server and quitting, which end the replacement. */
+export const STOP_REKEY: LeaveQuestion = {
+  title: "Stop replacing the key?",
+  body: "A vault is still getting its new key. If you stop now, you may have to start again.",
+  action: "Stop replacing the key",
+  cancel: "Keep going",
+};
 export const REKEY_CANCELLED = "Stopped. Nothing was changed.";
 export const REKEY_LOCKED = "The vault was locked, so the key wasn't replaced. Nothing was changed. Unlock it and start again.";
 export const REKEY_UNKNOWN = "PassAuth couldn't confirm whether the key was replaced. Check this vault again in a moment.";

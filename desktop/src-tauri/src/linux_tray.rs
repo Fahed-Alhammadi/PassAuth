@@ -99,13 +99,25 @@ impl Handle {
         let mut changes = dbus
             .receive_name_owner_changed_with_args(&[(0, WATCHER)])
             .await?;
-        register(&conn).await;
+        self.ready(&conn).await;
         while let Some(change) = changes.next().await {
             if change.args().is_ok_and(|a| a.new_owner().is_some()) {
-                register(&conn).await;
+                self.ready(&conn).await;
             }
         }
         Ok(())
+    }
+
+    /// The desktop's tray is there: show the icon, and have KDE place the panel beside it.
+    async fn ready(&self, conn: &Connection) {
+        register(conn).await;
+        if !self.state.gnome
+            && std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && let Err(e) = place_panel(conn).await
+        {
+            // The panel opens where KDE puts new windows.
+            eprintln!("the tray panel's place isn't set: {e}");
+        }
     }
 
     /// A new menu, when it changed.
@@ -142,6 +154,51 @@ async fn register(conn: &Connection) {
         // No tray (yet): asked again when one appears.
         eprintln!("no tray yet: {e}");
     }
+}
+
+/// Gives KDE's window manager the script that puts the panel beside the icon (src/kwin_place.js).
+async fn place_panel(conn: &Connection) -> zbus::Result<()> {
+    const NAME: &str = "io.passauth.desktop.panel";
+    const KWIN: &str = "org.kde.KWin";
+    const SCRIPTING: Option<&str> = Some("org.kde.kwin.Scripting");
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .ok_or_else(|| zbus::Error::Failure("no runtime directory".into()))?;
+    let file = std::path::Path::new(&dir).join(format!("{NAME}-{}.js", std::process::id()));
+    std::fs::write(&file, place_script(std::process::id()))
+        .map_err(|e| zbus::Error::Failure(e.to_string()))?;
+    let path = file.to_string_lossy();
+    // Names are unique in KWin: an earlier run's script goes first.
+    let _ = conn
+        .call_method(Some(KWIN), "/Scripting", SCRIPTING, "unloadScript", &NAME)
+        .await;
+    let loaded = conn
+        .call_method(
+            Some(KWIN),
+            "/Scripting",
+            SCRIPTING,
+            "loadScript",
+            &(&*path, NAME),
+        )
+        .await?;
+    let id: i32 = loaded.body().deserialize()?;
+    let script = format!("/Scripting/Script{id}");
+    let run = conn
+        .call_method(
+            Some(KWIN),
+            script.as_str(),
+            Some("org.kde.kwin.Script"),
+            "run",
+            &(),
+        )
+        .await;
+    let _ = std::fs::remove_file(&file);
+    run.map(|_| ())
+}
+
+fn place_script(pid: u32) -> String {
+    include_str!("kwin_place.js")
+        .replace("w.pid !== PID", &format!("w.pid !== {pid}"))
+        .replace("!== TITLE", &format!("!== {:?}", crate::panel::TITLE))
 }
 
 struct Item(Arc<State>);
@@ -410,6 +467,12 @@ mod tests {
         });
         assert!(p.contains_key("label"));
         assert_eq!(p.keys().filter(|k| *k == "type").count(), 1);
+    }
+
+    #[test]
+    fn the_place_script_names_this_app_only() {
+        let script = place_script(4711);
+        assert!(script.contains("w.pid !== 4711 || w.caption !== \"PassAuth panel\""));
     }
 
     #[test]

@@ -10,6 +10,10 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
+**Lock and Sign out ask before they stop running work.**
+
+- While a file is being uploaded, several items are being changed or a vault gets its new key, **Lock**, **Sign out** and **Change server** ask first. Until now only an import and an unsaved item did.
+
 ## 0.24.0 (2026-12-26)
 
 **The browser extension's PIN can keep working after a browser restart.**

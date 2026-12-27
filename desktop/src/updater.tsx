@@ -9,7 +9,6 @@
 import { useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { Modal, SheetActions } from "@web/components/ui";
 import { HOUR_MS, checkDue, mayOffer } from "@web/lib/desktop-updates";
@@ -195,7 +194,7 @@ export async function installUpdate() {
     // next launch; it also clears a copied secret now.
     await invoke("prepare_relaunch", { show: true }).catch(() => {});
     await update.install();
-    await relaunch();
+    await invoke("restart_after_update");
   } catch (e) {
     await invoke("prepare_relaunch", { show: false }).catch(() => {});
     found = null;

@@ -23,6 +23,8 @@ pub(crate) const LABEL: &str = "panel";
 pub(crate) const PANEL_COMMANDS: [&str; 4] =
     ["panel_watch", "panel_model", "panel_ready", "panel_do"];
 const WIDTH: f64 = 360.0;
+/// Its own title: on Wayland KDE's window manager finds it by that (src/kwin_place.js).
+pub(crate) const TITLE: &str = "PassAuth panel";
 /// Shell → vault window: something the panel asks it to do (`desktop/src/panel-host.ts`).
 const ASK: &str = "panel-ask";
 /// How long the vault window has to answer a click before its names are forgotten.
@@ -256,7 +258,7 @@ fn no_answer(app: &AppHandle, asked: u64) {
 fn build(app: &AppHandle) {
     let height = with(app, |st| st.height);
     let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("panel.html".into()))
-        .title("PassAuth")
+        .title(TITLE)
         .inner_size(WIDTH, height)
         .decorations(false)
         // Linux: GTK never makes a window smaller again that the user may not resize (no frame, so nobody can).

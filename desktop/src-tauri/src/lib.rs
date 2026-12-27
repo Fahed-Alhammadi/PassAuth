@@ -8,6 +8,7 @@ mod files;
 mod linux_tray;
 mod offline;
 mod panel;
+mod restart;
 mod shell;
 #[cfg(any(windows, target_os = "linux"))]
 mod system_lock;
@@ -1111,6 +1112,7 @@ pub fn run() {
         shell_settings_get,
         shell_settings_set,
         prepare_relaunch,
+        restart::restart_after_update,
         quit_answer,
         close_notice_answer,
         system_lock_watched,
@@ -1171,7 +1173,6 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         // "Start at login" (Settings → This app): a login item that launches the app hidden in the tray.
         .plugin(
             tauri_plugin_autostart::Builder::new()

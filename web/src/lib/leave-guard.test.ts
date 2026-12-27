@@ -99,6 +99,22 @@ describe("closing the vault while work runs", () => {
     expect(go).toHaveBeenCalledTimes(2);
   });
 
+  it("an upload and an import at the same time: each is asked about for as long as it runs, whichever ends first", () => {
+    const upload = { ...stop, title: "Stop the upload?" };
+    const endImport = holdPage(stop);
+    const endUpload = holdPage(upload);
+    expect(endQuestion("lock")!.title).toBe("Stop the upload?");
+    endUpload();
+    expect(endQuestion("lock")!.title).toBe("Stop the import?");
+    const again = holdPage(upload);
+    endImport();
+    expect(endQuestion("lock")).toMatchObject({ title: "Stop the upload?", action: "Stop and lock" });
+    again();
+    again();
+    expect(endQuestion("lock")).toBeNull();
+    expect(asksBeforeClosing()).toBe(false);
+  });
+
   it("names an unsaved item too, and without running work asks what the page asks", () => {
     setEditorDirty(true);
     expect(endQuestion("quit")).toBe(DISCARD_EDIT);
