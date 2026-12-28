@@ -44,7 +44,7 @@ keepass = { version = "0.18.5", features = ["totp"] }
 # limit. The same crates in the same versions as in `keepass`, so nothing is added.
 chacha20 = "0.10.2"
 flate2 = "1.1.11"
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 twofish = "0.8.0"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std", "arithmetic"] }
 # Site matching (src/site): WHATWG URL parsing with UTS #46 IDNA like browsers, and the
