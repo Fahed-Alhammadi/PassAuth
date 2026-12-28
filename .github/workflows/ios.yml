@@ -105,7 +105,30 @@ jobs:
           xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/tests.xcresult" \
             | jq -r '.testFailures[]? | "::error title=\(.testIdentifierString // .testName)::\(.failureText)"'
 
+  # A release needs the checks of main with the same files (the paths are the ones that start them).
+  tested:
+    name: Checks passed with these files
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # to compare with earlier commits
+      - name: Checks passed
+        if: github.ref_type == 'tag' # a build by hand may try anything
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/ci-proof.sh ios.yml LICENSE THIRD_PARTY_NOTICES.txt ios testdata \
+            crates Cargo.toml Cargo.lock .cargo scripts/build-ios-core.sh
+
   archive:
+    needs: tested
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
     runs-on: xcode-27
     timeout-minutes: 120
@@ -128,7 +151,7 @@ jobs:
         with:
           toolchain: stable
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # No build cache: what is published is built from nothing.
       - name: Install XcodeGen
         run: brew install xcodegen
 

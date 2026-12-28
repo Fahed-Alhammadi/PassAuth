@@ -25,7 +25,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
-      - "scripts/**"
+      - "scripts/build-wasm.sh"
+      - "scripts/docker-smoke.sh"
       - "web/**"
       - ".github/workflows/server.yml"
   pull_request:
@@ -40,7 +41,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
-      - "scripts/**"
+      - "scripts/build-wasm.sh"
+      - "scripts/docker-smoke.sh"
       - "web/**"
       - ".github/workflows/server.yml"
 
@@ -92,7 +94,32 @@ jobs:
           shellcheck scripts/docker-smoke.sh
           scripts/docker-smoke.sh passauth:ci
 
+  # A release needs the checks of main with the same files (the paths are the ones that start them).
+  tested:
+    name: Checks passed with these files
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # to compare with earlier commits
+      - name: Checks passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/ci-proof.sh core.yml crates Cargo.toml Cargo.lock .cargo testdata
+          scripts/ci-proof.sh server.yml LICENSE THIRD_PARTY_NOTICES.txt Dockerfile .dockerignore docker-compose.yml .env.example \
+            crates Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh scripts/docker-smoke.sh web
+          # The tests of the web vault run there.
+          scripts/ci-proof.sh extension.yml web crates Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
+
   server-image:
+    needs: tested
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -125,7 +152,9 @@ jobs:
           load: true
           tags: passauth:release
           build-args: VERSION=${{ steps.v.outputs.version }}
-          cache-from: type=gha
+          # From nothing: no layer of an older build, and the system packages are of today.
+          no-cache: true
+          pull: true
       - name: Smoke test
         run: scripts/docker-smoke.sh passauth:release
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -151,7 +180,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: VERSION=${{ steps.v.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # No cache of another run. The layers of the image tested above are still in this builder and are used again.
           provenance: true
           sbom: true

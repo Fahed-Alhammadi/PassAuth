@@ -263,10 +263,33 @@ jobs:
           test -d desktop/macos/build/PassAuthAutoFill.appex
           test -f desktop/macos/build/PassAuthSafari.appex/Contents/Resources/manifest.json
 
+  # A release needs the checks of main with the same files (the paths are the ones that start them).
+  tested:
+    name: Checks passed with these files
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # to compare with earlier commits
+      - name: Checks passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/ci-proof.sh desktop.yml LICENSE THIRD_PARTY_NOTICES.txt desktop testdata web extension \
+            crates Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh scripts/build-macos-core.sh \
+            scripts/tauri-update-key.mjs scripts/update-key.test.mjs ios/Shared ios/AutoFill ios/UI/Theme.swift ios/Tests
+
   # Tag push: checks the versions and creates the release as a draft with the notes, once, before the systems are
   # built (two jobs looking for a release at the same time could each create one). `fixed-names` publishes it.
   release:
     name: Draft release
+    needs: tested
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -322,12 +345,13 @@ jobs:
   build:
     name: ${{ matrix.os }}
     needs: [release]
-    # `release` runs only for tags; a manual run (it is skipped) builds without a release.
+    # A manual run builds without a release. A tag needs the draft: `release` is also skipped when `tested` refuses the
+    # tag, and then nothing may be built and signed.
     if: >-
-      !cancelled() && (needs.release.result == 'success' || needs.release.result == 'skipped') &&
-      (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag'))
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && needs.release.result == 'success'))
     environment: desktop-release
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -356,12 +380,7 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.targets }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # The root workspace builds the core for the browser; the app is its own workspace.
-          workspaces: |
-            .
-            desktop/src-tauri
+      # No build cache: what is published is built from nothing.
       - name: Install wasm-bindgen CLI (version from Cargo.lock)
         run: |
           v="$(awk '$0 == "name = \"wasm-bindgen\"" { f = 1; next } f && /^version/ { gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"

@@ -129,7 +129,29 @@ jobs:
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: node scripts/amo-check.mjs
 
+  # A release needs the checks of main with the same files (the paths are the ones that start them).
+  tested:
+    name: Checks passed with these files
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # to compare with earlier commits
+      - name: Checks passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/ci-proof.sh extension.yml LICENSE THIRD_PARTY_NOTICES.txt web extension \
+            crates Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
+
   release:
+    needs: tested
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 45
