@@ -264,7 +264,7 @@ jobs:
           run="$(gh run list --workflow extension.yml --branch "extension-$V" --event push --status success --commit "$(git rev-parse HEAD)" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
           [ -n "$run" ] || { echo "::error::no green run of extension-$V"; exit 1; }
           zips="$RUNNER_TEMP/zips"
-          gh run download "$run" --name "passauth-extension-extension-$V" --dir "$zips"
+          gh run download "$run" --name "passauth-extension-extension-$V" --dir "$RUNNER_TEMP/zips"
           for f in "passauth-extension-$V.zip" "passauth-extension-firefox-$V.zip"; do
             [ "$(unzip -p "$zips/$f" manifest.json | jq -r .version)" = "$V" ] || { echo "::error::$f is not version $V"; exit 1; }
           done
