@@ -19,7 +19,27 @@ GitHub Actions runs the tests of each part that a change touches, on every pull 
 
 The dependencies are checked for known security problems when they change, and once a week.
 
+## Before a release reaches you
+
+The finished files are built once, checked, and only then published:
+
+- **Server image:** started on `amd64` and `arm64`, also on the data of the version before
+- **Desktop app:** installed over the version before and opened, on macOS, Windows and Linux
+- **Android app:** installed over the version before and opened on an emulator
+- **Browser extension:** opened in Chromium
+
 ## By hand
+
+For server 0.25.0, extension 0.23.0, desktop 0.23.0, iPhone and iPad 0.20.0 and Android 0.19.0, a release with a new look on every
+screen, on builds made just before it (2026-12-29 and 30), with test servers:
+
+- **Server update** from 0.24.0, on SQLite and on PostgreSQL: the items were all there, the older extension 0.22.1 stayed signed in and got
+  a change made afterwards, and an invitation from before the update still worked
+- **The new look** in light and dark: the web vault in Chromium, Firefox and WebKit at five widths, the desktop app on Windows and Linux, and
+  the extension in Chromium. On Windows also high contrast, a narrow window and removing the app
+- **iPhone and iPad** in the iOS 27 simulator: the screen tests on an iPhone, and the main screens on a small iPhone and a 13-inch iPad, also at
+  the largest text size
+- **Android** as a release build on Android 14 and 16 emulators, with filling and saving in Chrome on Android 16
 
 For server 0.23.0, extension 0.21.0 and the current apps (desktop 0.21.0, iPhone and iPad 0.19.0, Android 0.18.0), on development builds
 made just before the release (2026-12-25 and 26):
@@ -78,7 +98,7 @@ Earlier, and not repeated for this version:
 
 ## Not tested, or not on every release
 
-- The `linux/arm64` image is built for every release, but the automatic tests don't start it
+- The `linux/arm64` image is started on an ARM computer before each release, but not on every change
 - **Real phones and tablets:** the newest iPhone, iPad and Android versions ran only in the simulator and on an emulator. Face ID or
   fingerprint, the camera, notifications and autofill on a real device are where to look twice. Updating a password through AutoFill in
   Safari was not tested from start to end
