@@ -10,6 +10,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
+## 0.25.0 (2026-12-30)
+
 **A new look, safer invitations, and fixes from an outside security review.**
 
 **Before you update:**
@@ -47,6 +49,8 @@ Write the changes of the next server release under **Unreleased** as they land: 
 - While a file is being uploaded, several items are being changed or a vault gets its new key, **Lock**, **Sign out** and **Change server** ask first. Until now only an import and an unsaved item did.
 - The preview of combined logins follows your website icon setting.
 - A form asks before another vault you chose or picked files are lost, and copying the same secret again keeps its full 30 seconds.
+
+[All changes](https://github.com/Fahed-Alhammadi/PassAuth/compare/server-0.24.0...server-0.25.0)
 
 ## 0.24.0 (2026-12-26)
 
