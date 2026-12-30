@@ -259,15 +259,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run="$(gh run list --workflow extension.yml --branch "extension-$V" --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          # The run of exactly this tag's commit, and its files in a folder of their own: nothing in them can replace a
+          # script that runs here.
+          run="$(gh run list --workflow extension.yml --branch "extension-$V" --event push --status success --commit "$(git rev-parse HEAD)" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
           [ -n "$run" ] || { echo "::error::no green run of extension-$V"; exit 1; }
-          gh run download "$run" --name "passauth-extension-extension-$V"
+          zips="$RUNNER_TEMP/zips"
+          gh run download "$run" --name "passauth-extension-extension-$V" --dir "$zips"
           for f in "passauth-extension-$V.zip" "passauth-extension-firefox-$V.zip"; do
-            [ "$(unzip -p "$f" manifest.json | jq -r .version)" = "$V" ] || { echo "::error::$f is not version $V"; exit 1; }
+            [ "$(unzip -p "$zips/$f" manifest.json | jq -r .version)" = "$V" ] || { echo "::error::$f is not version $V"; exit 1; }
           done
-          test -f "passauth-extension-firefox-$V-source.zip"
-          sha256sum passauth-extension-*.zip
-          unzip -q "passauth-extension-firefox-$V.zip" -d firefox
+          test -f "$zips/passauth-extension-firefox-$V-source.zip"
+          (cd "$zips" && sha256sum passauth-extension-*.zip)
+          unzip -q "$zips/passauth-extension-firefox-$V.zip" -d "$zips/firefox"
       # Off until repo variable CWS_UPLOAD_ENABLED=true (plus CWS_PUBLISHER_ID, CWS_ITEM_ID and
       # secret CWS_SERVICE_ACCOUNT_JSON).
       # The two stores don't wait for each other, and a rerun skips a store that already has this version.
@@ -277,7 +280,7 @@ jobs:
           CWS_SERVICE_ACCOUNT_JSON: ${{ secrets.CWS_SERVICE_ACCOUNT_JSON }}
           CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
           CWS_ITEM_ID: ${{ vars.CWS_ITEM_ID }}
-        run: scripts/cws-publish.sh "passauth-extension-$V.zip"
+        run: scripts/cws-publish.sh "$RUNNER_TEMP/zips/passauth-extension-$V.zip"
       # Off until repo variable AMO_UPLOAD_ENABLED=true (plus secrets AMO_JWT_ISSUER, AMO_JWT_SECRET).
       # The first upload creates the listing from extension/amo-metadata.json. --approval-timeout 0:
       # return once AMO has validated the upload (review can take days); the listing updates after approval.
@@ -293,6 +296,6 @@ jobs:
           # Uploaded with its source: done. Without it: the script says what to do and the step fails.
           rc=0; node ../scripts/amo-check.mjs --has "$V" || rc=$?
           case "$rc" in 0) exit 0 ;; 3) ;; *) exit "$rc" ;; esac
-          npm exec --yes -- web-ext@10.10.0 sign --source-dir ../firefox --channel listed \
-            --amo-metadata amo-metadata.json --upload-source-code "../passauth-extension-firefox-$V-source.zip" \
+          npm exec --yes -- web-ext@10.10.0 sign --source-dir "$RUNNER_TEMP/zips/firefox" --channel listed \
+            --amo-metadata amo-metadata.json --upload-source-code "$RUNNER_TEMP/zips/passauth-extension-firefox-$V-source.zip" \
             --approval-timeout 0 --artifacts-dir "$RUNNER_TEMP/web-ext"

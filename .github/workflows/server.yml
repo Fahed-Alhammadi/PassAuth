@@ -66,7 +66,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  IMAGE: ghcr.io/${{ github.repository_owner }}/passauth
+  # Written out: Docker takes lowercase names only, and the owner's name has capitals.
+  IMAGE: ghcr.io/fahed-alhammadi/passauth
 
 jobs:
   # On main: were exactly these files already tested in a pull request? Then not again.
@@ -165,7 +166,7 @@ jobs:
         run: |
           scripts/docker-smoke.sh passauth:ci
       - name: Starts on the data of the published version
-        run: scripts/docker-update-test.sh ghcr.io/${{ github.repository_owner }}/passauth:latest passauth:ci
+        run: scripts/docker-update-test.sh "$IMAGE:latest" passauth:ci
 
   # A release needs the checks of main with the same files (the paths are the ones that start them): this product's own
   # and those of the shared code in it. No other product is asked.
