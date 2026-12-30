@@ -2,23 +2,23 @@
 # embeds the AutoFill credential provider and the Safari extension (desktop/macos, built by desktop/macos/build.sh;
 # they reuse ios/Shared, ios/AutoFill and ios/UI/Theme.swift).
 # - Push to main / pull request: checks the app (typecheck, frontend build, clippy, Rust tests on Linux, Windows
-#   and macOS), audits desktop/src-tauri, unit-tests the AutoFill extension and builds both macOS extensions, when
+#   and macOS), unit-tests the AutoFill extension and builds both macOS extensions, when
 #   the desktop app or code it is built from changes.
 # Release: one GitHub release per desktop version for all three systems.
 # - Push a tag vX.Y.Z (scripts/release.sh desktop X.Y.Z; version in desktop/package.json and
 #   desktop/src-tauri/Cargo.toml; the macOS extensions read it too, desktop/macos/scripts/version.sh): the
 #   `release` job creates the GitHub release "vX.Y.Z" as a DRAFT with the notes, all three systems are built and
-#   put on it, and `fixed-names` publishes it and marks it Latest only after every file is there. A failed or slow
-#   job leaves the draft unpublished, so releases/latest/download/... keeps serving the previous version's files
-#   (no 404 for latest.json or PassAuth-macOS.dmg); rerun the failed jobs to finish it. The release then carries
+#   put on it, `fixed-names` finishes it, and `check` installs and opens those files on clean computers. It stays a
+#   draft: scripts/publish.sh desktop X.Y.Z makes it public and Latest, after somebody looked at it. Until then
+#   releases/latest/download/... keeps serving the previous version's files; rerun failed jobs to finish. It carries
 #   the installers, their updater files (*.sig, *.app.tar.gz, latest.json with macOS, Windows and Linux; installed
 #   apps update from releases/latest/download/latest.json) and fixed-name copies of the installers
 #   (PassAuth-macOS.dmg, ...) that the README and the website link to.
-#   A pre-release tag (vX.Y.Z-beta.N, made by hand with the files at X.Y.Z) is published as a pre-release,
-#   never Latest, without latest.json, so no installed app updates to it.
+#   A pre-release tag (vX.Y.Z-beta.N, made by hand with the files at X.Y.Z) has no latest.json, so no installed app
+#   updates to it. Publish it by hand: gh release edit <tag> --draft=false --prerelease --latest=false
 # GITHUB_TOKEN and releases: GitHub refuses create/update-release with it when the tag's commit differs from
 # main's tip in any .github/workflows/ file, so cut the tag from main's tip and land no workflow change until
-# the run has finished (`release` creates, `fixed-names` publishes; tauri-action only uploads to the draft).
+# the run has finished (`release` creates the draft; publishing uses the owner's own sign-in).
 # - "Run workflow" (manual): builds only; the bundles are kept on the run as artifacts.
 # macOS: signed with APPLE_CERTIFICATE (base64 Developer ID Application .p12) + APPLE_CERTIFICATE_PASSWORD and
 # the three Developer ID profiles (MACOS_DESKTOP_, MACOS_AUTOFILL_, MACOS_SAFARI_PROVISIONING_PROFILE), notarized
@@ -43,7 +43,9 @@ on:
       - "desktop/**"
       - "testdata/**"
       - "web/**"
-      - "crates/**"
+      - "crates/core/**"
+      - "crates/core-wasm/**"
+      - "crates/core-ffi/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
@@ -56,15 +58,19 @@ on:
       - "ios/UI/Theme.swift"
       - "ios/Tests/**"
       - "extension/**"
+      - "scripts/desktop-check.sh"
       - ".github/workflows/desktop.yml"
   pull_request:
+    branches: [main]
     paths:
       - "LICENSE"
       - "THIRD_PARTY_NOTICES.txt"
       - "desktop/**"
       - "testdata/**"
       - "web/**"
-      - "crates/**"
+      - "crates/core/**"
+      - "crates/core-wasm/**"
+      - "crates/core-ffi/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
@@ -77,24 +83,36 @@ on:
       - "ios/UI/Theme.swift"
       - "ios/Tests/**"
       - "extension/**"
+      - "scripts/desktop-check.sh"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Check runs on a branch replace each other; a tag run (release) is never cancelled.
+# Check runs on a branch replace each other; a release and a run by hand are never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # On main: were exactly these files already tested in a pull request? Then not again.
+  once:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/once.yml
+    with:
+      workflow: desktop.yml
+
   desktop:
     name: desktop app
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+    needs: once
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' && needs.once.outputs.tested != 'true' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
@@ -147,7 +165,8 @@ jobs:
   # The same Rust tests on Windows, where paths, file locks and line endings differ (global rule 2a).
   windows:
     name: desktop app (Windows tests)
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+    needs: once
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' && needs.once.outputs.tested != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -187,28 +206,10 @@ jobs:
       - run: cargo test --locked
         working-directory: desktop/src-tauri
 
-  # The desktop app is its own Cargo workspace with its own lockfile.
-  audit:
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Plain cargo-audit, not rustsec/audit-check: that action's own "Security audit" check run failed with
-      # "Not Found - update-a-check-run" whenever there were warnings (core.yml does the same). Fails on
-      # vulnerabilities only; ignores come from .cargo/audit.toml (run from the repo root).
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
-        with:
-          tool: cargo-audit
-      - run: cargo audit --file desktop/src-tauri/Cargo.lock
-
   autofill:
     name: macOS app and extensions
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+    needs: once
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' && needs.once.outputs.tested != 'true' }}
     runs-on: xcode-27
     timeout-minutes: 90
     permissions:
@@ -263,12 +264,13 @@ jobs:
           test -d desktop/macos/build/PassAuthAutoFill.appex
           test -f desktop/macos/build/PassAuthSafari.appex/Contents/Resources/manifest.json
 
-  # A release needs the checks of main with the same files (the paths are the ones that start them).
+  # A release needs the checks of main with the same files (the paths are the ones that start them): this product's own
+  # and those of the shared code in it. No other product is asked.
   tested:
     name: Checks passed with these files
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 125
     permissions:
       contents: read
       actions: read
@@ -281,9 +283,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo testdata
+          scripts/ci-proof.sh web.yml LICENSE THIRD_PARTY_NOTICES.txt web extension/test/web-vault-page.test.ts \
+            crates/core crates/core-wasm Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
           scripts/ci-proof.sh desktop.yml LICENSE THIRD_PARTY_NOTICES.txt desktop testdata web extension \
-            crates Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh scripts/build-macos-core.sh \
-            scripts/tauri-update-key.mjs scripts/update-key.test.mjs ios/Shared ios/AutoFill ios/UI/Theme.swift ios/Tests
+            crates/core crates/core-wasm crates/core-ffi Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh \
+            scripts/build-macos-core.sh scripts/tauri-update-key.mjs scripts/update-key.test.mjs scripts/desktop-check.sh \
+            ios/Shared ios/AutoFill ios/UI/Theme.swift ios/Tests
 
   # Tag push: checks the versions and creates the release as a draft with the notes, once, before the systems are
   # built (two jobs looking for a release at the same time could each create one). `fixed-names` publishes it.
@@ -534,10 +540,10 @@ jobs:
           [ -z "${SIGNING_KEYCHAIN:-}" ] || security delete-keychain "$SIGNING_KEYCHAIN" || true
 
   # Fixed-name copies of the installers, so the README and the website can link
-  # https://github.com/<repo>/releases/latest/download/PassAuth-macOS.dmg and so on; last, it publishes the
-  # draft (Latest, or a pre-release for a vX.Y.Z-… tag) once every file is on it.
+  # https://github.com/<repo>/releases/latest/download/PassAuth-macOS.dmg and so on, and the final latest.json.
+  # The release stays a draft.
   fixed-names:
-    name: fixed-name downloads, publish
+    name: Finish the draft
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build]
     runs-on: ubuntu-latest
@@ -566,28 +572,62 @@ jobs:
           copy 'PassAuth_*_amd64.AppImage' PassAuth-Linux-x86_64.AppImage
           copy 'PassAuth_*_amd64.deb' PassAuth-Linux-amd64.deb
           copy 'PassAuth-[0-9]*.x86_64.rpm' PassAuth-Linux-x86_64.rpm
-      - name: Publish the release
+      - name: Final latest.json
+        if: ${{ !contains(github.ref_name, '-') }} # a pre-release has none
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          case "$GITHUB_REF_NAME" in
-            *-*)
-              gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false ;;
-            *)
-              # Installed apps read releases/latest/download/latest.json: it must be this version, with every system,
-              # and its links must be plain release links (scripts/updater-json.mjs).
-              rm -rf json && mkdir json
-              gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir json ||
-                { echo "::error::latest.json is missing from the release"; exit 1; }
-              gh release view "$GITHUB_REF_NAME" --json assets > json/assets.json
-              node scripts/updater-json.mjs json/latest.json json/assets.json "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
-              # --clobber deletes the old file first: a failed upload would leave the draft without one, and a rerun of
-              # this job could not make it again.
-              for try in 1 2 3 4 5; do
-                gh release upload "$GITHUB_REF_NAME" json/latest.json --clobber && break
-                [ "$try" -lt 5 ] || { echo "::error::latest.json wasn't uploaded: rerun all jobs of this run"; exit 1; }
-                sleep 15
-              done
-              gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --latest ;;
+          # Installed apps read releases/latest/download/latest.json: it must be this version, with every system,
+          # and its links must be plain release links (scripts/updater-json.mjs).
+          rm -rf json && mkdir json
+          gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir json ||
+            { echo "::error::latest.json is missing from the release"; exit 1; }
+          gh release view "$GITHUB_REF_NAME" --json assets > json/assets.json
+          node scripts/updater-json.mjs json/latest.json json/assets.json "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+          # --clobber deletes the old file first: a failed upload would leave the draft without one, and a rerun of
+          # this job could not make it again.
+          for try in 1 2 3 4 5; do
+            gh release upload "$GITHUB_REF_NAME" json/latest.json --clobber && break
+            [ "$try" -lt 5 ] || { echo "::error::latest.json wasn't uploaded: rerun all jobs of this run"; exit 1; }
+            sleep 15
+          done
+
+  # Those files on clean computers: installed over the version before, opened, still running, data still there.
+  check:
+    name: Install and open (${{ matrix.os }})
+    needs: fixed-names
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: write # GitHub shows a draft only to those who may write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The files of the draft and of the version before
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          case "$RUNNER_OS" in
+            macOS) files=(--pattern 'PassAuth_*_universal.dmg') ;;
+            Windows) files=(--pattern 'PassAuth_*_x64-setup.exe') ;;
+            Linux) files=(--pattern 'PassAuth_*_amd64.deb' --pattern 'PassAuth_*_amd64.AppImage' --pattern 'PassAuth-[0-9]*.x86_64.rpm') ;;
           esac
+          gh release download "$GITHUB_REF_NAME" --dir new "${files[@]}"
+          gh release download "$(gh release view --json tagName --jq .tagName)" --dir old "${files[@]}"
+      - name: What the test needs
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb xdotool dbus-x11
+      - name: Install and open
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          scripts/desktop-check.sh new "${v%%-*}" old

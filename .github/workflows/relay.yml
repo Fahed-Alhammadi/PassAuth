@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths: ["relay/**", ".github/workflows/relay.yml"]
   pull_request:
+    branches: [main]
     paths: ["relay/**", ".github/workflows/relay.yml"]
 
 permissions:

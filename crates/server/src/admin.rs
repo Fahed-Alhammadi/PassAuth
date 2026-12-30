@@ -338,7 +338,7 @@ async fn overview(State(state): State<AppState>, _: Admin) -> ApiResult<Json<Val
     // next to the reserve below which new data is refused (`min_free_disk_mb`).
     let disk_free_bytes = state.disk.free().await;
     Ok(Json(json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": env!("PASSAUTH_VERSION"),
         // Accounts that haven't confirmed their email address: they can't sign in while
         // `signups_verify` is on and email works.
         "users_unconfirmed": unconfirmed,

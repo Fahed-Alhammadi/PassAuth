@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Bump one part's version, commit only its version files, and tag it locally.
 #
-#   scripts/release.sh server    X.Y.Z   Cargo.toml (+ Cargo.lock) + web/package.json  -> server-X.Y.Z    (GHCR X.Y.Z + latest; notes added to CHANGELOG.md)
-#   scripts/release.sh extension X.Y.Z   extension/package.json + manifest.json        -> extension-X.Y.Z (Chrome Web Store + Firefox Add-ons)
+#   scripts/release.sh server    X.Y.Z   crates/server/VERSION                          -> server-X.Y.Z    (GHCR X.Y.Z + latest; notes added to CHANGELOG.md)
+#   scripts/release.sh extension X.Y.Z   extension/package.json + manifest.json        -> extension-X.Y.Z (zips on the run, then the two stores)
 #   scripts/release.sh ios       X.Y.Z   ios/VERSION                                    -> ios-X.Y.Z       (TestFlight, internal testers)
-#   scripts/release.sh android   X.Y.Z   android/VERSION                                -> android-X.Y.Z   (Google Play, track of the repository variable PLAY_TRACK)
-#   scripts/release.sh desktop   X.Y.Z   desktop/package.json + src-tauri/Cargo.toml (+ Cargo.lock) -> vX.Y.Z (GitHub release with the installers, marked Latest; the apps update from it). The macOS extensions (desktop/macos) read their version from desktop/package.json
+#   scripts/release.sh android   X.Y.Z   android/VERSION                                -> android-X.Y.Z   (Google Play, internal testing, then production)
+#   scripts/release.sh desktop   X.Y.Z   desktop/package.json + src-tauri/Cargo.toml (+ Cargo.lock) -> vX.Y.Z (draft GitHub release with the installers, then Latest; the apps update from it). The macOS extensions (desktop/macos) read their version from desktop/package.json
 #
 # ios/android also need updated "What's new" notes, committed before running this:
 # ios/whatsnew/en-US.txt (TestFlight "What to Test", ≤4000 chars) and
 # android/whatsnew/whatsnew-en-US (Play release notes, ≤500 chars).
 #
-# Then: git push origin main, wait for CI, git push origin <tag>.
+# Then: git push origin main, git push origin <tag> (the release waits for this part's checks on main). Extension,
+# android and desktop stop with finished files that nobody gets yet: check them, then scripts/publish.sh <part> X.Y.Z.
 # The new version must be higher than the current one (stores reject lower build numbers).
 # Runs on main only: the tag must be a commit that main gets. If a step fails or you stop it, the
 # version files, the commit and the tag are put back as they were.
@@ -32,8 +33,8 @@ set_json_version() {
 
 case "$part" in
   server)
-    current=$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/[" ]/,"");sub(/version=/,"");print;exit}' Cargo.toml)
-    files=(Cargo.toml Cargo.lock web/package.json) ;;
+    current=$(tr -d '[:space:]' < crates/server/VERSION)
+    files=(crates/server/VERSION) ;;
   extension)
     current=$(json_version extension/package.json)
     files=(extension/package.json extension/public/manifest.json) ;;
@@ -97,7 +98,7 @@ fi
 start=$(git rev-parse HEAD) entry=""
 undo() {
   status=$?
-  rm -f Cargo.toml.tmp desktop/src-tauri/Cargo.toml.tmp CHANGELOG.md.tmp ${entry:+"$entry"}
+  rm -f desktop/src-tauri/Cargo.toml.tmp CHANGELOG.md.tmp ${entry:+"$entry"}
   [ "$status" -ne 0 ] || return 0
   trap - EXIT
   trap '' INT TERM HUP
@@ -115,10 +116,7 @@ trap 'exit 143' TERM HUP
 
 case "$part" in
   server)
-    awk -v v="$version" '/^\[workspace\.package\]/{s=1} /^\[/ && !/^\[workspace\.package\]/{s=0}
-      s && /^version *=/ && !done {sub(/"[^"]*"/, "\"" v "\""); done=1} {print}' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
-    cargo update --workspace --quiet
-    set_json_version web/package.json "$version" ;;
+    echo "$version" > crates/server/VERSION ;;
   extension)
     set_json_version extension/package.json "$version"
     set_json_version extension/public/manifest.json "$version" ;;
@@ -159,4 +157,5 @@ if [ "$part" = server ]; then
   git tag -f "$tag" >/dev/null
 fi
 echo "Committed and tagged $tag ($part $current -> $version)."
-echo "Next: git push origin main, wait for CI, then: git push origin $tag"
+echo "Next: git push origin main, then: git push origin $tag"
+case "$part" in extension | android | desktop) echo "When its run is green and the files are checked: scripts/publish.sh $part $version" ;; esac

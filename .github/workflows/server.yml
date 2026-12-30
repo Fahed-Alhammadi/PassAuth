@@ -1,16 +1,14 @@
-# Server container image (amd64 + arm64): the server plus the web vault it serves.
-# - Push to main / pull request: builds the image (not pushed) when something that goes into it changes.
-# - Push a tag like server-1.2.3 (scripts/release.sh server 1.2.3) to publish the server +
-#   web vault image: ghcr.io/fahed-alhammadi/passauth:1.2.3 and :latest.
-#   Every release moves :latest, so `docker compose pull` with the image on :latest
-#   always gets the newest version. Pre-release tags (server-1.2.3-rc.1) don't move :latest.
-#   No GitHub release: the changes are in CHANGELOG.md (written by scripts/release.sh). GitHub
-#   releases are used only by the desktop app (desktop.yml, tags vX.Y.Z).
-#   The extension and the apps have their own versions and tags (extension.yml, ios.yml, android.yml).
+# Server: the container image (amd64 + arm64) with the server and the web vault it serves.
+# - Push to main / pull request: tests (SQLite and PostgreSQL) and builds the image (not pushed), when something that
+#   goes into it changes. The tests of the core and of the web vault run in core.yml and web.yml.
+# - Push a tag like server-1.2.3 (scripts/release.sh server 1.2.3) to release ghcr.io/fahed-alhammadi/passauth.
+#   The image is built once and pushed without a tag, so that nobody gets it. That image, by its digest, is started on
+#   both systems, also on data of the version before. Only then it gets its tags: 1.2.3 and :latest. No step by hand.
+#   Pre-release tags (server-1.2.3-rc.1) don't move :latest. No GitHub release: the changes are in CHANGELOG.md.
+# The version is crates/server/VERSION, a file no other product is built from.
 name: Server
 
 on:
-  workflow_dispatch:
   push:
     branches: [main]
     tags: ["server-[0-9]*.*.*"]
@@ -21,15 +19,21 @@ on:
       - ".dockerignore"
       - "docker-compose.yml"
       - ".env.example"
-      - "crates/**"
+      - "crates/core/**"
+      - "crates/core-wasm/**"
+      - "crates/server/**"
+      - "!crates/server/VERSION" # only a new number: the checks of the commit before count
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - "testdata/**"
       - "scripts/build-wasm.sh"
       - "scripts/docker-smoke.sh"
+      - "scripts/docker-update-test.sh"
       - "web/**"
       - ".github/workflows/server.yml"
   pull_request:
+    branches: [main]
     paths:
       - "LICENSE"
       - "THIRD_PARTY_NOTICES.txt"
@@ -37,30 +41,98 @@ on:
       - ".dockerignore"
       - "docker-compose.yml"
       - ".env.example"
-      - "crates/**"
+      - "crates/core/**"
+      - "crates/core-wasm/**"
+      - "crates/server/**"
+      - "!crates/server/VERSION" # only a new number: the checks of the commit before count
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - "testdata/**"
       - "scripts/build-wasm.sh"
       - "scripts/docker-smoke.sh"
+      - "scripts/docker-update-test.sh"
       - "web/**"
       - ".github/workflows/server.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Check runs on a branch replace each other; a tag run (release) is never cancelled.
+# Check runs on a branch replace each other; a release and a run by hand are never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE: ghcr.io/${{ github.repository_owner }}/passauth
 
 jobs:
-  docker:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch')
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+  # On main: were exactly these files already tested in a pull request? Then not again.
+  once:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
     permissions:
       contents: read
+      actions: read
+    uses: ./.github/workflows/once.yml
+    with:
+      workflow: server.yml
+
+  sqlite:
+    name: tests (SQLite)
+    needs: once
+    if: ${{ !cancelled() && github.ref_type == 'branch' && needs.once.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p passauth-server --check
+      - run: cargo clippy -p passauth-server --all-targets --locked -- -D warnings
+      - run: cargo test -p passauth-server --locked
+
+  # The server API tests again against PostgreSQL (one fresh database per test).
+  postgres:
+    name: tests (PostgreSQL)
+    needs: once
+    if: ${{ !cancelled() && github.ref_type == 'branch' && needs.once.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        # 17 on purpose: a major we test; admins choose their own. A new major is a change of its own.
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PASSAUTH_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test -p passauth-server --locked
+
+  docker:
+    name: image
+    needs: once
+    if: ${{ !cancelled() && github.ref_type == 'branch' && needs.once.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,15 +163,17 @@ jobs:
           cache-from: type=gha
       - name: Smoke test (runs as PUID, admin sign-in over HTTP, old compose still works)
         run: |
-          shellcheck scripts/docker-smoke.sh
           scripts/docker-smoke.sh passauth:ci
+      - name: Starts on the data of the published version
+        run: scripts/docker-update-test.sh ghcr.io/${{ github.repository_owner }}/passauth:latest passauth:ci
 
-  # A release needs the checks of main with the same files (the paths are the ones that start them).
+  # A release needs the checks of main with the same files (the paths are the ones that start them): this product's own
+  # and those of the shared code in it. No other product is asked.
   tested:
     name: Checks passed with these files
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 125
     permissions:
       contents: read
       actions: read
@@ -112,13 +186,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          scripts/ci-proof.sh core.yml crates Cargo.toml Cargo.lock .cargo testdata
+          scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo testdata
+          scripts/ci-proof.sh web.yml LICENSE THIRD_PARTY_NOTICES.txt web extension/test/web-vault-page.test.ts \
+            crates/core crates/core-wasm Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
           scripts/ci-proof.sh server.yml LICENSE THIRD_PARTY_NOTICES.txt Dockerfile .dockerignore docker-compose.yml .env.example \
-            crates Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh scripts/docker-smoke.sh web
-          # The tests of the web vault run there.
-          scripts/ci-proof.sh extension.yml web crates Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
+            crates/core crates/core-wasm crates/server ':!crates/server/VERSION' Cargo.toml Cargo.lock .cargo testdata scripts/build-wasm.sh \
+            scripts/docker-smoke.sh scripts/docker-update-test.sh web
 
-  server-image:
+  build:
+    name: Build the image, without a tag
     needs: tested
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
@@ -126,60 +202,103 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      digest: ${{ steps.image.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Check versions match the tag
+      - name: Check the version matches the tag
         id: v
         run: |
           tag="${GITHUB_REF_NAME#server-}"
-          crate="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-          web="$(node -p "require('./web/package.json').version")"
-          [ "${tag%%-*}" = "$crate" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $crate"; exit 1; }
-          [ "$crate" = "$web" ] || { echo "::error::web/package.json version $web differs from Cargo.toml $crate"; exit 1; }
+          version="$(tr -d '[:space:]' < crates/server/VERSION)"
+          [ "${tag%%-*}" = "$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match crates/server/VERSION $version"; exit 1; }
           echo "version=$tag" >> "$GITHUB_OUTPUT"
-
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # :latest reaches every server that updates, so the image is started once more before it is published: a tag can
-      # be pushed while main's own check was cancelled by a newer push.
-      - name: Load the amd64 image for the smoke test
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64
-          load: true
-          tags: passauth:release
-          build-args: VERSION=${{ steps.v.outputs.version }}
-          # From nothing: no layer of an older build, and the system packages are of today.
-          no-cache: true
-          pull: true
-      - name: Smoke test
-        run: scripts/docker-smoke.sh passauth:release
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository_owner }}/passauth
-          flavor: latest=false
-          tags: |
-            type=raw,value=${{ steps.v.outputs.version }}
-            type=raw,value=latest,enable=${{ !contains(steps.v.outputs.version, '-') }}
-
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+          images: ${{ env.IMAGE }}
+          tags: type=raw,value=${{ steps.v.outputs.version }}
+      - id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           build-args: VERSION=${{ steps.v.outputs.version }}
-          # No cache of another run. The layers of the image tested above are still in this builder and are used again.
+          # From nothing: no layer of an older build, and the system packages are of today.
+          no-cache: true
+          pull: true
           provenance: true
           sbom: true
+
+  check:
+    name: Check that image (${{ matrix.system }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: amd64, runner: ubuntu-latest }
+          - { system: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DIGEST: ${{ needs.build.outputs.digest }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: It is this version
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest"; exit 1; }
+          said="$(docker run --rm "$IMAGE@$DIGEST" --version)"
+          [ "$said" = "passauth-server ${VERSION%%-*}" ] || { echo "::error::the image says $said"; exit 1; }
+      - name: Runs as PUID, admin sign-in, web vault, old compose
+        run: scripts/docker-smoke.sh "$IMAGE@$DIGEST"
+      - name: Starts on the data of the version before
+        run: scripts/docker-update-test.sh "$IMAGE:latest" "$IMAGE@$DIGEST"
+
+  publish:
+    name: Give the image its tags
+    needs: [build, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    env:
+      DIGEST: ${{ needs.build.outputs.digest }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The same image, not a new one
+        run: |
+          tags=("$VERSION"); [[ "$VERSION" == *-* ]] || tags+=(latest)
+          for tag in "${tags[@]}"; do
+            docker buildx imagetools create -t "$IMAGE:$tag" "$IMAGE@$DIGEST"
+            now="$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{.Manifest.Digest}}')"
+            [ "$now" = "$DIGEST" ] || { echo "::error::$tag is $now, checked was $DIGEST"; exit 1; }
+          done

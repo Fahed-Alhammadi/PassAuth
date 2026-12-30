@@ -21,6 +21,7 @@ on:
       - "relay/README.md"
       - "*.md"
   pull_request:
+    branches: [main]
     paths:
       - ".github/**"
       - "scripts/**"
@@ -69,5 +70,7 @@ jobs:
         run: node --test scripts/release.test.mjs scripts/links.test.mjs
       - name: What a release asks of the checks
         run: scripts/ci-proof-test.sh
+      - name: What is not tested twice
+        run: scripts/ci-tested-test.sh
       - name: TestFlight notes
         run: python3 scripts/testflight_notes_test.py

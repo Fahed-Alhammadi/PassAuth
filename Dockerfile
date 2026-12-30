@@ -32,6 +32,7 @@ FROM --platform=$BUILDPLATFORM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8
 # web/ sits in a folder of its own: About imports the repo-root LICENSE and THIRD_PARTY_NOTICES.txt as ../../../<file>.
 WORKDIR /repo/web
 COPY LICENSE THIRD_PARTY_NOTICES.txt /repo/
+COPY crates/server/VERSION /repo/crates/server/VERSION
 COPY web/package.json web/pnpm-lock.yaml ./
 # Node 25+ no longer ships corepack, so install pnpm with npm (the version CI uses). On 10 on purpose for
 # now: 11 and 12 change the rules for install scripts and settings, so all places must move together.

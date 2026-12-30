@@ -369,7 +369,7 @@ async fn a_sign_in_request_wakes_the_accounts_phones_through_the_relay() {
     assert_eq!(path, "/v1/notify");
     assert_eq!(
         agent,
-        &format!("PassAuth-Server/{}", env!("CARGO_PKG_VERSION"))
+        &format!("PassAuth-Server/{}", env!("PASSAUTH_VERSION"))
     );
     assert_eq!(
         body,

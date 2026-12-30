@@ -1,0 +1,35 @@
+# Asked by the workflows of the products on a push to main: did WORKFLOW already pass for a pull request with exactly
+# these files (scripts/ci-tested.sh)? Then its tests are skipped. When unsure, the answer is no.
+name: Already tested
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        type: string
+        required: true
+    outputs:
+      tested:
+        value: ${{ jobs.ask.outputs.tested }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ask:
+    name: same files as a pull request?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tested: ${{ steps.ask.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          WORKFLOW: ${{ inputs.workflow }}
+        run: scripts/ci-tested.sh "$WORKFLOW"

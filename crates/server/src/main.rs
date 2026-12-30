@@ -110,7 +110,7 @@ fn main() -> Result<()> {
                 .block_on(healthcheck())
         }
         Some("--version" | "version") => {
-            println!("passauth-server {}", env!("CARGO_PKG_VERSION"));
+            println!("passauth-server {}", env!("PASSAUTH_VERSION"));
             Ok(())
         }
         Some(other) => anyhow::bail!(
@@ -153,7 +153,7 @@ async fn serve() -> Result<()> {
     tokio::spawn(sweeper(state.clone()));
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    tracing::info!(%bind, version = env!("CARGO_PKG_VERSION"), "PassAuth server listening");
+    tracing::info!(%bind, version = env!("PASSAUTH_VERSION"), "PassAuth server listening");
     axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
@@ -692,7 +692,7 @@ async fn public_config(State(state): State<AppState>) -> Json<Value> {
     }
     Json(json!({
         "name": "PassAuth",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": env!("PASSAUTH_VERSION"),
         "api": API_VERSION,
         "features": features,
         "signups_allowed": state.signups.read().expect("signup policy lock").allowed,

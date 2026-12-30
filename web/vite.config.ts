@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { version } from "./package.json";
 
 const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+// The web vault ships in the server's image and has its version.
+const version = readFileSync(at("../crates/server/VERSION"), "utf8").trim();
 
 export default defineConfig({
   plugins: [react()],

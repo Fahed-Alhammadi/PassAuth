@@ -3,7 +3,8 @@ resolver = "2"
 members = ["crates/core", "crates/core-ffi", "crates/core-wasm", "crates/server"]
 
 [workspace.package]
-version = "0.24.0"
+# Never changes: the server's version is crates/server/VERSION, each app has its own.
+version = "0.0.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Fahed-Alhammadi/PassAuth"

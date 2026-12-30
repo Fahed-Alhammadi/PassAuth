@@ -62,7 +62,7 @@ const MAX_TOKENS: i64 = 20;
 const MAX_URL: usize = 512;
 /// Largest relay answer read (only its status matters).
 const MAX_ANSWER: usize = 4096;
-const USER_AGENT: &str = concat!("PassAuth-Server/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("PassAuth-Server/", env!("PASSAUTH_VERSION"));
 
 /// The admin's switch and relay address, changed on the admin page without a restart.
 pub struct PushService {

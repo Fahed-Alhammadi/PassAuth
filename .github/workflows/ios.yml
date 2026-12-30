@@ -1,6 +1,6 @@
 # iOS app + AutoFill extension with the Rust core (UniFFI).
 # - Push to main / pull request: unit tests on a simulator (signed ad hoc), when the iOS app or the core
-#   changes. UI tests run locally (see ARCHITECTURE.md).
+#   changes. The tests of the core itself run in core.yml. UI tests run locally (see ARCHITECTURE.md).
 # - Push a tag ios-X.Y.Z (scripts/release.sh ios X.Y.Z; version in ios/VERSION): archives the
 #   signed app and uploads it to App Store Connect (TestFlight, internal testers). External
 #   testers (the public link) are done by hand in App Store Connect.
@@ -21,20 +21,25 @@ on:
       - "LICENSE"
       - "THIRD_PARTY_NOTICES.txt"
       - "ios/**"
+      - "!ios/VERSION" # only a new number: the checks of the commit before count
       - "testdata/**"
-      - "crates/**"
+      - "crates/core/**"
+      - "crates/core-ffi/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
       - "scripts/build-ios-core.sh"
       - ".github/workflows/ios.yml"
   pull_request:
+    branches: [main]
     paths:
       - "LICENSE"
       - "THIRD_PARTY_NOTICES.txt"
       - "ios/**"
+      - "!ios/VERSION" # only a new number: the checks of the commit before count
       - "testdata/**"
-      - "crates/**"
+      - "crates/core/**"
+      - "crates/core-ffi/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
@@ -50,18 +55,29 @@ on:
 permissions:
   contents: read
 
-# Check runs on a branch replace each other; a tag run (release) is never cancelled.
+# Check runs on a branch replace each other; a release and a run by hand are never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # On main: were exactly these files already tested in a pull request? Then not again.
+  once:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/once.yml
+    with:
+      workflow: ios.yml
+
   ios:
     name: ios app
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+    needs: once
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' && needs.once.outputs.tested != 'true' }}
     # Apple requires the iOS 27 SDK (Xcode 27) for uploads from April 2027 (ITMS-90725); GitHub's macOS 26
     # images only have Xcode 26, so both jobs use the xcode-27 image.
     runs-on: xcode-27
@@ -105,12 +121,13 @@ jobs:
           xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/tests.xcresult" \
             | jq -r '.testFailures[]? | "::error title=\(.testIdentifierString // .testName)::\(.failureText)"'
 
-  # A release needs the checks of main with the same files (the paths are the ones that start them).
+  # A release needs the checks of main with the same files (the paths are the ones that start them): this product's own
+  # and those of the shared code in it. No other product is asked.
   tested:
     name: Checks passed with these files
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 125
     permissions:
       contents: read
       actions: read
@@ -124,8 +141,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          scripts/ci-proof.sh ios.yml LICENSE THIRD_PARTY_NOTICES.txt ios testdata \
-            crates Cargo.toml Cargo.lock .cargo scripts/build-ios-core.sh
+          scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo testdata
+          scripts/ci-proof.sh ios.yml LICENSE THIRD_PARTY_NOTICES.txt ios ':!ios/VERSION' testdata \
+            crates/core crates/core-ffi Cargo.toml Cargo.lock .cargo scripts/build-ios-core.sh
 
   archive:
     needs: tested

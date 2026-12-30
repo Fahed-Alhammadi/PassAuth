@@ -26,14 +26,16 @@ describe("release.sh", () => {
   function repo(changes, cargo = "exit 0") {
     const root = join(dir, `repo${n++}`);
     mkdirSync(join(root, "scripts"), { recursive: true });
-    mkdirSync(join(root, "web"));
+    mkdirSync(join(root, "crates/server"), { recursive: true });
+    mkdirSync(join(root, "desktop/src-tauri"), { recursive: true });
     mkdirSync(join(root, "bin"));
     mkdirSync(join(root, "ios/whatsnew"), { recursive: true });
     for (const f of ["release.sh", "release-notes.sh"]) cpSync(join(here, f), join(root, "scripts", f));
     executable(join(root, "bin/cargo"), `#!/bin/sh\n${cargo}\n`);
-    writeFileSync(join(root, "Cargo.toml"), '[workspace.package]\nversion = "1.0.0"\n');
-    writeFileSync(join(root, "Cargo.lock"), "");
-    writeFileSync(join(root, "web/package.json"), '{\n  "name": "web",\n  "version": "1.0.0"\n}\n');
+    writeFileSync(join(root, "crates/server/VERSION"), "1.0.0\n");
+    writeFileSync(join(root, "desktop/src-tauri/Cargo.toml"), '[package]\nversion = "1.0.0"\n');
+    writeFileSync(join(root, "desktop/src-tauri/Cargo.lock"), "");
+    writeFileSync(join(root, "desktop/package.json"), '{\n  "name": "desktop",\n  "version": "1.0.0"\n}\n');
     writeFileSync(join(root, "ios/VERSION"), "1.0.0\n");
     writeFileSync(join(root, "ios/whatsnew/en-US.txt"), "Bug fixes and performance improvements.\n");
     writeFileSync(join(root, "CHANGELOG.md"), `# Changelog\n\n## Unreleased\n\n${changes}\n## 1.0.0 (2026-01-01)\n\n**First.**\n`);
@@ -62,8 +64,9 @@ describe("release.sh", () => {
     const r = repo("**A summary.**\n\n- One change\n");
     const out = r.release("server", "1.1.0");
     assert.equal(out.status, 0, out.stderr);
-    assert.match(r.read("Cargo.toml"), /version = "1\.1\.0"/);
-    assert.match(r.read("web/package.json"), /"version": "1\.1\.0"/);
+    assert.equal(r.read("crates/server/VERSION"), "1.1.0\n");
+    // Nothing the other products are built from: their checks would start for nothing.
+    assert.deepEqual(r.git("diff", "--name-only", "HEAD~").split("\n"), ["CHANGELOG.md", "crates/server/VERSION"]);
     const log = r.read("CHANGELOG.md");
     assert.match(log, /## Unreleased\n\n## 1\.1\.0 \(\d{4}-\d\d-\d\d\)\n\n\*\*A summary\.\*\*\n\n- One change\n\n\[All changes\]\(.*server-1\.0\.0\.\.\.server-1\.1\.0\)\n\n## 1\.0\.0/);
     assert.equal(r.git("rev-parse", "server-1.1.0"), r.git("rev-parse", "HEAD"));
@@ -80,12 +83,12 @@ describe("release.sh", () => {
     const r = repo("**A summary.**\n", "echo no network >&2; exit 101");
     writeFileSync(join(r.root, "ios/VERSION"), "being edited\n");
     const before = r.git("rev-parse", "HEAD");
-    const out = r.release("server", "1.1.0");
+    const out = r.release("desktop", "1.1.0");
     assert.equal(out.status, 101);
     assert.match(out.stderr, /nothing was committed or tagged/);
     assert.equal(r.git("rev-parse", "HEAD"), before);
     assert.equal(r.git("status", "--porcelain"), "M ios/VERSION");
-    assert.equal(r.git("tag", "--list", "server-1.1.0"), "");
+    assert.equal(r.git("tag", "--list", "v1.1.0"), "");
   });
 
   it("puts everything back when the changelog can't be written after the commit", () => {
@@ -102,10 +105,10 @@ describe("release.sh", () => {
   it("puts everything back when it is interrupted", () => {
     const r = repo("**A summary.**\n", 'kill -TERM "$PPID"; sleep 0.2; exit 0');
     const before = r.git("rev-parse", "HEAD");
-    assert.notEqual(r.release("server", "1.1.0").status, 0);
+    assert.notEqual(r.release("desktop", "1.1.0").status, 0);
     assert.equal(r.git("rev-parse", "HEAD"), before);
     assert.equal(r.git("status", "--porcelain"), "");
-    assert.equal(r.git("tag", "--list", "server-1.1.0"), "");
+    assert.equal(r.git("tag", "--list", "v1.1.0"), "");
   });
 
   it("refuses another branch, a version that isn't higher and an empty changelog", () => {
@@ -141,6 +144,38 @@ describe("workflows", () => {
       assert.equal(builds, 2);
     });
   }
+});
+
+// A release asks whether a workflow passed with the same files. That is only true for the files that start it.
+describe("release gates", () => {
+  const folder = join(here, "../.github/workflows");
+  const read = (file) => readFileSync(join(folder, file), "utf8");
+  const sorted = (list) => [...list].sort();
+  /** The paths that start a workflow, per trigger, as git names them; without the workflow's own file. */
+  const triggers = (file) =>
+    [...read(file).matchAll(/^ {4}paths:\n((?: {6}.*\n)+)/gm)].map((m) =>
+      sorted([...m[1].matchAll(/- "([^"]+)"/g)].map((p) => p[1].replace(/\/\*\*$/, "").replace(/^!/, ":!")).filter((p) => p !== `.github/workflows/${file}`)),
+    );
+  const products = ["server.yml", "extension.yml", "ios.yml", "android.yml", "desktop.yml"];
+
+  for (const file of products) {
+    it(`${file}: asks for its own checks and the shared ones, about exactly the files that start them`, () => {
+      const calls = [...read(file).replaceAll("\\\n", " ").matchAll(/scripts\/ci-proof\.sh (\S+\.yml) (.+)/g)];
+      const shared = /^(ios|android)/.test(file) ? ["core.yml"] : ["core.yml", "web.yml"];
+      assert.deepEqual(calls.map((c) => c[1]), [...shared, file], "no release waits for another product");
+      for (const [, workflow, paths] of calls) {
+        const asked = sorted(paths.trim().split(/\s+/).map((p) => p.replaceAll("'", "")));
+        const [push, pull] = triggers(workflow);
+        assert.deepEqual(asked, push, workflow);
+        assert.deepEqual(pull, push, workflow);
+      }
+    });
+  }
+
+  it("the server's own code starts no other product", () => {
+    for (const file of [...products.slice(1), "core.yml", "web.yml"])
+      for (const path of triggers(file).flat()) assert.ok(path !== "crates" && !path.startsWith("crates/server"), `${file}: ${path}`);
+  });
 });
 
 describe("cws-publish.sh", () => {
@@ -257,6 +292,70 @@ describe("amo-check.mjs --has", () => {
       server.close();
     }
     assert.match(paths[0], /^\/addons\/addon\/[^/]+\/versions\/v1\.0\.0\/$/);
+  });
+});
+
+describe("play-promote.mjs", () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const account = JSON.stringify({ client_email: "p@example.invalid", private_key: privateKey.export({ type: "pkcs8", format: "pem" }) });
+  const notes = [{ language: "en-US", text: "New." }];
+  /** Runs it for 1.2.3 (version code 1002003) against a store with these tracks; gives its exit code and what it changed. */
+  async function promote({ internal = [], production = [], broken = "" }) {
+    const changes = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        if (broken && req.url.includes(broken)) res.statusCode = 500;
+        if (req.url === "/token") return res.end('{"access_token":"t"}');
+        if (req.url.endsWith("/edits")) return res.end('{"id":"e"}');
+        if (req.method === "GET") return res.end(JSON.stringify({ releases: req.url.endsWith("/internal") ? internal : production }));
+        changes.push([req.url.split("/edits/")[1], body && JSON.parse(body)]);
+        res.end("{}");
+      });
+    });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const env = { ...process.env, PLAY_SERVICE_ACCOUNT_JSON: account, PLAY_API: base, PLAY_OAUTH: `${base}/token` };
+    const code = await new Promise((done) => spawn(process.execPath, [join(here, "play-promote.mjs"), "1.2.3"], { env, stdio: "ignore" }).on("exit", done));
+    server.close();
+    return { code, changes };
+  }
+  const tested = { name: "1.2.3", versionCodes: ["1002003"], status: "completed", releaseNotes: notes };
+
+  it("gives production the tested build with its texts, then commits", async () => {
+    const { code, changes } = await promote({ internal: [tested], production: [{ versionCodes: ["1002002"], status: "completed" }] });
+    assert.equal(code, 0);
+    assert.deepEqual(changes, [["e/tracks/production", { track: "production", releases: [tested] }], ["e:commit", ""]]);
+  });
+
+  it("changes nothing when it is already there, was never tested or the store fails", async () => {
+    assert.deepEqual(await promote({ internal: [tested], production: [tested] }), { code: 0, changes: [] });
+    assert.deepEqual(await promote({ internal: [{ ...tested, versionCodes: ["1002002"] }] }), { code: 1, changes: [] });
+    assert.deepEqual(await promote({ internal: [tested], broken: "/internal" }), { code: 1, changes: [] });
+  });
+});
+
+describe("publish.sh", () => {
+  const bin = join(dir, "publish");
+  mkdirSync(bin);
+  executable(join(bin, "gh"), '#!/bin/sh\necho "$*" >>"$CALLS"\ncase "$1 $2" in "run list") echo "$RUN" ;; "release view") echo "$DRAFT" ;; esac\n');
+  const publish = (part, { run = "completed success", draft = "true" } = {}) => {
+    const calls = join(bin, "calls");
+    writeFileSync(calls, "");
+    const r = spawnSync("bash", [join(here, "publish.sh"), part, "1.2.3"], { env: { PATH: `${bin}:${process.env.PATH}`, CALLS: calls, RUN: run, DRAFT: draft } });
+    return { code: r.status, changes: readFileSync(calls, "utf8").split("\n").filter((c) => /^(workflow run|release edit)/.test(c)) };
+  };
+
+  it("publishes what the tag's green run made", () => {
+    assert.deepEqual(publish("android"), { code: 0, changes: ["workflow run android.yml --ref main -f publish=1.2.3"] });
+    assert.deepEqual(publish("desktop"), { code: 0, changes: ["release edit v1.2.3 --draft=false --prerelease=false --latest"] });
+  });
+
+  it("refuses a run that is not green, a release that is no draft and other parts", () => {
+    for (const run of ["completed failure", "in_progress ", ""]) assert.deepEqual(publish("extension", { run }), { code: 1, changes: [] });
+    assert.deepEqual(publish("desktop", { draft: "false" }), { code: 1, changes: [] });
+    assert.deepEqual(publish("server"), { code: 64, changes: [] });
   });
 });
 

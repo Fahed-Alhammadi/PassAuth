@@ -650,7 +650,7 @@ async fn migrate(db: &Db) -> Result<()> {
             "this database was last used by a newer PassAuth server (schema version {current}; \
              version {} knows up to {latest}). Start that newer version again, or restore the \
              backup you made before upgrading",
-            env!("CARGO_PKG_VERSION")
+            env!("PASSAUTH_VERSION")
         );
     }
     for (version, stmts) in MIGRATIONS {
