@@ -22,10 +22,6 @@ updates:
     groups:
       desktop-rust-minor:
         update-types: [minor, patch]
-    # The repaired zbus 5 in vendor/zbus needs exactly this version of zbus_macros, and Dependabot fails when it tries another.
-    # Not exclude-paths: without that folder Dependabot can't resolve any update here. Goes when vendor/zbus goes.
-    ignore:
-      - dependency-name: zbus_macros
 
   # Web (pnpm/npm)
   - package-ecosystem: npm
