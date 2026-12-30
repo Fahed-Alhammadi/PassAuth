@@ -6,7 +6,8 @@ import SwiftUI
 //   3. choices: one grouped section of rows with a radio mark (`ChoiceRow`);
 //   4. verification (master password) right above the actions;
 //   5. actions (`PromptScaffold`'s bar): one filled button, quiet text buttons on a row
-//      beneath it, errors just above them. The bar stays put while the content scrolls.
+//      beneath it, errors just above them. The bar stays put while the content scrolls, except where
+//      something must be compared first and the text is large (`readFirst`).
 
 #if os(iOS)
 
@@ -65,6 +66,10 @@ extension View {
 
 /// A prompt: grouped sections that scroll, with the actions pinned beneath them.
 struct PromptScaffold<Content: View, Actions: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The content holds something to compare first (a key fingerprint). With text larger than usual it can lie below
+    /// the first screen, so the actions then come after it, at the end of the list.
+    var readFirst = false
     /// Shown between the content and the actions.
     var error: String? = nil
     @ViewBuilder let content: Content
@@ -74,25 +79,38 @@ struct PromptScaffold<Content: View, Actions: View>: View {
         // Under the list, not over it: nothing scrolls behind the actions, and one field of colour is
         // behind both.
         VStack(spacing: 0) {
-            List { content }
-                .listStyle(.insetGrouped)
-                .listSectionSpacing(.compact)
-                .contentMargins(.top, PA.Space.s, for: .scrollContent)
-                .paList(ground: false)
-                .scrollDismissesKeyboard(.interactively)
-            VStack(spacing: PA.Space.s) {
-                ErrorText(text: error)
-                actions
+            List {
+                content
+                if actionsLast {
+                    Section { bar.padding(.vertical, PA.Space.s) }.promptPlainRow()
+                }
             }
-            .frame(maxWidth: 480)
-            .padding(.horizontal, PA.Space.l)
-            .padding(.top, PA.Space.m)
-            .padding(.bottom, PA.Space.s)
-            .frame(maxWidth: .infinity)
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .contentMargins(.top, PA.Space.s, for: .scrollContent)
+            .paList(ground: false)
+            .scrollDismissesKeyboard(.interactively)
+            if !actionsLast {
+                bar
+                    .frame(maxWidth: 480)
+                    .padding(.horizontal, PA.Space.l)
+                    .padding(.top, PA.Space.m)
+                    .padding(.bottom, PA.Space.s)
+                    .frame(maxWidth: .infinity)
+            }
         }
         .paControls()
         .background { PaGround() }
         .roomForLargeText()
+    }
+
+    private var actionsLast: Bool { readFirst && typeSize > .large }
+
+    private var bar: some View {
+        VStack(spacing: PA.Space.s) {
+            ErrorText(text: error)
+            actions
+        }
     }
 }
 

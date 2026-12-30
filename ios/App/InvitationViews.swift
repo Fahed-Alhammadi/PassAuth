@@ -175,7 +175,7 @@ private struct InvitationSheet: View {
         let inv = answer.invitation
         let fp = sharerFingerprint(inv)
         NavigationStack {
-            PromptScaffold(error: error) {
+            PromptScaffold(readFirst: accepting, error: error) {
                 Section {
                     PromptHeader(symbol: "person.2.fill",
                                  title: accepting ? InvitationText.acceptTitle(inv.name ?? "") : InvitationText.declineTitle,

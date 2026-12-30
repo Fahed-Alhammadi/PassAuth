@@ -462,7 +462,7 @@ private struct EmergencySheet: View {
 
     var body: some View {
         NavigationStack {
-            PromptScaffold(error: error) {
+            PromptScaffold(readFirst: comparing, error: error) {
                 content
             } actions: {
                 PrimaryButton(title: busy ? busyTitle : actionTitle, busy: busy, enabled: actionEnabled, destructive: destructive, action: run)
@@ -481,6 +481,11 @@ private struct EmergencySheet: View {
             password = ""
             typedKey = ""
         }
+    }
+
+    /// The contact's fingerprint is to be compared before the button.
+    private var comparing: Bool {
+        if case .confirm = ask { true } else { false }
     }
 
     // MARK: What each step says
