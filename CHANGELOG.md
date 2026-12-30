@@ -40,6 +40,10 @@ Write the changes of the next server release under **Unreleased** as they land: 
 - When you confirm an emergency contact, the fingerprint to compare now comes before the warnings, so it is in view on a small screen.
 - After you ended a contact's emergency access, their card no longer says only that you rejected their request.
 - An item and a settings page open at their top, however far the one before was scrolled.
+- With an item open, **All items** stays marked in the sidebar.
+- In a narrow window the fields of the item form go under each other, and the Tab key never stops behind the bar with **Save changes**.
+- An emergency contact you removed is shown as removed, never as ready, when an older list comes back from the server.
+- In Windows' high contrast themes, switches, dialogs and what is selected can be seen.
 - While a file is being uploaded, several items are being changed or a vault gets its new key, **Lock**, **Sign out** and **Change server** ask first. Until now only an import and an unsaved item did.
 - The preview of combined logins follows your website icon setting.
 - A form asks before another vault you chose or picked files are lost, and copying the same secret again keeps its full 30 seconds.

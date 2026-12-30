@@ -97,7 +97,7 @@ fun GeneratorScreen(ctx: UiCtx) {
     val kind = if (ui.options.passphrase) "passphrase" else "password"
     SecureWindow()
 
-    Scaffold(topBar = { PageBar("Generator", brand = true) { AccountMenu(ctx) } }) { padding ->
+    Scaffold(topBar = { PageBar("Generator") { AccountMenu(ctx) } }) { padding ->
         PageColumn(padding) {
             GeneratorKind(ui)
             GeneratedValue(ui)

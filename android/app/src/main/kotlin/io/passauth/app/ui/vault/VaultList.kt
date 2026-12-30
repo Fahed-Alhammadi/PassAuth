@@ -170,7 +170,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, list: LazyListState, setFilt
 
     Scaffold(
         topBar = {
-            PageBar("Vault", brand = true) {
+            PageBar("Vault") {
                 Box {
                     BarButton(Icons.Outlined.Add, "New item", { newMenu = true })
                     DropdownMenu(expanded = newMenu, onDismissRequest = { newMenu = false }) {

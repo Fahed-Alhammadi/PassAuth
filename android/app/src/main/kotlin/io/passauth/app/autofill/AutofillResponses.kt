@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
+import android.graphics.BlendMode
 import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.service.autofill.BatchUpdates
@@ -62,7 +63,8 @@ class AutofillResponses(private val context: Context, private val inline: Inline
         val content = InlineSuggestionUi.newContentBuilder(attribution)
             .setTitle(title)
             .apply { if (!subtitle.isNullOrEmpty()) setSubtitle(subtitle) }
-            .setStartIcon(Icon.createWithResource(context, R.drawable.logo_mark))
+            // In its own colours: a keyboard tints icons, which left a plain shield of the logo.
+            .setStartIcon(Icon.createWithResource(context, R.drawable.logo_mark).setTintBlendMode(BlendMode.DST))
             .setContentDescription(listOfNotNull(title, subtitle).joinToString(", "))
             .build()
         return InlinePresentation(content.slice, spec, false)

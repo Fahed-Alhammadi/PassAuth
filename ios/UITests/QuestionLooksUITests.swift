@@ -19,7 +19,11 @@ final class QuestionLooksUITests: UITestBase {
         try await proxy("__up")
     }
 
-    override func tearDown() async throws { XCUIDevice.shared.appearance = .light }
+    /// Not async: after a failed step XCTest runs this inside the test, which holds the main actor, and an
+    /// async one would wait for it for ever.
+    nonisolated override func tearDown() {
+        MainActor.assumeIsolated { XCUIDevice.shared.appearance = .light }
+    }
 
     private func proxy(_ path: String) async throws {
         _ = try await URLSession.shared.data(from: URL(string: "\(server)/\(path)")!)
@@ -77,7 +81,7 @@ final class QuestionLooksUITests: UITestBase {
     private func openItem(_ name: String) {
         let row = app.buttons["item:\(name)"].firstMatch
         _ = row.waitForExistence(timeout: 20)
-        reach(row)
+        for _ in 0..<14 where !row.exists || !row.isHittable { swipeList(up: true) }
         row.tap()
         wait(app.navigationBars["View login"], 20)
     }
@@ -167,6 +171,9 @@ final class QuestionLooksUITests: UITestBase {
         // The item left the list, so the notice is the way to the question.
         let review = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tap to decide'")).firstMatch
         _ = review.waitForExistence(timeout: 40)
+        // At the largest text the list is still scrolled down, and the notice stands at its top.
+        for _ in 0..<6 where !review.exists || !review.isHittable { app.swipeDown(velocity: .slow) }
+        XCTAssertTrue(review.exists && review.isHittable, "the notice is in reach")
         look("06-trash-asks")
         review.tap()
         wait(app.staticTexts["Changed on another device"], 10)
@@ -205,7 +212,15 @@ final class QuestionLooksUITests: UITestBase {
         try await proxy("__up")
         foreground()
         let review = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tap to decide'")).firstMatch
-        wait(review, 40)
+        // The notice stands at the top of the list, which large text leaves scrolled down.
+        func toReview() {
+            // A row that has scrolled up out of sight still counts as hittable: look where it is, too.
+            func inSight() -> Bool { review.exists && review.isHittable && review.frame.minY > 150 }
+            for _ in 0..<10 where !inSight() { swipeList(up: false) }
+            XCTAssertTrue(inSight(), "the notice is in reach")
+        }
+        _ = review.waitForExistence(timeout: 40)
+        toReview()
         look("20-pad-upright")
         review.tap()
         let title = app.staticTexts["Changed on another device"].firstMatch
@@ -224,6 +239,7 @@ final class QuestionLooksUITests: UITestBase {
         wait(app.buttons["offline.apply"], 10)
         button("Decide later").tap()
         XCTAssertTrue(app.buttons["offline.apply"].waitForNonExistence(timeout: 10))
+        toReview()
         review.tap()
         wait(app.buttons["offline.apply"], 10)
         // A sync that draws the list anew doesn't close it.
@@ -235,7 +251,10 @@ final class QuestionLooksUITests: UITestBase {
         look("24-pad-picked-sideways")
         app.buttons["offline.apply"].tap()
         XCTAssertTrue(app.buttons["offline.apply"].waitForNonExistence(timeout: 30))
-        wait(app.buttons["item:Copperleaf (offline copy)"].firstMatch, 20)
+        let copy = app.buttons["item:Copperleaf (offline copy)"].firstMatch
+        _ = copy.waitForExistence(timeout: 20)
+        for _ in 0..<14 where !copy.exists { swipeList(up: true) }
+        XCTAssertTrue(copy.exists, "the copy is in the list")
         look("25-pad-both-sideways")
         device.orientation = .portrait
         sleep(2)

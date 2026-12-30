@@ -123,6 +123,8 @@ describe("status in words", () => {
     });
     expect(grantorActions(grant("accepted", { reconfirm: true }))).toContain("confirm");
     expect(grantorStatus(grant("rejected"), when).text).toContain("They can ask again");
+    // Back on the server's list after they were removed: never "Ready".
+    expect(grantorStatus(grant("confirmed"), when, true)).toEqual({ label: "Removed", text: removedText("alex@example.com"), tone: "info" });
   });
 
   it("tells the contact what each step means", () => {

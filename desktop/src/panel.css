@@ -1,8 +1,8 @@
 /* The tray panel (panel.html), on top of app.css. The window takes the page's height (src-tauri/src/panel.rs). */
 html, body { height: auto; overflow: hidden; overscroll-behavior: none; }
 body { user-select: none; -webkit-user-select: none; cursor: default; }
-/* Fixed width: a window that is still hidden is narrower at first on Linux. */
-#panel { width: 360px; }
+/* The window is 360 wide; on Linux it is narrower at first, while it is still hidden. */
+html.linux #panel { width: 360px; }
 /* No frame and no shadow there. */
 html.linux body::after { content: ""; position: fixed; inset: 0; border: 1px solid var(--line-strong); pointer-events: none; }
 #panel button { font: inherit; color: inherit; border: 0; background: none; border-radius: var(--radius-s); cursor: pointer; }
@@ -43,3 +43,6 @@ html.linux body::after { content: ""; position: fixed; inset: 0; border: 1px sol
 #panel .pn-open, #panel .pn-quit { height: 36px; padding: 0 14px; font-size: 14px; font-weight: 500; }
 #panel .pn-open { background: var(--gloss) var(--accent-fill); color: var(--on-accent); }
 #panel .pn-open:hover { background: var(--gloss) var(--accent-fill-hover); }
+
+/* High contrast on Windows: buttons that only their background shows. */
+@media (forced-colors: active) { #panel :is(.pn-open, .pn-quit, .pn-soft) { border: 1px solid ButtonText; } }

@@ -103,7 +103,7 @@ final class LayoutUITests: UITestBase {
         wait(notice, 30)
         look("02-vault-emergency")
         let row = app.buttons["item:Copperleaf"].firstMatch
-        for _ in 0..<8 where !row.exists || !row.isHittable { app.swipeUp(velocity: .slow) }
+        for _ in 0..<8 where !row.exists || !row.isHittable { swipeList(up: true) }
         wait(row).tap()
         wait(app.navigationBars["View login"], 20)
         look("03-item")
@@ -127,7 +127,7 @@ final class LayoutUITests: UITestBase {
         }
 
         // The request, one tap from the vault.
-        for _ in 0..<8 where !notice.exists || !notice.isHittable { app.swipeDown(velocity: .slow) }
+        for _ in 0..<8 where !notice.exists || !notice.isHittable { swipeList(up: false) }
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'notice.emergency' OR label CONTAINS 'request'")).firstMatch.tap()
         wait(app.navigationBars["Emergency access"], 20)
         look("06-emergency")
@@ -138,6 +138,12 @@ final class LayoutUITests: UITestBase {
 
         show("Generator")
         look("07-generator")
+        // Neither button is wider than its panel, whatever the text size.
+        let panel = app.windows.firstMatch.frame.insetBy(dx: 16, dy: 0)
+        for b in [app.buttons["generator.copy"].firstMatch, button("Regenerate")] {
+            reach(b)
+            XCTAssertTrue(b.frame.minX >= panel.minX && b.frame.maxX <= panel.maxX, "\(b.label) sticks out: \(b.frame)")
+        }
         show("Settings")
         look("08-settings")
         reach(app.buttons["settings.security"])

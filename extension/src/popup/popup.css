@@ -397,3 +397,11 @@ html.sheet-window:not(.fitted) { overflow: hidden; }
 .diff-who { color: var(--ink-3); }
 .diff-value { color: var(--ink); overflow-wrap: anywhere; white-space: pre-wrap; }
 .diff-value.mono { font-family: var(--mono); }
+
+/* High contrast on Windows: what is chosen, when only a colour shows it. */
+@media (forced-colors: active) {
+  :is(.search-bar > .btn-icon.on, .chip[aria-pressed="true"], .pop .tabbar button[aria-current="page"]) {
+    &, & * { forced-color-adjust: none; color: HighlightText; }
+    &, & .ic { background: Highlight; }
+  }
+}

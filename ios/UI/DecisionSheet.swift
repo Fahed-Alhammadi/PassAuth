@@ -92,7 +92,35 @@ struct PromptScaffold<Content: View, Actions: View>: View {
         }
         .paControls()
         .background { PaGround() }
+        .roomForLargeText()
     }
+}
+
+/// On an iPad a sheet is a small window: at the accessibility text sizes it takes the larger page size,
+/// or only two lines would be left above the actions.
+private struct RoomForLargeText: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.presentationSizing(LargeTextSizing(large: typeSize.isAccessibilitySize))
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 18, *)
+private struct LargeTextSizing: PresentationSizing {
+    let large: Bool
+
+    func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
+        large ? PagePresentationSizing.page.proposedSize(for: root, context: context) : AutomaticPresentationSizing.automatic.proposedSize(for: root, context: context)
+    }
+}
+
+extension View {
+    func roomForLargeText() -> some View { modifier(RoomForLargeText()) }
 }
 
 /// The quiet actions under the primary button: text buttons on one row (stacked when large

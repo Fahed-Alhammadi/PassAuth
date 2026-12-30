@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,16 +61,27 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -298,6 +311,48 @@ fun QuietButton(
     }
 }
 
+/** The least height between the bars and the keyboard at which a sheet keeps its buttons in place and scrolls only what is above them. */
+private val PINNED_ACTIONS_ROOM = 300.dp
+
+/** Whether [room] is too low for a sheet's pinned parts: they left nothing of the password field on a phone held sideways with its keyboard open. */
+internal fun scrollsWhole(room: Dp): Boolean = room < PINNED_ACTIONS_ROOM
+
+/** [scrollsWhole] for this window now, with its keyboard. */
+@Composable
+private fun lowRoom(): Boolean {
+    val density = LocalDensity.current
+    val window = LocalWindowInfo.current
+    val bars = WindowInsets.safeDrawing
+    // Only the answer is read here, not every step of the keyboard's way up.
+    val low by remember(density, window, bars) {
+        derivedStateOf { scrollsWhole(with(density) { (window.containerSize.height - bars.getTop(this) - bars.getBottom(this)).toDp() }) }
+    }
+    return low
+}
+
+/** Scrolls while [on]; the same place in the page either way, so a field in it keeps its text and the keyboard. */
+@Composable
+private fun Modifier.scrollsIf(on: Boolean): Modifier = rememberScrollState().let { if (on) verticalScroll(it) else this }
+
+/** On a sheet's content: once it scrolls as a whole ([low]), the field being typed in is scrolled into view. */
+@Composable
+private fun Modifier.keepsFocusInView(low: Boolean): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    val place = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val view = LocalView.current
+    LaunchedEffect(low) {
+        if (!low) return@LaunchedEffect
+        withFrameNanos { } // laid out with its new scrolling
+        val content = place[0]?.takeIf { it.isAttached } ?: return@LaunchedEffect
+        // Where the focus is in the window's Compose view; the whole view when nothing in it has the focus.
+        val field = android.graphics.Rect().also(view::getFocusedRect)
+        if (field.isEmpty || field.height() >= view.height) return@LaunchedEffect
+        val start = content.localPositionOf(content.findRootCoordinates(), Offset(field.left.toFloat(), field.top.toFloat()))
+        requester.bringIntoView(Rect(start, Size(field.width().toFloat(), field.height().toFloat())))
+    }
+    return bringIntoViewRequester(requester).onGloballyPositioned { place[0] = it }
+}
+
 /**
  * A prompt over another app (autofill, passkeys): a sheet anchored to the bottom of the
  * screen (centred on wide screens) above a scrim, with the brand bar, scrolling content and
@@ -315,6 +370,7 @@ fun PromptSheet(
     val c = PassAuthTheme.colors
     // Slides in once; "remove animations" in Android's settings turns this off (Compose follows it).
     val shown = remember { MutableTransitionState(false).apply { targetState = true } }
+    val low = lowRoom()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
         AnimatedVisibility(shown, enter = fadeIn(tween(150)), exit = fadeOut(tween(120))) {
@@ -323,7 +379,7 @@ fun PromptSheet(
         Box(
             Modifier.fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(if (wide) WindowInsetsSides.Horizontal + WindowInsetsSides.Vertical else WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
-                .padding(top = Space.xl, bottom = if (wide) Space.xl else 0.dp),
+                .padding(top = if (low) Space.xs else Space.xl, bottom = if (!wide) 0.dp else if (low) Space.xs else Space.xl),
             contentAlignment = if (wide) Alignment.Center else Alignment.BottomCenter,
         ) {
             AnimatedVisibility(
@@ -339,7 +395,7 @@ fun PromptSheet(
                     modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().semantics { paneTitle = "PassAuth" },
                 ) {
                     CompositionLocalProvider(LocalOnSheet provides true) {
-                        AnnouncerHost { Column {
+                        AnnouncerHost { Column(Modifier.scrollsIf(low)) {
                             Row(
                                 Modifier.fillMaxWidth().padding(start = Space.l, end = Space.xs, top = Space.xs).heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -350,7 +406,7 @@ fun PromptSheet(
                                 IconButton(onClick = onClose, enabled = canClose) { Icon(Icons.Outlined.Close, contentDescription = closeLabel) }
                             }
                             Column(
-                                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = Space.l).padding(top = Space.s),
+                                (if (low) Modifier else Modifier.weight(1f, fill = false)).scrollsIf(!low).keepsFocusInView(low).padding(horizontal = Space.l).padding(top = Space.s),
                                 verticalArrangement = Arrangement.spacedBy(Space.l),
                                 content = content,
                             )
@@ -428,9 +484,10 @@ fun DecisionSheet(
         SideEffect { window?.isNavigationBarContrastEnforced = false }
         CompositionLocalProvider(LocalOnSheet provides true) {
             // Its own window: its messages are announced from here.
-            AnnouncerHost { Column(Modifier.pageWidth()) {
+            val low = lowRoom()
+            AnnouncerHost { Column(Modifier.pageWidth().scrollsIf(low)) {
                 Column(
-                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = Space.l),
+                    (if (low) Modifier else Modifier.weight(1f, fill = false)).scrollsIf(!low).keepsFocusInView(low).padding(horizontal = Space.l),
                     verticalArrangement = Arrangement.spacedBy(Space.l),
                 ) {
                     PromptHeader(title, subtitle, tile = tile)

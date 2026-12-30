@@ -42,6 +42,7 @@ enum GeneratorOptions {
 /// shared settings (`Settings.generator`): the item editor and AutoFill generate by them too.
 struct GeneratorTab: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var g = GeneratorSettings()
     @State private var loaded = false
     @State private var value = ""
@@ -65,21 +66,23 @@ struct GeneratorTab: View {
     /// where the text size leaves no room.
     private var actions: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: PA.Space.m) { copyButton; regenerateButton }
-            VStack(spacing: PA.Space.s) { copyButton; regenerateButton }
+            HStack(spacing: PA.Space.m) { copyButton(whole: true); regenerateButton(whole: true) }
+            // Here a title may take two lines: at the largest text it is wider than the panel.
+            VStack(spacing: PA.Space.s) { copyButton(whole: false); regenerateButton(whole: false) }
         }
     }
 
-    private var copyButton: some View {
-        PrimaryButton(title: passphrase ? "Copy passphrase" : "Copy password", whole: true) { model.copy(value, passphrase ? "Passphrase" : "Password") }
+    private func copyButton(whole: Bool) -> some View {
+        PrimaryButton(title: passphrase ? "Copy passphrase" : "Copy password", whole: whole) { model.copy(value, passphrase ? "Passphrase" : "Password") }
             .accessibilityIdentifier("generator.copy")
     }
 
-    private var regenerateButton: some View {
+    private func regenerateButton(whole: Bool) -> some View {
         Button { seed += 1 } label: {
             HStack(spacing: 6) {
-                Image(systemName: "arrow.clockwise")
-                Text("Regenerate").fixedSize()
+                // One word: on a small phone at the largest text it gets a little smaller, not a hyphen.
+                if !typeSize.isAccessibilitySize { Image(systemName: "arrow.clockwise") }
+                Text("Regenerate").lineLimit(1).minimumScaleFactor(whole ? 1 : 0.7).fixedSize(horizontal: whole, vertical: false)
             }
             .fontWeight(.medium)
             .frame(maxWidth: .infinity, minHeight: 30)

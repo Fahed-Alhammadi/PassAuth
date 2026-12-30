@@ -114,6 +114,16 @@ class UITestBase: XCTestCase {
         wait(app.navigationBars["Vault"], 60)
     }
 
+    /// Scroll the vault's list. On an iPad it is the left column: a swipe in the middle moves the item beside it.
+    func swipeList(up: Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            if up { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .slow) }
+            return
+        }
+        let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.75)), high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.4))
+        (up ? low : high).press(forDuration: 0.05, thenDragTo: up ? high : low)
+    }
+
     func newItem(_ kind: String) {
         wait(app.buttons["newItem"]).tap()
         wait(button(kind)).tap()

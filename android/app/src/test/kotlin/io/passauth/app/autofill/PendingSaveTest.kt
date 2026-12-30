@@ -2,7 +2,9 @@ package io.passauth.app.autofill
 
 import io.passauth.app.autofill.AutofillEngine.Companion.PendingSave
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -42,6 +44,18 @@ class PendingSaveTest {
         // ...and still there for the sheet.
         assertEquals("pw", AutofillEngine.takePendingSave(token)?.password)
         assertEquals(0, AutofillEngine.pendingCount())
+    }
+
+    /** Android can refuse to open the sheet (seen on Android 14): the user is then told what is left to do. */
+    @Test
+    fun aSaveWaitsForAnUnlockUntilTheSheetTakesItOver() {
+        val token = AutofillEngine.putPendingSave(pending())
+        assertTrue(AutofillEngine.waitsForUnlock(token))
+        assertEquals(1, AutofillEngine.pendingCount())
+        AutofillEngine.claimPendingSave(token)
+        assertFalse(AutofillEngine.waitsForUnlock(token))
+        assertFalse(AutofillEngine.waitsForUnlock("no such token"))
+        assertFalse(AutofillEngine.waitsForUnlock(AutofillEngine.putPendingSave(pending(System.currentTimeMillis() - 301_000))))
     }
 
     @Test

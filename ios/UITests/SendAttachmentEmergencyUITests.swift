@@ -24,6 +24,8 @@ final class SendAttachmentEmergencyUITests: UITestBase {
 
     private func settingsPage(_ id: String) {
         goTo("Settings")
+        // iOS's own "Save Password?" can take the first tap while it closes: the vault is still there then.
+        if app.navigationBars["Vault"].waitForExistence(timeout: 1) { goTo("Settings") }
         while !app.buttons["settings.\(id)"].exists && app.navigationBars.buttons.count > 0 && !app.navigationBars["Settings"].exists { back() }
         scrollTo(app.buttons["settings.\(id)"])
         wait(app.buttons["settings.\(id)"]).tap()

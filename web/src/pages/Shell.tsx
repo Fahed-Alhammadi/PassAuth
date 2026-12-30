@@ -91,7 +91,7 @@ export function Shell() {
         <Wordmark />
         <div className="sidebar-scroll">
           <nav className="nav" aria-label="Items">
-            <NavLink to={filterPath("all")} end>
+            <NavLink to={filterPath("all")}>
               <Icon name="vault" /> <span className="label">All items</span> <span className="count">{counts.all}</span>
             </NavLink>
             <NavLink to={filterPath("favorites")}>

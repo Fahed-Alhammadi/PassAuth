@@ -361,14 +361,23 @@ fn place(app: &AppHandle, w: &WebviewWindow) {
         f64::from(area.size.width),
         f64::from(area.size.height),
     );
-    let (x, y, pw, ph) = position(icon, area, monitor.scale_factor(), height);
+    let (at, size) = (monitor.position(), monitor.size());
+    let screen = (
+        f64::from(at.x),
+        f64::from(at.y),
+        f64::from(size.width),
+        f64::from(size.height),
+    );
+    let (x, y, pw, ph) = position_on(screen, icon, area, monitor.scale_factor(), height);
     let _ = w.set_size(PhysicalSize::new(pw.round() as u32, ph.round() as u32));
     let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
 }
 
-/// Where the panel goes (physical pixels): (x, y, width, height), like `icon` and `area`.
-fn position(icon: Option<Area>, area: Area, scale: f64, height: f64) -> Area {
+/// Where the panel goes (physical pixels): (x, y, width, height), like the whole `screen`, its work `area` and `icon`.
+fn position_on(screen: Area, icon: Option<Area>, area: Area, scale: f64, height: f64) -> Area {
     let (ax, ay, aw, ah) = area;
+    // Only something at the top takes room there: also right for an icon behind "hidden icons", outside the taskbar.
+    let bar_on_top = ay > screen.1 + 1.0 && ay + ah >= screen.1 + screen.3 - 1.0;
     let m = |v: f64| v * scale;
     let width = m(WIDTH);
     let h = m(height).min(ah - m(16.0));
@@ -376,7 +385,7 @@ fn position(icon: Option<Area>, area: Area, scale: f64, height: f64) -> Area {
     let mut y = ay + ah - h - m(12.0); // taskbar at the bottom (or unknown)
     if let Some((bx, by, bw, bh)) = icon.filter(|i| i.2 > 0.0 && i.3 > 0.0) {
         x = bx + bw / 2.0 - width / 2.0;
-        if by + bh <= ay + 1.0 {
+        if by + bh <= ay + 1.0 || bar_on_top {
             y = ay + m(if cfg!(target_os = "macos") { 6.0 } else { 12.0 }); // at the top
         } else if bx + bw <= ax + 1.0 {
             x = ax + m(12.0); // on the left
@@ -617,6 +626,12 @@ mod tests {
 
     const LIMIT: Duration = Duration::from_millis(400);
     const AREA: Area = (0.0, 0.0, 1920.0, 1040.0); // taskbar 40 px at the bottom
+    const SCREEN: Area = (0.0, 0.0, 1280.0, 800.0);
+
+    /// On a screen without anything at its top.
+    fn position(icon: Option<Area>, area: Area, scale: f64, height: f64) -> Area {
+        position_on((area.0, area.1, area.2, 1080.0), icon, area, scale, height)
+    }
 
     #[test]
     fn two_quick_clicks_open_the_window() {
@@ -674,6 +689,24 @@ mod tests {
         assert_eq!((x, y), (1548.0, 608.0));
         let (_, y, _, h) = position(None, (0.0, 0.0, 800.0, 400.0), 1.0, 700.0);
         assert_eq!((y, h), (6.0, 384.0));
+    }
+
+    /// Windows: behind "hidden icons" the icon lies in a little window beside the taskbar, not in the taskbar.
+    #[test]
+    fn at_the_top_when_the_taskbar_is_there_and_the_icon_is_hidden() {
+        let edge = if cfg!(target_os = "macos") { 6.0 } else { 12.0 };
+        let hidden = Some((1030.0, 65.0, 24.0, 24.0));
+        let under_the_taskbar = (0.0, 48.0, 1280.0, 752.0);
+        let (x, y, _, _) = position_on(SCREEN, hidden, under_the_taskbar, 1.0, 420.0);
+        assert_eq!((x, y), (862.0, 48.0 + edge));
+        // the same screen as the second one, and with the taskbar at the bottom
+        let second = (1280.0, 0.0, 1280.0, 800.0);
+        let icon = Some((2310.0, 65.0, 24.0, 24.0));
+        let (_, y, _, _) = position_on(second, icon, (1280.0, 48.0, 1280.0, 752.0), 1.0, 420.0);
+        assert_eq!(y, 48.0 + edge);
+        let icon = Some((1030.0, 700.0, 24.0, 24.0));
+        let (_, y, _, _) = position_on(SCREEN, icon, (0.0, 0.0, 1280.0, 752.0), 1.0, 420.0);
+        assert_eq!(y, 752.0 - 420.0 - 12.0);
     }
 
     #[test]

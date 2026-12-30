@@ -1,4 +1,5 @@
 import PassAuthKit
+import SwiftUI
 
 /// Website matching in the same words everywhere: the setting, the item editor and the help below them.
 enum MatchNames {
@@ -29,6 +30,41 @@ enum MatchNames {
         case .exact: "The page address must be exactly this one: https://example.com/login and nothing else."
         case .regex: "For experts: the address is a pattern tested against the page address, such as ^https://example\\.com/. A plain address matches by base domain."
         case .never: "This address is never suggested or filled."
+        }
+    }
+}
+
+/// The choice of website matching. At the accessibility text sizes iOS shortens the chosen name of a
+/// menu picker in the middle ("Defa…etting)"): there the name takes the lines it needs.
+struct MatchPicker: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Binding var selection: UrlMatch
+    let choices: [UrlMatch]
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(MatchNames.title).foregroundStyle(Color.paInk).accessibilityHidden(true)
+                Menu {
+                    picker.pickerStyle(.inline)
+                } label: {
+                    HStack {
+                        Text(MatchNames.label(selection)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "chevron.up.chevron.down").imageScale(.small).accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(MatchNames.title)
+                .accessibilityValue(MatchNames.label(selection))
+            }
+        } else {
+            picker
+        }
+    }
+
+    private var picker: some View {
+        Picker(MatchNames.title, selection: $selection) {
+            ForEach(choices, id: \.self) { Text(MatchNames.label($0)).tag($0) }
         }
     }
 }

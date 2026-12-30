@@ -241,9 +241,10 @@ object Emergency {
         return "$who can't ask for access any more, and PassAuth changes the keys of your personal vaults, so they can't read anything you add afterwards, unless your server is later compromised. $changes$kept"
     }
 
-    /** What a status means to the grantor, about their contact. [whenText] formats Unix seconds. */
-    fun grantorStatus(g: Grant, whenText: (Long) -> String): StatusText {
+    /** What a status means to the grantor, about their contact. [whenText] formats Unix seconds; [removed]: only the server's list still has them. */
+    fun grantorStatus(g: Grant, whenText: (Long) -> String, removed: Boolean = false): StatusText {
         val who = personName(g.grantee)
+        if (removed) return StatusText("Removed", removedText(who), Tone.Info)
         return when (g.status) {
             GrantStatus.Invited -> StatusText("Invited", "Waiting for $who to accept.", Tone.Info)
             GrantStatus.Accepted ->

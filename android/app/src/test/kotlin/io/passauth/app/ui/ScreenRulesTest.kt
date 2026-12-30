@@ -26,6 +26,7 @@ import io.passauth.app.ui.components.LeaveGuard
 import io.passauth.app.ui.components.PAGE_WIDTH
 import io.passauth.app.ui.components.keyboardActions
 import io.passauth.app.ui.components.pageSide
+import io.passauth.app.ui.components.scrollsWhole
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -207,6 +208,16 @@ class ScreenRulesTest {
         assertEquals(16.dp, pageSide(360.dp, 16.dp))
         assertEquals(16.dp, pageSide(PAGE_WIDTH, 16.dp))
         assertEquals(16.dp + (1280.dp - PAGE_WIDTH) / 2, pageSide(1280.dp, 16.dp))
+    }
+
+    /** A phone held sideways with its keyboard open: a sheet's pinned bar and buttons left no room for the master password. */
+    @Test
+    fun aSheetScrollsAsAWholeWhenTheKeyboardLeavesLittleRoom() {
+        assertTrue(scrollsWhole(120.dp))
+        // Upright with the keyboard, also on a small phone, and sideways without it: the buttons stay in place.
+        assertFalse(scrollsWhole(530.dp))
+        assertFalse(scrollsWhole(336.dp))
+        assertFalse(scrollsWhole(340.dp))
     }
 
     /** A key broken inside a group was easy to copy down wrong; the shown key opens the same account. */

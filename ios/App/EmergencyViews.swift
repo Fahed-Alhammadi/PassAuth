@@ -432,7 +432,8 @@ private struct ActionButton: View {
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        Button(title, action: action)
+        // A title of two lines, at large text, starts where the text above it does.
+        Button(action: action) { Text(title).multilineTextAlignment(.leading) }
             .foregroundStyle(!isEnabled ? Color.paMuted : destructive ? Color.paDanger : primary ? Color.paAccent : Color.paInk)
             .fontWeight(primary ? .semibold : .medium)
             .frame(minHeight: 44)

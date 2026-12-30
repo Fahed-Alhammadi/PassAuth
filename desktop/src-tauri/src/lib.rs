@@ -4,6 +4,8 @@
 
 mod autofill_settings;
 mod files;
+#[cfg(any(windows, test))]
+mod forget;
 mod links;
 #[cfg(target_os = "linux")]
 mod linux_tray;
@@ -804,9 +806,10 @@ fn build_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::default())
         .title("PassAuth")
         .inner_size(1100.0, 760.0)
-        .min_inner_size(900.0, 620.0)
-        // On a small screen (1366×768) the taskbar would cover the bottom, where Save is. Later starts restore the
-        // window as the user left it.
+        // The minimum wins over the screen's size, so it fits a small one too (1366×768 at 150%: 910×410 are free).
+        .min_inner_size(840.0, 400.0)
+        // On a small screen the taskbar would cover the bottom, where Save is. Later starts restore the window as the
+        // user left it.
         .prevent_overflow()
         .center()
         // The login item starts the app in the tray.
@@ -1085,6 +1088,13 @@ fn may_call(window: &str, command: &str) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    // The uninstaller asks for it (windows/hooks.nsh): nothing else starts.
+    #[cfg(windows)]
+    if std::env::args().any(|a| a == forget::ARG) {
+        forget::sign_in(&context.config().identifier);
+        return;
+    }
     // reqwest is built without a TLS provider (like the updater); ring serves both.
     #[allow(deprecated)] // ring has no post-quantum support; see crates/server/src/icons.rs
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1282,7 +1292,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building PassAuth")
         .run(|app, event| match event {
             RunEvent::Exit => {
@@ -1345,6 +1355,7 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn deletes_at_the_same_moment_all_reach_the_credential_manager() {
+        let _alone = forget::tests::alone();
         let service = format!("io.passauth.desktop.test-{}", std::process::id());
         let entries: Vec<_> = ["session", "email", "sk", "remember"]
             .iter()

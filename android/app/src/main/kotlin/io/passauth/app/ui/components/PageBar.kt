@@ -1,11 +1,8 @@
 package io.passauth.app.ui.components
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -28,7 +25,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -44,23 +40,20 @@ import io.passauth.app.data.Status
 import io.passauth.app.data.UrlMatcher
 import io.passauth.app.ui.UiCtx
 import io.passauth.app.ui.theme.PassAuthTheme
+import io.passauth.app.ui.theme.Space
 
-/** Page header on the page's field: back button or logo, title, actions. */
+/** Page header on the page's field: back button, title (larger on the three main pages, which have none), actions. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PageBar(title: String, onBack: (() -> Unit)? = null, brand: Boolean = false, actions: @Composable RowScope.() -> Unit = {}) {
+fun PageBar(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
     val ink = MaterialTheme.colorScheme.onBackground
     TopAppBar(
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (brand && onBack == null) {
-                    LogoMark(26.dp)
-                    Spacer(Modifier.size(10.dp))
-                }
-                // A long title gets smaller before it is cut (large text on a phone).
-                val style = if (brand) MaterialTheme.typography.headlineSmall else LocalTextStyle.current
-                Text(title, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = style.fontSize), fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
-            }
+            // A long title gets smaller before it is cut (large text on a phone).
+            val style = if (onBack == null) MaterialTheme.typography.headlineSmall else LocalTextStyle.current
+            // Without a back button the title starts where the page's content does; the bar itself keeps the first Space.l clear.
+            val start = if (onBack == null) pageSide() - Space.l else 0.dp
+            Text(title, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = style.fontSize), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = start).semantics { heading() })
         },
         navigationIcon = {
             if (onBack != null) {

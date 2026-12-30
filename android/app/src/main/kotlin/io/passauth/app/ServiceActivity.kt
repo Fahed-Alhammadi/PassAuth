@@ -116,6 +116,8 @@ abstract class ServiceActivity : SecureActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The sheet reaches the end of the screen on Android 14 too (from 15 on every app does); its theme leaves the bars clear.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         // These sheets ask for consent (save, sign in, unlock): no other app may draw over them
         // to hide what is being agreed to or to pass a tap through. Held for the activity's life.
         hideOverlays(true)

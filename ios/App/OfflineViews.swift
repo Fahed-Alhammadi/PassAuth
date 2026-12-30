@@ -120,8 +120,10 @@ struct OfflineItemSection: View {
 
     var body: some View {
         Section {
+            // On the panel with the rows below it: with a clear background of its own it left them square corners.
             Notice(text: explanation, kind: mark.state == .waiting ? .info : .error)
-                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                .paRow()
                 .accessibilityIdentifier("offline.itemNotice")
             if mark.state == .conflict {
                 Button { deciding = OfflineQuestion(id: mark.changeId) } label: { Label("Decide which version to keep", systemImage: "arrow.left.arrow.right") }

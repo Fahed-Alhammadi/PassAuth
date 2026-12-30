@@ -22,7 +22,6 @@ import {
   personName,
   reconfirmText,
   removalText,
-  removedText,
   v1Warning,
   validWait,
   type Grant,
@@ -295,15 +294,10 @@ function ContactRow({
   };
 
   return (
-    <GrantRow grant={g} who={email ? `${who} (${email})` : who} status={grantorStatus(g, formatWhen)}>
+    <GrantRow grant={g} who={email ? `${who} (${email})` : who} status={grantorStatus(g, formatWhen, removed)}>
       {g.v1Exposed && (
         <div className="alert alert-warn small" role="note">
           {v1Warning(who)}
-        </div>
-      )}
-      {removed && (
-        <div className="alert alert-warn small" role="note">
-          {removedText(who)}
         </div>
       )}
       {unlisted && (

@@ -23,11 +23,12 @@ struct TotpField: View {
     var body: some View {
         SecretInput(label: "Setup key", text: $value, content: nil, identifier: "edit.totp", startRevealed: typing)
         if !value.trimmingCharacters(in: .whitespaces).isEmpty, let problem = OtpAuth.parse(value).problem {
-            Text(problem).font(.footnote).foregroundStyle(Color.paDanger)
+            Text(problem).font(.footnote).foregroundStyle(Color.paDanger).fixedSize(horizontal: false, vertical: true)
         }
         VStack(alignment: .leading, spacing: 10) {
             Text("For verification codes: scan the QR code from the website's two-step login setup, or paste its setup key or otpauth:// link.")
                 .font(.footnote).foregroundStyle(Color.paMuted)
+                .fixedSize(horizontal: false, vertical: true)
             // Wraps onto more lines when the buttons don't fit; one per line at accessibility sizes.
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) { buttons }

@@ -256,11 +256,13 @@ private struct AccountCard: View {
 struct SettingsPageView: View {
     @Environment(AppModel.self) private var model
     let page: SettingsPage
+    @State private var confirmLogout = false
+    @State private var editingName = false
 
     var body: some View {
         Form {
             switch page {
-            case .account: AccountPage()
+            case .account: AccountPage(confirmLogout: $confirmLogout, editingName: $editingName)
             case .security: SecurityPage()
             case .autofill: AutofillPage()
             case .vault: VaultOptionsPage()
@@ -272,6 +274,8 @@ struct SettingsPageView: View {
         .paList()
         .navigationTitle(page.title)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $editingName) { ProfileNameSheet(name: model.state.name) }
+        .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
     }
 }
 
@@ -291,8 +295,9 @@ enum AccountText {
 /// the accounts on this device (switch, add), then Lock and Sign out, then Delete account at the bottom.
 private struct AccountPage: View {
     @Environment(AppModel.self) private var model
-    @State private var confirmLogout = false
-    @State private var editingName = false
+    // The page shows both sheets: on its row a sheet closes when the row leaves the screen, as when an iPad turns.
+    @Binding var confirmLogout: Bool
+    @Binding var editingName: Bool
 
     var body: some View {
         let s = model.state
@@ -323,7 +328,6 @@ private struct AccountPage: View {
             }
             .accessibilityHint("Changes your name")
             .accessibilityIdentifier("account.name")
-            .sheet(isPresented: $editingName) { ProfileNameSheet(name: s.name) }
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Email") { Text(s.email).textSelection(.enabled).paNote() }
                 Button { model.openWebVault("/settings/account") } label: {
@@ -368,7 +372,6 @@ private struct AccountPage: View {
                 .accessibilityIdentifier("account.lock")
             Button(role: .destructive) { confirmLogout = true } label: { Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right").foregroundStyle(Color.paDanger) }
                 .accessibilityIdentifier("logout")
-                .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
         } footer: {
             Text("Locking keeps the encrypted vault on this device. Signing out removes it.").paNote()
         }
@@ -667,9 +670,7 @@ private struct AutofillPage: View {
         }
         .paRow()
         Section {
-            Picker(MatchNames.title, selection: Binding(get: { s.defaultMatch }, set: { v in update(model) { $0.defaultMatch = v } })) {
-                ForEach(MatchNames.choices, id: \.self) { Text(MatchNames.label($0)).tag($0) }
-            }
+            MatchPicker(selection: Binding(get: { s.defaultMatch }, set: { v in update(model) { $0.defaultMatch = v } }), choices: MatchNames.choices)
         } footer: {
             Text("Decides on which pages PassAuth suggests a login. \(MatchNames.help(s.defaultMatch)) Applies to websites set to \"Default\" in an item.").paNote()
         }

@@ -180,7 +180,7 @@ fun SettingsScreen(ctx: UiCtx, section: String?, scrolls: PageScrolls) {
     if (section == ABOUT_LICENSE || section == ABOUT_NOTICES || section == ABOUT_WHATS_NEW) return AboutTextScreen(ctx, section)
     val open = SECTIONS.firstOrNull { it.key == section }
     if (open == null) {
-        Scaffold(topBar = { PageBar("Settings", brand = true) }) { padding ->
+        Scaffold(topBar = { PageBar("Settings") }) { padding ->
             PageColumn(padding, spacing = Space.xl, scroll = scrolls.settings) {
                 val vault by ctx.repo.vault.collectAsStateWithLifecycle()
                 val waiting = vault?.invitations.orEmpty().size

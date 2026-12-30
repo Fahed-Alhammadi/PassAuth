@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -44,9 +46,17 @@ fun PageColumn(padding: PaddingValues, spacing: Dp = 16.dp, scroll: ScrollState 
     )
 }
 
+/** [pageSide] in this window, between a camera cutout and navigation buttons at the sides (a phone held sideways): where a [PageColumn]'s content starts. */
+@Composable
+fun pageSide(): Dp {
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val bars = ScaffoldDefaults.contentWindowInsets
+    val width = LocalWindowInfo.current.containerSize.width - bars.getLeft(density, direction) - bars.getRight(density, direction)
+    return pageSide(with(density) { width.toDp() })
+}
+
 /** The content padding of a page's lazy list: as [PageColumn], and swipes at the sides still scroll. */
 @Composable
-fun pageListPadding(): PaddingValues {
-    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
-    return pageSide(width).let { PaddingValues(start = it, end = it, top = Space.l, bottom = Space.l + LocalUnderBar.current) }
-}
+fun pageListPadding(): PaddingValues =
+    pageSide().let { PaddingValues(start = it, end = it, top = Space.l, bottom = Space.l + LocalUnderBar.current) }

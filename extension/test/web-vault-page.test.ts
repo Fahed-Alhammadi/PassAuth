@@ -949,3 +949,60 @@ test("a lock forgets the names of files that couldn't be uploaded, and a copy wa
   expect(sendDraft()).toBeNull();
   h.config = { features: ["sends"], trash_days: 30 };
 });
+
+test("every item and every settings page opens at its top, however far the one before was scrolled", async () => {
+  const pages = [
+    [".detail-pane", "/vault/all/a", "/vault/all/b"],
+    [".sections-host", "/settings/preferences", "/settings/about"],
+  ] as const;
+  for (const [selector, first, next] of pages) {
+    await open(first);
+    const box = document.querySelector(selector) as HTMLElement;
+    box.scrollTop = 400;
+    await act(async () => router.navigate(next));
+    expect(at()).toBe(next);
+    // The same element stays on the page, so only the page itself can put it back.
+    expect(document.querySelector(selector)).toBe(box);
+    expect(box.scrollTop).toBe(0);
+  }
+});
+
+test("an item that changes while it is open stays where it was scrolled", async () => {
+  await open("/vault/all/a");
+  const box = document.querySelector(".detail-pane") as HTMLElement;
+  box.scrollTop = 400;
+  await act(async () => {
+    h.state = { ...h.state, items: (h.state.items as VaultEntry[]).map((e) => (e.id === "a" ? { ...e, revision: 2 } : e)) };
+    for (const fn of h.subs) fn();
+  });
+  expect(box.scrollTop).toBe(400);
+});
+
+test("the page knows whether scrollbars take room, and leaves nothing behind from measuring", async () => {
+  const { markScrollbars } = await import("@web/lib/prefs");
+  const inside = vi.spyOn(HTMLElement.prototype, "clientWidth", "get");
+  const outside = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(60);
+  const before = document.body.children.length;
+  for (const [width, wide] of [
+    [45, true],
+    [60, false],
+  ] as const) {
+    inside.mockReturnValue(width);
+    markScrollbars();
+    expect(document.documentElement.classList.contains("wide-bars")).toBe(wide);
+  }
+  expect(document.body.children.length).toBe(before);
+  inside.mockRestore();
+  outside.mockRestore();
+});
+
+test("the list an item was opened from stays marked in the sidebar", async () => {
+  for (const [path, label] of [
+    ["/vault/all", "All items"],
+    ["/vault/all/a", "All items"],
+    ["/vault/login/a", "Logins"],
+  ] as const) {
+    await open(path);
+    expect(all(".sidebar .nav a[aria-current]").map((a) => a.querySelector(".label")?.textContent)).toEqual([label]);
+  }
+});

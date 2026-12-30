@@ -177,8 +177,10 @@ export function removalText(g: Grant): string {
 }
 
 /** What a status means to the grantor, about their contact `who`. `when` formats Unix seconds. */
-export function grantorStatus(g: Grant, when: (seconds: number) => string): { label: string; text: string; tone: Tone } {
+export function grantorStatus(g: Grant, when: (seconds: number) => string, removed = false): { label: string; text: string; tone: Tone } {
   const who = personName(g.grantee);
+  // The roster removed them; only the server's list still has them.
+  if (removed) return { label: "Removed", text: removedText(who), tone: "info" };
   switch (g.status) {
     case "invited":
       return { label: "Invited", text: `Waiting for ${who} to accept.`, tone: "info" };

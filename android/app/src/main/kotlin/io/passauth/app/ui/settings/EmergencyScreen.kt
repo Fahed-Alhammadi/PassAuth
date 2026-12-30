@@ -458,12 +458,11 @@ private fun GrantCard(who: String, email: String?, g: Grant, label: String, text
 @Composable
 private fun ContactCard(g: Grant, offered: Boolean, keys: Boolean, unlisted: Boolean, removed: Boolean, onAsk: (Asking) -> Unit, onReject: () -> Unit) {
     val who = Emergency.personName(g.grantee)
-    val status = Emergency.grantorStatus(g, whenText)
+    val status = Emergency.grantorStatus(g, whenText, removed)
     val actions = Emergency.grantorActions(g)
     fun works(a: GrantorAction) = offered || Emergency.worksWhileOff(a)
     GrantCard(who, g.grantee.email.takeIf { it != who }, g, status.label, status.text, status.tone) {
         if (g.v1Exposed) WarningNote(Emergency.v1Warning(who))
-        if (removed) WarningNote(Emergency.removedText(who))
         if (unlisted) {
             Muted(
                 "Your list of emergency contacts doesn't have $who (a change that didn't finish, or a new list), so PassAuth doesn't give them keys to " +

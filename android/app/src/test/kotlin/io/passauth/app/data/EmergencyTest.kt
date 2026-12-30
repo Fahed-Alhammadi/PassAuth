@@ -128,6 +128,11 @@ class EmergencyTest {
         )
         assertTrue(GrantorAction.Confirm in Emergency.grantorActions(grant("accepted", "reconfirm" to true)))
         assertTrue(Emergency.grantorStatus(grant("rejected"), whenText).text.contains("They can ask again"))
+        // Back on the server's list after they were removed: never "Ready".
+        assertEquals(
+            StatusText("Removed", Emergency.removedText("alex@example.com"), Tone.Info),
+            Emergency.grantorStatus(grant("confirmed"), whenText, removed = true),
+        )
     }
 
     @Test

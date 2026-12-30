@@ -392,7 +392,6 @@ struct TwoStepPage: View {
                     }
                     .disabled(continuing)
                     .accessibilityIdentifier("twoStepGate.signOut")
-                    .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
                     NavigationLink { DeleteAccountPage() } label: {
                         Label("Delete account", systemImage: "trash").foregroundStyle(Color.paDanger)
                     }
@@ -407,6 +406,7 @@ struct TwoStepPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+        .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
         .sheet(isPresented: $settingUpTotp, onDismiss: { Task { await load() } }) {
             TotpSetupSheet()
         }

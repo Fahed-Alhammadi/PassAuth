@@ -139,16 +139,22 @@ class PassAuthAutofillService : AutofillService() {
 
     /**
      * Android opens PassAuth's sheet from the app that was filled, and can't once that app has
-     * closed its sign-in screen: the save the user agreed to would be lost without a word. So a
-     * save the sheet never took over is applied as soon as the same account's vault is unlocked,
-     * within the few minutes it is kept in memory. Nobody sees a sheet then, so an update of
-     * "the only login here" (no user name typed) is saved as a new login instead
-     * ([SaveRule.withoutSheet]); the notice names the login that changed.
+     * closed its sign-in screen. The first versions of Android 14 (before QPR2) refuse it also while
+     * the app is open, when that app is made for Android 14. The save the user agreed to would be
+     * lost without a word. So a save the sheet never took over is applied as soon as
+     * the same account's vault is unlocked, within the few minutes it is kept in memory, and the
+     * user is told while it is locked. Nobody sees a sheet then, so an update of "the only login
+     * here" (no user name typed) is saved as a new login instead ([SaveRule.withoutSheet]); the
+     * notice names the login that changed.
      */
     private fun saveIfTheSheetNeverOpens(token: String, account: String) {
         graph.scope.launch {
             // The sheet takes the save over the moment it opens: give Android that long.
             delay(SHEET_GRACE_MS)
+            // Android shows it only where PassAuth may send notifications (a notice from the background).
+            if (AutofillEngine.waitsForUnlock(token) && graph.repo.state.value.status == Status.Locked) {
+                toast("Not saved yet. Open PassAuth and unlock it to save this login.", Toast.LENGTH_LONG)
+            }
             val vault = withTimeoutOrNull(AutofillEngine.PENDING_WAIT_MS) {
                 graph.repo.state.first { it.loaded && it.status == Status.Unlocked }
                 graph.repo.vault.filterNotNull().first()
@@ -171,7 +177,7 @@ class PassAuthAutofillService : AutofillService() {
         }
     }
 
-    private fun toast(text: String) = Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show()
+    private fun toast(text: String, length: Int = Toast.LENGTH_SHORT) = Toast.makeText(applicationContext, text, length).show()
 
     private companion object {
         const val TAG = "PassAuthAutofill"

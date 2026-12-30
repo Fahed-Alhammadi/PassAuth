@@ -284,6 +284,12 @@ class AutofillEngine(private val context: Context, private val graph: AppGraph) 
             pendingSaves.computeIfPresent(token) { _, p -> p.copy(claimed = true) }
         }
 
+        /** Whether the save for [token] still waits: the sheet hasn't opened for it. */
+        fun waitsForUnlock(token: String): Boolean {
+            prune()
+            return pendingSaves[token]?.claimed == false
+        }
+
         /** A save the sheet never opened for (see [PassAuthAutofillService.onSaveRequest]), removed from memory. */
         fun takeUnclaimedSave(token: String): PendingSave? {
             prune()

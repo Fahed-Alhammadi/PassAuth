@@ -160,6 +160,7 @@ struct EditView: View {
                 }
             }
             .interactiveDismissDisabled(item != original || busy)
+            .roomForLargeText()
             .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
                 Button("Discard changes", role: .destructive) { discard() }
                 Button("Keep editing", role: .cancel) {}
@@ -234,10 +235,8 @@ struct EditView: View {
                             .accessibilityLabel("Remove website")
                             .padding(.bottom, 6)
                     }
-                    Picker(MatchNames.title, selection: match(n)) {
-                        ForEach([.default] + MatchNames.choices, id: \.self) { Text(MatchNames.label($0)).tag($0) }
-                    }
-                    .font(.subheadline)
+                    MatchPicker(selection: match(n), choices: [.default] + MatchNames.choices)
+                        .font(.subheadline)
                     if match(n).wrappedValue != .default {
                         Text(MatchNames.help(match(n).wrappedValue)).font(.footnote).foregroundStyle(Color.paMuted)
                             .fixedSize(horizontal: false, vertical: true)
