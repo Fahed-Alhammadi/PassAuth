@@ -339,17 +339,25 @@ describe("play-promote.mjs", () => {
 describe("publish.sh", () => {
   const bin = join(dir, "publish");
   mkdirSync(bin);
-  executable(join(bin, "gh"), '#!/bin/sh\necho "$*" >>"$CALLS"\ncase "$1 $2" in "run list") echo "$RUN" ;; "release view") echo "$DRAFT" ;; esac\n');
-  const publish = (part, { run = "completed success", draft = "true" } = {}) => {
+  executable(join(bin, "gh"), '#!/bin/sh\necho "$*" >>"$CALLS"\ncase "$*" in "run list"*workflow_dispatch*) echo "$AGAIN" ;; "run list"*databaseId*) echo 7 ;; "run list"*) echo "$RUN" ;; "run view 7"*) echo "$OTHERS" ;; "release view"*) echo "$DRAFT" ;; esac\n');
+  const publish = (part, { run = "completed success", draft = "true", again = "null null", others = "0" } = {}) => {
     const calls = join(bin, "calls");
     writeFileSync(calls, "");
-    const r = spawnSync("bash", [join(here, "publish.sh"), part, "1.2.3"], { env: { PATH: `${bin}:${process.env.PATH}`, CALLS: calls, RUN: run, DRAFT: draft } });
+    const r = spawnSync("bash", [join(here, "publish.sh"), part, "1.2.3"], { env: { PATH: `${bin}:${process.env.PATH}`, CALLS: calls, RUN: run, DRAFT: draft, AGAIN: again, OTHERS: others } });
     return { code: r.status, changes: readFileSync(calls, "utf8").split("\n").filter((c) => /^(workflow run|release edit)/.test(c)) };
   };
 
   it("publishes what the tag's green run made", () => {
     assert.deepEqual(publish("android"), { code: 0, changes: ["workflow run android.yml --ref main -f publish=1.2.3"] });
     assert.deepEqual(publish("desktop"), { code: 0, changes: ["release edit v1.2.3 --draft=false --prerelease=false --latest"] });
+  });
+
+  it("desktop: counts a repeated check of the same files, but only when nothing else failed", () => {
+    const run = "completed failure", ok = "completed success";
+    assert.equal(publish("desktop", { run, again: ok }).code, 0);
+    for (const o of [{ run }, { run, again: "completed failure" }, { run, again: "in_progress " }, { run, again: ok, others: "1" }, { run: "in_progress ", again: ok }])
+      assert.deepEqual(publish("desktop", o), { code: 1, changes: [] });
+    assert.deepEqual(publish("extension", { run, again: ok }), { code: 1, changes: [] });
   });
 
   it("refuses a run that is not green, a release that is no draft and other parts", () => {

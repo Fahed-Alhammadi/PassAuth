@@ -19,7 +19,8 @@
 # GITHUB_TOKEN and releases: GitHub refuses create/update-release with it when the tag's commit differs from
 # main's tip in any .github/workflows/ file, so cut the tag from main's tip and land no workflow change until
 # the run has finished (`release` creates the draft; publishing uses the owner's own sign-in).
-# - "Run workflow" (manual): builds only; the bundles are kept on the run as artifacts.
+# - "Run workflow" (manual): builds only; the bundles are kept on the run as artifacts. With "check": installs and opens
+#   the files of that waiting draft again, with the check as it is on main now; nothing is built.
 # macOS: signed with APPLE_CERTIFICATE (base64 Developer ID Application .p12) + APPLE_CERTIFICATE_PASSWORD and
 # the three Developer ID profiles (MACOS_DESKTOP_, MACOS_AUTOFILL_, MACOS_SAFARI_PROVISIONING_PROFILE), notarized
 # with the App Store Connect API key from ios.yml (APP_STORE_CONNECT_API_KEY_ID / _API_ISSUER_ID / _API_KEY_P8).
@@ -32,6 +33,8 @@
 # Mac app was a native SwiftUI app updated by Sparkle; 0.20.0 moved macOS back to Tauri (no bridge: the only Mac
 # user reinstalled).
 name: Desktop
+# Empty = GitHub's own title. scripts/publish.sh looks for this one.
+run-name: ${{ inputs.check && format('Check the files of v{0}', inputs.check) || '' }}
 
 on:
   push:
@@ -58,7 +61,6 @@ on:
       - "ios/UI/Theme.swift"
       - "ios/Tests/**"
       - "extension/**"
-      - "scripts/desktop-check.sh"
       - ".github/workflows/desktop.yml"
   pull_request:
     branches: [main]
@@ -83,9 +85,13 @@ on:
       - "ios/UI/Theme.swift"
       - "ios/Tests/**"
       - "extension/**"
-      - "scripts/desktop-check.sh"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
+    inputs:
+      check:
+        description: Version whose draft files are installed and opened again, for example 1.2.3 (empty = only build)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -288,7 +294,7 @@ jobs:
             crates/core crates/core-wasm Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
           scripts/ci-proof.sh desktop.yml LICENSE THIRD_PARTY_NOTICES.txt desktop testdata web extension \
             crates/core crates/core-wasm crates/core-ffi Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh \
-            scripts/build-macos-core.sh scripts/tauri-update-key.mjs scripts/update-key.test.mjs scripts/desktop-check.sh \
+            scripts/build-macos-core.sh scripts/tauri-update-key.mjs scripts/update-key.test.mjs \
             ios/Shared ios/AutoFill ios/UI/Theme.swift ios/Tests
 
   # Tag push: checks the versions and creates the release as a draft with the notes, once, before the systems are
@@ -354,7 +360,7 @@ jobs:
     # A manual run builds without a release. A tag needs the draft: `release` is also skipped when `tested` refuses the
     # tag, and then nothing may be built and signed.
     if: >-
-      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.check == '') ||
       (github.event_name == 'push' && github.ref_type == 'tag' && needs.release.result == 'success'))
     environment: desktop-release
     timeout-minutes: 120
@@ -597,6 +603,7 @@ jobs:
   check:
     name: Install and open (${{ matrix.os }})
     needs: fixed-names
+    if: ${{ !cancelled() && (needs.fixed-names.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.check != '')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -605,6 +612,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write # GitHub shows a draft only to those who may write
+    env:
+      TAG: ${{ inputs.check && format('v{0}', inputs.check) || github.ref_name }}
     defaults:
       run:
         shell: bash
@@ -622,12 +631,13 @@ jobs:
             Windows) files=(--pattern 'PassAuth_*_x64-setup.exe') ;;
             Linux) files=(--pattern 'PassAuth_*_amd64.deb' --pattern 'PassAuth_*_amd64.AppImage' --pattern 'PassAuth-[0-9]*.x86_64.rpm') ;;
           esac
-          gh release download "$GITHUB_REF_NAME" --dir new "${files[@]}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::not a version: $TAG"; exit 1; }
+          gh release download "$TAG" --dir new "${files[@]}"
           gh release download "$(gh release view --json tagName --jq .tagName)" --dir old "${files[@]}"
       - name: What the test needs
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb xdotool dbus-x11
       - name: Install and open
         run: |
-          v="${GITHUB_REF_NAME#v}"
+          v="${TAG#v}"
           scripts/desktop-check.sh new "${v%%-*}" old

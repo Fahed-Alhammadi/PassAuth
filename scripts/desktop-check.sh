@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the desktop installers of a release on this clean computer and opens the app: the version before first, then
-# the new one over it. The app must start, show its window (Windows, Linux) and still be running after a while, and the
-# folder it made must survive the update. For CI only: it installs PassAuth itself, with its real name and data folder.
+# the new one over it. The app must start, show its window and still be running after a while, and its data folder must
+# survive the update. For CI only: it installs PassAuth itself, with its real name and data folder.
 #   scripts/desktop-check.sh <folder with the new files> <X.Y.Z> [<folder with the files of the version before>]
 set -euo pipefail
 
@@ -28,6 +28,22 @@ stays() { # COMMAND...: true for 15 seconds
 
 case "$(uname -s)" in
   Darwin)
+    # The list of windows needs no permission as long as nobody asks for their titles.
+    cat >"${TMPDIR:-/tmp}/window.swift" <<'SWIFT'
+import CoreGraphics
+let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+let mine = all.contains { w in
+    let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
+    return w[kCGWindowOwnerName as String] as? String == CommandLine.arguments[1] && w[kCGWindowLayer as String] as? Int == 0 && (b["Width"] ?? 0) > 400
+}
+print(mine ? "window" : "no window: \(Set(all.compactMap { $0[kCGWindowOwnerName as String] as? String }).sorted())")
+SWIFT
+    swiftc -o "${TMPDIR:-/tmp}/window" "${TMPDIR:-/tmp}/window.swift"
+    has_window() {
+      pgrep -xq passauth-desktop || return 1
+      "${TMPDIR:-/tmp}/window" PassAuth >"${TMPDIR:-/tmp}/window.txt"
+      [ "$(cat "${TMPDIR:-/tmp}/window.txt")" = window ]
+    }
     check() { # FOLDER
       local dmg app=/Applications/PassAuth.app mount
       dmg="$(one "$1" 'PassAuth_*_universal.dmg')"
@@ -43,8 +59,10 @@ case "$(uname -s)" in
       xattr -d com.apple.quarantine "$app"
       shown="$(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
       open "$app"
-      sleep 5
-      stays pgrep -xq passauth-desktop || fail "the app did not stay open"
+      sleep 8
+      stays has_window || fail "the app has no window: $(cat "${TMPDIR:-/tmp}/window.txt" 2>/dev/null || echo "it is not running")"
+      # On a Mac the app makes this folder with the first setting it saves.
+      [ -n "${updated:-}" ] || mkdir -p "$HOME/Library/Application Support/io.passauth.desktop"
       marker "$HOME/Library/Application Support/io.passauth.desktop"
       pkill -x passauth-desktop
       sleep 2
