@@ -15,7 +15,7 @@ final class OverlayWindow {
 
     func attach(to scene: UIWindowScene, model: AppModel) {
         guard window?.windowScene !== scene else { return }
-        let host = UIHostingController(rootView: OverlayContent().environment(model).tint(Color.paAccent))
+        let host = UIHostingController(rootView: OverlayContent().environment(model).tint(Color.paAccentInk))
         host.view.backgroundColor = .clear
         let w = UIWindow(windowScene: scene)
         w.windowLevel = .alert + 1

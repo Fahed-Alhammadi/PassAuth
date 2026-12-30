@@ -112,14 +112,14 @@ extension VaultTab {
                         // Another item starts fresh (revealed fields, open questions).
                         .id(id)
                 } else {
-                    ContentUnavailableView("No item selected", systemImage: "lock.shield", description: Text("Choose an item from the list."))
-                        .background(Color.paBackground.ignoresSafeArea())
+                    ContentUnavailableView("No item selected", systemImage: "lock.shield", description: Text("Choose an item from the list.").foregroundStyle(Color.paMuted))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background { ScreenGround() }
                 }
             }
         }
         .navigationSplitViewStyle(.balanced)
-        // Until the first tab switch the columns start below the tab bar: no white band above them.
-        .background(Color.paBackground.ignoresSafeArea())
+        .modifier(SplitGround())
     }
 }
 
@@ -233,9 +233,9 @@ private struct VaultList: View {
                     ContentUnavailableView {
                         Label("Your vault is empty", systemImage: "lock.shield")
                     } description: {
-                        Text("Save your first login and it's encrypted on this device before it reaches your server.")
+                        Text("Save your first login and it's encrypted on this device before it reaches your server.").paNote()
                     } actions: {
-                        Button("New login") { editing = .new(.login) }.buttonStyle(.borderedProminent)
+                        Button("New login") { editing = .new(.login) }.buttonStyle(.borderedProminent).tint(Color.paAccentFill)
                         Button("Import from another app") { model.openWebVault("/import") }
                             .accessibilityHint("Opens in the browser")
                             .accessibilityIdentifier("vault.import")
@@ -252,10 +252,10 @@ private struct VaultList: View {
                 ContentUnavailableView {
                     Label("Your vault couldn't be loaded", systemImage: "arrow.clockwise.icloud")
                 } description: {
-                    Text(problem)
+                    Text(problem).paNote()
                 } actions: {
                     Button(loading ? "Trying again…" : "Try again", action: loadAgain)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.borderedProminent).tint(Color.paAccentFill)
                         .disabled(loading)
                         .accessibilityIdentifier("vault.tryAgain")
                 }
@@ -283,10 +283,8 @@ private struct VaultList: View {
         .sheet(item: $reviewingCopy) { ServerCopySheet(vault: $0) }
         .sheet(item: $deciding) { OfflineConflictSheet(changeId: $0.id) }
         .navigationTitle(filter.scope == .trash ? "Trash" : "Vault")
-        .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
+        .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 FilterMenu(filter: $filter, sort: $sort)
                 Menu {
@@ -339,9 +337,9 @@ private struct VaultList: View {
                 ForEach(items) { s in row(s, in: title) }
             } header: {
                 HStack {
-                    Text(title)
+                    Text(title).paNote()
                     Spacer()
-                    Text("\(items.count)")
+                    Text("\(items.count)").paNote()
                 }
             }
         }
@@ -364,11 +362,10 @@ private struct VaultList: View {
                 }
             }
         }
-        .textCase(nil)
-        .listRowBackground(selection?.wrappedValue == s.entry.id ? Color.paAccentSoft : Color.paSurface)
+        .paRow(selected: selection?.wrappedValue == s.entry.id)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !trashed, let p = login?.password, !p.isEmpty {
-                Button { model.copy(p, "Password") } label: { Label("Copy password", systemImage: "key") }.tint(Color.paAccent)
+                Button { model.copy(p, "Password") } label: { Label("Copy password", systemImage: "key") }.tint(Color.paAccentFill)
             }
             if !trashed, let u = login?.username, !u.isEmpty {
                 Button { model.copy(u, "Username") } label: { Label("Copy username", systemImage: "person") }.tint(.indigo)
@@ -378,7 +375,7 @@ private struct VaultList: View {
             if trashed {
                 // Not the destructive role: these ask first, the row stays where it is.
                 if canPurge {
-                    Button { askingIn = section; purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Color.paDanger)
+                    Button { askingIn = section; purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Color.paDangerFill)
                 }
                 if canRestore {
                     Button {
@@ -386,10 +383,10 @@ private struct VaultList: View {
                             try await model.repo.restoreItem(s.entry)
                             model.notify("Item restored.")
                         }
-                    } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Color.paOk)
+                    } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Color.Tile.green)
                 }
             } else if canWrite {
-                Button { askingIn = section; trashing = s.entry } label: { Label("Move to trash", systemImage: "trash") }.tint(Color.paDanger)
+                Button { askingIn = section; trashing = s.entry } label: { Label("Move to trash", systemImage: "trash") }.tint(Color.paDangerFill)
                 Button {
                     model.run { try await model.repo.setFavorite(s.entry, !s.item.favorite) }
                 } label: {
@@ -479,7 +476,7 @@ private struct CodeButton: View {
             Button { model.copyTotp(secret) } label: {
                 HStack(spacing: PA.Space.s) {
                     Text(c.code.count == 6 ? "\(c.code.prefix(3)) \(c.code.suffix(3))" : c.code)
-                        .font(.body.monospacedDigit().weight(.semibold)).foregroundStyle(Color.paAccent)
+                        .font(.body.monospacedDigit().weight(.semibold)).foregroundStyle(Color.paAccentInk)
                     TotpRing(remaining: Int(c.remaining), period: Int(c.period), size: 24)
                 }
                 .frame(minHeight: 44)

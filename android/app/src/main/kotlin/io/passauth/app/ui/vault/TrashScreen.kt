@@ -16,7 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -159,7 +159,7 @@ private fun TrashRow(ctx: UiCtx, v: VaultData, e: Entry, first: Boolean, last: B
     val s = ItemSummary.of(e)
     Row(
         Modifier.fillMaxWidth()
-            .cardSegment(first, last, MaterialTheme.colorScheme.surfaceContainer, PassAuthTheme.colors.line, dividerInset = Space.l + 40.dp + Space.m)
+            .cardSegment(first, last, PassAuthTheme.colors, dividerInset = Space.l + 40.dp + Space.m)
             .clickable(role = Role.Button, onClickLabel = "Restore or delete", onClick = onClick)
             .heightIn(min = 64.dp)
             .padding(horizontal = Space.l, vertical = Space.s),

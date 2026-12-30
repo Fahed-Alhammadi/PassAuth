@@ -38,6 +38,9 @@ pub mod code {
     pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
     /// 403: self-registration is closed (or limited to other email domains).
     pub const SIGNUPS_CLOSED: &str = "signups_closed";
+    /// 403: the address is invited, but without email the server can only tell the invited
+    /// person by the link they got, and the request didn't carry its secret.
+    pub const INVITE_LINK_NEEDED: &str = "invite_link_needed";
     /// 409: the request used a vault key that has since been replaced; nothing was written.
     pub const VAULT_KEY_CHANGED: &str = "vault_key_changed";
     /// 409: the caller has no such key replacement under way (`vault/rekey.rs`): never

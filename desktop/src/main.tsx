@@ -15,7 +15,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import init from "@web/wasm/passauth_core";
-import { applyTheme, onThemeChange } from "@web/lib/prefs";
+import { applyTheme, markScrollbars, onThemeChange } from "@web/lib/prefs";
 import { registerDesktop } from "@web/lib/platform";
 import { installOtpLinks } from "./AddCode";
 import { installKeyPageLinks } from "./keylink";
@@ -33,6 +33,7 @@ import { installUpdateChecks } from "./updater";
 // Title bar and native dialogs follow the vault's theme setting.
 onThemeChange((theme) => void getCurrentWindow().setTheme(theme === "system" ? null : theme));
 applyTheme();
+markScrollbars();
 registerDesktop(await hooks());
 installBridge();
 installClosing();

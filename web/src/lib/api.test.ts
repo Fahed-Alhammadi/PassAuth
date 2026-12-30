@@ -29,6 +29,9 @@ describe("error wording", () => {
     expect(friendlyError(err(403, "reauth_required", "reauth_required"))).toBe("Your confirmation expired. Enter your master password again.");
     expect(friendlyError(err(409, "vault_key_changed", "x"))).toBe("Someone replaced this vault's key just now. Try again.");
     expect(friendlyError(err(413, "too_large", "attachments can be at most 1 MB"))).toBe("This is larger than your server allows.");
+    expect(friendlyError(err(403, "invite_link_needed", "x"))).toBe(
+      "Open the link from your invitation to create this account. If you don't have it, ask the server's admin for it.",
+    );
     // Known messages under a generic code.
     expect(friendlyError(err(409, "conflict", "this person has too many invitations waiting; ask them to accept or decline some first"))).toBe(
       "This person has too many invitations waiting. Ask them to accept or decline some, then try again.",

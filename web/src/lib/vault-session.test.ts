@@ -92,6 +92,11 @@ import {
   login,
   logout,
   logoutOnceOpened,
+  onSignInDropped,
+  SIGN_IN_DROPPED,
+  confirmDeviceLogin,
+  getAccount,
+  holdDeviceSignIn,
   onVaultChange,
   reauth,
   register,
@@ -104,6 +109,8 @@ import {
   sync as syncNow,
   unlock,
   usesKeptKey,
+  verifyTwoFactor,
+  ADDRESS_BY_INVITATION,
   OTHER_ADDRESS,
   WRONG_CHANGE_NUMBER,
   confirmEmailChange,
@@ -553,6 +560,204 @@ describe("a lock while a sign-in or unlock is on its way", () => {
   });
 });
 
+describe("a sign-in waiting for its second step", () => {
+  /** Signed in as far as the second step, which the fake server takes with any code. */
+  async function toSecondStep(fresh = true) {
+    if (fresh) await register(EMAIL, "Ada", PASSWORD, false);
+    const before = h.api!;
+    h.api = async (path, opts) => {
+      if (path === "/auth/2fa/verify") {
+        w.calls.push(path);
+        await verifying;
+        if (refuse) throw new ApiError(400, "invalid_code", "invalid code");
+        return { user_id: ACCOUNT, email: EMAIL, access_token: "late", refresh_token: "r", bundle: w.bundle, sealed_key: sealed };
+      }
+      const answer = await before(path, opts);
+      return path === "/auth/login/finish" ? { two_factor_required: true, two_factor_token: "t2", providers: ["totp"] } : answer;
+    };
+    await expect(login(EMAIL, PASSWORD, null)).resolves.toMatchObject({ done: false });
+  }
+  let verifying: Promise<void> = Promise.resolve();
+  /** The code is refused. */
+  let refuse = false;
+  /** What an approving device sealed for this one. */
+  let sealed: string | undefined;
+  beforeEach(() => {
+    verifying = Promise.resolve();
+    refuse = false;
+    sealed = undefined;
+  });
+  /** The same for a sign-in another device approved; returns the code that device shows. */
+  async function approvedToSecondStep(): Promise<string> {
+    await signUp();
+    const key = core.LoginRequestKey.generate();
+    const approval = getAccount()!.approveLoginRequest(key.publicKey(), "r1", key.phrase());
+    await logout();
+    await toSecondStep(false);
+    // The password's sign-in is replaced by the device's.
+    holdDeviceSignIn(key, "r1", EMAIL);
+    sealed = approval.sealed;
+    return approval.code;
+  }
+  /** A lock comes while the server checks the code. */
+  async function lockWhileChecking(): Promise<{ done: Promise<unknown>; told: number }> {
+    let go = () => {};
+    verifying = new Promise<void>((r) => (go = r));
+    let told = 0;
+    const stop = onSignInDropped(() => void told++);
+    const done = verifyTwoFactor("t2", "totp", "123456", false);
+    lock(false);
+    go();
+    await done.catch(() => {});
+    stop();
+    return { done, told };
+  }
+  const nothingWaits = async () => {
+    expect(getState().status).toBe("logged-out");
+    expect(h.tokens).toBeNull();
+    refuse = false;
+    verifying = Promise.resolve();
+    await expect(verifyTwoFactor("t2", "totp", "123456", false)).rejects.toThrow("Sign-in expired");
+    await expect(confirmDeviceLogin("123456")).rejects.toThrow("Sign-in expired");
+  };
+
+  it("another device's approval: the second step, then its code, then the vault", async () => {
+    const code = await approvedToSecondStep();
+    await expect(verifyTwoFactor("t2", "totp", "123456", false)).resolves.toBe("confirm");
+    expect(getState().status).toBe("logged-out");
+    await expect(confirmDeviceLogin(code)).resolves.toMatchObject({ kind: "done" });
+    expect(getState().status).toBe("unlocked");
+  });
+
+  it("another device's approval, locked while the second step is checked: dropped, its session ended, the page told", async () => {
+    await approvedToSecondStep();
+    const { done, told } = await lockWhileChecking();
+    await expect(done).rejects.toThrow(SIGN_IN_DROPPED);
+    expect(told).toBe(1);
+    expect(w.calls.at(-1)).toBe("/auth/logout");
+    await nothingWaits();
+  });
+
+  it.each(["password", "device"])("a %s sign-in locked while a wrong code is checked is dropped too, and the page told", async (kind) => {
+    if (kind === "device") await approvedToSecondStep();
+    else await toSecondStep();
+    refuse = true;
+    const { done, told } = await lockWhileChecking();
+    await expect(done).rejects.toThrow(SIGN_IN_DROPPED);
+    expect(told).toBe(1);
+    await nothingWaits();
+  });
+
+  it("a wrong code without a lock leaves the sign-in waiting for the right one", async () => {
+    await toSecondStep();
+    refuse = true;
+    await expect(verifyTwoFactor("t2", "totp", "111111", false)).rejects.toMatchObject({ code: "invalid_code" });
+    refuse = false;
+    await expect(verifyTwoFactor("t2", "totp", "123456", false)).resolves.toBe("done");
+  });
+
+  it.each(["lock", "sign-out"])("a %s during the password step leaves nothing waiting for the second one", async (what) => {
+    await toSecondStep();
+    const before = h.api!;
+    let go = () => {};
+    const gate = new Promise<void>((r) => (go = r));
+    h.api = async (path, opts) => {
+      if (path === "/auth/login/finish") await gate;
+      return before(path, opts);
+    };
+    lock(false);
+    const done = login(EMAIL, PASSWORD, null);
+    await new Promise((r) => setTimeout(r, 20));
+    if (what === "lock") lock(false);
+    else await logout();
+    go();
+    await expect(done).rejects.toThrow(SIGN_IN_DROPPED);
+    await nothingWaits();
+  });
+
+  it("a lock drops an approval waiting for its code, and ends its session", async () => {
+    const code = await approvedToSecondStep();
+    await verifyTwoFactor("t2", "totp", "123456", false);
+    const told = vi.fn();
+    const stop = onSignInDropped(told);
+    lock(false);
+    stop();
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(w.calls.at(-1)).toBe("/auth/logout");
+    await expect(confirmDeviceLogin(code)).rejects.toThrow("Sign-in expired");
+  });
+
+  it("signing out drops a sign-in waiting for its second step", async () => {
+    await toSecondStep();
+    const free = vi.spyOn(core.MasterKeys.prototype, "free");
+    await logout();
+    expect(free).toHaveBeenCalledTimes(1);
+    free.mockRestore();
+    await nothingWaits();
+  });
+
+  it("signing out drops an approval waiting for its code, and ends its session", async () => {
+    const code = await approvedToSecondStep();
+    await verifyTwoFactor("t2", "totp", "123456", false);
+    w.calls = [];
+    await logout();
+    expect(w.calls).toEqual(["/auth/logout"]);
+    await expect(confirmDeviceLogin(code)).rejects.toThrow("Sign-in expired");
+  });
+
+  it("a lock drops its keys and tells the sign-in page, once", async () => {
+    const free = vi.spyOn(core.MasterKeys.prototype, "free");
+    await toSecondStep();
+    free.mockClear();
+    const told = vi.fn();
+    const stop = onSignInDropped(told);
+    lock(false);
+    lock(false);
+    stop();
+    expect(free).toHaveBeenCalledTimes(1);
+    free.mockRestore();
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(getState().status).toBe("logged-out");
+    await expect(verifyTwoFactor("t2", "totp", "123456", false)).rejects.toThrow("Sign-in expired");
+    // The session the server made for it all the same is signed out again.
+    expect(w.calls.at(-1)).toBe("/auth/logout");
+    expect(h.tokens).toBeNull();
+  });
+
+  it("a lock while its code is being checked: signed in, but locked", async () => {
+    await toSecondStep();
+    let go = () => {};
+    verifying = new Promise<void>((r) => (go = r));
+    const done = verifyTwoFactor("t2", "totp", "123456", false);
+    lock(false);
+    go();
+    await expect(done).resolves.toBe("done");
+    expect(getState().status).toBe("locked");
+    expect(holdsKeys()).toBe(false);
+  });
+
+  it("nobody touching it changes nothing: the code still signs in", async () => {
+    await toSecondStep();
+    await expect(verifyTwoFactor("t2", "totp", "123456", false)).resolves.toBe("done");
+    expect(getState().status).toBe("unlocked");
+  });
+});
+
+describe("signing up from an invitation", () => {
+  it("sends the link's secret with the first request, and no field without one", async () => {
+    const sent: unknown[] = [];
+    const before = h.api!;
+    h.api = (path, opts) => {
+      if (path === "/auth/register/init") sent.push(opts.body);
+      return before(path, opts);
+    };
+    await register(EMAIL, "Ada", PASSWORD, false, "tok-1");
+    w.bundle = null;
+    await register(EMAIL, "Ada", PASSWORD, false);
+    expect(sent).toEqual([{ email: EMAIL, invite_token: "tok-1" }, { email: EMAIL }]);
+  });
+});
+
 describe("a question about the session before", () => {
   it("its late end leaves a new sign-in open", async () => {
     await signUp();
@@ -723,6 +928,16 @@ describe("the account's email address changed", () => {
     failNext("/account/email/confirm");
     await expect(confirmEmailChange(again, "123456")).rejects.toThrow(UnreachableError);
     expect(getState().email).toBe(NEW);
+  });
+
+  it("an address only an invitation allows, on a server without email: says what the admin can do, never to make an account", async () => {
+    await signUp();
+    failNext("/account/email/start", false, new ApiError(403, "invite_link_needed", "x"));
+    await expect(startEmailChange("ada@new.example", PASSWORD, null)).rejects.toThrow(ADDRESS_BY_INVITATION);
+    // Invited between the two steps.
+    const change = await startEmailChange("ada@new.example", PASSWORD, null);
+    failNext("/account/email/confirm", false, new ApiError(403, "invite_link_needed", "x"));
+    await expect(confirmEmailChange(change, "123456")).rejects.toThrow(ADDRESS_BY_INVITATION);
   });
 
   it("an address other than the one typed is never signed", async () => {

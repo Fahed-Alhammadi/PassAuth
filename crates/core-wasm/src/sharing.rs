@@ -36,7 +36,7 @@ export interface ReviewMember { user_id: string; role: string; identity: string;
 /** A trusted-roster member the server no longer lists (confirm by user id). */
 export interface ReviewMissing { user_id: string; role: string; identity: string; pinned_email: string | null }
 /** `rosterReview`'s answer: show it (always when `first`), stop when `blocked`, sign with `digest`. */
-export interface RosterReview { vault_id: string; version: number; first: boolean; blocked: boolean; members: ReviewMember[]; missing: ReviewMissing[]; digest: string }
+export interface RosterReview { vault_id: string; version: number; first: boolean; unconfirmed: boolean; blocked: boolean; members: ReviewMember[]; missing: ReviewMissing[]; digest: string }
 /** "My email address is now `email`, change number `seq`", signed by an account's identity (`signEmail`). */
 export interface EmailStatement { email: string; seq: number; signature: string }
 /** One pinned identity. `moved`: the newest address this identity signed for itself (`pinsNoteEmail`); `email` never changes. */
@@ -48,12 +48,12 @@ export interface KeyPins { version: number; pins: KeyPin[]; epochs?: Record<stri
 /** A shared vault for `pinsGrandfather`: its id and the key id (`VaultKey.keyId`) of the key it has now. */
 export interface GrandfatherCandidate { vault_id: string; key_id: string }
 /** A vault's key: `{key_epoch, key_id}` as `VaultKey.epochPin` gives it; as a pin also the retired key ids (12-byte prefixes), since which roster version the vault is signed, the highest trusted roster version with its hash (always together), the roster version a re-join (after leaving) accepted with the `left_at` of the tombstone it cleared, whether the account held it with its own wrap, and the highest epoch it opened from a v2 (epoch-bound) account wrap (`bound_since`: v1 wraps at or below it are refused). */
-export interface EpochPin { key_epoch: number; key_id: string; retired?: string[]; signed_since?: number | null; roster_version_max?: number | null; roster_hash?: string | null; rejoined_at?: number | null; rejoined_over?: number | null; own?: boolean; bound_since?: number | null }
+export interface EpochPin { key_epoch: number; key_id: string; retired?: string[]; signed_since?: number | null; roster_version_max?: number | null; roster_hash?: string | null; rejoined_at?: number | null; rejoined_over?: number | null; own?: boolean; bound_since?: number | null; signer_confirmed?: boolean; list_signed?: boolean }
 /** A vault row (or, with `invitation: true`, an invitation) for `pinsAdmit` / `pinsObserve` / `pinsAccept`, after its key opened and its share and roster chain were checked (`roster_hash`: `rosterHash` of the trusted roster, required with `roster_version` and only with it). `signed_share` and `paused` are required; unknown fields throw. `chain_hashes` (`{"<version>": rosterHash}` of the trusted roster the chain started from and every newer roster verified now): send it whenever a chain was fetched (also an invitation's from version 1); the pinned highest roster must be in it with its hash, else `roster_forked`. `bound_wrap`: the row's `account` wrap was v2 (`accountWrapIsBound`) and opened (only for `account` rows). */
-export interface VaultObservation { vault_id: string; key_kind: "account" | "sealed"; key: EpochPin | null; roster_version: number | null; roster_hash?: string | null; chain_hashes?: Record<string, string> | null; signed_share: boolean; paused: boolean; invitation?: boolean; bound_wrap?: boolean }
+export interface VaultObservation { vault_id: string; key_kind: "account" | "sealed"; key: EpochPin | null; roster_version: number | null; roster_hash?: string | null; chain_hashes?: Record<string, string> | null; signed_share: boolean; paused: boolean; invitation?: boolean; bound_wrap?: boolean; roster_by_me?: boolean }
 /** `pinsAdmit`'s verdict (`ok.pin`: write what it says to pin; `consent.replaced`: a new key on a vault never seen signed, unsigned or signed by anyone; `consent.own`: the account held this vault with its own key wrap: warn that a personal vault now comes as one someone else sealed; `consent.first_signed`: signed for the first time (the signer becomes the vault's first trusted signer only with the user's OK); `consent.held`: an invitation with a newer signed key for a vault the account holds; `consent.declinable`: Decline may be offered (`pinsDecline`), else "Not now"). Accepting a consent = `pinsAccept` with the same observation. */
 export type Admission =
-  | { status: "ok"; epoch: "new" | "same" | "newer"; trust: "own" | "signed" | "unsigned"; pin: boolean }
+  | { status: "ok"; epoch: "new" | "same" | "newer"; trust: "own" | "signed" | "unsigned"; pin: boolean; hold_signer?: boolean }
   | { status: "consent"; rejoin: boolean; replaced: boolean; own: boolean; first_signed: boolean; held: boolean; declinable: boolean }
   | { status: "refused"; reason: "missing_epoch" | "paused" | "left" | "older" | "conflict" | "downgraded" | "roster_forked" | "own_vault" | "held" };
 /** `pinsObserve`'s answer: the verdict and the key pins with it applied (`changed`: write them). */
@@ -529,6 +529,18 @@ pub fn roster_signer_role(
     let roster_json = string(roster_json)?;
     let signer: PublicIdentity = from_js(signer)?;
     roster(&roster_json)?.signer_role(&signer).map_err(js_err)
+}
+
+/// Whether `identity` (this account's own, opened on this device) signed a trusted roster:
+/// `roster_by_me` of an own vault's observation. False for a legacy identity.
+#[wasm_bindgen(js_name = rosterSignedBy)]
+pub fn roster_signed_by(
+    #[wasm_bindgen(js_name = "rosterJson", unchecked_param_type = "string")] roster_json: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "PublicIdentity")] identity: JsValue,
+) -> R<bool> {
+    let roster_json = string(roster_json)?;
+    let identity: PublicIdentity = from_js(identity)?;
+    roster(&roster_json)?.signed_by(&identity).map_err(js_err)
 }
 
 /// The review of the next roster of `vaultId` that `signer` (this account's

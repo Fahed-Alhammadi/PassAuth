@@ -118,7 +118,7 @@ struct EditView: View {
                 if item.card != nil { cardSection }
                 if item.identity != nil { identitySection }
                 if item.sshKey != nil {
-                    Section("SSH key") {
+                    TitledSection("SSH key") {
                         PrivateKeyInput(text: b(\.sshKey!.privateKey))
                         LabeledInput(label: "Public key", text: b(\.sshKey!.publicKey), mono: true, autocap: .never, multiline: true)
                         LabeledInput(label: "Fingerprint", text: b(\.sshKey!.fingerprint), mono: true, autocap: .never)
@@ -126,7 +126,7 @@ struct EditView: View {
                     .paRow()
                 }
                 fieldsSection
-                Section("Other") {
+                TitledSection("Other") {
                     LabeledInput(label: "Notes", text: b(\.notes), multiline: true)
                     HStack(alignment: .bottom) {
                         LabeledInput(label: "Folder", text: Binding(get: { item.folder ?? "" }, set: { item.folder = $0.isEmpty ? nil : $0 }))
@@ -151,7 +151,6 @@ struct EditView: View {
             .paList()
             .navigationTitle(entry != nil ? "Edit \(label)" : "New \(label)")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { if item != original { confirmDiscard = true } else { dismiss() } }
@@ -214,7 +213,7 @@ struct EditView: View {
 
     @ViewBuilder
     private var loginSections: some View {
-        Section("Login credentials") {
+        TitledSection("Login credentials") {
             // No username/password content types: they make this editor look like a sign-in form,
             // and iOS then offers to save the login in Apple's Passwords after every save here.
             LabeledInput(label: "Username", text: b(\.login!.username), keyboard: .emailAddress, content: nil, autocap: .never, identifier: "edit.username")
@@ -225,7 +224,7 @@ struct EditView: View {
             TotpField(value: totp)
         }
         .paRow()
-        Section("Websites") {
+        TitledSection("Websites") {
             ForEach(Array((item.login?.urls ?? []).indices), id: \.self) { n in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .bottom) {
@@ -263,7 +262,7 @@ struct EditView: View {
     }
 
     private var passkeysSection: some View {
-        Section("Passkeys") {
+        TitledSection("Passkeys") {
             ForEach(item.login?.passkeys ?? [], id: \.credentialId) { p in
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -289,7 +288,7 @@ struct EditView: View {
     }
 
     private var cardSection: some View {
-        Section("Card details") {
+        TitledSection("Card details") {
             LabeledInput(label: "Cardholder name", text: b(\.card!.cardholderName), content: .name)
             LabeledInput(label: "Card number", text: Binding(get: { item.card?.number ?? "" }, set: { item.card?.number = $0.filter { $0.isNumber || $0 == " " } }),
                          mono: true, keyboard: .numberPad, content: .creditCardNumber)
@@ -304,7 +303,7 @@ struct EditView: View {
     }
 
     private var identitySection: some View {
-        Section("Personal details") {
+        TitledSection("Personal details") {
             LabeledInput(label: "Title", text: b(\.identity!.title))
             HStack(spacing: 12) {
                 LabeledInput(label: "First name", text: b(\.identity!.firstName), content: .givenName)
@@ -333,7 +332,7 @@ struct EditView: View {
     }
 
     private var fieldsSection: some View {
-        Section("Custom fields") {
+        TitledSection("Custom fields") {
             ForEach(Array(item.fields.indices), id: \.self) { n in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .bottom) {

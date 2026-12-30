@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { ItemAttachments, NewItemFiles } from "../components/Attachments";
 import { BulkDialog, FolderDialog, itemsText, MoveToFolderDialog, MoveToVaultDialog } from "../components/BulkItems";
@@ -129,6 +129,11 @@ export function VaultPage() {
   const fromHealth = (useLocation().state as Partial<HealthLinkState> | null)?.from === "/health";
   const close = () => nav(fromHealth ? "/health" : filterPath(filter));
   const showing = usePaneFocus(itemId);
+  // Every item opens at its top, however far the one before was scrolled.
+  const pane = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (pane.current) pane.current.scrollTop = 0;
+  }, [itemId]);
 
   const { vaults } = useVault();
   const targets = useMoveTargets();
@@ -400,7 +405,7 @@ export function VaultPage() {
         )}
       </section>
 
-      <section className="detail-pane" aria-label="Item details">
+      <section className="detail-pane" aria-label="Item details" ref={pane}>
         {drafted ? (
           <Editor
             key={`draft-${drafted.seq}`}
@@ -1193,7 +1198,7 @@ function Editor({
           const v = writable.find((x) => x.id === id);
           return v ? vaultNote(v, entry?.vaultId) : null;
         }}
-        startsDirty={!!prefill}
+        startsDirty={!!prefill || files.length > 0}
         focusName
         onDirtyChange={setEditorDirty}
         onCancel={() => askLeave(() => finish(entry?.id))}

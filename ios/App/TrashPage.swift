@@ -23,21 +23,20 @@ struct TrashPage: View {
                 ForEach(trash) { s in row(s, v) }
             } footer: {
                 if !trash.isEmpty {
-                    Text(TrashText.rule(model.repo.trashDays)).accessibilityIdentifier("trash.rule")
+                    Text(TrashText.rule(model.repo.trashDays)).paNote().accessibilityIdentifier("trash.rule")
                 }
             }
             .paRow()
         }
         .overlay {
             if trash.isEmpty {
-                ContentUnavailableView("The trash is empty", systemImage: "trash", description: Text("Items you move to the trash are listed here."))
+                ContentUnavailableView("The trash is empty", systemImage: "trash", description: Text("Items you move to the trash are listed here.").foregroundStyle(Color.paMuted))
             }
         }
         .listStyle(.insetGrouped)
         .paList()
         .navigationTitle("Trash")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .sheet(item: $editing) { EditSheet(target: $0) { _ in } }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -91,10 +90,10 @@ struct TrashPage: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if canPurge {
-                Button { purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Color.paDanger)
+                Button { purging = s.entry } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Color.paDangerFill)
             }
             if canRestore {
-                Button { restore(s.entry) } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Color.paOk)
+                Button { restore(s.entry) } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Color.Tile.green)
             }
         }
         .contextMenu {

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="paper">#F2F2F7</color>
+    <color name="paper">#EAF1FC</color>
     <color name="launcher_background_top">#FFFFFF</color>
     <color name="launcher_background_bottom">#DBE8FF</color>
     <style name="Theme.PassAuth" parent="android:Theme.Material.Light.NoActionBar">

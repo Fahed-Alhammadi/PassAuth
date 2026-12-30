@@ -1774,6 +1774,9 @@ class VaultRepository(
 
     @Volatile private var fetching: Fetching? = null
 
+    /** Whether the newest sync showed the server's answer (false while one is under way; under [mutex]): a failure told late doesn't undo it ([backgroundSync]). */
+    private var lastSyncWorked = false
+
     /**
      * Sync the active account with the request made outside [mutex]: while the server doesn't answer, saves and
      * locking go on. The answer is used only for the same unlocked account and only while the copy it was asked for is
@@ -1790,6 +1793,7 @@ class VaultRepository(
                 if (session == null || !isOpen(id) || (ifMissing && _vault.value != null)) return
                 request = Fetching(id)
                 fetching = request
+                lastSyncWorked = false
                 before = itemWrites
                 Triple(id, session, copy?.takeIf { it.first == id }?.second)
             }
@@ -2005,6 +2009,7 @@ class VaultRepository(
 
     /** The server's [answer] checked, shown and stored, or what is shown when there is none ([syncLocked]). */
     private suspend fun useAnswer(id: String, session: Session, answer: Result<SyncSnapshot>, fallbackToCache: Boolean, upkeep: Boolean) {
+        lastSyncWorked = false
         // The server couldn't be asked, or its answer couldn't be checked: the copy on this phone, when asked for.
         suspend fun unreached(e: Exception) {
             val cached = if (fallbackToCache) readSnapshot(id) else null
@@ -2046,6 +2051,8 @@ class VaultRepository(
         if (upkeep) manifestUpkeep(id, session, shown.serverTime, shown.trashDays)
         // The checks of this sync passed: what waits on this phone is sent.
         if (sessions[id] === session) afterCheckedSync(id)
+        // Last: a failure in the steps above still counts as one.
+        lastSyncWorked = true
     }
 
     /** The copy a locked background refresh left beside the checked one didn't pass with the keys ([Manifests.adoptable]): it is dropped. */
@@ -2120,7 +2127,8 @@ class VaultRepository(
             throw e
         } catch (e: Exception) {
             mutex.withLock {
-                if (sessions[id] === session && activeId() == id) _vault.value = _vault.value?.copy(offline = true, syncProblem = problemOf(e))
+                // Not when a newer sync got through before this lock was free: "offline" would then stay, and keep back what waits to be sent.
+                if (sessions[id] === session && activeId() == id && !lastSyncWorked) _vault.value = _vault.value?.copy(offline = true, syncProblem = problemOf(e))
             }
         }
     }
@@ -2704,6 +2712,7 @@ class VaultRepository(
             } catch (e: ManifestLogUnavailable) {
                 throw e.cause as? Exception ?: e
             }
+            lastSyncWorked = true
             if (sessions[id] !== session || activeId() != id) throw UserException("Your vault is locked.")
             // Resolved by this sync (or the vault is gone): nothing to accept.
             if (manifestStates[vaultId] != ManifestState.Unresolved) return@withLock

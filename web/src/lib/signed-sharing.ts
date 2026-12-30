@@ -22,6 +22,7 @@ import { server } from "./server";
 import {
   ACCOUNT_MISMATCH,
   ASK_OWNER_TO_SIGN,
+  AUTOMATIC_NEEDS_CONFIRMATION,
   AUTOMATIC_NEEDS_REVIEW,
   MEMORY_UNREADABLE,
   STILL_CHECKING,
@@ -1422,6 +1423,8 @@ async function verifyVault(s: Session, row: SignedVaultRow): Promise<RowResult> 
     }
   }
   let rosterVersion: number | null = null;
+  // An own vault's list with somebody else's signature vouches for no key they seal to me later, until I sign or agree.
+  let rosterByMe = false;
   let current: core.EpochPin;
   try {
     if (trusted) {
@@ -1430,6 +1433,7 @@ async function verifyVault(s: Session, row: SignedVaultRow): Promise<RowResult> 
       // The roster lists me with my row's role (paused: my signing identity isn't known, so this is left to the key checks).
       if (!paused && core.rosterMemberRole(trusted, s.me) !== row.role) return { verdict: refuse() };
       rosterVersion = n.version;
+      rosterByMe = kind === "account" && !paused && core.rosterSignedBy(trusted, s.me);
     }
     current = key.epochPin(row.id, epoch);
   } catch {
@@ -1469,6 +1473,7 @@ async function verifyVault(s: Session, row: SignedVaultRow): Promise<RowResult> 
       signed_share: signedShare,
       paused,
       ...(boundWrap ? { bound_wrap: true } : {}),
+      ...(rosterByMe ? { roster_by_me: true } : {}),
     });
   } catch {
     return { verdict: refuse() };
@@ -1506,7 +1511,8 @@ async function verifyVault(s: Session, row: SignedVaultRow): Promise<RowResult> 
   if (s.broken) return { verdict: { status: "ok", trust, rosterSeq: rosterVersion ?? 0 }, roster: trusted, epoch };
   try {
     if (observed.changed) setPins(s, observed.pins);
-    if (signer && share) pinSigner(s, signer, signer.email);
+    // Not somebody new who signed my own vault's list without my OK: the question about their first new key says so.
+    if (signer && share && !(a.hold_signer && signer.pin === "new")) pinSigner(s, signer, signer.email);
   } catch {
     return { verdict: refuse() };
   }
@@ -1918,6 +1924,8 @@ export interface ReviewView {
   digest: string;
   /** No trusted roster yet: the version-1 review. */
   first: boolean;
+  /** My own vault, whose list somebody else signed and I never confirmed: every member is shown as for `first`. */
+  unconfirmed: boolean;
   version: number;
   members: {
     userId: string;
@@ -1939,7 +1947,7 @@ export interface ReviewView {
 /** The change needs the user to look at the members first (or again: the list changed since). */
 export class ReviewNeededError extends Error {
   constructor(public review: ReviewView) {
-    super(review.first ? "Check the members before this vault is signed." : "Some people are no longer in this vault. Confirm to continue without them.");
+    super(review.first || review.unconfirmed ? "Check the members before this vault is signed." : "Some people are no longer in this vault. Confirm to continue without them.");
   }
 }
 
@@ -2040,8 +2048,10 @@ export function planChange(input: ChangeInput): ChangePlan {
   }
   const missing = review.missing.filter((m) => m.user_id !== input.removed);
   const others = review.members.some((m) => !m.is_self);
-  if (review.first && others && input.automatic) throw new Error(AUTOMATIC_NEEDS_REVIEW);
-  const ask = (review.first && others) || missing.length > 0 || !!input.always;
+  // Also before my first signature on my own vault's list that somebody else signed: it vouches for everyone on it.
+  const full = (review.first || review.unconfirmed) && others;
+  if (full && input.automatic) throw new Error(review.first ? AUTOMATIC_NEEDS_REVIEW : AUTOMATIC_NEEDS_CONFIRMATION);
+  const ask = full || missing.length > 0 || !!input.always;
   const ok = !!input.confirmed && input.confirmed.digest === review.digest && missing.every((m) => input.confirmed!.missing.includes(m.user_id));
   if (ask && !ok) throw new ReviewNeededError(reviewView(review, missing, names));
   const emails: Record<string, string> = {};
@@ -2057,6 +2067,7 @@ function reviewView(review: core.RosterReview, missing: core.ReviewMissing[], na
     vaultId: review.vault_id,
     digest: review.digest,
     first: review.first,
+    unconfirmed: review.unconfirmed,
     version: review.version,
     members: review.members.map((m) => {
       const pinned = emailText(m.pinned_email);

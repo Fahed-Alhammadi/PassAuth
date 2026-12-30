@@ -8,7 +8,7 @@
  */
 import { useState } from "react";
 import { Link } from "react-router";
-import { FIRST_SIGNED, NOT_YET_SIGNED, cleanText, emailConflictText, listedAs, signedByText, type PublicIdentity } from "../lib/signing";
+import { FIRST_SIGNED, NOT_YET_SIGNED, OTHERS_SIGNED, cleanText, emailConflictText, listedAs, signedByText, type PublicIdentity } from "../lib/signing";
 import { emailText, type KeyChange, type ReviewView, type SignerView, type VaultTrust } from "../lib/signed-sharing";
 import { personState, trustPerson, useVault, type Confirmation } from "../lib/vault";
 import { ConfirmDialog, Icon, toast } from "./ui";
@@ -224,7 +224,7 @@ export function ReviewDialog({
   return (
     <ConfirmDialog
       title={title}
-      subtitle={review.first ? "Check every member" : "Some people are no longer in this vault"}
+      subtitle={review.first || review.unconfirmed ? "Check every member" : "Some people are no longer in this vault"}
       icon="shield"
       danger={false}
       action={action}
@@ -239,9 +239,9 @@ export function ReviewDialog({
       }
       onClose={onClose}
     >
-      {review.first && (
+      {(review.first || review.unconfirmed) && (
         <div className="alert alert-warn small" role="note">
-          {FIRST_SIGNED} Your signature vouches that the vault's key goes to exactly these people with these roles. Don't continue if a fingerprint doesn't
+          {review.first ? FIRST_SIGNED : OTHERS_SIGNED} Your signature vouches that the vault's key goes to exactly these people with these roles. Don't continue if a fingerprint doesn't
           match.
         </div>
       )}

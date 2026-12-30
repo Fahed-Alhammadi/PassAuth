@@ -1,6 +1,4 @@
-• When an emergency contact asks for access to your vault, you now see it above your items and can answer at once.
-• On iPad, your list and the open item are side by side, with keyboard shortcuts.
-• An edit you didn't finish comes back after PassAuth locks, for 10 minutes.
-• Open attached files inside the app, and see your Secret Key or save your Emergency Kit again under Account security.
-• Filter logins with verification codes, sort your list, and empty the trash at once.
+• PassAuth has a new look: clear panels on a soft field of colour, in light and dark. If you turned on Reduce Transparency or Increase Contrast, the panels are solid.
+• If someone else was the first to sign the member list of a vault you own, PassAuth shows you every member to check before you sign.
+• When you confirm an emergency contact, the fingerprint to compare comes first.
 Bug fixes and performance improvements.

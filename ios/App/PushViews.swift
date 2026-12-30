@@ -34,9 +34,9 @@ struct PushSettingsSection: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text(footer(push.permission))
+                Text(footer(push.permission)).paNote()
                 if offered == false {
-                    Text("Your PassAuth server doesn't send these notifications: it needs a newer server version, or its administrator turned them off.")
+                    Text("Your PassAuth server doesn't send these notifications: it needs a newer server version, or its administrator turned them off.").paNote()
                         .accessibilityIdentifier("push.serverOff")
                 }
             }

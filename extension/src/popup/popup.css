@@ -15,7 +15,6 @@
 :root { --text-caption: 0.8125rem; --text-body: 0.9375rem; --text-title: 1.0625rem; --text-page: 1.25rem; --text-auth: 1.75rem; }
 html, body { width: 380px; margin: 0; }
 html.popout, html.popout body { width: 100%; }
-body { background: var(--paper); }
 /*
  * Chrome sizes a toolbar popup to its content (at most 600 px tall), so the content's own height must not depend on
  * the viewport: #root asks for the full 600 px (every screen, so unlocking doesn't resize the popup), and .pop shrinks
@@ -33,12 +32,14 @@ dialog.modal .btn-icon { min-width: 36px; min-height: 36px; }
 dialog.modal .input, dialog.modal .select { min-height: var(--control-h); }
 
 /* ------------------------------------------------------------ page frame */
-.pg-head { flex: none; display: flex; align-items: center; gap: var(--space-2); min-height: 56px; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4); border-bottom: 1px solid var(--line); background: var(--paper); }
+.pg-head { flex: none; display: flex; align-items: center; gap: var(--space-2); min-height: 56px; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4); border-bottom: 1px solid var(--line); background: var(--bar); }
+/* With the search row under it: one bar. */
+.pg-head:has(+ .pg-body > .search-bar) { border-bottom-color: transparent; }
 .pg-head h1 { font-size: var(--text-page); letter-spacing: -0.01em; margin-left: var(--space-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pg-head > .btn-icon:first-child { margin-left: calc(-1 * var(--space-2)); }
 .pg-head > svg[role="img"] { flex: none; }
 .pg-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
-.pg-foot { flex: none; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--line); background: var(--paper); }
+.pg-foot { flex: none; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--line); background: var(--surface); }
 .pg-foot .btn:not(.btn-icon) { min-width: 88px; }
 
 /* Outlined: the list's one filled button is a row's Fill. */
@@ -60,7 +61,7 @@ dialog.modal .input, dialog.modal .select { min-height: var(--control-h); }
 
 /* --------------------------------------------------------------- menus */
 .menu-wrap { position: relative; display: inline-flex; }
-.menu { position: absolute; right: 0; top: calc(100% + var(--space-1)); z-index: 20; min-width: 216px; padding: var(--space-1); display: grid; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-m); box-shadow: var(--shadow); animation: menu-in var(--dur-fast) var(--ease-out); transform-origin: top right; }
+.menu { position: absolute; right: 0; top: calc(100% + var(--space-1)); z-index: 20; min-width: 216px; padding: var(--space-1); display: grid; background: var(--solid); border: 1px solid var(--line); border-radius: var(--radius-m); box-shadow: var(--shadow); animation: menu-in var(--dur-fast) var(--ease-out); transform-origin: top right; }
 .menu.up { top: auto; bottom: calc(100% + var(--space-1)); transform-origin: bottom right; }
 @keyframes menu-in { from { opacity: 0; transform: scale(0.97); } }
 .menu button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-3); min-height: 36px; padding: 6px var(--space-3); border-radius: var(--radius-s); cursor: pointer; color: var(--ink); }
@@ -79,8 +80,8 @@ dialog.modal .input, dialog.modal .select { min-height: var(--control-h); }
 .avatar-sm { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); color: var(--ink-2); font-size: var(--text-caption); font-weight: 600; }
 
 /* -------------------------------------------------------------- search */
-.search-bar { display: flex; gap: var(--space-2); align-items: center; position: sticky; top: calc(-1 * var(--space-4)); z-index: 5; margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0; padding: var(--space-4) var(--space-4) var(--space-1); background: var(--paper); }
-.search { flex: 1; display: flex; align-items: center; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-1) 0 var(--space-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-s); color: var(--ink-3); }
+.search-bar { display: flex; gap: var(--space-2); align-items: center; position: sticky; top: calc(-1 * var(--space-4)); z-index: 5; margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0; padding: var(--space-1) var(--space-4) var(--space-3); border-bottom: 1px solid var(--line); background: var(--bar); }
+.search { flex: 1; display: flex; align-items: center; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-1) 0 var(--space-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 999px; color: var(--ink-3); }
 .search:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
 .search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--ink); font: inherit; outline: none; }
 .search input::placeholder { color: var(--ink-3); opacity: 1; }
@@ -139,9 +140,9 @@ dialog.modal .input, dialog.modal .select { min-height: var(--control-h); }
 .item-row:hover { background: var(--surface-2); }
 /* The letter tile is surface-2 too: on a hovered row it keeps its shape. */
 .item-row:hover .avatar:not(.has-img) { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
-.item-row:first-child:hover { border-radius: 11px 11px 0 0; }
-.item-row:last-child:hover { border-radius: 0 0 11px 11px; }
-.item-row:only-child:hover { border-radius: 11px; }
+.item-row:first-child:hover { border-radius: 15px 15px 0 0; }
+.item-row:last-child:hover { border-radius: 0 0 15px 15px; }
+.item-row:only-child:hover { border-radius: 15px; }
 .item-row .main { all: unset; flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-3); min-height: 48px; padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); border-radius: var(--radius-s); cursor: pointer; }
 .item-row .main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 /* One column that may shrink below the name's width, so a long name ends in "…" instead of running under the actions. */
@@ -163,7 +164,7 @@ dialog.modal .input, dialog.modal .select { min-height: var(--control-h); }
 .item-row.other-row .title { color: var(--ink-2); }
 .item-row.other-row .sub.wrap { white-space: normal; }
 .btn-fill { height: 32px; padding: 0 var(--space-3); font-size: var(--text-caption); font-weight: 600; background: var(--accent-soft); border-color: transparent; color: var(--accent-ink); }
-.btn-fill:hover { background: var(--accent-fill); color: var(--on-accent); }
+.btn-fill:hover { background: var(--gloss) var(--accent-fill); color: var(--on-accent); }
 
 /* item page */
 .item-head { padding: var(--space-4); display: grid; gap: var(--space-3); }
@@ -216,7 +217,7 @@ dialog.modal .input, dialog.modal .select { min-height: var(--control-h); }
 @keyframes note-in { from { opacity: 0; transform: translateY(4px); } }
 
 /* ------------------------------------------------------------- tab bar */
-.pop .tabbar { position: static; flex: none; display: flex; border-top: 1px solid var(--line); background: var(--paper); padding: var(--space-2) var(--space-1); box-shadow: none; }
+.pop .tabbar { position: static; flex: none; display: flex; border-top: 1px solid var(--line); background: var(--surface); padding: var(--space-2) var(--space-1); box-shadow: none; }
 .pop .tabbar button { flex: 1; min-height: 0; border: 0; background: none; color: var(--ink-3); cursor: pointer; display: grid; justify-items: center; gap: var(--space-1); font: inherit; font-size: var(--text-caption); font-weight: 500; padding: 0; }
 .pop .tabbar .ic { display: grid; place-items: center; width: 56px; height: 28px; border-radius: 999px; transition: background-color var(--dur-fast) var(--ease-out); }
 .pop .tabbar button:hover .ic { background: var(--surface-2); }
@@ -264,10 +265,10 @@ html.welcome-page #root { min-height: 100vh; }
 
 /* ----------------------------------------------------------- generator */
 .gen { padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
-.gen .segmented { display: flex; gap: var(--space-1); padding: var(--space-1); background: var(--surface-2); border-radius: var(--radius-s); }
-.gen .segmented button { flex: 1; border: 0; background: none; color: var(--ink-2); border-radius: 4px; height: 32px; font: inherit; font-weight: 500; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
-.gen .segmented button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
-.gen-out { display: block; font-family: var(--mono); font-variant-ligatures: none; font-size: var(--text-title); line-height: 1.4; padding: var(--space-3) var(--space-4); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-s); word-break: break-all; min-height: 72px; }
+.gen .segmented { display: flex; gap: var(--space-1); padding: var(--space-1); background: var(--surface-2); border-radius: 999px; }
+.gen .segmented button { flex: 1; border: 0; background: none; color: var(--ink-2); border-radius: 999px; height: 32px; font: inherit; font-weight: 500; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.gen .segmented button[aria-pressed="true"] { background: var(--selected); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+.gen-out { display: block; font-family: var(--mono); font-variant-ligatures: none; font-size: var(--text-title); line-height: 1.4; padding: var(--space-3) var(--space-4); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-s); word-break: break-all; min-height: 72px; }
 .gen hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 0; }
 .gen .check-grid { grid-template-columns: 1fr; gap: var(--space-2); }
 
@@ -277,7 +278,7 @@ html.welcome-page #root { min-height: 100vh; }
 .ch-digit { color: var(--accent-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .ch-symbol { color: var(--danger); background: var(--surface-2); border-radius: 2px; box-shadow: inset 0 0 0 1px var(--line); }
 .large-type { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: var(--space-1); }
-.large-type li { display: grid; justify-items: center; padding: var(--space-1) 0; border-radius: var(--radius-s); background: var(--paper); border: 1px solid var(--line); }
+.large-type li { display: grid; justify-items: center; padding: var(--space-1) 0; border-radius: var(--radius-s); background: var(--surface-2); border: 1px solid var(--line); }
 .large-type .glyph { font-family: var(--mono); font-variant-ligatures: none; font-size: 1.75rem; line-height: 1.2; }
 .large-type .num { font-size: 0.75rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .large-type li.ch-digit { text-decoration: none; }
@@ -289,7 +290,7 @@ html.welcome-page #root { min-height: 100vh; }
 .pop-editor .detail > .row-between:first-child { display: none; } /* the page header has the title */
 .pop-editor .row { flex-wrap: wrap; }
 .pop-editor .row > .field { flex: 1 1 140px; min-width: 0; }
-.pop-editor .toolbar { position: sticky; bottom: calc(-1 * var(--space-4)); z-index: 2; margin: 0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4); background: var(--paper); border-top: 1px solid var(--line); display: flex; gap: var(--space-2); }
+.pop-editor .toolbar { position: sticky; bottom: calc(-1 * var(--space-4)); z-index: 2; margin: 0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4); background: var(--bar); border-top: 1px solid var(--line); display: flex; gap: var(--space-2); }
 .pop-editor .toolbar .btn { flex: 1; justify-content: center; }
 
 /* --------------------------------------------- lock screen, sign-in and setup */
@@ -358,7 +359,7 @@ html.sheet-window:not(.fitted) { overflow: hidden; }
 .pop-countdown .countdown { font-variant-numeric: tabular-nums; }
 /* The passkey window: "Click again" for an accept that came too soon after it appeared, over the sheet's bottom edge. */
 .sheet-window form.sheet { position: relative; }
-.again-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); margin: 0; padding: 4px 12px; border-radius: 999px; background: var(--ink); color: var(--surface); font-size: var(--text-caption); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 120ms; }
+.again-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); margin: 0; padding: 4px 12px; border-radius: 999px; background: var(--ink); color: var(--paper); font-size: var(--text-caption); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 120ms; }
 .again-hint.show { opacity: 1; }
 /* An item's files: a thin bar while one downloads. */
 .file-progress { display: block; height: 3px; margin-top: var(--space-1); border-radius: 2px; background: var(--surface-2); overflow: hidden; }

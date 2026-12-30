@@ -168,7 +168,6 @@ struct HealthView: View {
         }
         .navigationTitle("Password health")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .task { await model.health.loadAvailability() }
         .sheet(item: $editing) { target in
             EditSheet(target: target) { _ in }
@@ -196,9 +195,9 @@ struct HealthView: View {
                 ContentUnavailableView {
                     Label("No passwords to check yet", systemImage: "checkmark.shield")
                 } description: {
-                    Text("When your logins have passwords, this page shows which ones are weak, reused or exposed in a data breach.")
+                    Text("When your logins have passwords, this page shows which ones are weak, reused or exposed in a data breach.").paNote()
                 } actions: {
-                    Button("Add a login") { editing = .new(.login) }.buttonStyle(.borderedProminent)
+                    Button("Add a login") { editing = .new(.login) }.buttonStyle(.borderedProminent).tint(Color.paAccentFill)
                     Button("Import from another app") { model.openWebVault("/import") }
                 }
                 .listRowBackground(Color.clear)
@@ -344,7 +343,7 @@ struct HealthView: View {
             Section {
                 ForEach(group.sorted(by: byName)) { e in row(v, e) }
             } header: {
-                Text("Same password in \(HealthText.count(group.count, "login", "logins"))")
+                Text("Same password in \(HealthText.count(group.count, "login", "logins"))").paNote()
                     .textCase(nil)
                     .accessibilityAddTraits(.isHeader)
             }
@@ -371,7 +370,7 @@ struct HealthView: View {
     private func header(_ title: String, badge: String?, tone: Stat.Tone?) -> some View {
         let color = tone?.color ?? Color.paMuted
         return HStack(spacing: 8) {
-            Text(title).accessibilityAddTraits(.isHeader)
+            Text(title).paNote().accessibilityAddTraits(.isHeader)
             if let badge {
                 Text(badge)
                     .font(.caption.weight(.semibold))

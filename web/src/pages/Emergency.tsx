@@ -374,14 +374,7 @@ function ContactRow({
             Confirming lets {who} ask for access later: a key to your personal vaults is locked so that only their account can open it. First make sure it's
             really their account.
           </p>
-          <div className="alert alert-warn small" role="note">
-            {confirmMeaning(who, g.v1Exposed)}
-          </div>
-          {noEmail && (
-            <div className="alert alert-warn small" role="note">
-              {NO_EMAIL_OWNER}
-            </div>
-          )}
+          {/* Before the warnings: on a small screen they would push it out of sight, above the button. */}
           {fp ? (
             <div className="field">
               <span>{who}'s key fingerprint</span>
@@ -394,6 +387,14 @@ function ContactRow({
           ) : (
             <div className="alert alert-error small" role="note">
               PassAuth can't show {who}'s fingerprint, so their account can't be checked and they can't be confirmed. Remove them, then add them again.
+            </div>
+          )}
+          <div className="alert alert-warn small" role="note">
+            {confirmMeaning(who, g.v1Exposed)}
+          </div>
+          {noEmail && (
+            <div className="alert alert-warn small" role="note">
+              {NO_EMAIL_OWNER}
             </div>
           )}
         </ConfirmDialog>
@@ -701,6 +702,11 @@ function TrustingRow({ grant: g, enabled, noEmail, reload }: { grant: Grant; ena
  */
 export function EmergencyVaultPage() {
   const { id = "" } = useParams();
+  // Another person's vaults (the browser's Back) start from an empty page.
+  return <EmergencyVault key={id} id={id} />;
+}
+
+function EmergencyVault({ id }: { id: string }) {
   const [view, setView] = useState<GrantorVault | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");

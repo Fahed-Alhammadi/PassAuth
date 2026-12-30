@@ -55,7 +55,7 @@ struct ChangePasswordPage: View {
                     LabeledInput(label: "Secret Key", text: $typedKey, mono: true, autocap: .characters, identifier: "pw.secretKey")
                 }
             } header: {
-                Text("Current")
+                Text("Current").paNote()
             }
             .paRow()
             Section {
@@ -64,10 +64,10 @@ struct ChangePasswordPage: View {
                 StrengthMeter(password: newPassword, scale: .masterPassword)
                 SecretInput(label: "Confirm new master password", text: $confirm, mono: false, content: .newPassword, identifier: "pw.confirm")
             } header: {
-                Text("New")
+                Text("New").paNote()
             } footer: {
                 Text("At least \(minLength) characters. A few unrelated words are easy to remember and hard to guess."
-                     + (change == .keep ? "" : " Leave both empty to keep your current master password."))
+                     + (change == .keep ? "" : " Leave both empty to keep your current master password.")).paNote()
             }
             .paRow()
             Section {
@@ -75,9 +75,9 @@ struct ChangePasswordPage: View {
                     .disabled(keyRequired)
                     .accessibilityIdentifier("pw.useSecretKey")
             } header: {
-                Text("Secret Key")
+                Text("Secret Key").paNote()
             } footer: {
-                Text(secretKeyFooter(change, wasOn: wasOn) + (keyRequired ? " " + PolicyRules.secretKeyRequiredNote : ""))
+                Text(secretKeyFooter(change, wasOn: wasOn) + (keyRequired ? " " + PolicyRules.secretKeyRequiredNote : "")).paNote()
             }
             .paRow()
             Section {
@@ -91,14 +91,13 @@ struct ChangePasswordPage: View {
                 .disabled(busy)
                 .accessibilityIdentifier("pw.submit")
             } footer: {
-                Text("This signs out all your other devices.")
+                Text("This signs out all your other devices.").paNote()
             }
             .paRow()
         }
         .paList()
         .navigationTitle("Change master password")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .navigationBarBackButtonHidden(busy)
         .onChange(of: busy) { _, b in onBusy(b) }
         .alert(words(change).question, isPresented: $confirming) {
@@ -263,7 +262,7 @@ struct NewSecretKeySheet: View {
                 Section {
                     Toggle("I saved my Secret Key", isOn: $saved).accessibilityIdentifier("savedToggle")
                 } footer: {
-                    Text("The Emergency Kit has your server, email and Secret Key, with a line to write your master password on.")
+                    Text("The Emergency Kit has your server, email and Secret Key, with a line to write your master password on.").paNote()
                 }
                 .paRow()
                 Section {
@@ -276,7 +275,6 @@ struct NewSecretKeySheet: View {
             .paList()
             .navigationTitle("Save your new Secret Key")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
         }
         .interactiveDismissDisabled(!saved)
         .onAppear {
@@ -407,7 +405,6 @@ struct TwoStepPage: View {
         .paList()
         .navigationTitle("Two-step login")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $settingUpTotp, onDismiss: { Task { await load() } }) {
@@ -430,7 +427,6 @@ struct TwoStepPage: View {
                 .paList()
                 .navigationTitle("Save your recovery codes")
                 .navigationBarTitleDisplayMode(.inline)
-                .paNavBar()
             }
             .interactiveDismissDisabled(!emailCodes.canClose)
         }
@@ -508,7 +504,7 @@ struct TwoStepPage: View {
                     .accessibilityIdentifier("totp.setup")
             }
         } footer: {
-            Text("Get a new 6-digit code every 30 seconds from an authenticator app.")
+            Text("Get a new 6-digit code every 30 seconds from an authenticator app.").paNote()
         }
         .paRow()
     }
@@ -557,7 +553,7 @@ struct TwoStepPage: View {
                 .accessibilityIdentifier("email.send")
             }
         } footer: {
-            Text("Get a verification code by email at \(s.email) when you sign in.")
+            Text("Get a verification code by email at \(s.email) when you sign in.").paNote()
         }
         .paRow()
     }
@@ -594,7 +590,7 @@ struct TwoStepPage: View {
                  ? TwoStepGate.securityKeys + " To sign in with one here, the app opens your server's page in the browser."
                  : s.securityKeys.isEmpty
                  ? "Use a hardware security key or a passkey to confirm your sign-in. You add one in the web vault."
-                 : "Add keys in the web vault. To sign in with one here, the app opens your server's page in the browser.")
+                 : "Add keys in the web vault. To sign in with one here, the app opens your server's page in the browser.").paNote()
         }
         .paRow()
     }
@@ -623,7 +619,7 @@ struct TwoStepPage: View {
                 Text("You'll get recovery codes when you turn on your first two-step method.").foregroundStyle(Color.paMuted)
             }
         } header: {
-            Text("Recovery codes")
+            Text("Recovery codes").paNote()
         }
         .paRow()
     }
@@ -750,7 +746,6 @@ private struct TotpSetupSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(codes.value.isEmpty ? "Authenticator app" : "Save your recovery codes")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 if codes.value.isEmpty {
                     ToolbarItem(placement: .cancellationAction) {
@@ -805,9 +800,9 @@ private struct TotpSetupSheet: View {
                     .accessibilityIdentifier("totp.open")
             }
         } header: {
-            Text("1. Scan the QR code")
+            Text("1. Scan the QR code").paNote()
         } footer: {
-            Text("Scan it with your authenticator app, or open it in an authenticator app on this device.")
+            Text("Scan it with your authenticator app, or open it in an authenticator app on this device.").paNote()
         }
         .paRow()
         Section {
@@ -819,7 +814,7 @@ private struct TotpSetupSheet: View {
                 .accessibilityIdentifier("totp.secret")
             Button { model.copy(setup.secret, "Setup key") } label: { Label("Copy setup key", systemImage: "doc.on.doc") }
         } header: {
-            Text("Can't scan it? Enter this setup key")
+            Text("Can't scan it? Enter this setup key").paNote()
         }
         .paRow()
         Section {
@@ -835,7 +830,7 @@ private struct TotpSetupSheet: View {
             .disabled(busy || !AccountSecurityLogic.isTotpCode(code) || password.isEmpty)
             .accessibilityIdentifier("totp.enable")
         } header: {
-            Text("2. Enter the code the app shows")
+            Text("2. Enter the code the app shows").paNote()
         }
         .paRow()
     }
@@ -998,7 +993,7 @@ private struct ReauthSheet: View {
                                 LabeledInput(label: "Secret Key", text: $typedKey, mono: true, autocap: .characters, identifier: "reauth.secretKey")
                             }
                         } footer: {
-                            Text("Your server checks your master password first.")
+                            Text("Your server checks your master password first.").paNote()
                         }
                         .paRow()
                     } actions: {
@@ -1009,7 +1004,6 @@ private struct ReauthSheet: View {
             }
             .navigationTitle(codes.value.isEmpty ? title : "Save your recovery codes")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 if codes.value.isEmpty {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
@@ -1071,7 +1065,7 @@ private struct RecoveryCodesView: View {
                 .foregroundStyle(Color.paInk)
         }
         .paRow()
-        Section("Recovery codes") {
+        TitledSection("Recovery codes") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12)], alignment: .leading, spacing: 10) {
                 ForEach(Array(once.value.enumerated()), id: \.offset) { i, c in
                     Text(c)
@@ -1120,7 +1114,6 @@ struct RecoveryCodesSheet: View {
                 .paList()
                 .navigationTitle("Save your recovery codes")
                 .navigationBarTitleDisplayMode(.inline)
-                .paNavBar()
         }
         .interactiveDismissDisabled(!once.canClose)
     }

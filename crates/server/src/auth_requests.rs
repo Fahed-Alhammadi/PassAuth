@@ -244,14 +244,15 @@ pub async fn create(
     let room = state.limiter.auth_request_shown.hit(&email_hash).is_ok();
     // An account that could sign in with its password right now, while it hasn't
     // been asked too often; anything else gets a request nobody sees.
-    let account: Option<(String, i64, i64)> =
-        sqlx::query_as("SELECT id, disabled, email_verified FROM users WHERE email = $1")
-            .bind(&email)
-            .fetch_optional(&state.db)
-            .await?;
+    let account: Option<(String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, disabled, email_verified, invite_unproven FROM users WHERE email = $1",
+    )
+    .bind(&email)
+    .fetch_optional(&state.db)
+    .await?;
     let user_id = account
-        .and_then(|(id, disabled, verified)| {
-            (disabled == 0 && !state.must_confirm_email(verified)).then_some(id)
+        .and_then(|(id, disabled, verified, unproven)| {
+            (disabled == 0 && !state.must_confirm_email(verified, unproven)).then_some(id)
         })
         .filter(|_| room && shown_before < SHOWN_PER_EMAIL);
     // Kept for the answer (`auth::issue_session`), only for a former address.
@@ -373,15 +374,15 @@ async fn exchange(state: &AppState, headers: &HeaderMap, row: Row) -> ApiResult<
     };
     // As at a password sign-in: the account may have changed since it approved. An approval
     // refused for that is used up all the same.
-    let account: Option<(i64, i64)> =
-        sqlx::query_as("SELECT disabled, email_verified FROM users WHERE id = $1")
+    let account: Option<(i64, i64, i64)> =
+        sqlx::query_as("SELECT disabled, email_verified, invite_unproven FROM users WHERE id = $1")
             .bind(&user_id)
             .fetch_optional(&state.db)
             .await?;
-    let (disabled, verified) = account.ok_or(ApiError::NotFound)?;
+    let (disabled, verified, unproven) = account.ok_or(ApiError::NotFound)?;
     let refused = if disabled != 0 {
         Some((code::ACCOUNT_DISABLED, "this account is disabled"))
-    } else if state.must_confirm_email(verified) {
+    } else if state.must_confirm_email(verified, unproven) {
         Some((code::EMAIL_NOT_VERIFIED, "email_not_verified"))
     } else {
         None

@@ -27,12 +27,13 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material3.Button
+import androidx.compose.ui.graphics.compositeOver
+import io.passauth.app.ui.components.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
+import io.passauth.app.ui.components.OutlinedButton
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -208,9 +209,9 @@ private fun Summary(check: HealthSession.State, report: HealthReport<Entry>, exp
 @Composable
 private fun Stat(value: String, label: String, tone: Color?, modifier: Modifier) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = PassAuthTheme.colors.card,
         shape = RoundedCornerShape(Radius.control),
-        border = BorderStroke(1.dp, PassAuthTheme.colors.line),
+        border = BorderStroke(1.dp, PassAuthTheme.colors.edge),
         modifier = modifier.clearAndSetSemantics { contentDescription = if (value == "–") label else "$label: $value" },
     ) {
         Column(Modifier.padding(horizontal = Space.m, vertical = Space.s)) {
@@ -231,7 +232,7 @@ private fun SectionTitle(title: String, badge: String?, tone: Color?) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
         if (badge != null) {
             val color = tone ?: PassAuthTheme.colors.muted
-            Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.14f), contentColor = color) {
+            Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.14f).compositeOver(PassAuthTheme.colors.card), contentColor = color) {
                 Text(
                     badge, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -353,7 +354,7 @@ private fun HealthRow(ctx: UiCtx, v: VaultData, e: Entry, first: Boolean, last: 
     Row(
         Modifier.fillMaxWidth()
             .padding(top = if (first) Space.s else 0.dp)
-            .cardSegment(first, last, MaterialTheme.colorScheme.surfaceContainer, PassAuthTheme.colors.line, dividerInset = Space.l + 40.dp + Space.m)
+            .cardSegment(first, last, PassAuthTheme.colors, dividerInset = Space.l + 40.dp + Space.m)
             .clickable(onClickLabel = if (canEdit) "Change password" else "Open") {
                 ctx.go(if (canEdit) Route.Edit(e.id, fromHealth = true) else Route.ItemView(e.id, fromHealth = true))
             }

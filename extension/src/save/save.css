@@ -6,6 +6,10 @@
  * sheet: the vertical measures are pinned here in whole pixels and mirrored by
  * promptHeight() in shared/save-layout.ts.
  */
+/* Over somebody else's page: solid, without the field of colour. */
+:root { --surface: var(--solid); }
+html { background: transparent; }
+body::before { content: none; }
 html, body { margin: 0; height: auto; background: transparent; }
 /* The frame takes the sheet's height (main.ts reports it). Only in a window too small for it does the sheet scroll, without a scrollbar's width. */
 html { overflow-y: auto; scrollbar-width: none; }
@@ -37,7 +41,7 @@ fieldset.choice-group > legend { line-height: 20px; margin-bottom: 8px; }
 .sheet-quiet > :only-child { margin: 0 auto; }
 /* "Tap again" / "Click again": over the bottom of the prompt, never taking room (the frame's size must not change). */
 body { position: relative; }
-.hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); margin: 0; padding: 4px 12px; border-radius: 999px; background: var(--ink); color: var(--surface); font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 120ms; }
+.hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); margin: 0; padding: 4px 12px; border-radius: 999px; background: var(--ink); color: var(--paper); font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 120ms; }
 .hint.show { opacity: 1; }
 /* "Edit": the login's fields as they will be saved. */
 .edit-fields { display: flex; flex-direction: column; gap: 12px; }

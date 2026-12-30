@@ -75,6 +75,8 @@ pub const MAX_ID: usize = 128;
 pub const MAX_ROSTER_MEMBERS: usize = 2000;
 /// Largest roster JSON accepted (bytes).
 pub const MAX_ROSTER_JSON: usize = 512 * 1024;
+/// Highest roster version and key epoch (2^53 - 1): what the web apps read exactly.
+const MAX_NUMBER: u64 = (1 << 53) - 1;
 /// Most roster versions [`verify_roster_chain`] checks in one call (`too_large` beyond).
 pub const MAX_ROSTER_CHAIN: usize = 1000;
 /// Largest key pins JSON sealed (bytes): sealed and in base64url it stays below the
@@ -1045,6 +1047,9 @@ impl SignedRoster {
         if self.version == 0 {
             return Err(Error::Malformed("member roster versions start at 1"));
         }
+        if self.version > MAX_NUMBER || self.key_epoch > MAX_NUMBER {
+            return Err(Error::Malformed("member roster numbers out of range"));
+        }
         if self.members.is_empty() || self.members.len() > MAX_ROSTER_MEMBERS {
             return Err(Error::Malformed("member roster size"));
         }
@@ -1080,6 +1085,14 @@ impl SignedRoster {
     fn manages(&self, who: &VerifiedIdentity) -> bool {
         self.entry(who.user_id())
             .is_some_and(|m| is_manager_role(&m.role) && who.is_exactly_b64(&m.identity))
+    }
+
+    /// Whether `identity` signed this roster (their full identity, never a legacy one).
+    /// Says only whose signature it names: check the roster itself first
+    /// ([`verify_roster_chain`]).
+    pub fn signed_by(&self, identity: &PublicIdentity) -> Result<bool> {
+        let who = identity.verify()?;
+        Ok(who.is_signing() && who.is_exactly_b64(&self.signer.verify()?.hash_b64()))
     }
 
     /// Whether `who` is this roster's owner, listed with exactly their full identity.
@@ -1572,6 +1585,12 @@ pub struct RosterReview {
     /// Version 1 (no trusted roster): show every member and get an explicit
     /// confirmation; automatic or background flows must stop here.
     pub first: bool,
+    /// An own vault's list that someone else signed last and its owner never confirmed (no
+    /// `signer_confirmed` in the key pins, outside review H1): show every member and get an
+    /// explicit confirmation, as for `first`, because the owner's signature vouches for
+    /// everyone on the list from then on. The changes against that list and the people
+    /// missing count as for any later version.
+    pub unconfirmed: bool,
     /// A member's key changed against the pins (`changed`, `email_conflict`), the server
     /// lists another identity for the signer, or a member's identity differs from the
     /// trusted roster's: stop (nothing may be sealed or signed).
@@ -1691,6 +1710,15 @@ pub fn roster_review(
         vault_id: vault_id.to_owned(),
         version: previous.map_or(1, |p| p.version.saturating_add(1)),
         first: previous.is_none(),
+        unconfirmed: match previous {
+            // Whose vault it is says the pin, not a list the server chose.
+            Some(p) if !p.signed_by(signer)? => {
+                let pin = pins.epochs.get(vault_id);
+                (p.is_owner(&me) || pin.is_some_and(|e| e.own))
+                    && !pin.is_some_and(|e| e.list_signed)
+            }
+            _ => false,
+        },
         blocked,
         members: out,
         missing,
@@ -1799,6 +1827,18 @@ pub struct EpochPin {
     /// replaced while v2 was off for the account) still opens. Pins from before have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound_since: Option<u64>,
+    /// This account signed the vault's member list itself (`roster_by_me`), or agreed to a
+    /// key of it ([`KeyPins::accept`]). For an `own` vault without it, signed history is no
+    /// reason to trust a key someone else sealed (outside review H1): anyone who holds the
+    /// key could have signed the first list. Missing (pins an app from before wrote) = not
+    /// confirmed: that asks once more, never less.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signer_confirmed: bool,
+    /// This account signed the vault's member list itself: narrower than `signer_confirmed`,
+    /// which a "yes" to one signer sets too, although it showed nobody else on the list.
+    /// Until then the owner's next signature needs the full review (`unconfirmed`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub list_signed: bool,
 }
 
 impl EpochPin {
@@ -1815,6 +1855,8 @@ impl EpochPin {
             rejoined_over: None,
             own: false,
             bound_since: None,
+            signer_confirmed: false,
+            list_signed: false,
         })
     }
 
@@ -2135,6 +2177,12 @@ pub struct VaultObservation {
     /// malformed). Missing = false (apps from before: nothing is recorded).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bound_wrap: bool,
+    /// The roster this device trusts for the vault (the one of `roster_version`) is signed
+    /// by this account's own identity ([`SignedRoster::signed_by`] with the identity opened
+    /// on this device). Only for `account` rows with a roster (else malformed). Missing =
+    /// false: the pin isn't `signer_confirmed` by it, which asks once more, never less.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub roster_by_me: bool,
 }
 
 /// [`KeyPins::admit`]'s verdict.
@@ -2148,6 +2196,11 @@ pub enum Admission {
         epoch: EpochStatus,
         trust: Trust,
         pin: bool,
+        /// Don't pin the share's signer if they are new to the key pins: they signed an own
+        /// vault's list that its owner never confirmed. The question about their first new
+        /// key then still says that they are new (third review of H1). Only written when true.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        hold_signer: bool,
     },
     /// A sealed vault this account never accepted (or left, and was re-shared with a
     /// newer roster: `rejoin`; or whose key was replaced while the vault has no signed
@@ -2312,7 +2365,7 @@ fn retires(pin: &EpochPin, key_id: &str) -> bool {
 /// higher epoch's stays pinned *and* retired, so neither is accepted until a newer key
 /// comes. Also: the earlier `signed_since`, the higher trusted roster with its hash (at
 /// the same version `base`'s), the later re-join (`rejoined_at` with its `rejoined_over`),
-/// `own` from either.
+/// `own` from either, `signer_confirmed` with the roster it was given for.
 fn merge_epoch(base: &EpochPin, other: &EpochPin) -> EpochPin {
     let dead = |p: &EpochPin| retires(base, &p.key_id) || retires(other, &p.key_id);
     let (base_dead, other_dead) = (dead(base), dead(other));
@@ -2359,6 +2412,27 @@ fn merge_epoch(base: &EpochPin, other: &EpochPin) -> EpochPin {
     };
     out.own = base.own || other.own;
     out.bound_since = base.bound_since.max(other.bound_since);
+    // With the roster it was given for: a confirmation of my own list says nothing about a
+    // longer one a server showed another device (review of H1).
+    let kept =
+        |flag: fn(&EpochPin) -> bool| match (base.roster_version_max, other.roster_version_max) {
+            // One list on both sides. Of two with the same number `base`'s is kept, with its answer.
+            (Some(a), Some(b))
+                if a == b
+                    && matches!(
+                        (&base.roster_hash, &other.roster_hash),
+                        (Some(x), Some(y)) if same(x, y)
+                    ) =>
+            {
+                flag(base) || flag(other)
+            }
+            (a, b) if b > a => flag(other),
+            (Some(_), _) => flag(base),
+            // No list on either side: nothing to confirm yet.
+            _ => false,
+        };
+    (out.signer_confirmed, out.list_signed) =
+        (kept(|p| p.signer_confirmed), kept(|p| p.list_signed));
     out
 }
 
@@ -2492,7 +2566,7 @@ impl KeyPins {
         roster_version: Option<u64>,
         roster_hash: Option<&str>,
     ) -> Result<KeyPins> {
-        self.accept(&VaultObservation {
+        let mut out = self.accept(&VaultObservation {
             vault_id: vault_id.to_owned(),
             key_kind: key_kind.to_owned(),
             key: Some(key.clone()),
@@ -2503,7 +2577,15 @@ impl KeyPins {
             paused: false,
             invitation: false,
             bound_wrap: false,
-        })
+            roster_by_me: false,
+        })?;
+        // The list this device signed, after its review.
+        if roster_version.is_some()
+            && let Some(pin) = out.epochs.get_mut(vault_id)
+        {
+            pin.list_signed = true;
+        }
+        Ok(out)
     }
 
     /// Accept a vault row the user agreed to (an invitation, a consent prompt) or that
@@ -2537,13 +2619,21 @@ impl KeyPins {
             .as_ref()
             .ok_or(Error::Malformed("the vault row has no key epoch"))?;
         let roster = o.roster_version.zip(o.roster_hash.as_deref());
-        self.accept_key(
+        let mut out = self.accept_key(
             &o.vault_id,
             key,
             roster,
             o.key_kind == "account",
             o.bound_wrap,
-        )
+        )?;
+        // The user's own decision, or a list this device signed.
+        // Nothing is confirmed while there is no list: its first signer comes later.
+        if roster.is_some()
+            && let Some(pin) = out.epochs.get_mut(&o.vault_id).filter(|p| p.own)
+        {
+            pin.signer_confirmed = true;
+        }
+        Ok(out)
     }
 
     /// Pin `current` for `vault_id` with the trusted `roster` (version and hash),
@@ -2593,6 +2683,8 @@ impl KeyPins {
                     rejoined_over: old.as_ref().and_then(|o| o.rejoined_over),
                     own: old.as_ref().is_some_and(|o| o.own),
                     bound_since: old.as_ref().and_then(|o| o.bound_since),
+                    signer_confirmed: old.as_ref().is_some_and(|o| o.signer_confirmed),
+                    list_signed: old.as_ref().is_some_and(|o| o.list_signed),
                 }
             }
             EpochStatus::Same => {
@@ -2809,7 +2901,9 @@ impl KeyPins {
     /// (no `signed_since`, no trusted roster): a new key, signed or not → `consent`
     /// (`replaced`; `own` when the account held it with its own wrap), the same key
     /// signed for the first time → `consent` (`first_signed`, review round 5 M). `ok`
-    /// says whether to `pin` (also an `account` row whose pin isn't marked `own`).
+    /// says whether to `pin` (also an `account` row whose pin isn't marked `own`). Signed
+    /// history of an own vault that the owner neither signed nor agreed to (no
+    /// `signer_confirmed`, outside review H1) counts as none for these consents.
     pub fn admit(&self, o: &VaultObservation) -> Result<Admission> {
         check_id(&o.vault_id)?;
         let sealed = match o.key_kind.as_str() {
@@ -2822,6 +2916,11 @@ impl KeyPins {
         }
         if o.bound_wrap && sealed {
             return Err(Error::Malformed("only an account wrap is epoch-bound"));
+        }
+        if o.roster_by_me && (sealed || o.roster_version.is_none()) {
+            return Err(Error::Malformed(
+                "roster_by_me is for an account row with a roster",
+            ));
         }
         match (o.roster_version, &o.roster_hash) {
             (Some(_), Some(h)) => {
@@ -2851,6 +2950,10 @@ impl KeyPins {
             return refuse(RefuseReason::MissingEpoch);
         };
         key.check()?;
+        // Only here, not for pins already stored: one odd number must not make them all unreadable.
+        if key.key_epoch > MAX_NUMBER {
+            return Err(Error::Malformed("key epoch out of range"));
+        }
         if sealed && o.paused {
             return refuse(RefuseReason::Paused);
         }
@@ -2895,12 +2998,14 @@ impl KeyPins {
                 pinned.is_some_and(|p| {
                     p.signed_since.is_none() || p.roster_version_max.is_none_or(|m| v > m)
                 })
-            });
+            })
+            || (o.roster_by_me && pinned.is_some_and(|p| !p.signer_confirmed || !p.list_signed));
         if !sealed {
             return Ok(Admission::Ok {
                 epoch: status,
                 trust: Trust::Own,
                 pin,
+                hold_signer: false,
             });
         }
         let seen_signed = pinned.is_some_and(|p| p.roster_floor().is_some());
@@ -2931,8 +3036,10 @@ impl KeyPins {
         if status == EpochStatus::New && !grandfathered {
             return consent(false, false, false, false, false);
         }
+        // Signed history of an own vault that its owner never confirmed vouches for no new key
+        // (outside review H1). The key the owner has already stays usable without a question.
         if let Some(p) = pinned
-            && !seen_signed
+            && (!seen_signed || (p.own && !p.signer_confirmed && status == EpochStatus::Newer))
         {
             match status {
                 // A new key on a vault never seen signed: nobody this account trusts
@@ -2960,6 +3067,7 @@ impl KeyPins {
                 Trust::Signed
             },
             pin,
+            hold_signer: !unsigned && pinned.is_some_and(|p| p.own && !p.signer_confirmed),
         })
     }
 
@@ -2969,7 +3077,7 @@ impl KeyPins {
     /// answer was `changed`.
     pub fn observe(&self, o: &VaultObservation) -> Result<Observed> {
         let admission = self.admit(o)?;
-        let pins = match (&admission, &o.key) {
+        let mut pins = match (&admission, &o.key) {
             (Admission::Ok { pin: true, .. }, Some(key)) => self.accept_key(
                 &o.vault_id,
                 key,
@@ -2979,6 +3087,20 @@ impl KeyPins {
             )?,
             _ => self.clone(),
         };
+        // My own signature on an own vault's list vouches for its history; the vault's first
+        // list without it confirms nothing, whatever the pin said before (outside review H1).
+        let first_list = o.roster_version.is_some()
+            && self
+                .epochs
+                .get(&o.vault_id)
+                .is_none_or(|p| p.roster_floor().is_none());
+        if (o.roster_by_me || first_list)
+            && matches!(admission, Admission::Ok { pin: true, .. })
+            && let Some(pin) = pins.epochs.get_mut(&o.vault_id)
+        {
+            pin.signer_confirmed = o.roster_by_me;
+            pin.list_signed = o.roster_by_me;
+        }
         Ok(Observed {
             changed: pins != *self,
             admission,
@@ -4458,6 +4580,7 @@ mod tests {
             roster_hash: roster.map(rh),
             invitation: false,
             bound_wrap: false,
+            roster_by_me: false,
         }
     }
 
@@ -4491,7 +4614,8 @@ mod tests {
             Admission::Ok {
                 epoch: EpochStatus::Same,
                 trust: Trust::Own,
-                pin: true
+                pin: true,
+                hold_signer: false
             }
         );
         assert!(seen.changed);
@@ -4524,7 +4648,8 @@ mod tests {
             Admission::Ok {
                 epoch: EpochStatus::Same,
                 trust: Trust::Own,
-                pin: false
+                pin: false,
+                hold_signer: false
             }
         );
         // Other vaults are untouched.
@@ -4580,7 +4705,12 @@ mod tests {
         let k1 = SymmetricKey::from_bytes([1; 32]);
         let k2 = SymmetricKey::from_bytes([2; 32]);
         let none = KeyPins::default();
-        let ok = |epoch, trust, pin| Admission::Ok { epoch, trust, pin };
+        let ok = |epoch, trust, pin| Admission::Ok {
+            epoch,
+            trust,
+            pin,
+            hold_signer: false,
+        };
         let refused = |reason| Admission::Refused { reason };
         // Own vaults: always the account's key; epochs still checked.
         assert_eq!(
@@ -4931,7 +5061,8 @@ mod tests {
             Admission::Ok {
                 epoch: EpochStatus::Same,
                 trust: Trust::Signed,
-                pin: false
+                pin: false,
+                hold_signer: false
             }
         );
         let after = Observed {
@@ -5003,7 +5134,8 @@ mod tests {
             Admission::Ok {
                 epoch: EpochStatus::Same,
                 trust: Trust::Unsigned,
-                pin: false
+                pin: false,
+                hold_signer: false
             }
         ));
         // A signed replacement of a vault never seen signed needs consent too (round 4:
@@ -5022,7 +5154,8 @@ mod tests {
             Admission::Ok {
                 epoch: EpochStatus::Newer,
                 trust: Trust::Signed,
-                pin: true
+                pin: true,
+                hold_signer: false
             }
         ));
         // The account's own key replacements stay automatic.
@@ -5309,6 +5442,8 @@ mod tests {
             rejoined_over: None,
             own: false,
             bound_since: None,
+            signer_confirmed: false,
+            list_signed: false,
         }
     }
 
@@ -5384,6 +5519,7 @@ mod tests {
             paused: false,
             invitation: false,
             bound_wrap: false,
+            roster_by_me: false,
         };
         let signed = |mut p: EpochPin, v: u64| {
             p.signed_since = Some(v);
@@ -5603,6 +5739,7 @@ mod tests {
             paused: false,
             invitation: false,
             bound_wrap: false,
+            roster_by_me: false,
         };
         // A grandfathered share pinned unsigned.
         let grand = KeyPins::default()
@@ -5823,6 +5960,7 @@ mod tests {
             paused: false,
             invitation: false,
             bound_wrap: false,
+            roster_by_me: false,
         }
     }
 
@@ -6546,5 +6684,510 @@ mod tests {
         let blocked = roster_review(VAULT, None, &me, &rows, &noted).unwrap();
         assert!(blocked.blocked);
         assert!(blocked.members.iter().all(|m| m.moved_email.is_none()));
+    }
+
+    // ------------------------------------------- outside review, 2026-12-30
+
+    /// H1: the account's own vault, first signed by someone else (a former member who still
+    /// holds the key, with the server's help). The vault stays usable, but that signature is
+    /// no history the owner agreed to: a key someone else then seals to them needs consent.
+    #[test]
+    fn a_strangers_first_signature_on_the_own_vault_vouches_for_no_new_key() {
+        let own = |roster: Option<(u64, String)>| VaultObservation {
+            key_kind: "account".into(),
+            signed_share: false,
+            ..row5(k5(1, 1), roster, None, false)
+        };
+        let pins = KeyPins::default().observe(&own(None)).unwrap().pins;
+        let seen = pins.observe(&own(Some((1, h5(1))))).unwrap();
+        assert!(matches!(
+            seen.admission,
+            Admission::Ok {
+                trust: Trust::Own,
+                ..
+            }
+        ));
+        let swapped = row5(k5(2, 2), Some((2, h5(2))), Some(&[(1, 1), (2, 2)]), true);
+        assert_eq!(
+            seen.pins.admit(&swapped).unwrap(),
+            consent(false, true, true, true, false, false)
+        );
+        assert!(!seen.pins.observe(&swapped).unwrap().changed);
+        // The same key sealed by them instead of the own wrap: it is the owner's own key, so
+        // the vault stays usable (also after the update, for vaults that were like this
+        // before), but it vouches for nobody: the next new key asks.
+        let same_key = row5(k5(1, 1), Some((2, h5(2))), Some(&[(1, 1), (2, 2)]), true);
+        let still = seen.pins.observe(&same_key).unwrap();
+        assert!(matches!(
+            still.admission,
+            Admission::Ok {
+                epoch: EpochStatus::Same,
+                ..
+            }
+        ));
+        let later = row5(k5(2, 2), Some((3, h5(3))), Some(&[(2, 2), (3, 3)]), true);
+        assert_eq!(
+            still.pins.admit(&later).unwrap(),
+            consent(false, true, true, true, false, false)
+        );
+        // The signed history still can't be taken away again.
+        let stripped = row5(k5(2, 2), None, None, false);
+        assert!(matches!(
+            seen.pins.admit(&stripped).unwrap(),
+            Admission::Refused {
+                reason: RefuseReason::Downgraded
+            }
+        ));
+        // Agreed to once: that signer's later keys are taken like any signed vault's.
+        let agreed = seen.pins.accept(&swapped).unwrap();
+        let next = row5(k5(3, 3), Some((3, h5(3))), Some(&[(2, 2), (3, 3)]), true);
+        assert!(matches!(
+            agreed.admit(&next).unwrap(),
+            Admission::Ok {
+                trust: Trust::Signed,
+                ..
+            }
+        ));
+    }
+
+    /// H1: no extra question for an owner who signed the vault themselves, before or after
+    /// the first list this device saw.
+    #[test]
+    fn the_owners_own_signature_vouches_for_the_vault() {
+        let own = |v: u64, n: u8, by_me: bool| VaultObservation {
+            key_kind: "account".into(),
+            signed_share: false,
+            roster_by_me: by_me,
+            ..row5(k5(1, 1), Some((v, h5(n))), None, false)
+        };
+        let swapped = row5(k5(2, 2), Some((3, h5(3))), Some(&[(2, 2), (3, 3)]), true);
+        let silent = |pins: &KeyPins| {
+            matches!(
+                pins.admit(&swapped).unwrap(),
+                Admission::Ok {
+                    trust: Trust::Signed,
+                    ..
+                }
+            )
+        };
+        let mine = KeyPins::default().observe(&own(1, 1, true)).unwrap().pins;
+        assert!(silent(&mine));
+        let theirs = KeyPins::default().observe(&own(1, 1, false)).unwrap().pins;
+        assert!(!silent(&theirs));
+        let later = theirs.observe(&own(2, 2, true)).unwrap();
+        assert!(later.changed);
+        assert!(silent(&later.pins));
+        // This device signed it itself (a key replacement it recorded).
+        let recorded = KeyPins::default()
+            .record_rotation(V5, "account", &k5(1, 1), Some(1), Some(&h5(1)))
+            .unwrap();
+        assert!(silent(&recorded));
+        // Merged with a copy that knows the owner's signature on the newer list: known.
+        assert!(silent(&theirs.merge(&later.pins).unwrap()));
+        assert!(silent(&later.pins.merge(&theirs).unwrap()));
+        // Only an own vault's list can be "by me" here.
+        let odd = VaultObservation {
+            roster_by_me: true,
+            ..row5(k5(1, 1), None, None, false)
+        };
+        assert!(KeyPins::default().admit(&odd).is_err());
+    }
+
+    /// H1: whose signature a list carries, by their full identity only.
+    #[test]
+    fn rosters_know_their_signer() {
+        let (alice_acct, alice, a) = signer("alice", 1);
+        let (_, _, other_a) = signer("alice", 41);
+        let (_, bob, b) = signer("bob", 2);
+        let key = SymmetricKey::from_bytes([7; 32]);
+        let list = [(&a, "owner"), (&b, "admin")];
+        assert!(raw(&alice, &key, 1, 0, &list).signed_by(&a).unwrap());
+        assert!(!raw(&bob, &key, 1, 0, &list).signed_by(&a).unwrap());
+        assert!(!raw(&alice, &key, 1, 0, &list).signed_by(&other_a).unwrap());
+        assert!(
+            !raw(&alice, &key, 1, 0, &list)
+                .signed_by(&alice_acct.legacy_identity())
+                .unwrap()
+        );
+    }
+
+    /// H2: an admin removes a member and adds the same account again with another identity.
+    /// The lists allow it (removing and adding are both an admin's to do, and a device that
+    /// fetched only the last step couldn't tell); the pinned identity is what stops it: the
+    /// review is blocked, so nobody's app signs or seals to the new identity.
+    #[test]
+    fn a_member_added_again_with_another_identity_is_caught_by_its_pin() {
+        let (_, alice, a) = signer("alice", 1);
+        let (_, bob, b) = signer("bob", 2);
+        let (_, _, d) = signer("dave", 4);
+        let (_, _, fake_d) = signer("dave", 40);
+        let key = SymmetricKey::from_bytes([7; 32]);
+        let v1 = raw(
+            &alice,
+            &key,
+            1,
+            0,
+            &[(&a, "owner"), (&b, "admin"), (&d, "write")],
+        );
+        let v2 = raw(&bob, &key, 2, 0, &[(&a, "owner"), (&b, "admin")]);
+        let swapped = [(&a, "owner"), (&b, "admin"), (&fake_d, "write")];
+        let v3 = raw(&bob, &key, 3, 0, &swapped);
+        chain(None, &[v1, v2, v3.clone()]).unwrap();
+        let pins = KeyPins::default()
+            .set(&d, "dave@example.com", false, 1)
+            .unwrap();
+        assert_eq!(
+            pins.check_identity(&fake_d, Some("dave@example.com"))
+                .unwrap(),
+            PinStatus::Changed
+        );
+        let review = roster_review(VAULT, Some(&v3), &a, &inputs(&swapped), &pins).unwrap();
+        assert!(matches!(
+            alice.sign_roster(&key, VAULT, Some(&v3), 0, &inputs(&swapped), &review.digest),
+            Err(Error::ReviewMismatch)
+        ));
+    }
+
+    /// M2: numbers above 2^53 - 1 can't be read exactly by the web apps, and one at the top
+    /// of the range would leave no room for the next version or key.
+    #[test]
+    fn versions_and_epochs_stay_within_what_every_app_reads() {
+        let (_, alice, a) = signer("alice", 1);
+        let key = SymmetricKey::from_bytes([7; 32]);
+        const TOP: u64 = (1 << 53) - 1;
+        raw(&alice, &key, TOP, TOP, &[(&a, "owner")])
+            .check()
+            .unwrap();
+        for (v, e) in [(TOP + 1, 0), (1, TOP + 1), (1, u64::MAX)] {
+            assert!(
+                alice
+                    .sign_roster_unchecked(&key, VAULT, v, e, &inputs(&[(&a, "owner")]))
+                    .is_err()
+            );
+        }
+        let row = |e| row5(k5(1, e), None, None, false);
+        assert!(KeyPins::default().admit(&row(TOP)).is_ok());
+        assert!(KeyPins::default().admit(&row(TOP + 1)).is_err());
+        // Pins from before with such a number still open.
+        let mut old = KeyPins::default().observe(&row(1)).unwrap().pins;
+        old.epochs.insert(V5.into(), k5(1, TOP + 1));
+        old.check().unwrap();
+    }
+
+    /// Review of H1, finding 1: before the owner signs after a list a stranger signed first,
+    /// every app shows all members: the owner's own signature vouches for them from then on.
+    /// Once confirmed (or for a list the owner signed), changes are reviewed as usual.
+    #[test]
+    fn a_strangers_list_is_reviewed_in_full_before_the_owner_signs() {
+        let (_, alice, a) = signer("alice", 1);
+        let (_, eve, e) = signer("eve", 6);
+        let key = SymmetricKey::from_bytes([7; 32]);
+        let list = [(&a, "owner"), (&e, "admin")];
+        let theirs = raw(&eve, &key, 1, 0, &list);
+        let mine = raw(&alice, &key, 1, 0, &list);
+        let own = |by_me: bool, roster: &SignedRoster| {
+            KeyPins::default()
+                .observe(&VaultObservation {
+                    vault_id: VAULT.into(),
+                    key_kind: "account".into(),
+                    key: Some(EpochPin::of(&key, VAULT, 0).unwrap()),
+                    roster_version: Some(1),
+                    roster_hash: Some(roster.hash().unwrap()),
+                    chain_hashes: None,
+                    signed_share: false,
+                    paused: false,
+                    invitation: false,
+                    bound_wrap: false,
+                    roster_by_me: by_me,
+                })
+                .unwrap()
+                .pins
+        };
+        let first = |prev: &SignedRoster, who: &PublicIdentity, pins: &KeyPins| {
+            let review = roster_review(VAULT, Some(prev), who, &inputs(&list), pins).unwrap();
+            assert!(!review.first, "there is a list");
+            review.unconfirmed
+        };
+        let unconfirmed = own(false, &theirs);
+        assert!(first(&theirs, &a, &unconfirmed));
+        assert!(first(&theirs, &a, &KeyPins::default()));
+        // Confirmed, signed by the owner, or an admin's review: as usual.
+        let mut confirmed = unconfirmed.clone();
+        confirmed.epochs.get_mut(VAULT).unwrap().list_signed = true;
+        assert!(!first(&theirs, &a, &confirmed));
+        assert!(!first(&mine, &a, &own(true, &mine)));
+        assert!(!first(&mine, &e, &KeyPins::default()));
+        // What is shown can be signed.
+        let review = roster_review(VAULT, Some(&theirs), &a, &inputs(&list), &unconfirmed).unwrap();
+        let v2 = alice
+            .sign_roster(
+                &key,
+                VAULT,
+                Some(&theirs),
+                0,
+                &inputs(&list),
+                &review.digest,
+            )
+            .unwrap();
+        assert_eq!(v2.version, 2);
+    }
+
+    /// Review of H1, findings 2 to 4: a confirmation belongs to the list it was given for.
+    #[test]
+    fn confirmations_stay_with_their_own_history() {
+        let own = |v: u64, n: u8, by_me: bool| VaultObservation {
+            key_kind: "account".into(),
+            signed_share: false,
+            roster_by_me: by_me,
+            ..row5(k5(1, 1), Some((v, h5(n))), None, false)
+        };
+        let see = |v, n, by_me| KeyPins::default().observe(&own(v, n, by_me)).unwrap().pins;
+        let confirmed = |p: &KeyPins| p.epochs[V5].signer_confirmed;
+        let both = |a: &KeyPins, b: &KeyPins| {
+            let (x, y) = (a.merge(b).unwrap(), b.merge(a).unwrap());
+            assert_eq!(confirmed(&x), confirmed(&y), "either order");
+            // Merging again changes nothing: two devices never rewrite each other's.
+            assert_eq!(x.merge(b).unwrap(), x);
+            assert_eq!(x.merge_last_known(a).unwrap(), x);
+            confirmed(&x)
+        };
+        // My list 1, and a stranger's longer fork: the fork's list wins, unconfirmed.
+        assert!(!both(&see(1, 1, true), &see(2, 12, false)));
+        // The stranger's list 1 and mine after it.
+        assert!(both(&see(1, 1, false), &see(2, 2, true)));
+        // The same list, confirmed on one device.
+        assert!(both(&see(1, 1, false), &see(1, 1, true)));
+        // Two lists with the same number: the kept one keeps its own answer.
+        let (mine, theirs) = (see(1, 1, true), see(1, 11, false));
+        for (base, other, known) in [(&mine, &theirs, true), (&theirs, &mine, false)] {
+            let merged = base.merge(other).unwrap();
+            assert_eq!(merged.epochs[V5].roster_hash, base.epochs[V5].roster_hash);
+            assert_eq!(confirmed(&merged), known);
+            assert_eq!(merged.merge(other).unwrap(), merged);
+        }
+        // One side has never seen the vault signed.
+        let unsigned = KeyPins::default()
+            .observe(&VaultObservation {
+                key_kind: "account".into(),
+                ..row5(k5(1, 1), None, None, false)
+            })
+            .unwrap()
+            .pins;
+        assert!(both(&unsigned, &see(1, 1, true)));
+        assert!(!both(&unsigned, &see(1, 1, false)));
+
+        // A second list from the stranger confirms nothing, and a newer key keeps what is known.
+        let again = see(1, 1, false).observe(&own(2, 2, false)).unwrap().pins;
+        assert!(!confirmed(&again));
+        let rekeyed = |pins: &KeyPins| {
+            let o = VaultObservation {
+                key: Some(k5(2, 2)),
+                ..own(3, 3, false)
+            };
+            confirmed(&pins.observe(&o).unwrap().pins)
+        };
+        assert!(rekeyed(&see(1, 1, true)));
+        assert!(!rekeyed(&see(1, 1, false)));
+        // My signature on the list already known is still learned (pins an older app wrote).
+        let mut dropped = serde_json::to_value(see(1, 1, true)).unwrap();
+        dropped["epochs"][V5]
+            .as_object_mut()
+            .unwrap()
+            .remove("signer_confirmed")
+            .unwrap();
+        let dropped: KeyPins = serde_json::from_value(dropped).unwrap();
+        assert!(!confirmed(&dropped));
+        assert!(confirmed(&dropped.observe(&own(1, 1, true)).unwrap().pins));
+        // Never for a vault sealed by someone else.
+        let sealed = VaultObservation {
+            roster_by_me: true,
+            ..row5(k5(1, 1), Some((1, h5(1))), None, true)
+        };
+        assert!(KeyPins::default().admit(&sealed).is_err());
+    }
+
+    /// Second review of H1, finding 1: a key the owner gave their vault while it had no list
+    /// confirms nobody who signs one later.
+    #[test]
+    fn a_key_replaced_before_any_list_confirms_no_signer() {
+        let own = |roster: Option<(u64, String)>| VaultObservation {
+            key_kind: "account".into(),
+            signed_share: false,
+            ..row5(k5(1, 1), roster, None, false)
+        };
+        let replaced = KeyPins::default()
+            .record_rotation(V5, "account", &k5(1, 1), None, None)
+            .unwrap();
+        // Pins an app wrote that confirmed too early are put right by the first list.
+        let mut early = replaced.clone();
+        early.epochs.get_mut(V5).unwrap().signer_confirmed = true;
+        for pins in [replaced.clone(), early] {
+            let seen = pins.observe(&own(Some((1, h5(1))))).unwrap().pins;
+            assert!(!seen.epochs[V5].signer_confirmed);
+            let swapped = row5(k5(2, 2), Some((2, h5(2))), Some(&[(1, 1), (2, 2)]), true);
+            assert_eq!(
+                seen.admit(&swapped).unwrap(),
+                consent(false, true, true, true, false, false)
+            );
+        }
+        assert!(!replaced.epochs[V5].signer_confirmed);
+    }
+
+    /// Second review of H1, finding 2: a stranger who lists themselves as owner and the
+    /// owner as admin is reviewed too: the pin knows whose vault it is.
+    #[test]
+    fn a_list_that_names_another_owner_is_reviewed_in_full() {
+        let (_, _, a) = signer("alice", 1);
+        let (_, eve, e) = signer("eve", 6);
+        let key = SymmetricKey::from_bytes([7; 32]);
+        let list = [(&a, "admin"), (&e, "owner")];
+        let theirs = raw(&eve, &key, 1, 0, &list);
+        let own = KeyPins::default()
+            .observe(&VaultObservation {
+                vault_id: VAULT.into(),
+                key_kind: "account".into(),
+                key: Some(EpochPin::of(&key, VAULT, 0).unwrap()),
+                ..row5(k5(1, 1), None, None, false)
+            })
+            .unwrap()
+            .pins;
+        let review = |pins: &KeyPins| {
+            roster_review(VAULT, Some(&theirs), &a, &inputs(&list), pins)
+                .unwrap()
+                .unconfirmed
+        };
+        assert!(review(&own));
+        // Somebody else's vault that I manage: as usual.
+        assert!(!review(&KeyPins::default()));
+    }
+
+    /// Second review of H1, finding 4: the checks against the list stay: who was added since
+    /// is marked, who is gone is named.
+    #[test]
+    fn an_unconfirmed_review_still_shows_what_changed() {
+        let (_, _, a) = signer("alice", 1);
+        let (_, bob, b) = signer("bob", 2);
+        let (_, _, c) = signer("carol", 3);
+        let key = SymmetricKey::from_bytes([7; 32]);
+        let theirs = raw(&bob, &key, 1, 0, &[(&a, "owner"), (&b, "admin")]);
+        let rows = inputs(&[(&a, "owner"), (&c, "read")]);
+        let review = roster_review(VAULT, Some(&theirs), &a, &rows, &KeyPins::default()).unwrap();
+        assert!(review.unconfirmed && !review.first);
+        let carol = review.members.iter().find(|m| m.user_id == "carol");
+        assert_eq!(carol.unwrap().change, MemberChange::Added);
+        assert_eq!(review.missing[0].user_id, "bob");
+    }
+
+    /// Third review of H1, finding 1: the same key sealed by a stranger is usable, but the
+    /// stranger isn't pinned by it, so the later question says that they are new.
+    #[test]
+    fn a_stranger_is_not_pinned_by_the_owners_own_key() {
+        let own = VaultObservation {
+            key_kind: "account".into(),
+            signed_share: false,
+            ..row5(k5(1, 1), Some((1, h5(1))), None, false)
+        };
+        let same = row5(k5(1, 1), Some((1, h5(1))), None, true);
+        let held = |pins: &KeyPins| match pins.admit(&same).unwrap() {
+            Admission::Ok { hold_signer, .. } => hold_signer,
+            other => panic!("{other:?}"),
+        };
+        let theirs = KeyPins::default().observe(&own).unwrap().pins;
+        assert!(held(&theirs));
+        let mine = VaultObservation {
+            roster_by_me: true,
+            ..own
+        };
+        assert!(!held(&KeyPins::default().observe(&mine).unwrap().pins));
+        // A vault somebody shared with me: its signer was agreed to with the vault.
+        assert!(!held(&KeyPins::default().accept(&same).unwrap()));
+    }
+
+    /// Third review of H1, finding 3: agreeing to one signer's key isn't a review of the
+    /// others on their list.
+    #[test]
+    fn agreeing_to_a_signer_is_no_review_of_the_members() {
+        let (_, alice, a) = signer("alice", 1);
+        let (_, eve, e) = signer("eve", 6);
+        let key = SymmetricKey::from_bytes([7; 32]);
+        let list = [(&a, "owner"), (&e, "admin")];
+        let theirs = raw(&eve, &key, 1, 1, &list);
+        let of =
+            |k: u8, epoch| EpochPin::of(&SymmetricKey::from_bytes([k; 32]), VAULT, epoch).unwrap();
+        let own = KeyPins::default()
+            .observe(&VaultObservation {
+                vault_id: VAULT.into(),
+                key_kind: "account".into(),
+                ..row5(of(1, 0), None, None, false)
+            })
+            .unwrap()
+            .pins;
+        let sealed = VaultObservation {
+            vault_id: VAULT.into(),
+            ..row5(of(7, 1), Some((1, theirs.hash().unwrap())), None, true)
+        };
+        assert!(matches!(
+            own.admit(&sealed).unwrap(),
+            Admission::Consent { own: true, .. }
+        ));
+        let agreed = own.accept(&sealed).unwrap();
+        assert!(agreed.epochs[VAULT].signer_confirmed);
+        let review = |prev: &SignedRoster, pins: &KeyPins| {
+            roster_review(VAULT, Some(prev), &a, &inputs(&list), pins).unwrap()
+        };
+        let shown = review(&theirs, &agreed);
+        assert!(shown.unconfirmed);
+        // My own signature after that review ends it, also once an admin signs again.
+        let v2 = alice
+            .sign_roster(&key, VAULT, Some(&theirs), 1, &inputs(&list), &shown.digest)
+            .unwrap();
+        let signed = agreed
+            .record_rotation(
+                VAULT,
+                "sealed",
+                &of(7, 1),
+                Some(2),
+                Some(&v2.hash().unwrap()),
+            )
+            .unwrap();
+        let v3 = raw(&eve, &key, 3, 1, &list);
+        assert!(!review(&v3, &signed).unconfirmed);
+    }
+
+    /// Last check of H1: an owner whose own row somebody else sealed (the pins never saw
+    /// their own wrap) reviews the members once, not after every admin's list.
+    #[test]
+    fn an_owner_with_a_sealed_row_reviews_the_members_once() {
+        let (_, alice, a) = signer("alice", 1);
+        let (_, bob, b) = signer("bob", 2);
+        let key = SymmetricKey::from_bytes([7; 32]);
+        let list = [(&a, "owner"), (&b, "admin")];
+        let v1 = raw(&bob, &key, 1, 1, &list);
+        let current = EpochPin::of(&key, VAULT, 1).unwrap();
+        let pins = KeyPins::default()
+            .accept(&VaultObservation {
+                vault_id: VAULT.into(),
+                ..row5(current.clone(), Some((1, v1.hash().unwrap())), None, true)
+            })
+            .unwrap();
+        assert!(!pins.epochs[VAULT].own);
+        let review = |prev: &SignedRoster, pins: &KeyPins| {
+            roster_review(VAULT, Some(prev), &a, &inputs(&list), pins).unwrap()
+        };
+        let shown = review(&v1, &pins);
+        assert!(shown.unconfirmed);
+        let v2 = alice
+            .sign_roster(&key, VAULT, Some(&v1), 1, &inputs(&list), &shown.digest)
+            .unwrap();
+        let signed = pins
+            .record_rotation(
+                VAULT,
+                "sealed",
+                &current,
+                Some(2),
+                Some(&v2.hash().unwrap()),
+            )
+            .unwrap();
+        assert!(!review(&raw(&bob, &key, 3, 1, &list), &signed).unconfirmed);
     }
 }

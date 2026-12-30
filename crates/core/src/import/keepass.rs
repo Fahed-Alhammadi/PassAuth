@@ -27,6 +27,8 @@ const HISTORY_KEPT: usize = 20;
 const MAX_ARGON2_MEMORY: u64 = 1 << 30;
 const MAX_ARGON2_ITERATIONS: u64 = 1_000;
 const MAX_ARGON2_PARALLELISM: u64 = 64;
+/// Memory times passes: each may be large, both together would run for hours.
+const MAX_ARGON2_WORK: u64 = 64 * MAX_ARGON2_MEMORY;
 const MAX_AES_ROUNDS: u64 = 1_000_000_000;
 
 /// How deep groups may be nested. Every entry carries its whole path, so a file with tens of
@@ -392,6 +394,7 @@ pub(super) fn check_kdf_bounds(data: &[u8]) -> Result<()> {
             6 if major < 4 && le(value) > MAX_AES_ROUNDS => return Err(too_costly()),
             // KDBX 4: KDF parameters (a VariantDictionary).
             11 if major >= 4 => {
+                let (mut memory, mut passes) = (0, 0);
                 for (key, v) in variant_dictionary(value) {
                     let n = le(v);
                     let over = match key {
@@ -404,6 +407,14 @@ pub(super) fn check_kdf_bounds(data: &[u8]) -> Result<()> {
                     if over {
                         return Err(too_costly());
                     }
+                    match key {
+                        b"M" => memory = n,
+                        b"I" => passes = n,
+                        _ => {}
+                    }
+                }
+                if memory * passes > MAX_ARGON2_WORK {
+                    return Err(too_costly());
                 }
             }
             _ => {}
@@ -881,5 +892,41 @@ mod tests {
                 "1 entry has an expiry date, which PassAuth does not keep"
             ]
         );
+    }
+
+    /// A KDBX 4 header with Argon2 settings: memory in bytes and passes.
+    fn argon2_header(memory: u64, passes: u64) -> Vec<u8> {
+        let mut dict = vec![0x00, 0x01];
+        for (key, value) in [(b"M", memory), (b"I", passes)] {
+            dict.push(0x05);
+            dict.extend(1u32.to_le_bytes());
+            dict.extend(key);
+            dict.extend(8u32.to_le_bytes());
+            dict.extend(value.to_le_bytes());
+        }
+        dict.push(0);
+        let mut file = vec![
+            0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5, 0x01, 0x00, 0x04, 0x00, 11,
+        ];
+        file.extend((dict.len() as u32).to_le_bytes());
+        file.extend(&dict);
+        file.push(0);
+        file.extend(4u32.to_le_bytes());
+        file.extend([0x0d, 0x0a, 0x0d, 0x0a]);
+        file
+    }
+
+    /// Outside review H3: each setting within its bound, but hours of work together.
+    #[test]
+    fn rejects_costly_memory_and_passes_together() {
+        const MIB: u64 = 1 << 20;
+        for (memory, passes) in [(1024 * MIB, 1_000), (1024 * MIB, 65), (512 * MIB, 129)] {
+            let e = check_kdf_bounds(&argon2_header(memory, passes)).unwrap_err();
+            assert!(e.to_string().contains("too costly"), "{e}");
+        }
+        // What people really set: much memory with few passes, or the other way round.
+        for (memory, passes) in [(1024 * MIB, 20), (64 * MIB, 1_000), (MIB, 1_000)] {
+            check_kdf_bounds(&argon2_header(memory, passes)).unwrap();
+        }
     }
 }

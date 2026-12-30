@@ -87,7 +87,7 @@ struct AddCodeSheet: View {
                         }
                     }
                 } header: {
-                    Text("Add to")
+                    Text("Add to").paNote()
                 }
                 .paRow()
             }
@@ -96,7 +96,6 @@ struct AddCodeSheet: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search logins")
             .navigationTitle("Add verification code")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("addcode.cancel") }
             }

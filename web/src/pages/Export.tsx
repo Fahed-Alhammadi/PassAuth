@@ -1,4 +1,4 @@
-import { isTrashed, kindOf, type Item } from "../lib/types";
+import { isTrashed, kindOf, type Item, type VaultEntry } from "../lib/types";
 import { useState, type FormEvent } from "react";
 import { ErrorText, Icon, PasswordField, toast } from "../components/ui";
 import { friendlyError, usePolicies } from "../lib/api";
@@ -7,7 +7,7 @@ import { downloadFile } from "../lib/kit";
 import { isDesktop } from "../lib/platform";
 import { exportAllowed } from "../lib/policies";
 import { cleanText } from "../lib/signing";
-import { exportVaultCsv, exportVaultEncrypted, exportVaultJson, reauth, useVault, type BlockedVault, type ConsentVault, type UnopenableItem } from "../lib/vault";
+import { exportVaultCsv, exportVaultEncrypted, exportVaultJson, getState, reauth, useVault, type BlockedVault, type ConsentVault, type UnopenableItem } from "../lib/vault";
 import "../styles/tools.css";
 
 type Format = "encrypted" | "json" | "csv";
@@ -27,6 +27,10 @@ const save = (name: string, text: string, type: string) => downloadFile(name, te
 /** The items a file in this format holds: a CSV has no place for cards, identities and SSH keys (the core skips them). */
 export const exportedItems = (items: readonly Item[], format: Format): Item[] =>
   format === "csv" ? items.filter((i) => ["login", "note"].includes(kindOf(i))) : [...items];
+
+const outsideTrash = (items: readonly VaultEntry[]): Item[] => items.filter((e) => !isTrashed(e)).map((e) => e.item);
+/** Files aren't exported: their list (with each file's key) is left out of every format. */
+const toExport = (kept: readonly Item[], format: Format): Item[] => exportedItems(kept, format).map(stripAttachments);
 
 /** The items (outside the trash) that can't be opened on this device, and so aren't in any export. Null when there are none. */
 export function unopenedText(unopenable: readonly Pick<UnopenableItem, "deletedAt" | "kind">[]): string | null {
@@ -84,10 +88,9 @@ function ExportForm() {
   const [master, setMaster] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const kept = items.filter((e) => !isTrashed(e)).map((e) => e.item);
-  // Files aren't exported: their list (with each file's key) is left out of every format.
+  const kept = outsideTrash(items);
   const withFiles = anyAttachments(kept);
-  const live = exportedItems(kept, format).map(stripAttachments);
+  const live = toExport(kept, format);
   const skipped = kept.length - live.length;
 
   async function submit(e: FormEvent) {
@@ -98,15 +101,20 @@ function ExportForm() {
       if (exportPassword !== confirm) return setError("The two export passwords don't match.");
     }
     setBusy(true);
+    const { userId } = getState();
     try {
       await reauth(master); // confirms the master password before anything is written
       const date = new Date().toISOString().slice(0, 10);
       // Let the "Exporting…" state paint before the key derivation blocks the page.
       await new Promise((r) => setTimeout(r, 30));
+      // The items as they are now. Locked or signed out meanwhile: nothing is written any more.
+      const now = getState();
+      if (now.status !== "unlocked" || now.userId !== userId) return;
+      const list = toExport(outsideTrash(now.items), format);
       let saved: boolean;
-      if (format === "encrypted") saved = await save(`passauth-export-${date}-protected.json`, exportVaultEncrypted(live, exportPassword), "application/json");
-      else if (format === "json") saved = await save(`passauth-export-${date}.json`, exportVaultJson(live), "application/json");
-      else saved = await save(`passauth-export-${date}.csv`, exportVaultCsv(live), "text/csv");
+      if (format === "encrypted") saved = await save(`passauth-export-${date}-protected.json`, exportVaultEncrypted(list, exportPassword), "application/json");
+      else if (format === "json") saved = await save(`passauth-export-${date}.json`, exportVaultJson(list), "application/json");
+      else saved = await save(`passauth-export-${date}.csv`, exportVaultCsv(list), "text/csv");
       // Cancelled in the desktop app's save dialog, or not written: the form stays for another try.
       if (!saved) return;
       // The desktop app says "Saved" itself.

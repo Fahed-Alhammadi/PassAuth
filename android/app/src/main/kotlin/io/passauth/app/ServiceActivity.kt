@@ -239,7 +239,7 @@ abstract class ServiceActivity : SecureActivity() {
             PromptHeader(s.title, s.place) { Tile(s.place) }
             s.body?.let { PromptText(it) }
             Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                TextInput(query, { query = it }, "Search logins", imeAction = androidx.compose.ui.text.input.ImeAction.Search)
+                TextInput(query, { query = it }, "Search logins", imeAction = androidx.compose.ui.text.input.ImeAction.Search, search = true)
                 if (shown.isEmpty()) {
                     PromptText("No login matches “${query.trim()}”.", Modifier)
                 } else {

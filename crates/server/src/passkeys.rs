@@ -112,6 +112,14 @@ where
         .collect()
 }
 
+/// Refuse another key for an account that has `keys` and may have no more.
+pub fn check_room(keys: i64) -> ApiResult<()> {
+    if keys >= MAX_PER_USER {
+        return Err(ApiError::bad("you can register at most 10 security keys"));
+    }
+    Ok(())
+}
+
 /// What `GET /account` shows.
 pub fn summary(keys: &[Stored]) -> Vec<Value> {
     keys.iter()

@@ -18,7 +18,8 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Button
+import io.passauth.app.ui.components.BarButton
+import io.passauth.app.ui.components.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -26,9 +27,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import io.passauth.app.ui.components.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -153,7 +154,7 @@ fun SendsScreen(ctx: UiCtx) {
     Scaffold(
         topBar = {
             PageBar("Send", onBack = { ctx.go(Route.Settings()) }) {
-                IconButton(onClick = { creating = true }, enabled = enabled) { Icon(Icons.Outlined.Add, "New Send") }
+                BarButton(Icons.Outlined.Add, "New Send", { creating = true }, enabled)
             }
         },
     ) { padding ->

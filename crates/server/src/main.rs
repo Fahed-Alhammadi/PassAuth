@@ -12,6 +12,7 @@ mod error;
 mod events;
 mod files;
 mod icons;
+mod invites;
 mod logging;
 mod mail;
 mod passkeys;

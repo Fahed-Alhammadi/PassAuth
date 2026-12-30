@@ -39,6 +39,7 @@ use url::Url;
 use crate::auth::AuthUser;
 use crate::db::now;
 use crate::error::{ApiError, ApiResult, code};
+use crate::settings::Num;
 use crate::state::{App, AppState};
 
 /// The relay the publisher runs (a Cloudflare Worker), used until the admin names
@@ -298,10 +299,12 @@ async fn send_all(state: &AppState, user_id: &str) -> anyhow::Result<()> {
         "SELECT p.session_id, p.platform, p.token, p.environment FROM push_tokens p
          JOIN sessions s ON s.id = p.session_id
          WHERE p.user_id = $1 AND p.platform IN ('apns', 'fcm') AND s.refresh_expires > $2
-         ORDER BY p.updated_at DESC LIMIT $3",
+           AND s.created_at > $3
+         ORDER BY p.updated_at DESC LIMIT $4",
     )
     .bind(user_id)
     .bind(now())
+    .bind(now() - state.num(Num::SessionDays) * 86_400)
     .bind(MAX_TOKENS)
     .fetch_all(&state.db)
     .await?;

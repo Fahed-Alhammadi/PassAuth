@@ -50,7 +50,7 @@ struct SharedVaultsPage: View {
                         .padding(.vertical, 4)
                     }
                 } header: {
-                    Text("Not used")
+                    Text("Not used").paNote()
                 }
                 .paRow()
             }
@@ -62,14 +62,13 @@ struct SharedVaultsPage: View {
                     SharedVaultRow(vault: vault)
                 }
             } header: {
-                Text("In use")
+                Text("In use").paNote()
             }
             .paRow()
         }
         .paList()
         .navigationTitle(SharingText.sharedVaultsTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .refreshable {
             do { try await model.repo.sync() } catch { model.notify("Sync failed: \(errorMessage(error))") }
         }
@@ -159,7 +158,6 @@ struct TrustNewKeySheet: View {
             }
             .navigationTitle("Keys changed")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
@@ -223,7 +221,6 @@ struct KnownPeoplePage: View {
         .paList()
         .navigationTitle(SharingText.peopleTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .confirmationDialog("Mark as verified?", isPresented: Binding(get: { verifying != nil }, set: { if !$0 { verifying = nil } }),
                             titleVisibility: .visible, presenting: verifying) { p in
             Button("I compared it: mark as verified") {
@@ -257,9 +254,9 @@ struct SigningIdentitySection: View {
                 NavigationLink { KnownPeoplePage() } label: { Text(SharingText.peopleTitle) }
                     .accessibilityIdentifier("account.people")
             } header: {
-                Text("Sharing")
+                Text("Sharing").paNote()
             } footer: {
-                Text(SharingText.ownFingerprintHelp)
+                Text(SharingText.ownFingerprintHelp).paNote()
             }
             .paRow()
         }
@@ -335,7 +332,7 @@ struct MemberReviewSheet: View {
                         .promptPlainRow()
                 }
                 Section {
-                    Text(SharingText.reviewFirst).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
+                    Text(review.review.first ? SharingText.reviewFirst : SharingText.reviewUnconfirmed).foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
                 }
                 .paRow()
                 Section {
@@ -362,9 +359,16 @@ struct MemberReviewSheet: View {
                         .accessibilityIdentifier("review.member.\(m.userId)")
                     }
                 } header: {
-                    Text("Members")
+                    Text("Members").paNote()
                 }
                 .paRow()
+                if !review.review.missing.isEmpty {
+                    Section {
+                        Text(SharingText.reviewMissing(review.review.missing.map { $0.email ?? SharingText.unknownMember }))
+                            .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .paRow()
+                }
                 Section {
                     Toggle("I compared these fingerprints with the people", isOn: $compared)
                         .accessibilityIdentifier("review.compared")
@@ -379,7 +383,6 @@ struct MemberReviewSheet: View {
             }
             .navigationTitle(SharingText.reviewTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }

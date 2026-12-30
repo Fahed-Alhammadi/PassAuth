@@ -38,7 +38,8 @@ import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import io.passauth.app.ui.components.GroupCard
+import io.passauth.app.ui.components.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -112,15 +113,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Centered, scrollable column for the sign-in screens. */
+/** Centered, scrollable column for the sign-in screens: the logo and title, then one panel with the rest ([panel] false: it brings its own cards). */
 @Composable
-fun AuthFrame(title: String, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
+fun AuthFrame(title: String, subtitle: String? = null, panel: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     Box(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding(),
+        Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
-            Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -130,7 +131,12 @@ fun AuthFrame(title: String, subtitle: String? = null, content: @Composable Colu
             if (subtitle != null) {
                 Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = PassAuthTheme.colors.muted, textAlign = TextAlign.Center)
             }
-            content()
+            if (!panel) content() else GroupCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally, content = content,
+                )
+            }
         }
     }
 }

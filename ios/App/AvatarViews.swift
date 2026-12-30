@@ -49,7 +49,7 @@ struct AccountPageAvatar: View {
                             .foregroundStyle(.white)
                             .frame(width: size * 0.34, height: size * 0.34)
                             .background(Color.paAccentFill, in: Circle())
-                            .overlay(Circle().stroke(Color.paBackground, lineWidth: 2))
+                            .overlay(Circle().stroke(Color.paSolid, lineWidth: 2))
                     }
             }
             .buttonStyle(.plain)

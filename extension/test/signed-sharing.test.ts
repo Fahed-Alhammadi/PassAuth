@@ -767,6 +767,34 @@ test("L8: while sharing is paused, an own (account-wrapped) vault with a roster 
   k.free();
 });
 
+test("an own vault's member list counts as confirmed only with my own signature", async () => {
+  const w = world();
+  const fresh = w.bob.newVaultKey(OTHER);
+  const k = fresh.takeKey();
+  const members = [
+    { ...w.bobSigner.publicIdentity(), role: "owner" },
+    { ...w.aliceSigner.publicIdentity(), role: "admin" },
+  ];
+  for (const [signer, mine] of [
+    [w.bobSigner, true],
+    [w.aliceSigner, false],
+  ] as const) {
+    const roster = signer.signRoster(k, OTHER, null, 0, members, core.rosterReview(OTHER, null, signer.publicIdentity(), members, null).digest);
+    const row = { id: OTHER, meta: "", role: "owner" as const, wrapped_key: fresh.wrapped, key_kind: "account" as const, key_epoch: 0, share: null, member_roster: roster, member_roster_seq: 1 };
+    const r = await check(w, row, { pins: core.pinsSetOwnIdentity(null, ident("bob").hash), fetchRosters: async () => [roster] });
+    expect(r.trust, String(mine)).toStrictEqual({ state: "ok" });
+    expect(r.pins?.epochs?.[OTHER]?.signed_since).toBe(1);
+    expect(r.pins?.epochs?.[OTHER]?.signer_confirmed ?? false).toBe(mine);
+    // The same key, now sealed by Alice: usable, but it makes her known only where I signed the list myself.
+    const share = w.aliceSigner.sealAndSignShare(k, OTHER, w.bobSigner.publicIdentity(), "owner", 0);
+    const sealed = { ...row, wrapped_key: share.sealed_key, key_kind: "sealed" as const, share: { signature: share.signature, signer: w.signerSnap } };
+    const again = await check(w, sealed, { pins: r.pins, remembered: roster, fetchRosters: async () => [] });
+    expect(again.trust.state, JSON.stringify(again.trust)).toBe("ok");
+    expect((again.pins?.pins ?? []).some((p) => p.user_id === who("alice").user_id)).toBe(mine);
+  }
+  k.free();
+});
+
 test("item 7: an own vault opened from an epoch-bound (v2) wrap is recorded in the pins (bound_since), so a v1 wrap for that epoch is refused from then on; a v1 wrap records nothing", async () => {
   const w = world();
   const ownRow = (wrapped: string, epoch: number) => ({

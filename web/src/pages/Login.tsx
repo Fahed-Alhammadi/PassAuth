@@ -4,11 +4,14 @@ import { LoginPhrase } from "../components/DeviceSignIn";
 import { LogoMark } from "../components/Logo";
 import { ResendLink } from "../components/ResendLink";
 import { ErrorText, Icon, Modal, PasswordField, SheetActions, type IconName } from "../components/ui";
-import { SERVER_UPDATE_NEEDED, errorMessage, friendlyError, hasErrorCode, hasFeature, serverTooOld, usePublicConfig } from "../lib/api";
+import { SERVER_UPDATE_NEEDED, errorMessage, friendlyError, hasErrorCode, hasFeature, serverTooOld, usePolicies, usePublicConfig } from "../lib/api";
 import { CODE_FORMAT, CODE_STOPPED, DEVICE_LOGIN_FEATURE, codeDigits, countdown, wrongCodeText, type DeviceLoginRun, type DeviceLoginState } from "../lib/device-login";
 import { startDeviceLogin } from "../lib/device-login-client";
+import { watchIdle } from "../lib/idle";
 import { KEY_PAGE_FEATURE, KEY_PAGE_MISMATCH, KEY_PAGE_WARNING, keyPageUrl, keyPageWaiter } from "../lib/key-page";
 import { getDesktop } from "../lib/platform";
+import { webLockMinutes } from "../lib/policies";
+import { useLockMinutes } from "../lib/prefs";
 import { afterSignIn } from "../lib/routes";
 import { server } from "../lib/server";
 import {
@@ -17,8 +20,10 @@ import {
   finishTwoFactorPasskey,
   getState,
   lastEmail,
+  lock,
   login,
   logout,
+  onSignInDropped,
   rememberedSecretKey,
   sendTwoFactorEmail,
   startTwoFactorPasskey,
@@ -27,6 +32,7 @@ import {
   type TwoStepOutcome,
   verifyTwoFactorPasskey,
   usesKeptKey,
+  SIGN_IN_DROPPED,
   WRONG_CREDENTIALS,
 } from "../lib/vault";
 import { webauthnSupported } from "../lib/webauthn";
@@ -66,6 +72,9 @@ export function wrongEntry(err: unknown, keyShown: boolean, keptKey: boolean): {
 
 /** Pause before another two-step email can be asked for. */
 const MAIL_PAUSE_MS = 30_000;
+
+/** A sign-in's second step may take this long even where the vault locks sooner: servers keep it open for 5 minutes. */
+const SECOND_STEP_MINUTES = 5;
 
 /** The current time, ticking every `ms` while `ms` is set. */
 function useNow(ms: number | null) {
@@ -132,6 +141,27 @@ export function LoginPage() {
     [],
   );
 
+  // A sign-in waiting for its second step, or for the approving app's code, holds keys: it gets the idle lock too, and
+  // a lock (also another tab's) starts the page again. In the desktop app as well, whose own timeout covers the vault only.
+  const waiting = !!twoFactor || device?.step === "confirm";
+  const idleMinutes = Math.max(SECOND_STEP_MINUTES, webLockMinutes(usePolicies().maxVaultTimeoutMinutes, useLockMinutes()));
+  useEffect(() => {
+    if (!waiting) return;
+    const stopIdle = watchIdle(idleMinutes * 60_000, () => lock(false));
+    const stopDropped = onSignInDropped(() => {
+      mailFor.current = null;
+      keyPageWaiter.cancel();
+      stopDevice();
+      setPassword("");
+      setSecretKey("");
+      setError(SIGN_IN_DROPPED);
+    });
+    return () => {
+      stopIdle();
+      stopDropped();
+    };
+  }, [waiting, idleMinutes]);
+
   // Signed in: the vault, the "requires two-step login" screen on the way to it, or the unlock page when the vault
   // couldn't be loaded. A device sign-in first shows which account it reached.
   if ((status === "unlocked" || status === "two-step" || status === "locked") && !device) return <Navigate to={next} replace />;
@@ -188,7 +218,13 @@ export function LoginPage() {
       } else if (wrong) {
         if (wrong.askKey) setNeedSecretKey(true);
         setError(wrong.text);
-      } else setError(friendlyError(err));
+      } else {
+        if (errorMessage(err) === SIGN_IN_DROPPED) {
+          setPassword("");
+          setSecretKey("");
+        }
+        setError(friendlyError(err));
+      }
     } finally {
       setBusy(false);
     }

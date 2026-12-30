@@ -75,7 +75,7 @@ function open({ nonce, height, focus }: SavePrompt) {
   // Static markup only. The page can restyle the host element; the frame checks that it is really visible before it accepts a click.
   const { el: hostEl, shadow } = shadowHost(`:host { top: ${SAVE_PROMPT.edge}px !important; right: ${SAVE_PROMPT.edge}px !important; left: auto !important;
       width: auto !important; height: auto !important; }
-      iframe { display: block; border: 0; outline: 0; width: ${SAVE_PROMPT.width}px; max-width: calc(100vw - ${2 * SAVE_PROMPT.edge}px); border-radius: 16px; color-scheme: normal;
+      iframe { display: block; border: 0; outline: 0; width: ${SAVE_PROMPT.width}px; max-width: calc(100vw - ${2 * SAVE_PROMPT.edge}px); border-radius: 22px; color-scheme: normal;
                background: transparent; box-shadow: ${panelShadow}; }`);
   const frame = document.createElement("iframe");
   const src = chrome.runtime.getURL("save-prompt.html");

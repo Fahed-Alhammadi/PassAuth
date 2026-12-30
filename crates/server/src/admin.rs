@@ -18,6 +18,7 @@ use crate::config::{SignupPolicy, SmtpConfig, SmtpSecurity};
 use crate::db::{self, now};
 use crate::error::{ApiError, ApiResult};
 use crate::events::{self, Event};
+use crate::invites;
 use crate::mail::{Email, Mailer};
 use crate::pool::WriteTx;
 use crate::settings::{self, BREACH_CHECK, EVENT_IP, Flag, Num};
@@ -369,6 +370,9 @@ struct UserRow {
     email: String,
     name: String,
     email_verified: i64,
+    /// 1: made through an invitation without its link, so it can't sign in before its
+    /// address is confirmed, also while email or `signups_verify` is off.
+    invite_unproven: i64,
     disabled: i64,
     created_at: i64,
     last_seen: Option<i64>,
@@ -386,7 +390,7 @@ struct UserRow {
 
 async fn list_users(State(state): State<AppState>, _: Admin) -> ApiResult<Json<Value>> {
     let mut users: Vec<UserRow> = sqlx::query_as(
-        "SELECT u.id, u.email, u.name, u.email_verified, u.disabled, u.created_at,
+        "SELECT u.id, u.email, u.name, u.email_verified, u.invite_unproven, u.disabled, u.created_at,
            (SELECT MAX(last_seen) FROM devices d WHERE d.user_id = u.id) AS last_seen,
            (SELECT COUNT(*) FROM items i JOIN vault_members m ON m.vault_id = i.vault_id
               WHERE m.user_id = u.id AND m.role = 'owner') AS item_count,
@@ -527,8 +531,10 @@ async fn reset_two_factor(
         return Err(ApiError::NotFound);
     };
     let mut tx = state.db.begin().await?;
+    crate::auth::lock_account(&mut tx, &id).await?;
     for stmt in [
         "DELETE FROM two_factor WHERE user_id = $1",
+        "DELETE FROM email_tokens WHERE user_id = $1 AND purpose IN ('2fa', '2fa-setup')",
         "DELETE FROM passkey_credentials WHERE user_id = $1",
         "DELETE FROM two_factor_failures WHERE user_id = $1",
         "UPDATE devices SET remember_hash = NULL, remember_expires = NULL WHERE user_id = $1",
@@ -541,6 +547,7 @@ async fn reset_two_factor(
         .record(&mut tx, &state)
         .await?;
     tx.commit().await?;
+    state.forget_pending_sign_ins(&id);
     tracing::warn!(user = %id, "admin reset two-step login");
     state.mailer.send_later(
         email,
@@ -672,26 +679,34 @@ struct InviteRow {
     /// The address the invitation email opens ([`invite_link`]).
     #[sqlx(skip)]
     link: String,
+    /// Whether that link is enough to register. The server knows only the hash of the token
+    /// in the one it gave out: where that is needed ([`invites::needs_token`]), inviting
+    /// again makes a new link.
+    #[sqlx(skip)]
+    link_complete: bool,
+    #[serde(skip)]
+    token_hash: Option<String>,
 }
 
-/// Where an invited person creates their account. It holds no secret: the invitation is
-/// for the address, which the sign-up page fills in.
-fn invite_link(state: &AppState, email: &str) -> String {
-    format!(
-        "{}/register?email={}",
-        state.config.domain,
-        crate::account::urlencode(email)
-    )
+/// Where an invited person creates their account: the sign-up page with their address, and
+/// the token that shows the invitation is theirs (`invites.rs`). It is in the fragment, which
+/// browsers don't send: no proxy's log and no `Referer` gets it.
+fn invite_link(state: &AppState, email: &str, token: Option<&str>) -> String {
+    let email = crate::account::urlencode(email);
+    let invite = token.map_or_else(String::new, |t| format!("#invite={t}"));
+    format!("{}/register?email={email}{invite}", state.config.domain)
 }
 
+/// `GET /admin/invites`: each with its `link` without the token, and `link_complete`.
 async fn list_invites(State(state): State<AppState>, _: Admin) -> ApiResult<Json<Value>> {
     let mut rows: Vec<InviteRow> = sqlx::query_as(
-        "SELECT email, created_at, expires_at FROM invites ORDER BY created_at DESC",
+        "SELECT email, created_at, expires_at, token_hash FROM invites ORDER BY created_at DESC",
     )
     .fetch_all(&state.db)
     .await?;
     for row in &mut rows {
-        row.link = invite_link(&state, &row.email);
+        row.link = invite_link(&state, &row.email, None);
+        row.link_complete = row.token_hash.is_none() || !invites::needs_token(&state);
     }
     Ok(Json(json!({ "invites": rows })))
 }
@@ -700,7 +715,8 @@ async fn list_invites(State(state): State<AppState>, _: Admin) -> ApiResult<Json
 /// while sign-ups are closed; logged as `admin.invite_created` with the email
 /// (the admin page lists it anyway). `{invited, email_sent, email_error, link}`: the
 /// invitation is saved whether or not the mail server took the email, and `link` is what
-/// the email opens, to pass on by hand. 409 `account_exists` for an address that has an
+/// the email opens, to pass on by hand (shown this once: it holds a secret, and inviting
+/// again replaces it). 409 `account_exists` for an address that has an
 /// account, now or as a former address (nothing is saved or sent).
 async fn invite(
     State(state): State<AppState>,
@@ -708,31 +724,39 @@ async fn invite(
     Json(b): Json<InviteBody>,
 ) -> ApiResult<Json<Value>> {
     let email = normalize_email(&b.email);
-    if !email.contains('@') || email.len() > 254 || email.chars().any(char::is_control) {
+    if !crate::auth::is_email(&email) {
         return Err(ApiError::bad("invalid email address"));
     }
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = $1")
         .bind(&email)
         .fetch_one(&state.db)
         .await?;
-    let reserved = {
+    let taken = {
         let mut conn = state.db.acquire().await?;
-        crate::email_change::former_owner(&mut conn, &email)
-            .await?
-            .is_some()
+        // One made without the link of an earlier invitation gives way to the new link.
+        (exists > 0
+            && invites::unproven_account(&mut conn, &email)
+                .await?
+                .is_none())
+            || crate::email_change::former_owner(&mut conn, &email)
+                .await?
+                .is_some()
     };
-    if exists > 0 || reserved {
+    if taken {
         return Err(crate::email_change::taken());
     }
     let t = now();
+    let token = random_token();
     let mut tx = state.db.begin().await?;
     sqlx::query(
-        "INSERT INTO invites (email, created_at, expires_at) VALUES ($1, $2, $3)
-         ON CONFLICT (email) DO UPDATE SET created_at = excluded.created_at, expires_at = excluded.expires_at",
+        "INSERT INTO invites (email, created_at, expires_at, token_hash) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (email) DO UPDATE SET created_at = excluded.created_at,
+             expires_at = excluded.expires_at, token_hash = excluded.token_hash",
     )
     .bind(&email)
     .bind(t)
-    .bind(t + 7 * 24 * 3600)
+    .bind(t + invites::TTL)
+    .bind(hash_token(&token))
     .execute(&mut *tx)
     .await?;
     Event::new("admin.invite_created")
@@ -741,7 +765,7 @@ async fn invite(
         .record(&mut tx, &state)
         .await?;
     tx.commit().await?;
-    let link = invite_link(&state, &email);
+    let link = invite_link(&state, &email, Some(&token));
     let (sent, error) = state
         .mailer
         .deliver(

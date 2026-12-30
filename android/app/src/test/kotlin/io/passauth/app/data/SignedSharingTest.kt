@@ -526,6 +526,26 @@ class SignedSharingTest {
         assertTrue(check(s, alice, own(key, 1).copy(keyEpoch = null)) is VaultCheck.Refused)
     }
 
+    /** H1: the own vault's list vouches for later keys only when this account signed it (`roster_by_me`, kept as `signer_confirmed`). */
+    @Test
+    fun onlyTheOwnSignatureOnAnOwnVaultsListIsObservedAsMine() = runBlocking {
+        fun own(rosterText: String) = SyncVault(
+            vaultId, role = "owner", wrappedKey = key.wrapFor(alice.account, vaultId), keyKind = "account", keyEpoch = 0,
+            memberRoster = rosterText, memberRosterSeq = SignedSharing.rosterVersion(rosterText)!!,
+        )
+        suspend fun confirmed(rosterText: String): Boolean {
+            memory.m = SigningMemory()
+            api.rosters[vaultId] = mutableListOf(rosterText)
+            val s = session(alice)
+            s.refresh(user(alice, 0), online = true)
+            s.beginChecks()
+            assertEquals(VaultCheck.Ok(VaultTrust.Own), check(s, alice, own(rosterText)))
+            return SignedSharing.flag(pinsPart(s, "epochs"), "signer_confirmed")
+        }
+        assertTrue("signed by this account", confirmed(roster(0, alice.row("owner"), carol.row("admin"))))
+        assertFalse("signed by someone else", confirmed(roster(0, alice.row("owner"), carol.row("admin"), by = carol)))
+    }
+
     /** L2: a signer whose keys changed stops the vault; only "Trust the new key" of the identity shown clears it. */
     @Test
     fun aSignerWithChangedKeysStopsTheVaultUntilTrusted() = runBlocking {
@@ -1058,6 +1078,78 @@ class SignedSharingTest {
         } finally {
             newKey.destroy()
         }
+    }
+
+    /** H1: a key replacement of the own vault whose list an admin signed last and the owner never confirmed: every member is reviewed first. */
+    private fun anAdminSignedLast(block: (s: SharingSession, listed: String, rows: List<JsonObject>) -> Unit) = runBlocking {
+        val s = session(alice)
+        s.refresh(user(alice, 0), online = true)
+        val rows = listOf(alice.row("owner"), bob.row("write"), carol.row("admin"))
+        val r = roster(0, *rows.toTypedArray(), by = carol)
+        api.rosters[vaultId] = mutableListOf(r)
+        s.beginChecks()
+        val own = SyncVault(
+            vaultId, role = "owner", wrappedKey = key.wrapFor(alice.account, vaultId), keyKind = "account", keyEpoch = 0,
+            memberRoster = r, memberRosterSeq = 1,
+        )
+        assertEquals(VaultCheck.Ok(VaultTrust.Own), check(s, alice, own))
+        block(s, r, rows)
+    }
+
+    @Test
+    fun aListSignedByAnAdminIsReviewedInFullBeforeTheOwnerSigns() = anAdminSignedLast { s, r, rows ->
+        val review = (s.planRotation(vaultId, "Team", r, rows, null) as RotationPlan.NeedsReview).review
+        assertTrue(review.unconfirmed && review.full)
+        assertFalse(review.first)
+        assertEquals(setOf(alice.id, bob.id, carol.id), review.members.map { it.userId }.toSet())
+        assertTrue(s.planRotation(vaultId, "Team", r, rows, ReviewApproval("another", emptySet())) is RotationPlan.NeedsReview)
+        val ready = s.planRotation(vaultId, "Team", r, rows, ReviewApproval(review.digest, emptySet())) as RotationPlan.Ready
+        assertEquals(r, ready.trusted)
+    }
+
+    @Test
+    fun anUnconfirmedListStillStopsForAMemberTheServerAdded() = anAdminSignedLast { s, r, rows ->
+        val review = (s.planRotation(vaultId, "Team", r, rows, null) as RotationPlan.NeedsReview).review
+        val (a, made, mallory) = stranger()
+        try {
+            for (approval in listOf(null, ReviewApproval(review.digest, emptySet()))) {
+                try {
+                    s.planRotation(vaultId, "Team", r, rows + mallory, approval)
+                    fail("a member the list doesn't have was accepted")
+                } catch (e: UserException) {
+                    assertEquals(SignedSharing.membersDiffer(listOf("mallory@example.com")), e.message)
+                }
+            }
+        } finally {
+            made.identity.destroy()
+            a.destroy()
+        }
+    }
+
+    @Test
+    fun anUnconfirmedListsMissingMemberIsNamedInTheApproval() = anAdminSignedLast { s, r, rows ->
+        val left = rows.filter { it["user_id"] != JsonPrimitive(bob.id) }
+        assertEquals(2, left.size)
+        val review = (s.planRotation(vaultId, "Team", r, left, null) as RotationPlan.NeedsReview).review
+        assertTrue(review.unconfirmed)
+        assertEquals(listOf(bob.id), review.missing.map { it.userId })
+        assertTrue(s.planRotation(vaultId, "Team", r, left, ReviewApproval(review.digest, emptySet())) is RotationPlan.NeedsReview)
+        assertTrue(s.planRotation(vaultId, "Team", r, left, ReviewApproval(review.digest, setOf(bob.id))) is RotationPlan.Ready)
+    }
+
+    /** `hold_signer`: the same key sealed by that admin stays usable, but doesn't make this phone trust the admin's keys. */
+    @Test
+    fun theSameKeySealedByAnAdminIsUsedWithoutPinningTheAdmin() = anAdminSignedLast { s, r, _ ->
+        val share = carol.identity.sealAndSignShare(key, vaultId, alice.public, "owner", 0u)
+        val sealed = SyncVault(
+            vaultId, role = "owner", wrappedKey = share.sealedKey, keyKind = "sealed", keyEpoch = 0,
+            share = shareOf(share.signature, carol), memberRoster = r, memberRosterSeq = 1,
+        )
+        s.beginChecks()
+        val c = runBlocking { check(s, alice, sealed) }
+        assertTrue("$c", c is VaultCheck.Ok)
+        assertNull(SignedSharing.pinOf(s.pins, carol.id))
+        assertTrue(SignedSharing.people(s.pins).isEmpty())
     }
 
     @Test

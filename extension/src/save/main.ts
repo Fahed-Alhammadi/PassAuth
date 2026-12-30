@@ -34,7 +34,7 @@ import { callSave } from "../shared/protocol";
 import { addSiteWarning, describeAddSite, describeSave, NEW_LOGIN, sharedWarning, type TextPart } from "../shared/save-text";
 import type { SaveAnswer, SaveDetails, SaveEdits, SaveOffer } from "../shared/types";
 
-/** Set once the content script that placed this frame has handed it over (frame-channel.ts). */
+/** Set once the content script that placed this frame has handed it over and the worker knew it (frame-channel.ts). */
 let nonce = "";
 const root = document.getElementById("prompt")!;
 const gate = clickGate(document.documentElement);
@@ -48,7 +48,7 @@ reportTouch(() => {
 });
 // After a keyboard submit the content script gives this frame the focus and says so with the nonce: keys count from
 // now until the frame loses the focus. The dialog takes the focus, never a button.
-onFocusRequest(
+const focusAsked = onFocusRequest(
   () => nonce,
   () => {
     gate.armKeys();
@@ -437,12 +437,19 @@ new ResizeObserver(() => {
 // Only as a frame directly inside a page's top frame (where the content script put it); nothing is asked before the nonce arrives.
 const framed = window.top !== window && window.parent === window.top;
 if (framed) {
-  void receiveNonce().then((n) => {
-    nonce = n;
-    if (touchPending) sendTouch();
-    callSave("save:offer", { nonce }).then(render, (e) => {
-      // Expired or replaced before it could show: an empty frame goes. Not this frame's to show: the real prompt is left alone.
-      if (codeOf(e) === EXPIRED) leave();
-    });
+  receiveNonce(async (n) => {
+    try {
+      const offer = await callSave("save:offer", { nonce: n });
+      nonce = n;
+      if (touchPending) sendTouch();
+      render(offer);
+      focusAsked();
+    } catch (e) {
+      // Expired or replaced before it could show: an empty frame goes. Not this frame's to show, or made up by the
+      // website (the content script removes only the prompt with this nonce): the real prompt is left alone.
+      if (codeOf(e) === EXPIRED) await callSave("save:gone", { nonce: n }).catch(() => {});
+      return false;
+    }
+    return true;
   });
 }

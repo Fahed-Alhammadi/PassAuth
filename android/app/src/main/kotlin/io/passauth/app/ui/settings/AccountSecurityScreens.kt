@@ -2,6 +2,7 @@ package io.passauth.app.ui.settings
 
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.produceState
 import io.passauth.app.data.SecurityKeyInfo
 import android.content.ActivityNotFoundException
@@ -53,16 +54,16 @@ import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.PhonelinkLock
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Warning
-import androidx.compose.material3.Button
+import io.passauth.app.ui.components.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import io.passauth.app.ui.components.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -263,7 +264,7 @@ fun ChangePasswordScreen(ctx: UiCtx) {
             Muted("Changing your master password signs out all your other devices. This phone stays signed in.")
             Button(onClick = { vm.changePassword(::estimateBits) }, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) {
                 if (vm.busy) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                     Spacer(Modifier.size(8.dp))
                 }
                 Text(if (vm.busy) "Changing password…" else "Change master password")
@@ -509,7 +510,7 @@ private fun SecretBox(value: String, label: String, secretKey: Boolean = false) 
     Surface(
         shape = RoundedCornerShape(Radius.control),
         color = if (sheet) PassAuthTheme.colors.sheetCard else MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, if (sheet) PassAuthTheme.colors.sheetLine else PassAuthTheme.colors.line),
+        border = BorderStroke(1.dp, if (sheet) PassAuthTheme.colors.sheetLine else PassAuthTheme.colors.edge),
         modifier = Modifier.fillMaxWidth(),
     ) {
         SelectionContainer {
@@ -745,7 +746,7 @@ private fun DangerButton(text: String, enabled: Boolean = true, onClick: () -> U
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = PassAuthTheme.colors.card, contentColor = MaterialTheme.colorScheme.error),
         border = BorderStroke(1.dp, if (enabled) MaterialTheme.colorScheme.error else PassAuthTheme.colors.line),
     ) { Text(text) }
 }
@@ -1050,7 +1051,7 @@ fun TwoStepRequiredScreen(ctx: UiCtx) {
         }
     }
 
-    io.passauth.app.ui.auth.AuthFrame(TwoStepGate.TITLE, TwoStepGate.intro(ctx.state.email)) {
+    io.passauth.app.ui.auth.AuthFrame(TwoStepGate.TITLE, TwoStepGate.intro(ctx.state.email), panel = false) {
         when {
             status == null -> {
                 if (vm.loadError != null) {

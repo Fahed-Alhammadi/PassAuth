@@ -1171,6 +1171,92 @@ final class SignedSharingRepoTests: XCTestCase {
         XCTAssertTrue(requests("POST", "/api/vaults/\(s.id)/rotate").isEmpty)
     }
 
+    // MARK: An own vault whose list somebody else signed
+
+    /// Alice's vault: she signed version 1 with Bob as an admin, Bob signed the latest list (with
+    /// `others`), and nothing on this device says Alice ever confirmed one.
+    private func adminSignedWorld(others: [Person] = []) async throws -> (alice: Person, bob: Person, s: Shared, repo: VaultRepository) {
+        let alice = try person("alice@example.com"), bob = try person("bob@example.com")
+        let id = try newId()
+        let made = try alice.account.newVaultKey(vaultId: id)
+        let v1 = try SignedSharingTests.signRoster(alice.signing, key: made.key, vault: id, previous: nil, epoch: 0,
+                                                   members: [member(alice, "owner"), member(bob, "admin")])
+        let v2 = try SignedSharingTests.signRoster(bob.signing, key: made.key, vault: id, previous: v1, epoch: 0,
+                                                   members: [member(alice, "owner"), member(bob, "admin")] + others.map { member($0, "write") })
+        XCTAssertFalse(try rosterSignedBy(rosterJson: v2, identityJson: alice.pub))
+        let s = Shared(id: id, key: made.key, wrappedForOwner: made.wrapped, sealedForBob: "", signature: "", roster: v2, itemId: try newId())
+        ScriptedServer.answer("GET /api/vaults/\(id)/rosters", 200, try text(["rosters": [v1, v2], "latest": 2, "more": false]))
+        let row: [String: Any] = ["id": id, "wrapped_key": made.wrapped, "key_kind": "account", "role": "owner", "key_epoch": 0, "seq": 1,
+                                  "meta": try made.key.encryptMeta(vaultId: id, metaJson: #"{"name":"Family"}"#), "share": NSNull(),
+                                  "member_roster": v2, "member_roster_seq": 2, "rotation_pending": 1]
+        let repo = try await repo(alice, [try syncBody(alice, vaults: [row], items: [try item("Bank", made.key, vault: id, id: s.itemId, revision: 9)])])
+        XCTAssertEqual(repo.vault?.vaults.first?.trust, .own)
+        return (alice, bob, s, repo)
+    }
+
+    func testAnOwnVaultsListSignedByAnAdminIsReviewedInFullBeforeTheKeyIsReplaced() async throws {
+        let (alice, bob, s, repo) = try await adminSignedWorld()
+        for _ in 0..<2 {
+            ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200,
+                                  try membersAnswer([alice.row("owner", kind: "account"), bob.row("admin", kind: "sealed")], s, seq: 2))
+        }
+        let asked = try await repo.rotateVaultKeys([s.id])
+        XCTAssertTrue(asked.rotated.isEmpty)
+        let review = try XCTUnwrap(asked.review.first).review
+        XCTAssertTrue(review.unconfirmed)
+        XCTAssertFalse(review.first)
+        XCTAssertTrue(review.full)
+        XCTAssertTrue(review.missing.isEmpty)
+        XCTAssertEqual(Set(review.members.map(\.userId)), [alice.id, bob.id])
+        XCTAssertEqual(review.members.first { $0.userId == bob.id }?.fingerprint, bob.signing.fingerprint())
+        XCTAssertTrue(requests("POST", "/api/vaults/\(s.id)/rotate").isEmpty, "nothing sealed without the review")
+
+        let done = try await repo.rotateVaultKeys([s.id], reviewed: [s.id: review.digest])
+        XCTAssertEqual(done.rotated, [s.id])
+        let post = try XCTUnwrap(requests("POST", "/api/vaults/\(s.id)/rotate").first)
+        XCTAssertEqual(Set((post.body["keys"] as? [[String: Any]])?.compactMap { $0["user_id"] as? String } ?? []), [alice.id, bob.id])
+        let roster = try XCTUnwrap(post.body["roster"] as? String)
+        XCTAssertEqual(SignedSharing.rosterVersion(roster), 3)
+        XCTAssertEqual(try verifyRosterChain(vaultId: s.id, trusted: s.roster, newer: [roster], latest: roster), roster)
+        XCTAssertTrue(try rosterSignedBy(rosterJson: roster, identityJson: alice.pub))
+        XCTAssertEqual(repo.knownPeople.map(\.email), ["bob@example.com"], "pinned with the email the review showed")
+    }
+
+    func testAMemberTheServerAddedToAnUnconfirmedListStopsTheReplacement() async throws {
+        let (alice, bob, s, repo) = try await adminSignedWorld()
+        let eve = try person("eve@example.com")
+        ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200,
+                              try membersAnswer([alice.row("owner", kind: "account"), bob.row("admin", kind: "sealed"), eve.row("write", kind: "sealed")], s, seq: 2))
+        do {
+            let done = try await repo.rotateVaultKeys([s.id])
+            XCTFail("expected a stop, got \(done)")
+        } catch {
+            XCTAssertEqual(errorMessage(error), SharingText.membersDiffer(["eve@example.com"]))
+        }
+        XCTAssertTrue(requests("POST", "/api/vaults/\(s.id)/rotate").isEmpty)
+    }
+
+    func testTheReviewOfAnUnconfirmedListNamesWhoTheServerNoLongerLists() async throws {
+        let carol = try person("carol@example.com")
+        let (alice, bob, s, repo) = try await adminSignedWorld(others: [carol])
+        for _ in 0..<2 {
+            ScriptedServer.answer("GET /api/vaults/\(s.id)/members", 200,
+                                  try membersAnswer([alice.row("owner", kind: "account"), bob.row("admin", kind: "sealed")], s, seq: 2))
+        }
+        let asked = try await repo.rotateVaultKeys([s.id])
+        XCTAssertTrue(asked.confirm.isEmpty, "one question, not two")
+        let review = try XCTUnwrap(asked.review.first).review
+        XCTAssertTrue(review.unconfirmed)
+        XCTAssertEqual(review.missing.map(\.userId), [carol.id])
+        XCTAssertEqual(Set(review.members.map(\.userId)), [alice.id, bob.id])
+        // The sheet has said so: confirming it is enough, and she gets no key.
+        let done = try await repo.rotateVaultKeys([s.id], reviewed: [s.id: review.digest])
+        XCTAssertEqual(done.rotated, [s.id])
+        let post = try XCTUnwrap(requests("POST", "/api/vaults/\(s.id)/rotate").first)
+        XCTAssertEqual(Set((post.body["keys"] as? [[String: Any]])?.compactMap { $0["user_id"] as? String } ?? []), [alice.id, bob.id])
+        XCTAssertEqual(Set(SignedSharing.rosterMembers(try XCTUnwrap(post.body["roster"] as? String))), [alice.id, bob.id])
+    }
+
     func testPeopleWhoLeftAreDroppedOnlyAfterTheUserConfirmsThemByUserId() async throws {
         // Review L2: the confirmation covers user ids, not the vault.
         let (alice, bob, s, repo, _) = try await ownerWorld()

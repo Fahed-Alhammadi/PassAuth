@@ -6,7 +6,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import type { InlineItems } from "../src/shared/types";
 
 const h = vi.hoisted(() => ({ calls: [] as unknown[], items: {} as unknown, ok: true }));
-vi.mock("../src/shared/dom/frame-channel", () => ({ onFocusRequest: () => {}, reportTouch: () => {}, receiveNonce: async () => "nonce-1234" }));
+vi.mock("../src/shared/dom/frame-channel", () => ({ onFocusRequest: () => () => {}, reportTouch: () => {}, receiveNonce: (take: (nonce: string) => Promise<boolean>) => void take("nonce-1234") }));
 vi.mock("../src/content/guard", () => ({ againHint: () => "Click again", inputKind: () => "mouse", clickGate: () => ({ ok: () => h.ok, keysArmed: () => true, armKeys: () => {} }) }));
 vi.mock("../src/shared/protocol", () => ({
   callInline: async (type: string, req: unknown) => {

@@ -68,7 +68,10 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
     writableVaults: () => vaults().filter((v) => v.role !== "read"),
     listItemVersions: async () => [],
     pendingChangeCount: async () => h.pending,
-    reauth: async () => "token",
+    reauth: async () => {
+      await h.gate;
+      return "token";
+    },
     deleteOfflineChanges: async () => {},
     logout: async () => set({ status: "logged-out", items: [] }),
     trashItem: ({ id }: VaultEntry) => write(`trash ${id}`, id, (e) => ({ ...e, deletedAt: 1_700_000_000 })),
@@ -254,6 +257,32 @@ test("a form with changes asks before another item, Back, Cancel and Lock take i
   // Nothing is unsaved now: no question.
   await act(async () => row("b")?.click());
   expect(at()).toBe("/vault/all/b");
+});
+
+test("another vault and files for a new item are changes too", async () => {
+  await open("/vault/all/new-login");
+  await act(async () => row("b")?.click());
+  expect(at()).toBe("/vault/all/b");
+  await act(async () => void router.navigate("/vault/all/new-login"));
+  const vault = all(".detail-pane select").find((s) => s.textContent?.includes("Family")) as HTMLSelectElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(vault, "fam");
+    vault.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => row("b")?.click());
+  expect(text("dialog")).toContain("Discard your changes?");
+  await click("Discard changes");
+  h.config = { features: ["attachments"], trash_days: 30 };
+  await act(async () => void router.navigate("/vault/all/new-login"));
+  const picker = document.querySelector(".detail-pane input[type=file][multiple]") as HTMLInputElement;
+  Object.defineProperty(picker, "files", { value: [new File(["x"], "scan.pdf")] });
+  await act(async () => void picker.dispatchEvent(new Event("change", { bubbles: true })));
+  expect(text(".detail-pane")).toContain("scan.pdf");
+  await act(async () => row("b")?.click());
+  expect(text("dialog")).toContain("Discard your changes?");
+  await click("Discard changes");
+  expect(at()).toBe("/vault/all/b");
+  h.config = { features: ["sends"], trash_days: 30 };
 });
 
 test("saving, and a lock that nobody clicked, never ask", async () => {
@@ -841,4 +870,82 @@ test("the desktop app forgets a deleted account, once its vault is closed", asyn
   } finally {
     registerDesktop(null as never);
   }
+});
+
+/** Fill in Export for plain JSON and press the button; the master password's check waits for `hold`. Returns the files saved. */
+async function exporting() {
+  const files: Blob[] = [];
+  vi.spyOn(URL, "createObjectURL").mockImplementation((b) => {
+    files.push(b as Blob);
+    return "blob:x";
+  });
+  await open("/export");
+  await act(async () => all("input[type=radio]")[1]?.click());
+  await type(all("input[type=password]")[0], "master");
+  const go = hold();
+  await act(async () => all(".card-actions button")[0]?.click());
+  return {
+    files,
+    go: async () => {
+      await go();
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+    },
+  };
+}
+
+test("an export writes nothing once the vault locked while the master password was checked", async () => {
+  const { files, go } = await exporting();
+  await act(async () => h.lock());
+  await go();
+  expect(files).toHaveLength(0);
+});
+
+test("an export holds the items as they are after the master password was checked", async () => {
+  const { files, go } = await exporting();
+  await act(async () => {
+    h.state = { ...h.state, items: [entry("n", "Newest")] };
+    for (const fn of h.subs) fn();
+  });
+  await go();
+  expect(files).toHaveLength(1);
+  const saved = (await files[0]?.text()) ?? "";
+  expect(saved).toContain("Newest");
+  expect(saved).not.toContain("Beta");
+});
+
+test("the Combine preview asks for no website icon when icons are off", async () => {
+  const login = { username: "sam", password: "pw", totp: "", urls: [{ url: "https://shop.example", match: "domain" }], passkeys: [], password_history: [] };
+  h.state = { ...h.state, items: [entry("a", "Shop", {}, { login: login as never }), entry("b", "Shop 2", {}, { login: login as never })] };
+  await open("/health");
+  await act(async () => all(".dup-row-actions button")[0]?.click());
+  expect(text("dialog")).toContain("Combine 2 logins");
+  expect(all("img[src*='/icons/']")).toEqual([]);
+  h.config = { features: ["icons"], trash_days: 30 };
+  await open("/health");
+  await act(async () => all(".dup-row-actions button")[0]?.click());
+  expect(all("dialog img[src*='/icons/']")).toHaveLength(1);
+  h.config = { features: ["sends"], trash_days: 30 };
+});
+
+test("a lock forgets the names of files that couldn't be uploaded, and a copy waiting for the Send page", async () => {
+  const { attachFiles } = await import("@web/lib/files");
+  const { sendDraft, setSendDraft } = await import("@web/lib/send-draft");
+  h.config = { features: ["attachments"], trash_days: 30 };
+  await open("/vault/all/a");
+  await act(async () => {
+    attachFiles("a", [new File(["x"], "payslip.pdf")]);
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  expect(text(".detail-pane")).toContain("payslip.pdf");
+  setSendDraft({ name: "Shop", text: "Password: pw" });
+  const open_ = h.state;
+  await act(async () => h.lock());
+  await act(async () => {
+    h.state = open_;
+    for (const fn of h.subs) fn();
+  });
+  expect(text(".detail-pane")).toContain("Alpha");
+  expect(text(".detail-pane")).not.toContain("payslip.pdf");
+  expect(sendDraft()).toBeNull();
+  h.config = { features: ["sends"], trash_days: 30 };
 });

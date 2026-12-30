@@ -19,14 +19,13 @@ struct ProfileNameSheet: View {
                     LabeledInput(label: "Your name", text: $name, content: .name, autocap: .words, identifier: "profile.name", focus: $focused)
                     ErrorText(text: error)
                 } footer: {
-                    Text("People you share vaults with see it.")
+                    Text("People you share vaults with see it.").paNote()
                 }
                 .paRow()
             }
             .paList()
             .navigationTitle("Name")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
                 ToolbarItem(placement: .confirmationAction) {

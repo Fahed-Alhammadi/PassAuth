@@ -29,6 +29,7 @@ import {
   VAULT_WARNING,
   VAULT_WARNING_READER,
 } from "../lib/manifest";
+import { setTheme, useTheme, type Theme } from "../lib/prefs";
 import { exportAllowed, policyNotices, violationsKey } from "../lib/policies";
 import { ROSTER_ROLLED_BACK, ROSTER_UNREADABLE } from "../lib/emergency-client";
 import { acceptServerCopy, dismissWarnings, lock, resetDeviceRecord, useVault } from "../lib/vault";
@@ -88,82 +89,87 @@ export function Shell() {
       <LeaveGuard />
       <aside className="sidebar">
         <Wordmark />
-        <nav className="nav" aria-label="Items">
-          <NavLink to={filterPath("all")} end>
-            <Icon name="vault" /> <span className="label">All items</span> <span className="count">{counts.all}</span>
-          </NavLink>
-          <NavLink to={filterPath("favorites")}>
-            <Icon name="star" /> <span className="label">Favorites</span> <span className="count">{counts.favorites}</span>
-          </NavLink>
-          {KINDS.map(([k, label, icon]) => (
-            <NavLink key={k} to={filterPath(k)}>
-              <Icon name={icon} /> <span className="label">{label}</span> <span className="count">{counts[k]}</span>
+        <div className="sidebar-scroll">
+          <nav className="nav" aria-label="Items">
+            <NavLink to={filterPath("all")} end>
+              <Icon name="vault" /> <span className="label">All items</span> <span className="count">{counts.all}</span>
             </NavLink>
-          ))}
-        </nav>
-        <nav className="nav" aria-label="Vaults">
-          <div className="nav-title nav-row">
-            <span className="label">Vaults</span>
-            <Link to={VAULT_SETTINGS} state={NEW_VAULT} className="nav-side" aria-label="New vault" title="New vault">
-              <Icon name="plus" size={16} />
-            </Link>
-          </div>
-          {vaults.map((v) => (
-            <NavLink key={v.id} to={filterPath(`vault:${v.id}`)}>
-              <Icon name={v.kind === "sealed" ? "share" : "lock"} /> <span className="label">{v.name}</span>
+            <NavLink to={filterPath("favorites")}>
+              <Icon name="star" /> <span className="label">Favorites</span> <span className="count">{counts.favorites}</span>
             </NavLink>
-          ))}
-        </nav>
-        {folders.length > 0 && (
-          <nav className="nav" aria-label="Folders">
-            <div className="nav-title">Folders</div>
-            {folders.map((f) => (
-              <div key={f} className="nav-row">
-                <NavLink to={filterPath(`folder:${f}`)}>
-                  <Icon name="folder" /> <span className="label">{f}</span>
-                </NavLink>
-                <button type="button" className="nav-side" aria-label={`Rename or remove folder ${f}`} title="Rename or remove" onClick={() => setFolder(f)}>
-                  <Icon name="more" size={16} />
-                </button>
-              </div>
+            {KINDS.map(([k, label, icon]) => (
+              <NavLink key={k} to={filterPath(k)}>
+                <Icon name={icon} /> <span className="label">{label}</span> <span className="count">{counts[k]}</span>
+              </NavLink>
             ))}
           </nav>
-        )}
-        <nav className="nav" aria-label="Tools">
-          <div className="nav-title">Tools</div>
-          <NavLink to="/generator">
-            <Icon name="dice" /> Generator
-          </NavLink>
-          <NavLink to="/health">
-            <Icon name="shield" /> Password health
-          </NavLink>
-          {sends && (
-            <NavLink to="/sends">
-              <Icon name="send" /> Send
-            </NavLink>
+          <nav className="nav" aria-label="Vaults">
+            <div className="nav-title nav-row">
+              <span className="label">Vaults</span>
+              <Link to={VAULT_SETTINGS} state={NEW_VAULT} className="nav-side" aria-label="New vault" title="New vault">
+                <Icon name="plus" size={16} />
+              </Link>
+            </div>
+            {vaults.map((v) => (
+              <NavLink key={v.id} to={filterPath(`vault:${v.id}`)}>
+                <Icon name={v.kind === "sealed" ? "share" : "lock"} /> <span className="label">{v.name}</span>
+              </NavLink>
+            ))}
+          </nav>
+          {folders.length > 0 && (
+            <nav className="nav" aria-label="Folders">
+              <div className="nav-title">Folders</div>
+              {folders.map((f) => (
+                <div key={f} className="nav-row">
+                  <NavLink to={filterPath(`folder:${f}`)}>
+                    <Icon name="folder" /> <span className="label">{f}</span>
+                  </NavLink>
+                  <button type="button" className="nav-side" aria-label={`Rename or remove folder ${f}`} title="Rename or remove" onClick={() => setFolder(f)}>
+                    <Icon name="more" size={16} />
+                  </button>
+                </div>
+              ))}
+            </nav>
           )}
-          <NavLink to="/import">
-            <Icon name="upload" /> Import
-          </NavLink>
-          {canExport && (
-            <NavLink to="/export">
-              <Icon name="download" /> Export
+          <nav className="nav" aria-label="Tools">
+            <div className="nav-title">Tools</div>
+            <NavLink to="/generator">
+              <Icon name="dice" /> Generator
             </NavLink>
-          )}
-          <NavLink to={filterPath("trash")}>
-            <Icon name="trash" /> Trash
-          </NavLink>
-        </nav>
-        <nav className="nav sidebar-foot" aria-label="Account">
-          <NavLink to="/settings">
-            <Icon name="settings" /> <span className="label">Settings</span>
-            {waiting > 0 && (
-              <span className="count" title={waitingText}>
-                {waiting}
-                <span className="sr-only"> waiting for you: {waitingText}</span>
-              </span>
+            <NavLink to="/health">
+              <Icon name="shield" /> Password health
+            </NavLink>
+            {sends && (
+              <NavLink to="/sends">
+                <Icon name="send" /> Send
+              </NavLink>
             )}
-          </NavLink>
+            <NavLink to="/import">
+              <Icon name="upload" /> Import
+            </NavLink>
+            {canExport && (
+              <NavLink to="/export">
+                <Icon name="download" /> Export
+              </NavLink>
+            )}
+            <NavLink to={filterPath("trash")}>
+              <Icon name="trash" /> Trash
+            </NavLink>
+          </nav>
+        </div>
+        <nav className="nav sidebar-foot" aria-label="Account">
+          <div className="nav-row">
+            <NavLink to="/settings">
+              <Icon name="settings" /> <span className="label">Settings</span>
+              {waiting > 0 && (
+                <span className="count" title={waitingText}>
+                  {waiting}
+                  <span className="sr-only"> waiting for you: {waitingText}</span>
+                </span>
+              )}
+            </NavLink>
+            <ThemeSwitch />
+          </div>
           <button type="button" onClick={() => askEnd("lock", lock)}>
             <Icon name="lock" /> Lock
             {lockShortcut && <kbd className="nav-kbd">{lockShortcut}</kbd>}
@@ -191,6 +197,26 @@ export function Shell() {
           <Icon name="more" size={22} /> More
         </NavLink>
       </nav>
+    </div>
+  );
+}
+
+const THEMES: [Theme, string, IconName][] = [
+  ["system", "Like the system", "desktop"],
+  ["light", "Light", "sun"],
+  ["dark", "Dark", "moon"],
+];
+
+/** The theme, one click away: the same choice as in Settings. */
+function ThemeSwitch() {
+  const theme = useTheme();
+  return (
+    <div className="theme-switch" role="group" aria-label="Theme">
+      {THEMES.map(([value, label, icon]) => (
+        <button key={value} type="button" aria-pressed={theme === value} aria-label={label} title={label} onClick={() => setTheme(value)}>
+          <Icon name={icon} size={15} />
+        </button>
+      ))}
     </div>
   );
 }

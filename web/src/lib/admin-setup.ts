@@ -50,10 +50,14 @@ export function publicDomain(domain: string): boolean {
   return set !== null && !isLocal(set);
 }
 
-/** The link to pass on for an invitation: the server's, or one to this page's address when the server's can't work. */
+/**
+ * The link to pass on for an invitation: the server's as it is, or the same one at this page's address when the server's
+ * can't work. Everything from the page's path on comes along: newer servers put the invitation's secret after the "#".
+ */
 export function inviteLink(link: string, email: string, config: Pick<SetupConfig, "domain" | "domain_set">, origin: string): string {
   if (config.domain_set && domainProblem(config.domain, origin) !== "broken") return link;
-  return `${origin}/register?email=${encodeURIComponent(email)}`;
+  const at = link.lastIndexOf("/register?");
+  return origin + (at < 0 ? `/register?email=${encodeURIComponent(email)}` : link.slice(at));
 }
 
 /** Anyone who finds the address can make an account. */

@@ -10,9 +10,39 @@ Write the changes of the next server release under **Unreleased** as they land: 
 
 ## Unreleased
 
-**Lock and Sign out ask before they stop running work.**
+**A new look, safer invitations, and fixes from an outside security review.**
 
+**Before you update:**
+
+- Make a backup first. This version changes the database (migration 24), and an older server can't open it afterwards. Going back needs that backup.
+- If your server has no email set up, or doesn't ask new accounts to confirm their address, a new invitation works only through its full link. The admin page shows that link once, when you invite someone; "New link" makes another. Invitations made before the update keep working.
+
+**New**
+
+- The web vault has a new look: clear panels on a soft field of colour, in light and dark. The logo, your account and a switch between light, dark and the system's setting stay in view while the sidebar scrolls. If your device asks for less transparency or more contrast, the panels are solid.
+
+**Security**
+
+- An invitation holds a secret now. Until now, on a server without email, anyone who knew an invited address could register it first. Where the address is confirmed by email, an account made without the link can't sign in until that is done, and the invited person can still register with their link.
+- If someone else was the first to sign the member list of a vault you own, PassAuth shows you every member before you sign, and asks before it takes a new key from them.
+- Only a vault's owner can make someone an admin, also in vaults that aren't signed yet.
+- The vault also locks after the lock time while the admin page is open, and a sign-in left at its second step is dropped.
+- An export is written with the items as they are at that moment, and not at all once the vault has locked.
+- A lock also removes a printed Emergency Kit, a copy waiting for Send and the names of failed uploads from the page.
+- Shortening the session lifetime also ends open connections and notifications.
+- Two-step methods changed at the same moment can no longer leave an account without the one your server requires.
+- Password guesses on a Send are counted correctly when many arrive at once.
+- Replacing a vault key can't be used to get around the storage limit or the free disk space. Removing someone from a vault still works when the disk is nearly full, except for very large vaults, which get their new key in parts. Saved website icons respect the free disk space too.
+- Confirmation emails to one address are limited to 5 an hour. New accounts and invitations refuse addresses with invisible characters or a second @.
+
+**Fixed**
+
+- When you confirm an emergency contact, the fingerprint to compare now comes before the warnings, so it is in view on a small screen.
+- After you ended a contact's emergency access, their card no longer says only that you rejected their request.
+- An item and a settings page open at their top, however far the one before was scrolled.
 - While a file is being uploaded, several items are being changed or a vault gets its new key, **Lock**, **Sign out** and **Change server** ask first. Until now only an import and an unsaved item did.
+- The preview of combined logins follows your website icon setting.
+- A form asks before another vault you chose or picked files are lost, and copying the same secret again keeps its full 30 seconds.
 
 ## 0.24.0 (2026-12-26)
 

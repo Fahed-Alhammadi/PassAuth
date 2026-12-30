@@ -9,18 +9,24 @@ import AppKit
 typealias PlatformColor = NSColor
 #endif
 
-// Neutral iOS-style surfaces (light: grouped gray on white cards; dark: true black with
-// raised grays, no tinted backgrounds) with the PassAuth blue from assets/passauth-logo.svg as
-// the only accent. Dark accents are lighter and less saturated. Text pairs meet WCAG AA
-// (≥4.5:1) on their surfaces.
+// The glass look (approved 2026-12-30): a soft field of colour behind every screen (`PaGround`) and
+// clear panels on it (`PanelFill`). The brand blue from assets/passauth-logo.svg is the only accent.
+// Text pairs reach WCAG AA (≥4.5:1) on a panel and on the strongest colour of the field itself; the
+// brand blue doesn't there, so text and text buttons use `paAccentInk` and `paAccent` is for symbols.
+// Increase Contrast: a plain field, solid panels and stronger greys. Reduce Transparency: solid panels.
 extension Color {
-    private static func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
+    /// Light and dark, with stronger ones for Increase Contrast where given.
+    private static func dyn(_ light: UInt32, _ dark: UInt32, _ alpha: (CGFloat, CGFloat) = (1, 1), strong: (UInt32, UInt32)? = nil) -> Color {
         #if canImport(UIKit)
-        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
+        Color(uiColor: UIColor { t in
+            let isDark = t.userInterfaceStyle == .dark
+            if let strong, t.accessibilityContrast == .high { return UIColor(hex: isDark ? strong.1 : strong.0) }
+            return UIColor(hex: isDark ? dark : light).withAlphaComponent(isDark ? alpha.1 : alpha.0)
+        })
         #else
         Color(nsColor: NSColor(name: nil) { a in
             a.bestMatch(from: [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastVibrantDark]) != nil
-                ? NSColor(hex: dark) : NSColor(hex: light)
+                ? NSColor(hex: dark).withAlphaComponent(alpha.1) : NSColor(hex: light).withAlphaComponent(alpha.0)
         })
         #endif
     }
@@ -33,29 +39,40 @@ extension Color {
         #endif
     }
 
-    static let paAccent = dyn(0x0866ED, 0x3B8CFA)
+    /// Symbols and marks (≥3:1). Words in blue: `paAccentInk`.
+    static let paAccent = dyn(0x0866ED, 0x3D8BFF, strong: (0x0650C4, 0x8CC0FF))
     /// Fill behind white text (filled buttons): the brand blue in both modes, since white on the
     /// lighter dark-mode accent is only 3.3:1 (this is 4.9:1).
     static let paAccentFill = fixed(0x0866ED)
     /// Fill behind white text for the one destructive action of a confirmation (5.6:1 in both modes).
     static let paDangerFill = fixed(0xC4251B)
-    static let paAccentInk = dyn(0x0553C9, 0x8EC2FF)
-    static let paAccentSoft = dyn(0xE7F0FE, 0x1C2633)
-    static let paBackground = dyn(0xF2F2F7, 0x000000)
-    static let paSurface = dyn(0xFFFFFF, 0x1C1C1E)
-    static let paSurface2 = dyn(0xEDEDF2, 0x2C2C2E)
+    static let paAccentInk = dyn(0x0650C4, 0x8CC0FF, strong: (0x043C94, 0xB5D7FF))
+    static let paAccentSoft = dyn(0x0866ED, 0x3D8BFF, (0.12, 0.20))
+    /// The plain colour under the field of colour.
+    static let paBackground = dyn(0xEAF1FC, 0x090E1C, strong: (0xFFFFFF, 0x000000))
+    /// A clear panel on the field. For rows and cards use `PanelFill`, which turns solid when asked.
+    static let paSurface = dyn(0xFFFFFF, 0x1E2A46, (0.72, 0.60), strong: (0xF1F5FC, 0x121A2D))
+    /// A panel that lets nothing through.
+    static let paSolid = dyn(0xFBFCFF, 0x121A2D, strong: (0xF1F5FC, 0x121A2D))
+    /// A well in a panel: tiles, figures, text to copy.
+    static let paSurface2 = dyn(0x18346E, 0xA0BEFF, (0.07, 0.10))
     static let paIconTile = dyn(0xF0F0F5, 0xE5E5EA)
-    static let paInk = dyn(0x1C1C1E, 0xF2F2F7)
-    static let paMuted = dyn(0x6C6C72, 0x9B9BA1)
-    static let paLine = dyn(0xD8D8DE, 0x38383A)
-    static let paOk = dyn(0x1F7A35, 0x4CD964)
-    static let paWarn = dyn(0x965A00, 0xFFB340)
-    static let paDanger = dyn(0xC4251B, 0xFF6B60)
+    static let paInk = dyn(0x0F172A, 0xF8FAFC)
+    static let paInk2 = dyn(0x3D4A64, 0xB9C5D9)
+    static let paMuted = dyn(0x4A5873, 0xA6B3C9, strong: (0x2F3A52, 0xD3DCEA))
+    static let paLine = dyn(0x18346E, 0xFFFFFF, (0.13, 0.11), strong: (0x5A667E, 0x9AA7C0))
+    /// The outline of a text box (≥3:1).
+    static let paStroke = dyn(0x6F7B92, 0x8391AD, strong: (0x2F3A52, 0xD3DCEA))
+    static let paOk = dyn(0x1B6430, 0x5FE07A)
+    static let paWarn = dyn(0x7C4A00, 0xFFC061)
+    static let paDanger = dyn(0xA92019, 0xFF9A92)
 
     enum Brand {
         static let navy = Color.fixed(0x082052)
         static let blue = Color.fixed(0x0866ED)
         static let cyan = Color.fixed(0x23D5F4)
+        /// The far end of the initials' circle: white letters stay readable on all of it.
+        static let blueDeep = Color.fixed(0x0B6FB8)
     }
 
     /// Settings row tiles (white symbol on a coloured rounded square, like the Settings app): fixed, deep tones in
@@ -94,40 +111,191 @@ enum PA {
 
     enum Radius {
         /// Text boxes, tiles, notices.
-        static let control: CGFloat = 8
+        static let control: CGFloat = 12
         /// Grouped cards.
-        static let card: CGFloat = 12
-        /// Sheets and floating windows.
-        static let sheet: CGFloat = 16
+        static let card: CGFloat = 16
+        /// The panel of a sign-in screen.
+        static let panel: CGFloat = 22
     }
 }
 
 // MARK: Screen chrome
 
+/// The field of colour behind every screen: four soft lights on the page colour, always in the same
+/// corners. It never moves, so what is written on a panel keeps its background while the panel scrolls.
+struct PaGround: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private struct Light: Hashable {
+        let hex: UInt32
+        var strength = 1.0
+        let x: CGFloat, y: CGFloat, reach: CGFloat
+    }
+
+    private static let day = [
+        Light(hex: 0xB4D6FF, x: 0.08, y: 0.04, reach: 0.375), Light(hex: 0xCDD3FF, x: 0.96, y: 0.02, reach: 0.353),
+        Light(hex: 0xB2E6F2, x: 0.92, y: 0.98, reach: 0.375), Light(hex: 0xC2D8FF, x: 0.14, y: 1, reach: 0.353),
+    ]
+    private static let night = [
+        Light(hex: 0x0866ED, strength: 0.30, x: 0.12, y: 0.06, reach: 0.367), Light(hex: 0x5C64F0, strength: 0.26, x: 0.90, y: 0.10, reach: 0.33),
+        Light(hex: 0x23AAC8, strength: 0.20, x: 0.78, y: 0.96, reach: 0.34), Light(hex: 0x1450DC, strength: 0.22, x: 0.14, y: 0.98, reach: 0.306),
+    ]
+
+    private static let fade: [(CGFloat, Double)] = [(0, 1), (0.15, 0.93), (0.3, 0.76), (0.45, 0.53), (0.6, 0.31), (0.75, 0.13), (0.9, 0.02), (1, 0)]
+
+    var body: some View {
+        ZStack {
+            Color.paBackground
+            if contrast != .increased {
+                ForEach(scheme == .dark ? Self.night : Self.day, id: \.self) { l in
+                    let color = Color(red: Double(l.hex >> 16 & 0xFF) / 255, green: Double(l.hex >> 8 & 0xFF) / 255, blue: Double(l.hex & 0xFF) / 255)
+                    // Eased, so that no edge shows where a light ends on a large screen.
+                    EllipticalGradient(stops: Self.fade.map { .init(color: color.opacity(l.strength * $0.1), location: $0.0) },
+                                       center: UnitPoint(x: l.x, y: l.y), startRadiusFraction: 0, endRadiusFraction: l.reach * 1.35)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+#if os(iOS)
+private struct GroundAreaKey: EnvironmentKey { static let defaultValue: CGRect? = nil }
+
+extension EnvironmentValues {
+    /// Where the one field behind the iPad's two columns lies in the window: each column paints its part.
+    var groundArea: CGRect? {
+        get { self[GroundAreaKey.self] }
+        set { self[GroundAreaKey.self] = newValue }
+    }
+}
+
+/// The field of a list, a form or a column. Sheets always bring a whole one of their own.
+struct ScreenGround: View {
+    @Environment(\.groundArea) private var area
+    @Environment(\.isPresented) private var presented
+
+    var body: some View {
+        if let area, !presented {
+            GeometryReader { g in
+                let f = g.frame(in: .global)
+                PaGround().frame(width: area.width, height: area.height).offset(x: area.minX - f.minX, y: area.minY - f.minY)
+            }
+            .clipped()
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        } else {
+            PaGround()
+        }
+    }
+}
+
+/// One field of colour behind a split view: its columns have backgrounds of their own, so each is
+/// told where the field lies and paints its part (`ScreenGround`).
+struct SplitGround: ViewModifier {
+    @State private var area: CGRect?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.groundArea, area)
+            .background {
+                // Until the first tab switch the columns start below the tab bar: no white band above them.
+                PaGround()
+                Color.clear
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0 }
+                    .ignoresSafeArea()
+            }
+    }
+}
+
+/// Once rows scroll under the bar it gets a firm edge, so that they don't show through behind its
+/// title and search field. Before iOS 26 the system's own bar does the same.
+private struct FirmBar: ViewModifier {
+    @State private var scrolled = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .scrollEdgeEffectStyle(scrolled ? .hard : .automatic, for: .top)
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 4 } action: { scrolled = $1 }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// Section titles, footers and descriptions: the system's grey is too pale on the field of colour.
+    func paNote() -> some View { foregroundStyle(Color.paMuted) }
+}
+
+/// A section with a title (`paNote`).
+struct TitledSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        Section { content } header: { Text(title).paNote() }
+    }
+}
+#endif
+
+/// What a card or a row is made of: clear on the field of colour, solid with Reduce Transparency.
+struct PanelFill: View {
+    /// The row whose item is open beside the list.
+    var selected = false
+    @Environment(\.accessibilityReduceTransparency) private var solid
+
+    var body: some View {
+        ZStack {
+            solid ? Color.paSolid : Color.paSurface
+            if selected { Color.paAccentSoft }
+        }
+    }
+}
+
 extension View {
     #if os(iOS)
-    /// Navigation bar in the page colour, following light and dark mode.
-    func paNavBar() -> some View {
-        toolbarBackground(Color.paBackground, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-    }
-    #endif
-
-    /// Lists and forms on the brand background, at a readable width on iPad.
-    func paList() -> some View {
-        #if os(iOS)
-        scrollContentBackground(.hidden).modifier(ReadableWidth())
+    /// Lists and forms on the field of colour, at a readable width on iPad. Their switches are brand
+    /// blue and their buttons pills. `ground`: off where the screen paints the field itself (a prompt
+    /// with its pinned actions).
+    func paList(ground: Bool = true) -> some View {
+        scrollContentBackground(.hidden).modifier(ReadableWidth()).paControls().modifier(FirmBar())
             // Also behind the keyboard: what it covered stayed white after it went.
-            .background { Color.paBackground.ignoresSafeArea() }
-        #else
-        scrollContentBackground(.hidden).background(Color.paBackground)
-        #endif
+            .background { if ground { ScreenGround() } }
     }
+
+    /// The large title of a tab, in one line with its buttons. On iPad the tab bar is in that line.
+    func tabTitle() -> some View {
+        toolbarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .inline : .inlineLarge)
+    }
+
+    /// The controls of a screen: brand blue switches, whatever the colour of its text buttons, and pills.
+    func paControls() -> some View {
+        toggleStyle(SwitchToggleStyle(tint: Color.paAccentFill)).buttonBorderShape(.capsule)
+    }
+    #else
+    func paList() -> some View { scrollContentBackground(.hidden).background(Color.paBackground) }
+    #endif
 
     /// A row (or a section's rows) on a card. Section titles keep their sentence case on the
     /// iOS versions that would capitalise them.
-    func paRow() -> some View {
-        listRowBackground(Color.paSurface).textCase(nil)
+    func paRow(selected: Bool = false) -> some View {
+        listRowBackground(PanelFill(selected: selected)).textCase(nil)
+    }
+
+    /// A panel of its own, outside of lists.
+    func paPanel(radius: CGFloat = PA.Radius.panel) -> some View {
+        background { PanelFill().clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous)) }
+            .overlay { RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.paLine, lineWidth: 0.5) }
     }
 
     /// The label of an icon-only button: a 44 × 44 pt hit area (Human Interface Guidelines)
@@ -228,7 +396,7 @@ struct LogoMark: View {
 struct Wordmark: View {
     var size: CGFloat = 24
     var body: some View {
-        (Text("Pass").foregroundColor(Color.paInk) + Text("Auth").foregroundColor(Color.paAccent))
+        (Text("Pass").foregroundColor(Color.paInk) + Text("Auth").foregroundColor(Color.paAccentInk))
             .font(.system(size: size, weight: .bold))
             .accessibilityLabel("PassAuth")
     }
@@ -263,7 +431,7 @@ struct Avatar: View {
                     .clipShape(Circle())
             } else {
                 Circle()
-                    .fill(LinearGradient(colors: [Color.Brand.blue, Color.Brand.cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .fill(LinearGradient(colors: [Color.Brand.blue, Color.Brand.blueDeep], startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: size, height: size)
                     .overlay(
                         // Sized to the circle, not the text size setting.
@@ -296,7 +464,7 @@ struct InitialTile: View {
                     Image(systemName: "globe").font(.body.weight(.medium)).foregroundStyle(Color.paMuted)
                 } else {
                     Text(String(text.trimmingCharacters(in: .whitespaces).first ?? "?").uppercased())
-                        .font(.body.weight(.semibold)).foregroundStyle(Color.paAccent)
+                        .font(.body.weight(.semibold)).foregroundStyle(Color.paInk2)
                 }
             }
             .accessibilityHidden(true)
@@ -580,7 +748,7 @@ struct AuthField: View {
             .padding(.horizontal, PA.Space.m)
             .frame(minHeight: 48)
             .background(Color.paSurface, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous).stroke(Color.paLine))
+            .overlay(RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous).stroke(Color.paStroke))
         }
     }
 }
@@ -605,20 +773,34 @@ struct PrimaryButton: View {
     var busy = false
     var enabled = true
     var destructive = false
+    /// Never shortens its title (beside another button).
+    var whole = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 if busy { ProgressView().tint(.white) }
-                Text(title).fontWeight(.semibold)
+                Text(title).fontWeight(.semibold).fixedSize(horizontal: whole, vertical: false)
             }
             .frame(maxWidth: .infinity, minHeight: 30)
         }
         .buttonStyle(.borderedProminent)
         .tint(destructive ? Color.paDangerFill : Color.paAccentFill)
         .controlSize(.large)
+        #if os(iOS)
+        .buttonBorderShape(.capsule)
+        #endif
         .disabled(!enabled || busy)
+    }
+}
+
+extension View {
+    /// The tinted card of a notice, on a panel of its own: it can lie on the field of colour.
+    func noticeFill(_ tint: Color) -> some View {
+        background {
+            ZStack { PanelFill(); tint }.clipShape(RoundedRectangle(cornerRadius: PA.Radius.card, style: .continuous))
+        }
     }
 }
 
@@ -636,7 +818,7 @@ struct Notice: View {
         .font(.subheadline)
         .foregroundStyle(kind == .error ? Color.paDanger : kind == .ok ? Color.paOk : Color.paAccentInk)
         .padding(PA.Space.m)
-        .background(kind == .error ? Color.paDanger.opacity(0.12) : kind == .ok ? Color.paOk.opacity(0.12) : Color.paAccentSoft, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
+        .noticeFill(kind == .error ? Color.paDanger.opacity(0.12) : kind == .ok ? Color.paOk.opacity(0.12) : Color.paAccentSoft)
         .accessibilityElement(children: .combine)
     }
 }
@@ -709,14 +891,20 @@ struct AuthFrame<Content: View>: View {
                 if let subtitle {
                     Text(subtitle).font(.subheadline).foregroundStyle(Color.paMuted).multilineTextAlignment(.center)
                 }
-                VStack(spacing: 14) { content }.padding(.top, 4)
+                VStack(spacing: 14) { content }
+                    .padding(20)
+                    .paPanel()
+                    .padding(.top, 4)
             }
             .frame(maxWidth: 480)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, PA.Space.l)
             .padding(.bottom, 32)
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(Color.paBackground.ignoresSafeArea())
+        #if os(iOS)
+        .paControls()
+        #endif
+        .background { PaGround() }
     }
 }

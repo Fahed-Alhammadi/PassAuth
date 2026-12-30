@@ -67,6 +67,43 @@ async fn vault_names_and_keys_have_their_own_small_limits() {
     ok(&app, Method::POST, &rotate, &ta, body(&key, &old)).await;
 }
 
+/// Only the owner makes someone an admin, by invitation or by a new role, also in a vault
+/// without a signed member list (where one exists, its rules say the same).
+#[tokio::test]
+async fn only_the_owner_adds_admins() {
+    let app = app().await;
+    let pw = "pw-admins-123";
+    let owner = register(&app, "ad-a@example.com", pw).await;
+    let mut people = Vec::new();
+    for who in ["b", "c", "d"] {
+        let email = format!("ad-{who}@example.com");
+        register(&app, &email, pw).await;
+        let t = token(&app, &email, pw).await;
+        people.push((user_id(&app, &t).await, t));
+    }
+    let ta = token(&app, "ad-a@example.com", pw).await;
+    let [b, c, d] = &people[..] else {
+        unreachable!()
+    };
+    let members = format!("/api/vaults/{}/members", owner.vault_id);
+    let give = async |by: &str, to: &str, role: &str| {
+        let body = json!({ "user_id": to, "role": role, "sealed_key": "a2V5" });
+        post(&app, by, &members, body).await.0
+    };
+    assert_eq!(give(&ta, &b.0, "admin").await, StatusCode::OK);
+    accept(&app, &b.1, &owner.vault_id).await;
+    // The admin still shares, and changes what others may do below their own role.
+    for role in ["read", "write"] {
+        assert_eq!(give(&b.1, &c.0, role).await, StatusCode::OK);
+    }
+    for who in [&c.0, &d.0] {
+        assert_eq!(give(&b.1, who, "admin").await, StatusCode::FORBIDDEN);
+    }
+    accept(&app, &c.1, &owner.vault_id).await;
+    assert_eq!(give(&b.1, &c.0, "admin").await, StatusCode::FORBIDDEN);
+    assert_eq!(give(&ta, &c.0, "admin").await, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn invitations_waiting_for_one_user_are_limited() {
     let (app, state) = app_with_state().await;

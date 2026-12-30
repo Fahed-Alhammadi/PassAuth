@@ -55,6 +55,18 @@ export function applyTheme(theme: Theme = getTheme()) {
   themeHook?.(theme);
 }
 
+/**
+ * Marks the page (html.wide-bars) when scrollbars take room of their own (Windows, a mouse on a Mac): app.css then
+ * keeps them inside the panels' round corners. Where they lie over the content and hide by themselves, the system's stay.
+ */
+export function markScrollbars() {
+  const box = document.createElement("div");
+  box.style.cssText = "position:absolute;visibility:hidden;width:60px;height:60px;overflow:scroll";
+  document.body.append(box);
+  document.documentElement.classList.toggle("wide-bars", box.offsetWidth > box.clientWidth);
+  box.remove();
+}
+
 export function setTheme(theme: Theme) {
   try {
     localStorage.setItem(THEME, theme);

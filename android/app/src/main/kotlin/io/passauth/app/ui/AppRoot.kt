@@ -23,7 +23,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Scaffold
+import androidx.compose.ui.graphics.Color
+import io.passauth.app.ui.components.BottomBar
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -56,6 +58,7 @@ import io.passauth.app.data.UserException
 import io.passauth.app.ui.components.AnnouncerHost
 import io.passauth.app.ui.components.LeaveGuard
 import io.passauth.app.ui.components.LocalOnTyping
+import io.passauth.app.ui.theme.pageField
 import io.passauth.core.CoreException
 import io.passauth.app.data.ItemKind
 import io.passauth.app.data.Status
@@ -230,24 +233,31 @@ fun AppRoot(graph: AppGraph, state: AppState, activity: MainActivity) {
     }
     // Dark status bar icons on the light page colour, light ones in dark mode.
     val dark = io.passauth.app.ui.theme.isDark(state.settings.theme)
+    // Set again after every change of the device (rotation, day and night, text size): enableEdgeToEdge then goes back to
+    // the system's own look, with Android's strip behind the navigation buttons.
+    androidx.compose.ui.platform.LocalConfiguration.current
     androidx.compose.runtime.SideEffect {
+        activity.window.isNavigationBarContrastEnforced = false
         androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
         }
     }
 
+    val tabs = vaultOpen && (route is Route.Vault || route is Route.Generator || route is Route.Settings)
     // Typing in any field counts as use for "Lock after".
     CompositionLocalProvider(LocalOnTyping provides graph.lock::touch) { AnnouncerHost { Scaffold(
+        modifier = Modifier.pageField(),
+        hasBar = tabs,
         snackbarHost = {
             // Item pages have their own footer (Edit, trash): keep notices above it.
             val aboveFooter = state.status == Status.Unlocked && !state.twoStepRequired && route is Route.ItemView
             SnackbarHost(snackbar, Modifier.padding(bottom = if (aboveFooter) 72.dp else 0.dp))
         },
         bottomBar = {
-            if (state.status == Status.Unlocked && !state.twoStepRequired && (route is Route.Vault || route is Route.Generator || route is Route.Settings)) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                    // The selected tab uses the brand accent (#0866ED light, #3D8BFF dark), as in the extension.
+            if (tabs) {
+                BottomBar { NavigationBar(containerColor = Color.Transparent) {
+                    // The selected tab uses the accent, on a soft pill.
                     val navColors = NavigationBarItemDefaults.colors(
                         selectedIconColor = MaterialTheme.colorScheme.primary,
                         selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -265,12 +275,13 @@ fun AppRoot(graph: AppGraph, state: AppState, activity: MainActivity) {
                         selected = route is Route.Settings, onClick = { leave.leave { route = Route.Settings() } },
                         icon = { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") }, colors = navColors,
                     )
-                }
+                } }
             }
         },
     ) { padding ->
         // Consumed, so a page's own bars and the keyboard don't add this space a second time.
-        val bottom = PaddingValues(bottom = padding.calculateBottomPadding())
+        // Without tabs the page itself reaches the screen's end (its own bar runs under Android's).
+        val bottom = PaddingValues(bottom = if (tabs) padding.calculateBottomPadding() else 0.dp)
         Box(Modifier.fillMaxSize().padding(bottom).consumeWindowInsets(bottom)) {
             if (!state.loaded) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))

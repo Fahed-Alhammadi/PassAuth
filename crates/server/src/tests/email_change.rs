@@ -10,9 +10,9 @@ use super::signing::{User, identity, user};
 use super::*;
 use crate::state::PendingRegistration;
 
-const PW: &str = "pw-signing-1";
+pub(super) const PW: &str = "pw-signing-1";
 const CODE: &str = "123456";
-const ADMIN: &str = "test-admin";
+pub(super) const ADMIN: &str = "test-admin";
 
 async fn start_with(app: &Router, t: &str, reauth: &str, new: &str) -> (StatusCode, Value) {
     call_with(
@@ -27,12 +27,17 @@ async fn start_with(app: &Router, t: &str, reauth: &str, new: &str) -> (StatusCo
 }
 
 /// Start a change of the account that signs in with `email` now.
-async fn start(app: &Router, u: &User, email: &str, new: &str) -> (StatusCode, Value) {
+pub(super) async fn start(app: &Router, u: &User, email: &str, new: &str) -> (StatusCode, Value) {
     let reauth = reauth_token(app, email, PW, &u.t).await;
     start_with(app, &u.t, &reauth, new).await
 }
 
-async fn confirm(app: &Router, t: &str, code: Value, statement: Value) -> (StatusCode, Value) {
+pub(super) async fn confirm(
+    app: &Router,
+    t: &str,
+    code: Value,
+    statement: Value,
+) -> (StatusCode, Value) {
     call(
         app,
         Method::POST,
@@ -98,7 +103,7 @@ async fn sync_email(app: &Router, t: &str, client: &str) -> String {
     v["user"]["email"].as_str().unwrap().to_owned()
 }
 
-fn is(answer: &(StatusCode, Value), status: StatusCode, code: &str) {
+pub(super) fn is(answer: &(StatusCode, Value), status: StatusCode, code: &str) {
     assert_eq!((answer.0, &answer.1["error"]), (status, &json!(code)));
 }
 
@@ -410,6 +415,7 @@ async fn almost_registered(app: &Router, state: &AppState, email: &str) -> Value
         PendingRegistration {
             email: email.into(),
             account_id: account_id.clone(),
+            invite_token: None,
         },
         900,
     );

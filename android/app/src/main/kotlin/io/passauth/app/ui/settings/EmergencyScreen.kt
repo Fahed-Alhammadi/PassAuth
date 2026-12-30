@@ -15,12 +15,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContactEmergency
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material3.Button
+import io.passauth.app.ui.components.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
+import io.passauth.app.ui.components.OutlinedButton
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -429,7 +429,7 @@ private fun StatusBadge(label: String, tone: Tone) {
 
 /** A grant's card: who, the waiting period, what its state means now, and what can be done. */
 @Composable
-private fun GrantCard(who: String, g: Grant, label: String, text: String, tone: Tone, content: @Composable ColumnScope.() -> Unit) {
+private fun GrantCard(who: String, email: String?, g: Grant, label: String, text: String, tone: Tone, content: @Composable ColumnScope.() -> Unit) {
     CardSection(null) {
         Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -440,6 +440,8 @@ private fun GrantCard(who: String, g: Grant, label: String, text: String, tone: 
                 Tile(icon = Icons.Outlined.ContactEmergency, onCard = true)
                 Column(Modifier.weight(1f)) {
                     Text(who, style = MaterialTheme.typography.titleMedium)
+                    // On a line of its own: beside the name an address broke in the middle of a word.
+                    if (email != null) Text(email, style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
                     Text("Waiting period: ${Emergency.daysText(g.waitDays)}", style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
                     if (largeText()) Box(Modifier.padding(top = 4.dp)) { StatusBadge(label, tone) }
                 }
@@ -451,8 +453,6 @@ private fun GrantCard(who: String, g: Grant, label: String, text: String, tone: 
     }
 }
 
-private fun display(name: String, email: String, shown: String) = if (name.trim().isNotEmpty()) "$shown ($email)" else shown
-
 /** Someone the account named (the account is the grantor). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -461,7 +461,7 @@ private fun ContactCard(g: Grant, offered: Boolean, keys: Boolean, unlisted: Boo
     val status = Emergency.grantorStatus(g, whenText)
     val actions = Emergency.grantorActions(g)
     fun works(a: GrantorAction) = offered || Emergency.worksWhileOff(a)
-    GrantCard(display(g.grantee.name, g.grantee.email, who), g, status.label, status.text, status.tone) {
+    GrantCard(who, g.grantee.email.takeIf { it != who }, g, status.label, status.text, status.tone) {
         if (g.v1Exposed) WarningNote(Emergency.v1Warning(who))
         if (removed) WarningNote(Emergency.removedText(who))
         if (unlisted) {
@@ -497,7 +497,7 @@ private fun TrustingCard(g: Grant, enabled: Boolean, onAccept: () -> Unit, onAsk
     val who = Emergency.personName(g.grantor)
     val status = Emergency.granteeStatus(g, whenText)
     val actions = Emergency.granteeActions(g)
-    GrantCard(display(g.grantor.name, g.grantor.email, who), g, status.label, status.text, status.tone) {
+    GrantCard(who, g.grantor.email.takeIf { it != who }, g, status.label, status.text, status.tone) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (GranteeAction.Accept in actions) Button(onClick = onAccept, enabled = enabled) { Text("Accept") }
             if (GranteeAction.Decline in actions) {
@@ -645,9 +645,8 @@ private fun ConfirmContactSheet(ctx: UiCtx, g: Grant, again: Boolean, noEmail: B
         } else {
             if (g.reconfirm) PromptText(Emergency.reconfirmText(who))
             PromptText("Confirming lets $who ask for access later: a key to your personal vaults is locked so that only their account can open it. First make sure it's really their account.")
-            WarningNote(Emergency.confirmMeaning(who, g.v1Exposed))
         }
-        if (noEmail) WarningNote(Emergency.NO_EMAIL)
+        // Before the warnings: on a small screen they would push it out of sight, above the button.
         if (fp != null) {
             HorizontalDivider(color = PassAuthTheme.colors.sheetLine)
             Text("$who's key fingerprint", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -659,6 +658,8 @@ private fun ConfirmContactSheet(ctx: UiCtx, g: Grant, again: Boolean, noEmail: B
                 AlertKind.Error,
             )
         }
+        if (!again) WarningNote(Emergency.confirmMeaning(who, g.v1Exposed))
+        if (noEmail) WarningNote(Emergency.NO_EMAIL)
     }
 }
 
@@ -803,7 +804,7 @@ private fun EmergencyVaultScreen(ctx: UiCtx, g: Grant, back: () -> Unit) {
                 // A vault without a record of changes: shown, and said that nothing could be checked.
                 v.unchecked.forEach { name -> Muted("$name: ${io.passauth.app.data.Manifests.VIEW_UNCHECKED}") }
                 if (v.failed > 0) WarningNote("${if (v.failed == 1) "One item couldn't be opened and is" else "${v.failed} items couldn't be opened and are"} left out.")
-                TextInput(query, { query = it }, "Search")
+                TextInput(query, { query = it }, "Search", search = true)
                 val trashed = v.items.count { it.deletedAt != null }
                 if (trashed > 0) {
                     io.passauth.app.ui.components.CheckRow("Show items in the trash ($trashed)", showTrash, { showTrash = it })

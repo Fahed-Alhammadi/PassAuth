@@ -320,6 +320,61 @@ final class SignedSharingTests: XCTestCase {
                                                 seenSigned: false, now: 1), .refused(.admission("downgraded")))
     }
 
+    /// An own vault whose list an admin signed; then the same key arrives sealed by that admin. It is
+    /// usable without a question, but nobody compared the admin's keys, so they aren't pinned.
+    func testTheSameKeySealedByTheAdminWhoSignedTheListIsUsedWithoutPinningThem() throws {
+        let w = try world()
+        let own = try w.alice.openVaultKey(vaultId: w.vaultId, wrapped: w.wrappedForAlice, kind: "account", keyEpoch: 0, legacyAllowed: true)
+        let list = try Self.signRoster(w.bobSigning, key: w.key, vault: w.vaultId, previous: nil, epoch: 0,
+                                       members: [Self.member(w.alicePub, "owner"), Self.member(w.bobPub, "admin")])
+        let ownRow = SyncVault(id: w.vaultId, role: "owner", wrappedKey: w.wrappedForAlice, keyKind: "account", keyEpoch: 0, memberRoster: list, memberRosterSeq: 1)
+        let first = SignedSharing.checkVault(ownRow, key: own, me: w.aliceSelf, pins: nil, remembered: nil, newer: [list], tooLarge: false, seenSigned: false, now: 1)
+        guard case .ok(.own, _, let held?) = first else { return XCTFail("\(first)") }
+
+        let share = try w.bobSigning.sealAndSignShare(vaultKey: w.key, vaultId: w.vaultId, recipientJson: w.alicePub, role: "owner", keyEpoch: 0)
+        let row = SyncVault(id: w.vaultId, role: "owner", wrappedKey: share.sealedKey, keyKind: "sealed", keyEpoch: 0,
+                            share: try shareJSON(share.signature, w.bobSigning, email: "bob@example.com"), memberRoster: list, memberRosterSeq: 1)
+        let key = try w.alice.openVaultKey(vaultId: w.vaultId, wrapped: share.sealedKey, kind: "sealed", keyEpoch: 0, legacyAllowed: false)
+        let then = SignedSharing.checkVault(row, key: key, me: w.aliceSelf, pins: held, remembered: list, newer: nil, tooLarge: false, seenSigned: false, now: 2)
+        guard case .ok(_, _, let pins) = then else { return XCTFail("\(then)") }
+        let people = try JSON.parse(pins ?? held)["pins"]?.array ?? []
+        XCTAssertFalse(people.contains { $0["user_id"]?.string == w.bobId }, "the admin's keys aren't pinned: \(people)")
+    }
+
+    /// An own vault's observation says `roster_by_me` only for a member list this account signed
+    /// itself; the pin then vouches for its history (`signer_confirmed`). Never for somebody else's
+    /// signature, without a list, or while sharing is paused.
+    func testAnOwnVaultsObservationSaysWhetherThisAccountSignedTheList() throws {
+        let w = try world()
+        let alice = w.alicePub
+        let key = try w.alice.openVaultKey(vaultId: w.vaultId, wrapped: w.wrappedForAlice, kind: "account", keyEpoch: 0, legacyAllowed: true)
+        func confirmed(_ roster: String?, _ me: SharingSelf) throws -> Bool? {
+            let row = SyncVault(id: w.vaultId, role: "owner", wrappedKey: w.wrappedForAlice, keyKind: "account", keyEpoch: 0,
+                                memberRoster: roster, memberRosterSeq: roster == nil ? nil : 1)
+            let c = SignedSharing.checkVault(row, key: key, me: me, pins: nil, remembered: nil, newer: roster.map { [$0] }, tooLarge: false,
+                                             seenSigned: false, now: 1)
+            guard case .ok(.own, _, let pins?) = c else { XCTFail("\(c)"); return nil }
+            return try JSON.parse(pins)["epochs"]?[w.vaultId]?["signer_confirmed"]?.bool ?? false
+        }
+        XCTAssertTrue(try rosterSignedBy(rosterJson: w.roster, identityJson: alice))
+        XCTAssertEqual(try confirmed(w.roster, w.aliceSelf), true)
+
+        // Bob signed a list that names Alice as the owner, as anyone who holds the key can.
+        let bobs = try Self.signRoster(w.bobSigning, key: w.key, vault: w.vaultId, previous: nil, epoch: 0,
+                                       members: [Self.member(alice, "owner"), Self.member(w.bobPub, "admin")])
+        XCTAssertFalse(try rosterSignedBy(rosterJson: bobs, identityJson: alice))
+        XCTAssertEqual(try confirmed(bobs, w.aliceSelf), false)
+        XCTAssertEqual(try confirmed(nil, w.aliceSelf), false)
+        XCTAssertEqual(try confirmed(w.roster, SharingSelf(identity: alice, userId: w.aliceId, signingHash: w.aliceSigning.identityHash(), paused: true)), false)
+
+        // The observation itself: the member only when it is true.
+        func text(_ byMe: Bool) -> String {
+            SignedSharing.observation(vaultId: w.vaultId, kind: "account", epochPin: nil, rosterVersion: 1, signedShare: false, paused: false, rosterByMe: byMe)
+        }
+        XCTAssertTrue(text(true).contains(#""roster_by_me":true"#))
+        XCTAssertFalse(text(false).contains("roster_by_me"))
+    }
+
     // MARK: Invitations
 
     private func invitation(_ w: World, role: String = "write", share: JSON?? = nil, roster: String? = nil) throws -> SyncInvitation {

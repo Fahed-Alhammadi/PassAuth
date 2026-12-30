@@ -10,11 +10,12 @@ import { createRoot } from "react-dom/client";
 import init from "./wasm/passauth_core";
 import { App } from "./App";
 import { boot } from "./lib/vault";
-import { applyTheme } from "./lib/prefs";
+import { applyTheme, markScrollbars } from "./lib/prefs";
 import { isSendPage } from "./lib/sends";
 import { isKeyPagePath } from "./lib/key-page";
 
 applyTheme();
+markScrollbars();
 
 const root = document.getElementById("root")!;
 

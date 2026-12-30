@@ -31,6 +31,7 @@ use crate::auth::{AuthUser, REAUTH_FIRST, check_reauth, limit_account, require_r
 use crate::db::{Db, now};
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::Event;
+use crate::invites;
 use crate::mail::Email;
 use crate::state::{AppState, SyncNotice, ct_eq, hash_token, normalize_email};
 use crate::twofactor;
@@ -104,6 +105,7 @@ async fn check_allowed(
     state: &AppState,
     user_id: &str,
     new: &str,
+    invite_token: Option<&str>,
 ) -> ApiResult<()> {
     if !state.mailer.enabled()
         && twofactor::enabled_providers(&mut *conn, user_id)
@@ -122,20 +124,18 @@ async fn check_allowed(
         .read()
         .expect("signup policy lock")
         .accepts_domain(new);
-    if !accepted {
-        let invited: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM invites WHERE email = $1 AND expires_at > $2")
-                .bind(new)
-                .bind(now())
-                .fetch_one(&mut *conn)
-                .await?;
-        if invited == 0 {
-            return Err(ApiError::coded(
-                StatusCode::FORBIDDEN,
-                code::EMAIL_DOMAIN_NOT_ALLOWED,
-                "this server doesn't allow addresses at that domain",
-            ));
-        }
+    // With email on, the code sent to the new address shows that it is theirs.
+    let confirmed = state.mailer.enabled();
+    if !accepted
+        && invites::invited(&mut *conn, new, invite_token, confirmed)
+            .await?
+            .is_none()
+    {
+        return Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            code::EMAIL_DOMAIN_NOT_ALLOWED,
+            "this server doesn't allow addresses at that domain",
+        ));
     }
     // After the switch: those kept now, the current one if it was confirmed, without the
     // new one if it is one of them.
@@ -165,6 +165,10 @@ struct Start {
     /// The highest number the account signed a change with, as far as its app knows.
     #[serde(default)]
     last_seq: Option<i64>,
+    /// The token of an invitation for the new address, where only that allows it
+    /// (`invites.rs`); `confirm` takes it too.
+    #[serde(default)]
+    invite_token: Option<String>,
 }
 
 /// `POST /account/email/start {email, last_seq}` with a reauth token: `{email, seq,
@@ -210,7 +214,7 @@ async fn start(
         let left = first.map_or(day, |at| at + day - t);
         return Err(ApiError::TooManyRequests(left.max(1) as u64));
     }
-    check_allowed(&mut conn, &state, id, &email).await?;
+    check_allowed(&mut conn, &state, id, &email, b.invite_token.as_deref()).await?;
     let used: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = $1")
         .bind(&email)
         .fetch_one(&mut *conn)
@@ -299,6 +303,8 @@ struct Confirm {
     code: Option<String>,
     #[serde(default)]
     statement: Option<EmailStatement>,
+    #[serde(default)]
+    invite_token: Option<String>,
 }
 
 fn start_again() -> ApiError {
@@ -358,6 +364,8 @@ async fn confirm(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    // Then the invitation, before the address is taken, as in `register_finish`.
+    invites::hold(&mut tx, &email).await?;
     // One row: of two confirmations at once, one makes the change.
     let gone = sqlx::query("DELETE FROM email_changes WHERE id = $1")
         .bind(&change)
@@ -387,7 +395,7 @@ async fn confirm(
         (false, None) => None,
         _ => return Err(crate::signing::bad_signature("email address")),
     };
-    check_allowed(&mut tx, &state, id, &email).await?;
+    check_allowed(&mut tx, &state, id, &email, b.invite_token.as_deref()).await?;
     let done = sqlx::query(
         "UPDATE users SET email = $1, email_verified = 1, email_seq = $2, email_statement = $3, updated_at = $4
          WHERE id = $5 AND email = $6",

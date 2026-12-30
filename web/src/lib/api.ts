@@ -364,6 +364,7 @@ const CODE_TEXT = new Map<string, string>([
   ["session_expired", "Your session has ended. Sign in again."],
   ["account_disabled", "This account is turned off on this server. Ask the server's admin."],
   ["signups_closed", "This server doesn't take new accounts at the moment. Ask the server's admin."],
+  ["invite_link_needed", "Open the link from your invitation to create this account. If you don't have it, ask the server's admin for it."],
   ["account_exists", "An account with this email address already exists. Sign in instead."],
   // Changing the email address (servers with `email_change`).
   ["email_two_step_needs_mail", "You use email codes for two-step login, and this server can't send email now. Set up another method and turn email codes off first."],

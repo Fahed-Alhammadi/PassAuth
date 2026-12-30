@@ -3,11 +3,16 @@ package io.passauth.app.data
 import io.passauth.app.ui.errorMessage
 import io.passauth.core.newId
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -51,10 +56,16 @@ class RepositoryTest {
         throw AssertionError("expected ${E::class.simpleName}")
     }
 
+    /** The requests [silence] holds, in the order they came: unlike the server's log, nothing from before it was called. */
+    private val held = CopyOnWriteArrayList<String>()
+
     /** Requests of this path never get an answer (until the test ends). */
     private fun silence(vararg paths: String) {
-        server.on = { _, p -> if (paths.any { p.substringBefore('?').startsWith(it) }) { blocked.await(); throw IOException("gone") } }
+        server.on = { _, p -> if (paths.any { p.substringBefore('?').startsWith(it) }) { held += p; blocked.await(); throw IOException("gone") } }
     }
+
+    /** The unlock's sync waits for its answer. It and the unlock's `/config` come in either order, so the last request says nothing. */
+    private suspend fun TestPhone.untilTheSyncWaits() = until("the sync is on its way") { held.any { it.substringBefore('?') == "/sync" } }
 
     private fun drop(vararg paths: String) {
         server.on = { _, p -> if (paths.any { p.substringBefore('?').startsWith(it) }) throw IOException("gone") }
@@ -341,12 +352,11 @@ class RepositoryTest {
         repo.lock()
         silence("/sync", "/config")
         repo.unlock(PASSWORD, null)
-        until("the sync is on its way") { server.count("GET /sync?since=c1") + server.count("GET /sync?since=c2") > 0 || server.log.last().startsWith("GET /sync") }
-        withTimeout(1_500) {
-            repo.lock()
-            assertEquals(Status.Locked, repo.state.value.status)
-            repo.unlock(PASSWORD, null)
-        }
+        untilTheSyncWaits()
+        // No time limit of its own: the server never answers here, so waiting for it would never end ([TestPhone.run] stops it).
+        repo.lock()
+        assertEquals(Status.Locked, repo.state.value.status)
+        repo.unlock(PASSWORD, null)
         assertNotNull(repo.vault.value)
     }
 
@@ -357,10 +367,10 @@ class RepositoryTest {
         repo.lock()
         silence("/sync", "/items", "/config")
         repo.unlock(PASSWORD, null)
-        until("the sync is on its way") { server.log.last().startsWith("GET /sync") }
-        val before = System.nanoTime()
+        untilTheSyncWaits()
+        // That it comes back at all is the proof: the server still holds the sync, and a save waiting for it would never end.
         val id = repo.createItem(login("Shop"), null)
-        assertTrue("waited too long", System.nanoTime() - before < 8_000_000_000)
+        assertEquals("the server is still silent", 1L, blocked.count)
         assertEquals("Shop", repo.vault.value!!.get(id)!!.item.name)
         assertEquals("no request of its own", 0, server.count("POST /items"))
         // The server answers after all: the change goes out.
@@ -368,6 +378,43 @@ class RepositoryTest {
         blocked.countDown()
         repo.sync()
         until("the change is sent") { server.item(a, account, id)?.name == "Shop" }
+    }
+
+    /**
+     * The unlock's sync fails, but another one gets through before the unlock hears of it (it waits for the lock): the vault
+     * stays online. The order is made here: the save holds the lock while the sync fails, and the vault check is put behind
+     * the failed sync and before what the unlock does about it.
+     */
+    @Test
+    fun aFailureHeardLateDoesNotUndoANewerSync() = phone().run {
+        server.addAccount(EMAIL, PASSWORD)
+        signIn(server, EMAIL, PASSWORD)
+        repo.lock()
+        silence("/sync", "/config")
+        repo.unlock(PASSWORD, null)
+        untilTheSyncWaits()
+        val offline = CopyOnWriteArrayList<Boolean?>()
+        coroutineScope {
+            val phoneScope = this
+            val checking = CompletableDeferred<Job>()
+            val mainThread = Thread.currentThread()
+            onWrite = {
+                // The save writes its change (the settings are written on the main thread): it holds the lock, and the failed sync already waits for it.
+                if (Thread.currentThread() !== mainThread) {
+                    onWrite = {}
+                    runBlocking(main) { checking.complete(phoneScope.launch(start = CoroutineStart.UNDISPATCHED) { repo.rotateVaultKeys(listOf(newId())) }) }
+                }
+            }
+            val save = launch(start = CoroutineStart.UNDISPATCHED) { repo.createItem(login("Shop"), null) }
+            // From now on the server answers; what the phone thinks is noted at each request.
+            server.on = { _, p -> if (p.startsWith("/sync?")) offline += repo.vault.value?.offline }
+            blocked.countDown()
+            save.join()
+            checking.await().join()
+        }
+        // The check's own sync came after the failure; the one that follows it finds the vault online.
+        assertEquals(listOf(true, false), offline.toList())
+        until("the change is sent") { server.count("POST /items") == 1 }
     }
 
     /** The live-sync socket stays open while the server refuses one write for a while: nothing else would send it later. */

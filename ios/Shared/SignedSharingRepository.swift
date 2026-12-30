@@ -1057,9 +1057,15 @@ extension VaultRepository {
             }
             throw UserError(SharingText.membersDiffer((blockers.isEmpty ? review.members : blockers).map(\.shownEmail)))
         }
-        if review.first {
-            // Version 1: only what the user saw and confirmed is signed and sealed to; the emails
-            // shown are kept with the digest (people seen for the first time are pinned with them).
+        if !review.first {
+            let changed = review.changed
+            if !changed.isEmpty { throw UserError(SharingText.membersDiffer(changed.map(\.shownEmail))) }
+        }
+        if review.full {
+            // Version 1, or this account's first signature on its own vault's list: only what the
+            // user saw and confirmed is signed and sealed to (the sheet also names the people the
+            // server no longer lists); the emails shown are kept with the digest (people seen for
+            // the first time are pinned with them).
             guard reviewed == review.digest, reviewedEmails[vid]?[review.digest] != nil else {
                 var shown = reviewedEmails[vid] ?? [:]
                 if shown.count >= 8 { shown = [:] }
@@ -1068,8 +1074,6 @@ extension VaultRepository {
                 return .review(info.name, review)
             }
         } else {
-            let changed = review.changed
-            if !changed.isEmpty { throw UserError(SharingText.membersDiffer(changed.map(\.shownEmail))) }
             if !Set(review.missing.map(\.userId)).isSubset(of: confirmed) { return .confirm(info.name, review.missing) }
         }
         guard review.version == UInt64(seq + 1) else { throw moved }
@@ -1140,14 +1144,14 @@ extension VaultRepository {
         remembered.rosters[vid] = made.roster
         if !onlyMe, !remembered.signed.contains(vid) { remembered.signed.append(vid) }
         saveMemory(id, session, remembered)
-        // After a version-1 review: with the emails the review showed (kept with its digest), not
+        // After a full review: with the emails the review showed (kept with its digest), not
         // this second members answer's.
-        let shownEmails = review.first ? reviewedEmails[vid]?[review.digest] : nil
+        let shownEmails = review.full ? reviewedEmails[vid]?[review.digest] : nil
         reviewedEmails[vid] = nil
         // A later review shows no one to compare (round 5 Info): people new to the pins stay
         // unpinned (each is checked, and compared, where they are first shown) instead of being
         // pinned with an email the user never saw.
-        let toPin = review.first ? review.members.filter { !$0.isSelf && ($0.pin == "new" || $0.pin == "upgraded") } : []
+        let toPin = review.full ? review.members.filter { !$0.isSelf && ($0.pin == "new" || $0.pin == "upgraded") } : []
         if !toPin.isEmpty {
             let now = Int64(Date().timeIntervalSince1970)
             try? await updatePins(id, session) { pins in

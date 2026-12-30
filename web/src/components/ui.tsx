@@ -104,6 +104,8 @@ const digest = async (text: string) => new Uint8Array(await crypto.subtle.digest
 
 /** The last copy, if it couldn't be cleared yet: only its hash waits for the window's focus, never the secret. */
 let uncleared: string | null = null;
+/** Counts the copies: only the newest one's 30 seconds clear the clipboard (the same secret may be copied again). */
+let copies = 0;
 
 /** Empty the clipboard if it still holds the text with this hash. False: this page may not read it now. */
 async function clearIfStill(hash: string): Promise<boolean> {
@@ -150,8 +152,10 @@ export async function copySecret(value: string, label = "Copied"): Promise<boole
       await navigator.clipboard.writeText(value);
       toast(`${label}. Clear your clipboard when you're done.`);
       uncleared = null;
+      const copy = ++copies;
       void digest(value).then((hash) => {
         setTimeout(async () => {
+          if (copy !== copies) return;
           uncleared = (await clearIfStill(hash)) ? null : hash;
         }, 30_000);
       });

@@ -45,9 +45,9 @@ struct SessionsPage: View {
                                    } : nil)
                     }
                 } header: {
-                    Text("Signed in")
+                    Text("Signed in").paNote()
                 } footer: {
-                    if list.others.isEmpty { Text("You're not signed in anywhere else.") }
+                    if list.others.isEmpty { Text("You're not signed in anywhere else.").paNote() }
                 }
                 .paRow()
                 if !list.others.isEmpty {
@@ -57,7 +57,7 @@ struct SessionsPage: View {
                         }
                         .accessibilityIdentifier("sessions.revokeOthers")
                     } footer: {
-                        Text("Signs out every other device and app at once. This device stays signed in.")
+                        Text("Signs out every other device and app at once. This device stays signed in.").paNote()
                     }
                     .paRow()
                 }
@@ -80,7 +80,6 @@ struct SessionsPage: View {
         .paList()
         .navigationTitle("Signed-in devices")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .task { await load() }
         .refreshable { await load() }
         .sheet(item: $confirming, onDismiss: {
@@ -227,7 +226,6 @@ private struct SignOutSheet: View {
             }
             .navigationTitle(isForget ? "Forget device" : "Sign out")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }

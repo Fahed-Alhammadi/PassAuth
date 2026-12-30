@@ -66,14 +66,14 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material3.Button
+import io.passauth.app.ui.components.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
+import io.passauth.app.ui.components.OutlinedButton
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -289,7 +289,7 @@ private fun TileRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Box(Modifier.size(side).clip(RoundedCornerShape(side * 0.24f)).background(tint), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(side).clip(RoundedCornerShape(side * 0.28f)).background(tint), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = Color.White, modifier = Modifier.size(side * 0.6f))
         }
         Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
@@ -442,7 +442,7 @@ private fun AccountPhoto(ctx: UiCtx) {
         // Camera badge: the avatar is the control.
         Box(
             Modifier.align(Alignment.BottomEnd).size(26.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                .background(MaterialTheme.colorScheme.background).padding(2.dp)
+                .background(MaterialTheme.colorScheme.surface).padding(2.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.primary),
             contentAlignment = Alignment.Center,
         ) {
@@ -452,7 +452,7 @@ private fun AccountPhoto(ctx: UiCtx) {
                 Icon(Icons.Filled.PhotoCamera, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
             }
         }
-        androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        io.passauth.app.ui.components.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             androidx.compose.material3.DropdownMenuItem(
                 text = { Text("Choose photo…") },
                 leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, null) },

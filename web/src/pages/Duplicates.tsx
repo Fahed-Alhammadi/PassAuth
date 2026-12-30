@@ -217,7 +217,7 @@ export function DuplicatesSection() {
         </div>
       )}
 
-      {openGroup && <CombineDialog group={openGroup} online={online} onClose={() => setOpen(null)} onDone={done} onFailed={failed} />}
+      {openGroup && <CombineDialog group={openGroup} showIcons={showIcons} online={online} onClose={() => setOpen(null)} onDone={done} onFailed={failed} />}
     </section>
   );
 }
@@ -321,12 +321,14 @@ const LONG_NOTES = 240;
 
 function CombineDialog({
   group,
+  showIcons,
   online,
   onClose,
   onDone,
   onFailed,
 }: {
   group: Group;
+  showIcons: boolean;
   online: boolean;
   onClose: () => void;
   onDone: (group: Group) => void;
@@ -391,7 +393,7 @@ function CombineDialog({
     <Modal
       title={`Combine ${entries.length} logins`}
       subtitle={frozen.username ? `${frozen.site}, ${frozen.username}` : frozen.site}
-      icon={<SiteIcon host={frozen.site} name={frozen.site} />}
+      icon={<SiteIcon host={frozen.site} name={frozen.site} enabled={showIcons} />}
       onClose={() => !busy && onClose()}
     >
       <form

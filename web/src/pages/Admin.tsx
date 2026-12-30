@@ -104,6 +104,11 @@ interface User {
   email: string;
   name: string;
   email_verified: number;
+  /**
+   * 1: made through an invitation without the secret in its link. Until its address is confirmed the account can't sign
+   * in, whatever the settings are (absent from older servers).
+   */
+  invite_unproven?: number;
   disabled: number;
   created_at: number;
   last_seen: number | null;
@@ -119,8 +124,13 @@ interface Invite {
   email: string;
   created_at: number;
   expires_at: number;
-  /** What the invitation email opens; it holds no secret. */
+  /** What the invitation email opens. On newer servers it holds the invitation's secret: only for the person invited. */
   link: string;
+  /**
+   * False: this link lacks the secret, which the server showed only when the invitation was made, and doesn't work
+   * without it. Inviting again makes a new one. Older servers leave it out: their link is whole.
+   */
+  link_complete?: boolean;
 }
 
 class AdminError extends Error {
@@ -198,6 +208,11 @@ const TURNED_OFF =
 const WEAK_PASSWORD =
   "The admin panel is turned off because PASSAUTH_ADMIN_PASSWORD in the server's .env file is still the example or shorter than 12 characters. Set a longer password, then run docker compose up -d.";
 const SESSION_ENDED = "Your admin session has ended. Sign in again to continue.";
+
+const unproven = (u: User) => !u.email_verified && !!u.invite_unproven;
+/** For the pages that only count accounts. */
+const unprovenText = (n: number) =>
+  `${n === 1 ? "1 account" : `${n.toLocaleString()} accounts`} made through an invitation without its link can't sign in until ${n === 1 ? "its address is" : "their addresses are"} confirmed, whatever the settings are.`;
 
 function formatDate(t: number) {
   return new Date(t * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -506,6 +521,9 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
     );
   }
 
+  // Those the settings say nothing about are named apart.
+  const unprovenCount = users.filter(unproven).length;
+  const unconfirmed = Math.max(0, overview.users_unconfirmed - unprovenCount);
   const withoutTwoStep = users.filter((u) => !u.disabled && !u.two_factor).length;
   if (section !== undefined && !ADMIN_SECTIONS.some((x) => x.key === section)) return <Navigate to="/admin" replace />;
   const current = (section ?? "overview") as AdminSectionKey;
@@ -558,7 +576,8 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
             key="verify"
             only="verify"
             settings={settings}
-            unconfirmed={overview.users_unconfirmed}
+            unconfirmed={unconfirmed}
+            unproven={unprovenCount}
             smtp={overview.config.smtp_enabled}
             call={call}
             reload={load}
@@ -582,7 +601,7 @@ function Dashboard({ token, onAuthLost }: { token: string; onAuthLost: (message:
       body = (
         <>
           <DomainWarning config={overview.config} />
-          <EmailCard smtp={settings.smtp} unconfirmed={overview.users_unconfirmed} call={call} reload={load} />
+          <EmailCard smtp={settings.smtp} unconfirmed={unconfirmed} unproven={unprovenCount} call={call} reload={load} />
         </>
       );
       break;
@@ -1157,7 +1176,13 @@ function UsersCard({
                               ))}
                             </div>
                           )}
-                          {!u.email_verified && !smtp && (
+                          {unproven(u) && (
+                            <p className="small muted">
+                              Made through an invitation without its link: this account can't sign in until{" "}
+                              {smtp ? "its address is confirmed, by the emailed link or by you." : "you mark its email as confirmed."}
+                            </p>
+                          )}
+                          {!u.email_verified && !unproven(u) && !smtp && (
                             <p className="small muted">Email is off, so no confirmation link can be sent. The account can sign in without it.</p>
                           )}
                         </td>
@@ -1321,6 +1346,9 @@ function InvitesCard({ invites, config, call, reload }: { invites: Invite[]; con
   const now = Date.now() / 1000;
   const linkOf = (i: { email: string; link: string }) => inviteLink(i.link, i.email, config, window.location.origin);
 
+  /** The button that invites the same person once more. */
+  const again = (i: Invite) => (smtp ? "Send again" : i.link_complete === false ? "New link" : "Renew");
+
   async function invite(e: FormEvent) {
     e.preventDefault();
     const addr = email.trim();
@@ -1384,7 +1412,9 @@ function InvitesCard({ invites, config, call, reload }: { invites: Invite[]; con
                 ? `Invitation sent to ${result.email}. It is valid for 7 days. If the email doesn't arrive, send them this link yourself:`
                 : smtp
                   ? `${result.email} is invited for 7 days, but the email wasn't sent. ${sentence(result.email_error ?? "")} Send them this link yourself:`
-                  : `${result.email} is invited for 7 days. This server doesn't send email, so send them this link yourself:`}
+                  : result.link.includes("#invite=")
+                    ? `${result.email} is invited for 7 days. This server doesn't send email, and this link works only as a whole. It isn't shown again, so send it to them now:`
+                    : `${result.email} is invited for 7 days. This server doesn't send email, so send them this link yourself:`}
             </span>
             <div className="secret-box">
               <code className="mono grow wrap-anywhere">{linkOf(result)}</code>
@@ -1407,21 +1437,24 @@ function InvitesCard({ invites, config, call, reload }: { invites: Invite[]; con
                   <span className="row-title">{i.email}</span>
                   <span className="row-sub" title={`Invited ${formatDateTime(i.created_at)}, expires ${formatDateTime(i.expires_at)}`}>
                     Invited {formatDate(i.created_at)}. {i.expires_at < now ? "The invitation has expired." : `Expires ${formatDate(i.expires_at)}.`}
+                    {i.link_complete === false && " Its link was shown when it was made."}
                   </span>
                 </span>
                 {i.expires_at < now && <span className="badge badge-warn">Expired</span>}
-                <button type="button" className="btn btn-text btn-sm" onClick={() => void copyText(linkOf(i), "Link copied")} aria-label={`Copy link for ${i.email}`}>
-                  Copy link
-                </button>
+                {i.link_complete !== false && (
+                  <button type="button" className="btn btn-text btn-sm" onClick={() => void copyText(linkOf(i), "Link copied")} aria-label={`Copy link for ${i.email}`}>
+                    Copy link
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-text btn-sm"
-                  title="The invitation is then valid for 7 more days"
+                  title={i.link_complete === false ? "The invitation is then valid for 7 more days, and its earlier link stops working" : "The invitation is then valid for 7 more days"}
                   disabled={busy !== null}
                   onClick={() => void send(i.email)}
-                  aria-label={`${smtp ? "Send again" : "Renew"}: invitation for ${i.email}`}
+                  aria-label={`${again(i)}: invitation for ${i.email}`}
                 >
-                  {busy === i.email ? "Sending…" : smtp ? "Send again" : "Renew"}
+                  {busy === i.email ? "Sending…" : again(i)}
                 </button>
                 <button type="button" className="btn btn-text btn-danger btn-sm" onClick={() => revoke(i.email)} aria-label={`Revoke invitation for ${i.email}`}>
                   Revoke
@@ -1587,6 +1620,7 @@ function SettingsCard({
   only,
   settings,
   unconfirmed = 0,
+  unproven = 0,
   smtp = false,
   call,
   reload,
@@ -1595,6 +1629,8 @@ function SettingsCard({
   settings: Settings;
   /** Accounts that never confirmed their address: what turning confirmation on means for them. */
   unconfirmed?: number;
+  /** Accounts that have to, whatever this setting is. */
+  unproven?: number;
   smtp?: boolean;
   call: Call;
   reload: () => Promise<void>;
@@ -1649,14 +1685,20 @@ function SettingsCard({
               </span>
               <input type="checkbox" role="switch" className="switch" checked={verify} onChange={(e) => setVerify(e.target.checked)} />
             </label>
-            {unconfirmed > 0 && (
+            {unconfirmed + unproven > 0 && (
               <div className={`alert small ${verify && smtp ? "alert-warn" : "alert-info"}`} role="note">
-                {unconfirmed === 1 ? "1 account hasn't" : `${unconfirmed.toLocaleString()} accounts haven't`} confirmed {unconfirmed === 1 ? "its" : "their"} address.{" "}
-                {!smtp
-                  ? "While email is off, that doesn't stop anyone from signing in."
-                  : verify
-                    ? `${unconfirmed === 1 ? "It" : "They"} can't sign in until then. People → Users can send a new link.`
-                    : `With this on, ${unconfirmed === 1 ? "it" : "they"} couldn't sign in until then.`}
+                {unconfirmed > 0 && (
+                  <>
+                    {unconfirmed === 1 ? "1 account hasn't" : `${unconfirmed.toLocaleString()} accounts haven't`} confirmed {unconfirmed === 1 ? "its" : "their"} address.{" "}
+                    {!smtp
+                      ? "While email is off, that doesn't stop anyone from signing in."
+                      : verify
+                        ? `${unconfirmed === 1 ? "It" : "They"} can't sign in until then. People → Users can send a new link.`
+                        : `With this on, ${unconfirmed === 1 ? "it" : "they"} couldn't sign in until then.`}
+                    {unproven > 0 && " "}
+                  </>
+                )}
+                {unproven > 0 && unprovenText(unproven)}
               </div>
             )}
           </>
@@ -2137,7 +2179,21 @@ export function LimitsCard({
 
 const DEFAULT_PORTS: Record<SmtpSecurity, number> = { starttls: 587, force_tls: 465, off: 25 };
 
-function EmailCard({ smtp, unconfirmed, call, reload }: { smtp: Smtp | null; /** Accounts that never confirmed their address. */ unconfirmed: number; call: Call; reload: () => Promise<void> }) {
+function EmailCard({
+  smtp,
+  unconfirmed,
+  unproven,
+  call,
+  reload,
+}: {
+  smtp: Smtp | null;
+  /** Accounts that never confirmed their address. */
+  unconfirmed: number;
+  /** Accounts that can't sign in without that, email on or off. */
+  unproven: number;
+  call: Call;
+  reload: () => Promise<void>;
+}) {
   const [host, setHost] = useState(smtp?.host ?? "");
   const [security, setSecurity] = useState<SmtpSecurity>(smtp?.security ?? "starttls");
   const [port, setPort] = useState(smtp && smtp.port !== DEFAULT_PORTS[smtp.security] ? String(smtp.port) : "");
@@ -2312,6 +2368,7 @@ function EmailCard({ smtp, unconfirmed, call, reload }: { smtp: Smtp | null; /**
               sign in without it while email is off, but others can't share vaults with {unconfirmed === 1 ? "it" : "them"}.
             </p>
           )}
+          {unproven > 0 && <p className="card-text">{unprovenText(unproven)}</p>}
         </ConfirmDialog>
       )}
     </section>

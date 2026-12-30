@@ -22,12 +22,31 @@ setSessionLostHandler((id) => void vault.clearUnlocked(id));
 
 let fake: FakeChrome;
 let server: FakeServer;
+let inFlight = 0;
 const PIN = "246810";
+
+/**
+ * What an earlier round left in the background is over. Its late "signed out" answer would otherwise reach the next
+ * round, whose account has the same id and tokens, and lock it while it is being set up.
+ */
+async function quiet() {
+  for (let calm = 0; calm < 12; calm = inFlight ? 0 : calm + 1) await new Promise((r) => setTimeout(r, 1));
+}
 
 async function signedIn(accounts: Record<string, ReturnType<typeof accountRecord>> = { a1: accountRecord() }) {
   await vault.lockAll().catch(() => {});
+  await quiet();
   fake = installChrome();
   server = fakeServer();
+  const { fetch } = server;
+  server.fetch = async (...request) => {
+    inFlight++;
+    try {
+      return await fetch(...request);
+    } finally {
+      inFlight--;
+    }
+  };
   vi.stubGlobal("fetch", server.fetch);
   forgetServerFeatures();
   await fake.local.set({ accounts, active: "a1" });
@@ -183,6 +202,8 @@ test("the stored copy: the core's re-wrapped bundle (no Secret Key) and the acco
 const UNREACHABLE_PIN = "PassAuth can't reach your server. Use your master password.";
 const SCHEMES = { Chromium: "chrome-extension", Firefox: "moz-extension", Safari: "safari-web-extension" };
 const settle = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+/** What is still on its way when the answer is there: waited for, however slow the computer is. */
+const eventually = (check: () => void) => vi.waitFor(check, 5000);
 const record = (id = "a1") => fake.local.data.get(`pinUnlock:${id}`) as Record<string, unknown> | undefined;
 const keysHeld = () => [...fake.session.data.keys()].filter((k) => k.startsWith("unlocked:"));
 const asked = (route: string) => server.requests.filter((r) => `${r.method} ${r.path}` === route).length;
@@ -291,8 +312,7 @@ test("five wrong PINs on the copy of this browser session end both copies, and t
   for (let n = 0; n < MAX_PIN_TRIES; n++) await unlockWithPin(`13579${n}`);
   expect(copyIn(fake.session)).toBeUndefined();
   expect(record()).toBeUndefined();
-  await settle();
-  expect(server.pins).toHaveLength(0);
+  await eventually(() => expect(server.pins).toHaveLength(0));
   expect(asked(OPEN)).toBe(0);
 });
 
@@ -444,11 +464,10 @@ test("a record that can't be written: neither the old PIN nor the new one is lef
     return set(items);
   };
   await expectReject(setPin("975310", "pw"), (e) => /couldn't store the PIN/.test(e.message));
-  await settle();
+  await eventually(() => expect(server.pins).toHaveLength(0));
   expect(asked(PUT)).toBe(2);
   expect(record()).toBeUndefined();
   expect(copyIn(fake.session)).toBeUndefined();
-  expect(server.pins).toHaveLength(0);
   const state = await vault.state();
   expect(state.pinUnlock).toBe(false);
   expect(state.pinKept).toBeUndefined();
@@ -506,9 +525,9 @@ test.each(Object.entries(SCHEMES).flatMap(([browser, scheme]) => REMOVES.map(([w
     const row = server.pins[0]!.id;
     await act();
     expect(record()).toBeUndefined();
-    await settle();
+    if (tells) await eventually(() => expect(server.pins).toHaveLength(0));
+    else await settle();
     expect(asked(`DELETE /account/pin-unlock/${row}`)).toBe(tells ? 1 : 0);
-    if (tells) expect(server.pins).toHaveLength(0);
     // After a restart nothing is left for a PIN.
     await restart();
     expect((await vault.state()).pinUnlock).toBe(false);
@@ -529,8 +548,7 @@ test("a session the server refused ends the record", async () => {
   await restart();
   server.handlers[OPEN] = () => ({ status: 401, body: { error: "unauthorized" } });
   await expectReject(unlockWithPin(PIN), (e) => e.code === "signed_out");
-  await settle();
-  expect(record()).toBeUndefined();
+  await eventually(() => expect(record()).toBeUndefined());
   await nothingOpen();
 });
 
@@ -544,8 +562,7 @@ test.each(Object.entries(SCHEMES))("%s: new account keys end the record at the n
   server.bundle = { ...server.bundle, wrapped_account_key: "wrap-2" };
   server.revision++;
   await vault.sync();
-  await settle();
-  expect(record()).toBeUndefined();
+  await eventually(() => expect(record()).toBeUndefined());
   expect(copyIn(fake.session)).toBeUndefined();
   expect(vault.owner().id, "this session goes on").toBe("a1");
 });
@@ -568,8 +585,7 @@ test("the unlock's own sync brings new account keys: the vault stays open, the r
   server.revision++;
   expect(await unlockWithPin(PIN)).toStrictEqual({ unlocked: true });
   await vault.sync();
-  await settle();
-  expect(record()).toBeUndefined();
+  await eventually(() => expect(record()).toBeUndefined());
   expect(copyIn(fake.session)).toBeUndefined();
   expect(vault.owner().id).toBe("a1");
 });
@@ -591,9 +607,8 @@ test("two accounts: a switch keeps the record, each opens only with its own PIN 
   expect(vault.owner().id).toBe("a1");
   // Turning it off here leaves the other account's.
   await removePin();
-  await settle();
+  await eventually(() => expect(server.pins.map((p) => p.session)).toStrictEqual(["access-2"]));
   expect(record("a2")).toBeDefined();
-  expect(server.pins.map((p) => p.session)).toStrictEqual(["access-2"]);
 });
 
 test("adding an account keeps the record", async () => {
@@ -639,7 +654,7 @@ test.each(Object.entries(ENDS))("%s while the PIN is being set: it wins, both co
   expect(record()).toBeUndefined();
   expect(copyIn(fake.session)).toBeUndefined();
   // Still signed in: the server's row is deleted too. Signed out: it went with the session.
-  if (what === "lock" || what === "a switch") expect(server.pins).toHaveLength(0);
+  if (what === "lock" || what === "a switch") await eventually(() => expect(server.pins).toHaveLength(0));
 });
 
 test.each(Object.entries(ENDS))("%s while the server checks the PIN: it wins, nothing is left open", async (what, end) => {
@@ -710,9 +725,11 @@ test("signing out, or a setting that ends the record, at every moment of its set
       await guarded();
       const { reached } = await interruptedAt(fake, k, () => setPin(PIN, "pw"), end);
       if (!reached) break;
-      await settle(5);
-      expect(record(), `${what}, ${k}`).toBeUndefined();
-      expect(server.pins, `${what}, ${k}`).toHaveLength(0);
+      // What the setup kept or sent is taken back after its own answer.
+      await eventually(() => {
+        expect(record(), `${what}, ${k}`).toBeUndefined();
+        expect(server.pins, `${what}, ${k}`).toHaveLength(0);
+      });
       if (what !== "action") expect(copyIn(fake.session), `${what}, ${k}`).toBeUndefined();
     }
     expect(k).toBeGreaterThan(8);
@@ -731,10 +748,9 @@ test("choosing Never or Sign out while the PIN is being set: no record is left",
     await popupHandlers.settings.run({ type: "settings", patch } as never);
     put.go();
     expect(await setting).toBe("refused");
-    await settle();
+    await eventually(() => expect(server.pins).toHaveLength(0));
     expect(record()).toBeUndefined();
     expect(copyIn(fake.session)).toBeUndefined();
-    expect(server.pins).toHaveLength(0);
   }
 });
 

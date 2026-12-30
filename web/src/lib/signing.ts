@@ -296,9 +296,12 @@ const MANIFESTS_PREFIX = "pa.vault-manifests.";
 /** When this device first saw each trashed item in the trash (`manifest.ts`), and the features each server listed (`vault.ts`). */
 const TRASH_SEEN_PREFIX = "pa.trash-seen.";
 export const FEATURES_PREFIX = "pa.server-features.";
+/** The newest list of emergency contacts opened here, and that list, sealed (`roster-memory.ts`). */
+export const ROSTER_PREFIX = "pa.emergency-roster.";
+export const ROSTER_COPY_PREFIX = "pa.emergency-roster-copy.";
 /** Whether a local-storage key holds trust memory (kept when the desktop app changes server: it is per server and account). */
 export const isTrustMemoryKey = (key: string) =>
-  key.startsWith(MEMORY_PREFIX) || key.startsWith(PINS_PREFIX) || key.startsWith(SEEN_PREFIX) || key.startsWith(ITEM_REVS_PREFIX) || key.startsWith(MANIFESTS_PREFIX) || key.startsWith(TRASH_SEEN_PREFIX) || key.startsWith(FEATURES_PREFIX);
+  [MEMORY_PREFIX, PINS_PREFIX, SEEN_PREFIX, ITEM_REVS_PREFIX, MANIFESTS_PREFIX, TRASH_SEEN_PREFIX, FEATURES_PREFIX, ROSTER_PREFIX, ROSTER_COPY_PREFIX].some((prefix) => key.startsWith(prefix));
 
 const GENERATED_MAX = 4;
 /** Vault ids kept in the list of vaults seen here (more are never grandfathered: decline or accept by consent). */
@@ -498,6 +501,9 @@ export const ACCOUNT_MISMATCH = "Your server answered for another account. Nothi
 export const NOT_YET_SIGNED = "Not yet signed";
 export const MEMBERS_SIGNED_UPDATE = "This vault's members are signed, and this device can't sign changes right now. Reload the page, then try again.";
 export const FIRST_SIGNED = "First time this vault is signed: compare these fingerprints with the people.";
+export const OTHERS_SIGNED = "Somebody else signed this vault's member list and you haven't confirmed it yet: compare these fingerprints with the people.";
+export const AUTOMATIC_NEEDS_CONFIRMATION =
+  "Somebody else signed this vault's list of members and you haven't confirmed it yet, so PassAuth didn't replace its key automatically. Open the vault in Settings, under Vaults, and replace its key there.";
 export const AUTOMATIC_NEEDS_REVIEW =
   "This vault's list of members isn't signed yet, so PassAuth didn't replace its key automatically. Open the vault in Settings, under Vaults, and replace its key there.";
 

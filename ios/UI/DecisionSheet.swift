@@ -21,7 +21,6 @@ struct PromptBar: ViewModifier {
     func body(content: Content) -> some View {
         content
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 brand
                 if let close {
@@ -72,24 +71,27 @@ struct PromptScaffold<Content: View, Actions: View>: View {
     @ViewBuilder let actions: Actions
 
     var body: some View {
-        List { content }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(.compact)
-            .contentMargins(.top, PA.Space.s, for: .scrollContent)
-            .paList()
-            .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: PA.Space.s) {
-                    ErrorText(text: error)
-                    actions
-                }
-                .frame(maxWidth: 480)
-                .padding(.horizontal, PA.Space.l)
-                .padding(.top, PA.Space.m)
-                .padding(.bottom, PA.Space.s)
-                .frame(maxWidth: .infinity)
-                .background(Color.paBackground)
+        // Under the list, not over it: nothing scrolls behind the actions, and one field of colour is
+        // behind both.
+        VStack(spacing: 0) {
+            List { content }
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(.compact)
+                .contentMargins(.top, PA.Space.s, for: .scrollContent)
+                .paList(ground: false)
+                .scrollDismissesKeyboard(.interactively)
+            VStack(spacing: PA.Space.s) {
+                ErrorText(text: error)
+                actions
             }
+            .frame(maxWidth: 480)
+            .padding(.horizontal, PA.Space.l)
+            .padding(.top, PA.Space.m)
+            .padding(.bottom, PA.Space.s)
+            .frame(maxWidth: .infinity)
+        }
+        .paControls()
+        .background { PaGround() }
     }
 }
 

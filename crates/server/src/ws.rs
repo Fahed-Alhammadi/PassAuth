@@ -33,6 +33,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
 use crate::auth::{AuthUser, authenticate, bearer};
+use crate::db::now;
 use crate::error::{ApiError, ApiResult, code};
 use crate::settings::Num;
 use crate::state::{AppState, Notice, SyncNotice};
@@ -132,12 +133,15 @@ pub async fn handler(
         .on_upgrade(move |socket| run(state, user, socket, rx))
 }
 
+/// Whether the session still exists and is within `session_days` (also when the admin
+/// shortened them since it began).
 async fn session_alive(state: &AppState, session_id: &str) -> bool {
     sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM sessions s JOIN users u ON u.id = s.user_id
-         WHERE s.id = $1 AND u.disabled = 0",
+         WHERE s.id = $1 AND u.disabled = 0 AND s.created_at > $2",
     )
     .bind(session_id)
+    .bind(now() - state.num(Num::SessionDays) * 86_400)
     .fetch_one(&state.db)
     .await
     // A database hiccup is not a reason to drop every client.

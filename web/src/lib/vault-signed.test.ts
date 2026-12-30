@@ -1608,6 +1608,47 @@ describe("security round 7/9 (web)", () => {
     expect(getState().blockedVaults.map((b) => b.id)).toEqual([vid()]);
   });
 
+  it("remembers that the member list of an own vault carries my own signature", async () => {
+    await signIn("alice");
+    await syncNow();
+    expect(savedPins("alice")?.epochs?.[vid()]?.signer_confirmed ?? false).toBe(false);
+    await confirming((c) => shareVault(vid(), found("bob"), "write", { confirmed: c }));
+    await syncNow();
+    expect(savedPins("alice")?.epochs?.[vid()]).toMatchObject({ signed_since: 1, signer_confirmed: true });
+  });
+
+  it("shows every member before I sign after a list somebody else signed first, and marks who is new", async () => {
+    // Carol holds the key and signed the first list herself: my vault, but nothing I agreed to.
+    legacyShare("carol", "admin");
+    const carol = accounts.get("carol")!;
+    const signer = carol.account.openSigningIdentity(carol.record);
+    const key = accounts.get("alice")!.account.openVaultKey(vid(), v.vault.wrappedKey, "account", 0, true);
+    const rows = [
+      { ...pub("alice"), role: "owner", email: EMAIL.alice },
+      { ...pub("carol"), role: "admin", email: EMAIL.carol },
+    ] as core.RosterMemberInput[];
+    w.vault.rosters = [signer.signRoster(key, vid(), null, 0, rows, core.rosterReview(vid(), null, signer.publicIdentity(), rows, null).digest)];
+    key.free();
+    signer.free();
+    await signIn("alice");
+    expect(getState().vaults.map((x) => x.id)).toEqual([vid()]);
+    expect(savedPins("alice")?.epochs?.[vid()]).toMatchObject({ signed_since: 1 });
+    expect(savedPins("alice")?.epochs?.[vid()]?.signer_confirmed ?? false).toBe(false);
+    let asked = 0;
+    await confirming(
+      (c) => shareVault(vid(), found("bob"), "read", { confirmed: c }),
+      (r) => {
+        asked++;
+        expect([r.first, r.unconfirmed]).toEqual([false, true]);
+        expect(Object.fromEntries(r.members.map((m) => [m.userId, m.change]))).toEqual({ [id("alice")]: "same", [id("carol")]: "same", [id("bob")]: "added" });
+      },
+    );
+    expect(asked).toBe(1);
+    // Known at once, also before the next sync.
+    expect(savedPins("alice")?.epochs?.[vid()]?.signer_confirmed).toBe(true);
+    expect(w.vault.rosters).toHaveLength(2);
+  });
+
   it("7: writes v1 wraps when the hint is missing, not true, or false", async () => {
     for (const hint of [undefined, "true", 1, false]) {
       newWorld(["vault_invitations", "signed_sharing"]);

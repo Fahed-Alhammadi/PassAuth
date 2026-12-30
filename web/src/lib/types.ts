@@ -168,6 +168,9 @@ export interface VaultEntry {
 }
 
 export type Role = "owner" | "admin" | "write" | "read";
+
+/** The access someone with `mine` can give (a vault keeps its one owner): only the owner makes someone an admin. */
+export const grantable = (mine: Role): Role[] => (mine === "owner" ? ["read", "write", "admin"] : mine === "admin" ? ["read", "write"] : []);
 export type KeyKind = "account" | "sealed";
 
 // ------------------------------------------------------------ API shapes

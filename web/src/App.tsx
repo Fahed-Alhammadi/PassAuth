@@ -72,9 +72,6 @@ function Splash({ text = "Loading PassAuth…" }: { text?: string }) {
 export function RequireUnlocked() {
   const { status, signingOut } = useVault();
   const loc = useLocation();
-  const { maxVaultTimeoutMinutes } = usePolicies();
-  // The keys may stay in memory behind the two-step screen: the idle lock covers them there too.
-  useAutoLock(status === "unlocked" || (status === "two-step" && holdsKeys()), webLockMinutes(maxVaultTimeoutMinutes, useLockMinutes()));
   if (signingOut) return <Splash text="Signing out…" />;
   if (status === "logged-out") return <Navigate to={SIGN_IN_PATH} replace state={signedOutState(loc.pathname)} />;
   if (status === "two-step") return <TwoStepRequiredPage />;
@@ -141,14 +138,25 @@ function Unreachable() {
 }
 
 /**
- * Lock after `minutes` without interaction (this tab only): the time chosen in Settings (at most 15 minutes), or the
+ * The idle lock, beside the pages and not inside one: the vault can also be open behind those outside it (the admin
+ * page, the end of a sign-in with another device).
+ */
+export function IdleLock() {
+  const { status } = useVault();
+  // The keys may stay in memory behind the two-step screen: the idle lock covers them there too.
+  const open = status === "unlocked" || (status === "two-step" && holdsKeys());
+  return open && !getDesktop()?.vaultTimeout ? <AutoLock /> : null;
+}
+
+/**
+ * Lock after a time without interaction (this tab only): the time chosen in Settings (at most 15 minutes), or the
  * server's longest vault timeout when that is shorter (policy). The desktop app's own vault timeout replaces it.
  */
-function useAutoLock(active: boolean, minutes: number) {
-  useEffect(() => {
-    if (!active || getDesktop()?.vaultTimeout) return;
-    return watchIdle(minutes * 60_000, () => lock(false));
-  }, [active, minutes]);
+function AutoLock() {
+  const { maxVaultTimeoutMinutes } = usePolicies();
+  const minutes = webLockMinutes(maxVaultTimeoutMinutes, useLockMinutes());
+  useEffect(() => watchIdle(minutes * 60_000, () => lock(false)), [minutes]);
+  return null;
 }
 
 // Links from before 0.2.2 used hash routes (/#/admin); keep them working.
@@ -201,6 +209,7 @@ export function App() {
   return (
     <>
       <RouterProvider router={router} />
+      <IdleLock />
       <ToastHost />
       <SignOutPrompt />
       <UnsavedSecretKey />

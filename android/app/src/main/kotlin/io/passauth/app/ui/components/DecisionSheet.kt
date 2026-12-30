@@ -39,7 +39,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Warning
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,6 +59,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -68,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
 import io.passauth.app.SecureActivity
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Radius
@@ -171,20 +173,20 @@ fun PromptHeader(title: String, subtitle: String? = null, modifier: Modifier = M
 @Composable
 fun GroupLabel(text: String, modifier: Modifier = Modifier) {
     Text(
-        text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.padding(start = Space.xs).semantics { heading() },
     )
 }
 
-/** A grouped card: rows on one surface with a hairline, no shadow. Rows bring their own padding. */
+/** A grouped card: rows on one clear panel with a fine edge, no shadow. Rows bring their own padding. */
 @Composable
 fun GroupCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val sheet = LocalOnSheet.current
     val c = PassAuthTheme.colors
     Surface(
         shape = RoundedCornerShape(Radius.card),
-        color = if (sheet) c.sheetCard else MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, if (sheet) c.sheetLine else c.line),
+        color = if (sheet) c.sheetCard else c.card,
+        border = BorderStroke(1.dp, if (sheet) c.sheetLine else c.edge),
         modifier = modifier.fillMaxWidth(),
     ) { Column(content = content) }
 }
@@ -249,7 +251,7 @@ fun PrimaryButton(
     val colors = if (danger) {
         ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)
     } else {
-        ButtonDefaults.buttonColors()
+        ButtonDefaults.buttonColors(containerColor = PassAuthTheme.colors.fill, contentColor = PassAuthTheme.colors.onFill)
     }
     Button(onClick = onClick, enabled = enabled && !busy, colors = colors, modifier = modifier.fillMaxWidth().heightIn(min = 48.dp)) {
         if (busy) {
@@ -421,6 +423,9 @@ fun DecisionSheet(
         scrimColor = c.scrim,
         tonalElevation = 0.dp,
     ) {
+        // The sheet runs on under the navigation buttons, without Android's strip (as MainActivity's window).
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.isNavigationBarContrastEnforced = false }
         CompositionLocalProvider(LocalOnSheet provides true) {
             // Its own window: its messages are announced from here.
             AnnouncerHost { Column(Modifier.pageWidth()) {

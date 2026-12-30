@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::AnyConnection;
 
-use crate::auth::{AuthUser, REAUTH_FIRST, check_reauth, require_reauth_or};
+use crate::auth::{AuthUser, REAUTH_FIRST, check_reauth, person, require_reauth_or};
 use crate::db::{is_postgres, now};
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::Event;
@@ -665,17 +665,6 @@ pub(crate) async fn reconfirm_v1_accesses(conn: &mut AnyConnection) -> anyhow::R
 }
 
 // ------------------------------------------------------------------- emails
-
-/// "Name (email)", or the email alone. The name is the user's own text: one short line.
-fn person(name: &str, email: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-    let name = name.trim();
-    if name.is_empty() {
-        email.to_owned()
-    } else {
-        format!("{name} ({email})")
-    }
-}
 
 fn days(n: i64) -> String {
     if n == 1 {

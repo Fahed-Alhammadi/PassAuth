@@ -1,6 +1,6 @@
 /* The tray panel (panel.html), on top of app.css. The window takes the page's height (src-tauri/src/panel.rs). */
 html, body { height: auto; overflow: hidden; overscroll-behavior: none; }
-body { background: var(--surface); user-select: none; -webkit-user-select: none; cursor: default; }
+body { user-select: none; -webkit-user-select: none; cursor: default; }
 /* Fixed width: a window that is still hidden is narrower at first on Linux. */
 #panel { width: 360px; }
 /* No frame and no shadow there. */
@@ -12,7 +12,7 @@ html.linux body::after { content: ""; position: fixed; inset: 0; border: 1px sol
 .pn-square { width: 36px; height: 36px; display: grid; place-items: center; flex: none; }
 #panel .pn-square:hover, #panel .pn-row:hover, #panel .pn-actions button:hover, #panel .pn-quit:hover { background: var(--surface-2); }
 #panel .pn-account { width: 32px; height: 32px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-ink); font-size: var(--text-caption); font-weight: 600; }
-.pn-card { display: flex; align-items: center; gap: var(--space-3); margin: 0 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--paper); }
+.pn-card { display: flex; align-items: center; gap: var(--space-3); margin: 0 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--surface); }
 .pn-card:last-of-type { margin-bottom: 12px; }
 .pn-dot { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--surface-2); color: var(--ink-3); }
 .pn-dot.ok { background: var(--ok-soft); color: var(--ok); }
@@ -29,7 +29,6 @@ html.linux body::after { content: ""; position: fixed; inset: 0; border: 1px sol
 .pn-row { display: flex; align-items: center; border-radius: var(--radius-s); }
 #panel .pn-item { flex: 1; min-width: 0; min-height: 48px; display: flex; align-items: center; gap: 10px; padding: 5px 4px; }
 .pn-tile { width: 32px; height: 32px; border-radius: var(--radius-s); display: grid; place-items: center; flex: none; background: var(--surface-2); color: var(--ink-3); font-weight: 600; font-size: 14px; }
-.pn-row:hover .pn-tile { background: var(--surface); }
 #panel .pn-done { color: var(--ok); }
 .pn-none { margin: 0; padding: 4px 4px 10px; font-size: 14px; color: var(--ink-3); }
 #panel .pn-link { padding: 6px 4px; font-size: 14px; font-weight: 500; color: var(--accent-ink); }
@@ -40,6 +39,7 @@ html.linux body::after { content: ""; position: fixed; inset: 0; border: 1px sol
 .pn-note [role="status"] { flex: 1; font-size: var(--text-caption); line-height: 1.35; color: var(--ink-3); }
 .pn-note .pn-ready { color: var(--ink); font-size: 14px; }
 .pn-foot { display: flex; justify-content: space-between; padding: 10px 12px; border-top: 1px solid var(--line); }
+#panel .pn-open, #panel .pn-quit, #panel .pn-soft { border-radius: 999px; }
 #panel .pn-open, #panel .pn-quit { height: 36px; padding: 0 14px; font-size: 14px; font-weight: 500; }
-#panel .pn-open { background: var(--accent-fill); color: var(--on-accent); }
-#panel .pn-open:hover { background: var(--accent-fill-hover); }
+#panel .pn-open { background: var(--gloss) var(--accent-fill); color: var(--on-accent); }
+#panel .pn-open:hover { background: var(--gloss) var(--accent-fill-hover); }

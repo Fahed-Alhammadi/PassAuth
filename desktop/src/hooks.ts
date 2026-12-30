@@ -6,6 +6,8 @@ import { forgetSecrets, type DesktopHooks } from "@web/lib/platform";
 import { EMAIL_KEY, deleteOfflineChanges, getState, logout } from "@web/lib/vault";
 import { secretStore } from "@web/lib/platform";
 import { forgetNames } from "@web/lib/adopt-email";
+import { adoptOldRosters } from "@web/lib/roster-memory";
+import { server } from "@web/lib/server";
 import { isTrustMemoryKey } from "@web/lib/signing";
 import { confirmChangeServer, requestChangeServer } from "./Root";
 import { secrets } from "./secrets";
@@ -36,6 +38,7 @@ export async function changeServer() {
   forgetSecrets();
   // Signed sharing's trust memory stays: it is kept per server and account (`<server>|<account>`), so another server's
   // or account's never mixes in, and coming back to this server must not start from a device that remembers nothing.
+  adoptOldRosters(server.origin(), Object.keys(localStorage));
   Object.keys(localStorage)
     .filter((k) => k.startsWith("pa.") && !isTrustMemoryKey(k))
     .forEach((k) => localStorage.removeItem(k));

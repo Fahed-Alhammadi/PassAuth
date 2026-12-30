@@ -16,6 +16,8 @@ export function watchIdle(ms: number, lock: () => void, win: EventTarget = windo
   };
   const check = () => {
     if (expired()) lock();
+    // The clock was set back: count on from the new time, or the difference would come on top.
+    else if (Date.now() < last) last = Date.now();
   };
   const active = () => {
     if (expired()) return lock();

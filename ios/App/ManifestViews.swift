@@ -50,7 +50,7 @@ struct ManifestWarnings: View {
                     .foregroundStyle(Color.paDanger)
                     .padding(PA.Space.m)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.paDanger.opacity(0.12), in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
+                    .noticeFill(Color.paDanger.opacity(0.12))
                     .accessibilityIdentifier("vault.manifestWarning.\(v.id)")
                 }
             }
@@ -113,7 +113,6 @@ struct ServerCopySheet: View {
             }
             .navigationTitle(vault.name)
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
@@ -171,7 +170,7 @@ private struct MemoryProblemNotice: View {
             .foregroundStyle(Color.paDanger)
             .padding(PA.Space.m)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.paDanger.opacity(0.12), in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
+            .noticeFill(Color.paDanger.opacity(0.12))
             .accessibilityIdentifier("vault.memoryProblem")
             .confirmationDialog(ManifestText.memoryReset + "?", isPresented: $asking, titleVisibility: .visible) {
                 Button(ManifestText.memoryReset, role: .destructive) { reset() }

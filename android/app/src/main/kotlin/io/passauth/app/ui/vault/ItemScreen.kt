@@ -29,15 +29,16 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import io.passauth.app.ui.components.DropdownMenu
+import io.passauth.app.ui.components.BarButton
+import io.passauth.app.ui.components.BottomBar
+import io.passauth.app.ui.components.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -143,13 +144,14 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
         topBar = {
             PageBar("View ${i.kind.label.lowercase()}", onBack = back) {
                 if (canWrite) {
-                    IconButton(onClick = { ctx.launch { ctx.repo.setFavorite(entry, !i.favorite) } }) {
-                        Icon(if (i.favorite) Icons.Filled.Star else Icons.Outlined.StarBorder, if (i.favorite) "Remove from favorites" else "Add to favorites")
-                    }
+                    BarButton(
+                        if (i.favorite) Icons.Filled.Star else Icons.Outlined.StarBorder, if (i.favorite) "Remove from favorites" else "Add to favorites",
+                        { ctx.launch { ctx.repo.setFavorite(entry, !i.favorite) } },
+                    )
                 }
                 if (canWrite && targets.isNotEmpty()) {
                     Box {
-                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "More options") }
+                        BarButton(Icons.Outlined.MoreVert, "More options", { menuOpen = true })
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
                                 leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
@@ -163,7 +165,7 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
         },
         bottomBar = {
             if (canWrite) {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
+                BottomBar {
                     Row(Modifier.navigationBarsPadding().pageWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = { ctx.go(Route.Edit(id, fromHealth)) }) { Text("Edit") }
                         Spacer(Modifier.weight(1f))
@@ -174,6 +176,7 @@ fun ItemScreen(ctx: UiCtx, id: String, fromHealth: Boolean = false) {
                 }
             }
         },
+        hasBar = canWrite,
     ) { padding ->
         PageColumn(padding) {
             if (entry.id in v.rolledBack) Alert(io.passauth.app.data.ItemRevs.ITEM_WARNING, AlertKind.Error)

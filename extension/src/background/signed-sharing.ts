@@ -749,6 +749,8 @@ export async function checkVault(input: VaultCheckInput): Promise<VaultCheck> {
       // An own vault opened from an epoch-bound (v2) wrap: the pins remember it, so a v1 wrap for that epoch or an
       // older one is refused from then on (ARCHITECTURE "Account wraps").
       ...(row.key_kind === "account" && core.accountWrapIsBound(row.wrapped_key) ? { bound_wrap: true } : {}),
+      // An own vault's list with somebody else's signature vouches for no key they seal to me later, until I sign or agree.
+      ...(!sealed && !input.paused && trusted !== null && core.rosterSignedBy(trusted, me) ? { roster_by_me: true } : {}),
     };
     const observed = core.pinsObserve(input.pins, observation);
     const adm = observed.admission;
@@ -820,7 +822,8 @@ export async function checkVault(input: VaultCheckInput): Promise<VaultCheck> {
       };
     }
     // ok: every check passed; only now are the key's epoch (what `pin` says), a new signer and the roster remembered.
-    const pins = withSigner(observed.pins);
+    // Not somebody new who signed my own vault's list without my OK: the question about their first new key says so.
+    const pins = adm.hold_signer && !view?.pinned ? observed.pins : withSigner(observed.pins);
     const trust: Trust = adm.trust === "unsigned" ? { state: "unsigned" } : view ? { state: "ok", signer: view } : { state: "ok" };
     return { trust, pins, roster: trusted, signed: signedShare };
   } catch (e) {

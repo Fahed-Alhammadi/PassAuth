@@ -4,6 +4,7 @@
  */
 import { SEND_NAME_MAX } from "./sends";
 import type { Item } from "./types";
+import { getState, onVaultChange } from "./vault";
 
 export interface SendDraft {
   name: string;
@@ -15,6 +16,10 @@ export const setSendDraft = (d: SendDraft | null) => {
   draft = d;
 };
 export const sendDraft = () => draft;
+// Nothing of an item stays behind a lock.
+onVaultChange(() => {
+  if (getState().status !== "unlocked") draft = null;
+});
 
 /** What a person needs to use the item. Left out: the setup key, passkeys, private keys, earlier passwords and files. */
 export function sendDraftOf(i: Item): SendDraft {

@@ -22,7 +22,7 @@ struct ItemView: View {
         if let v, let entry = v.get(id) {
             content(v, entry)
         } else {
-            Color.paBackground
+            ScreenGround()
                 .onAppear { if v != nil { close() } }
         }
     }
@@ -104,7 +104,7 @@ struct ItemView: View {
                 loginSection(l, entry: entry, canWrite: canWrite && !trashed)
             }
             if let c = i.card {
-                Section("Card details") {
+                TitledSection("Card details") {
                     if !c.cardholderName.isEmpty { FieldRow(label: "Cardholder name", value: c.cardholderName) }
                     if !c.brand.isEmpty { FieldRow(label: "Brand", value: c.brand, copyable: false) }
                     if !c.number.isEmpty { FieldRow(label: "Number", value: c.number, mono: true, secret: true) }
@@ -120,14 +120,14 @@ struct ItemView: View {
                     ("Passport number", idn.passportNumber), ("Licence number", idn.licenseNumber),
                 ].filter { !$0.1.isEmpty }
                 if !rows.isEmpty || !idn.ssn.isEmpty {
-                    Section("Personal details") {
+                    TitledSection("Personal details") {
                         ForEach(rows, id: \.0) { FieldRow(label: $0.0, value: $0.1) }
                         if !idn.ssn.isEmpty { FieldRow(label: "National ID number", value: idn.ssn, mono: true, secret: true) }
                     }
                 }
             }
             if let k = i.sshKey {
-                Section("SSH key") {
+                TitledSection("SSH key") {
                     if !k.publicKey.isEmpty { FieldRow(label: "Public key", value: k.publicKey, mono: true, lines: 3) }
                     if !k.fingerprint.isEmpty { FieldRow(label: "Fingerprint", value: k.fingerprint, mono: true) }
                     if !k.privateKey.isEmpty { FieldRow(label: "Private key", value: k.privateKey, mono: true, secret: true, lines: 4) }
@@ -135,7 +135,7 @@ struct ItemView: View {
             }
             let urls = (i.login?.urls ?? []).filter { !$0.url.isEmpty }
             if !urls.isEmpty {
-                Section("Websites") {
+                TitledSection("Websites") {
                     ForEach(Array(urls.enumerated()), id: \.offset) { n, u in
                         let openable = u.match != .regex && u.url.contains("://") && (UrlMatcher.parse(u.url)?.scheme.hasPrefix("http") ?? false)
                         FieldRow(label: urls.count > 1 ? "Website \(n + 1)" : "Website", value: u.url, copyLabel: "Website", lines: 1,
@@ -144,7 +144,7 @@ struct ItemView: View {
                 }
             }
             if !i.fields.isEmpty {
-                Section("Custom fields") {
+                TitledSection("Custom fields") {
                     ForEach(Array(i.fields.enumerated()), id: \.offset) { _, f in
                         switch f.type {
                         case .hidden: FieldRow(label: f.name.isEmpty ? "Hidden field" : f.name, value: f.value, mono: true, secret: true)
@@ -155,13 +155,13 @@ struct ItemView: View {
                 }
             }
             if !i.notes.isEmpty {
-                Section("Notes") {
+                TitledSection("Notes") {
                     Text(i.notes).textSelection(.enabled).foregroundStyle(Color.paInk).paRow()
                         .contextMenu { Button { model.copy(i.notes, "Notes") } label: { Label("Copy", systemImage: "doc.on.doc") } }
                 }
             }
             AttachmentsSection(entry: entry, canWrite: canWrite && !trashed)
-            Section("Item history") {
+            TitledSection("Item history") {
                 VStack(alignment: .leading, spacing: 3) {
                     if i.updatedAt > 0 { Text("Last edited \(formatDate(i.updatedAt))") }
                     if i.createdAt > 0 { Text("Created \(formatDate(i.createdAt))") }
@@ -194,7 +194,6 @@ struct ItemView: View {
         .paList()
         .navigationTitle("View \(i.kind.inSentence)")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
@@ -241,7 +240,7 @@ struct ItemView: View {
             Button(role: .destructive) { confirmTrash = true } label: { Label("Move to trash", systemImage: "trash").foregroundStyle(Color.paDanger).fadedWhenOff() }
                 .disabled(busy || !canWrite).paRow()
         } footer: {
-            if let problem { Text(problem).accessibilityIdentifier("moveItem.reason") }
+            if let problem { Text(problem).paNote().accessibilityIdentifier("moveItem.reason") }
         }
     }
 
@@ -255,7 +254,7 @@ struct ItemView: View {
             Button(role: .destructive) { confirmPurge = true } label: { Label("Delete forever", systemImage: "trash.slash").foregroundStyle(Color.paDanger).fadedWhenOff() }
                 .disabled(busy || !canPurge).paRow()
         } footer: {
-            if canWrite && !canPurge { Text(ItemActions.purgeWaits) }
+            if canWrite && !canPurge { Text(ItemActions.purgeWaits).paNote() }
         }
     }
 
@@ -277,7 +276,7 @@ struct ItemView: View {
     private func loginSection(_ l: Login, entry: Entry, canWrite: Bool) -> some View {
         let totp = l.totp.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
         if !l.username.isEmpty || !l.password.isEmpty || !l.passkeys.isEmpty || totp != nil {
-            Section("Login credentials") {
+            TitledSection("Login credentials") {
                 if !l.username.isEmpty { FieldRow(label: "Username", value: l.username) }
                 if !l.password.isEmpty {
                     FieldRow(label: "Password", value: l.password, mono: true, secret: true)
@@ -322,7 +321,7 @@ private struct TotpRow: View {
                             .speechSpellsOutCharacters()
                             // Scales with Dynamic Type (the code matters most at large text sizes).
                             .font(.system(.title, design: .monospaced, weight: .semibold))
-                            .foregroundStyle(Color.paAccent)
+                            .foregroundStyle(Color.paAccentInk)
                             .accessibilityIdentifier("totpCode")
                     } else {
                         Text("This setup key isn't valid.").font(.subheadline).foregroundStyle(Color.paDanger)
@@ -422,18 +421,17 @@ struct PasswordHistoryView: View {
                         HistoryRow(n: n + 1, change: change)
                     }
                 } header: {
-                    Text(PasswordHistory.summary(history.count))
+                    Text(PasswordHistory.summary(history.count)).paNote()
                 } footer: {
-                    Text("Earlier passwords of \(entry.item.name.isEmpty ? "this item" : entry.item.name). PassAuth keeps the last 20.")
+                    Text("Earlier passwords of \(entry.item.name.isEmpty ? "this item" : entry.item.name). PassAuth keeps the last 20.").paNote()
                 }
             }
             .listStyle(.insetGrouped)
             .paList()
             .navigationTitle("Password history")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
         } else {
-            Color.paBackground.onAppear { if model.repo.vault != nil { dismiss() } }
+            PaGround().onAppear { if model.repo.vault != nil { dismiss() } }
         }
     }
 }
@@ -496,9 +494,9 @@ private struct MoveSheet: View {
                             .accessibilityIdentifier("vault:\(t.name)")
                     }
                 } header: {
-                    Text("Move to")
+                    Text("Move to").paNote()
                 } footer: {
-                    Text("Everyone who can open \(target?.name ?? "the new vault") will see this item, and people who can only open \(from) lose access to it.")
+                    Text("Everyone who can open \(target?.name ?? "the new vault") will see this item, and people who can only open \(from) lose access to it.").paNote()
                 }
                 .paRow()
                 .disabled(busy)
@@ -508,7 +506,6 @@ private struct MoveSheet: View {
             }
             .navigationTitle("Move item")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }

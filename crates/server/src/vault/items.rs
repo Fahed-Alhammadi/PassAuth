@@ -415,9 +415,10 @@ async fn set_deleted(
     deleted_at: Option<i64>,
 ) -> ApiResult<Json<Value>> {
     let (vault, current) = item_vault(state, id).await?;
-    let sent = manifest::from_query(&vault, q.manifest_seq, q.manifest_prev, q.manifest)?;
     let need = Need::new(&vault, Role::Write, None);
     let mut w = VaultWrite::begin(state, user, &[need]).await?;
+    // Only for those in the vault: a stranger gets a 404 whatever they send.
+    let sent = manifest::from_query(&vault, q.manifest_seq, q.manifest_prev, q.manifest)?;
     if q.revision.is_some_and(|r| r != current) {
         return Err(changed_elsewhere());
     }
@@ -486,9 +487,10 @@ pub(super) async fn purge_item(
     Query(q): Query<RevisionQuery>,
 ) -> ApiResult<Json<Value>> {
     let (vault, current) = item_vault(&state, &id).await?;
-    let sent = manifest::from_query(&vault, q.manifest_seq, q.manifest_prev, q.manifest)?;
     let need = Need::new(&vault, Role::Write, None);
     let mut w = VaultWrite::begin(&state, &user, &[need]).await?;
+    // Only for those in the vault: a stranger gets a 404 whatever they send.
+    let sent = manifest::from_query(&vault, q.manifest_seq, q.manifest_prev, q.manifest)?;
     if q.revision.is_some_and(|r| r != current) {
         return Err(changed_elsewhere());
     }

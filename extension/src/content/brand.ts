@@ -49,7 +49,7 @@ export const toastCss = `
   .b { --bg: #fff; --ink: #0b1a3a; --line: #d6dfec; --shadow: ${panelShadow};
        box-sizing: border-box; display: flex; align-items: center; gap: 12px; max-width: 340px; padding: 12px 16px;
        font: 500 13px/20px system-ui, sans-serif; text-align: left; letter-spacing: 0; overflow-wrap: anywhere;
-       color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+       color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow);
        color-scheme: light; animation: in 180ms cubic-bezier(.2, .7, .2, 1); }
   @media (prefers-color-scheme: dark) { .b:not([data-theme="light"]) { --bg: #111b2e; --ink: #e7edf7; --line: #2c3b57; --shadow: 0 2px 6px rgb(0 0 0 / .4), 0 16px 40px rgb(0 0 0 / .45); color-scheme: dark; } }
   .b[data-theme="dark"] { --bg: #111b2e; --ink: #e7edf7; --line: #2c3b57; --shadow: 0 2px 6px rgb(0 0 0 / .4), 0 16px 40px rgb(0 0 0 / .45); color-scheme: dark; }

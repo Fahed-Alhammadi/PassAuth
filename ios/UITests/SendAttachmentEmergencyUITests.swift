@@ -203,9 +203,13 @@ final class SendAttachmentEmergencyUITests: UITestBase {
 
         emergencyButton("Check and confirm…").tap()
         let fp = try fingerprint(publicKey: beaSession.account.publicKey())
-        let row = wait(app.descendants(matching: .any)["invitation.fingerprint"].firstMatch, 10)
         let spoken = fp.split(separator: "-").map { $0.map(String.init).joined(separator: " ") }.joined(separator: ", ")
-        XCTAssertTrue(row.label.contains(spoken), "Bea's fingerprint shown: \(row.label)")
+        // By its text: the account's own fingerprint is on the page behind the sheet, with the same
+        // identifier. It stands above the warnings, so the scroll is only for a small screen or large text.
+        wait(app.buttons["emergency.confirm"], 10)
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'invitation.fingerprint' AND label CONTAINS %@", spoken)).firstMatch
+        scrollTo(row)
+        wait(row, 10)
         shot("se-09-confirm")
         app.buttons["emergency.confirm"].tap()
         notice(contains: "is your emergency contact now")

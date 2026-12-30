@@ -61,7 +61,6 @@ struct InvitationsPage: View {
         .paList()
         .navigationTitle(InvitationText.pageTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .refreshable {
             do { try await model.repo.sync() } catch { model.notify("Sync failed: \(errorMessage(error))") }
         }
@@ -213,7 +212,6 @@ private struct InvitationSheet: View {
             }
             .navigationTitle(accepting ? "Accept invitation" : "Decline invitation")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
             }
@@ -385,7 +383,7 @@ private struct NoticeRow: View {
             }
         }
         .padding(PA.Space.m)
-        .background(urgent ? Color.paDanger.opacity(0.12) : Color.paAccentSoft, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
+        .noticeFill(urgent ? Color.paDanger.opacity(0.12) : Color.paAccentSoft)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }

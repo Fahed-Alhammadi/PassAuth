@@ -51,6 +51,8 @@ import {
   type Roster,
   type RosterEntry,
 } from "./emergency";
+import { keepRoster, rosterCopy, seenRoster } from "./roster-memory";
+import { server } from "./server";
 import type { Item } from "./types";
 import { fetchKeyEvidence, judgeKey, type KeyEvidence, type KeyVerdict } from "./signed-sharing";
 import { askForNewKey, getAccount, getState, onVaultKeysChange, reauth, rotateVaultKeys, setEmergencyNotice, sync } from "./vault";
@@ -101,44 +103,19 @@ export async function inviteContact(email: string, waitDays: number): Promise<Gr
 
 // -------------------------------------------------------------- the roster
 
-const seenKey = (userId: string) => `pa.roster.${userId}`;
-const trustedKey = (userId: string) => `pa.roster-trusted.${userId}`;
-
 /** The highest roster version this device has opened for the account (0: none). */
-function seenVersion(): number {
-  try {
-    const n = Number(localStorage.getItem(seenKey(getState().userId)) ?? "0");
-    return Number.isInteger(n) && n > 0 ? n : 0;
-  } catch {
-    return 0;
-  }
-}
+const seenVersion = (): number => seenRoster(server.origin(), getState().userId);
 
 /**
  * Remember a roster this device trusts: its version (the remembered one never goes down) and the sealed roster itself
  * (null: the server has none), the copy "Use the server's list" compares with.
  */
-function rememberRoster(version: number, sealed: string | null) {
-  const uid = getState().userId;
-  if (version < seenVersion()) return;
-  try {
-    localStorage.setItem(seenKey(uid), String(version));
-    if (sealed === null) localStorage.removeItem(trustedKey(uid));
-    else localStorage.setItem(trustedKey(uid), sealed);
-  } catch {
-    /* storage unavailable: this device then can't tell a rolled-back roster */
-  }
-}
+const rememberRoster = (version: number, sealed: string | null) => keepRoster(server.origin(), getState().userId, version, sealed);
 
 /** This device's last trusted roster, opened with the account's key; null when it keeps none (or it doesn't open). */
 function trustedRoster(): Roster | null {
   const acct = getAccount();
-  let sealed: string | null = null;
-  try {
-    sealed = localStorage.getItem(trustedKey(getState().userId));
-  } catch {
-    return null;
-  }
+  const sealed = rosterCopy(server.origin(), getState().userId);
   if (!acct || !sealed) return null;
   try {
     return readRoster(acct.openEmergencyRoster(sealed));

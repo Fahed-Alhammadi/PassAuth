@@ -61,14 +61,31 @@ struct GeneratorTab: View {
         Binding(get: { Double(g.words) }, set: { g.words = Int($0) })
     }
 
-    /// One filled action (copy); regenerating is the quiet one beneath it.
-    @ViewBuilder
+    /// The filled action (copy) and the outlined one (regenerate) side by side; under each other
+    /// where the text size leaves no room.
     private var actions: some View {
-        PrimaryButton(title: passphrase ? "Copy passphrase" : "Copy password") { model.copy(value, passphrase ? "Passphrase" : "Password") }
-            .accessibilityIdentifier("generator.copy")
-        QuietActions {
-            QuietButton(title: "Regenerate", symbol: "arrow.clockwise") { seed += 1 }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: PA.Space.m) { copyButton; regenerateButton }
+            VStack(spacing: PA.Space.s) { copyButton; regenerateButton }
         }
+    }
+
+    private var copyButton: some View {
+        PrimaryButton(title: passphrase ? "Copy passphrase" : "Copy password", whole: true) { model.copy(value, passphrase ? "Passphrase" : "Password") }
+            .accessibilityIdentifier("generator.copy")
+    }
+
+    private var regenerateButton: some View {
+        Button { seed += 1 } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.clockwise")
+                Text("Regenerate").fixedSize()
+            }
+            .fontWeight(.medium)
+            .frame(maxWidth: .infinity, minHeight: 30)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
     }
 
     var body: some View {
@@ -91,12 +108,13 @@ struct GeneratorTab: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .accessibilityIdentifier("generated")
+                        .listRowSeparator(.hidden)
                     StrengthMeter(password: value)
-                    VStack(spacing: PA.Space.xs) { actions }
+                    actions
                         .listRowSeparator(.hidden, edges: .top)
                 }
                 .paRow()
-                Section("Options") {
+                TitledSection("Options") {
                     if passphrase {
                         VStack(alignment: .leading) {
                             Text("Words: \(g.words)").accessibilityHidden(true)
@@ -126,10 +144,8 @@ struct GeneratorTab: View {
             }
             .paList()
             .navigationTitle("Generator")
-            .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
+            .tabTitle()
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
                 ToolbarItem(placement: .topBarTrailing) { AccountMenu() }
             }
             .task(id: "\(options)|\(seed)") { regenerate() }

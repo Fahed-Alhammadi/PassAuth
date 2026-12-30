@@ -5529,6 +5529,7 @@
           "vault_id": "00000000-0000-4000-8000-0000000000f1",
           "version": 1,
           "first": true,
+          "unconfirmed": false,
           "blocked": false,
           "members": [
             {
@@ -5597,6 +5598,7 @@
           "vault_id": "00000000-0000-4000-8000-0000000000f1",
           "version": 2,
           "first": false,
+          "unconfirmed": false,
           "blocked": false,
           "members": [
             {
@@ -5669,6 +5671,7 @@
           "vault_id": "00000000-0000-4000-8000-0000000000f1",
           "version": 3,
           "first": false,
+          "unconfirmed": false,
           "blocked": true,
           "members": [
             {
@@ -5746,6 +5749,7 @@
           "vault_id": "00000000-0000-4000-8000-0000000000f1",
           "version": 3,
           "first": false,
+          "unconfirmed": false,
           "blocked": false,
           "members": [
             {
@@ -5923,7 +5927,8 @@
           "retired": [],
           "signed_since": 2,
           "roster_version_max": 2,
-          "roster_hash": "wDHXgkcDzlGZQ-1emNivpmeTo7oUxPByPc0ySsy4w54"
+          "roster_hash": "wDHXgkcDzlGZQ-1emNivpmeTo7oUxPByPc0ySsy4w54",
+          "list_signed": true
         }
       },
       "own_identity": null,
@@ -6023,7 +6028,8 @@
           ],
           "signed_since": 2,
           "roster_version_max": 3,
-          "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E"
+          "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E",
+          "list_signed": true
         }
       },
       "own_identity": null,
@@ -6039,7 +6045,8 @@
         ],
         "signed_since": 2,
         "roster_version_max": 2,
-        "roster_hash": "wDHXgkcDzlGZQ-1emNivpmeTo7oUxPByPc0ySsy4w54"
+        "roster_hash": "wDHXgkcDzlGZQ-1emNivpmeTo7oUxPByPc0ySsy4w54",
+        "list_signed": true
       }
     },
     "keyPinsLeft": {
@@ -6077,7 +6084,8 @@
             ],
             "signed_since": 2,
             "roster_version_max": 3,
-            "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E"
+            "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E",
+            "list_signed": true
           },
           "roster_version": 3,
           "left_at": 2000
@@ -6205,7 +6213,8 @@
           "retired": [],
           "signed_since": 2,
           "roster_version_max": 3,
-          "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E"
+          "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E",
+          "list_signed": true
         }
       },
       "own_identity": null,
@@ -7498,7 +7507,8 @@
               "roster_version_max": 4,
               "roster_hash": "OcDW0PPKms9-YkB4fD2dmNNgxcGHt4G7L1Z3gNH_rr0",
               "rejoined_at": 4,
-              "rejoined_over": 2000
+              "rejoined_over": 2000,
+              "list_signed": true
             }
           },
           "own_identity": null,
@@ -7628,7 +7638,8 @@
               "signed_since": 1,
               "roster_version_max": 1,
               "roster_hash": "BwLNxp1ylBjcUAs-EYLisGZaesSkbQk-7WvRpo1W8KI",
-              "own": true
+              "own": true,
+              "signer_confirmed": true
             }
           },
           "own_identity": null,
@@ -7746,7 +7757,8 @@
               ],
               "signed_since": 2,
               "roster_version_max": 3,
-              "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E"
+              "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E",
+              "list_signed": true
             }
           },
           "own_identity": null,
@@ -8644,7 +8656,8 @@
               ],
               "signed_since": 2,
               "roster_version_max": 4,
-              "roster_hash": "OcDW0PPKms9-YkB4fD2dmNNgxcGHt4G7L1Z3gNH_rr0"
+              "roster_hash": "OcDW0PPKms9-YkB4fD2dmNNgxcGHt4G7L1Z3gNH_rr0",
+              "list_signed": true
             }
           },
           "own_identity": null,
@@ -8680,7 +8693,8 @@
               ],
               "signed_since": 2,
               "roster_version_max": 4,
-              "roster_hash": "OcDW0PPKms9-YkB4fD2dmNNgxcGHt4G7L1Z3gNH_rr0"
+              "roster_hash": "OcDW0PPKms9-YkB4fD2dmNNgxcGHt4G7L1Z3gNH_rr0",
+              "list_signed": true
             }
           },
           "own_identity": null,
@@ -8791,7 +8805,8 @@
               "retired": [],
               "signed_since": 2,
               "roster_version_max": 2,
-              "roster_hash": "wDHXgkcDzlGZQ-1emNivpmeTo7oUxPByPc0ySsy4w54"
+              "roster_hash": "wDHXgkcDzlGZQ-1emNivpmeTo7oUxPByPc0ySsy4w54",
+              "list_signed": true
             }
           },
           "own_identity": null,
@@ -8851,7 +8866,8 @@
                 ],
                 "signed_since": 2,
                 "roster_version_max": 3,
-                "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E"
+                "roster_hash": "2h_H1zAVUcQYyLco7hr6gDGsW4mjIn7oNQeYKH7Oc-E",
+                "list_signed": true
               },
               "roster_version": 3,
               "left_at": 2000
@@ -8911,7 +8927,8 @@
               "retired": [],
               "signed_since": 2,
               "roster_version_max": 2,
-              "roster_hash": "wDHXgkcDzlGZQ-1emNivpmeTo7oUxPByPc0ySsy4w54"
+              "roster_hash": "wDHXgkcDzlGZQ-1emNivpmeTo7oUxPByPc0ySsy4w54",
+              "list_signed": true
             }
           },
           "own_identity": null,
@@ -9950,6 +9967,7 @@
           "vault_id": "00000000-0000-4000-8000-0000000000f1",
           "version": 1,
           "first": true,
+          "unconfirmed": false,
           "blocked": false,
           "members": [
             {

@@ -1,6 +1,7 @@
 /** Emergency Kit (what a user needs to sign in on a new device) and the file download helper. */
 import { getDesktop } from "./platform";
 import { server } from "./server";
+import { getState, onVaultChange } from "./vault";
 
 /**
  * Save `content` as a file. True once it is on its way: the desktop app waits for its save dialog and answers false when
@@ -84,12 +85,22 @@ export async function printEmergencyKit(info: KitInfo): Promise<boolean> {
   frame.tabIndex = -1;
   frame.style.cssText = "position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none";
   frame.srcdoc = emergencyKitHtml(info);
+  // It holds the Secret Key: gone with the vault, not only a minute later. (While signing up nothing is open yet.)
+  const wasOpen = getState().status === "unlocked";
+  const stop = onVaultChange(() => {
+    const { status } = getState();
+    if (status === "locked" || (wasOpen && status !== "unlocked")) drop();
+  });
+  const drop = () => {
+    stop();
+    frame.remove();
+  };
   frame.onload = () => {
     try {
       frame.contentWindow?.focus();
       frame.contentWindow?.print();
     } finally {
-      setTimeout(() => frame.remove(), 60_000);
+      setTimeout(drop, 60_000);
     }
   };
   document.body.append(frame);

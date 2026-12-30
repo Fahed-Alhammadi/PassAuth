@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.outlined.Casino
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Checkbox
@@ -34,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -50,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
@@ -70,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import io.passauth.app.R
 import io.passauth.app.data.IconLoader
 import io.passauth.app.ui.theme.Brand
+import io.passauth.app.ui.theme.PassAuthColors
 import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Radius
 import io.passauth.app.ui.theme.Space
@@ -98,7 +102,7 @@ fun initials(name: String, email: String): String {
 @Composable
 fun Avatar(text: String, size: Dp = 36.dp, modifier: Modifier = Modifier, image: ImageBitmap? = null) {
     Box(
-        modifier.size(size).clip(CircleShape).background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Brand.Blue, Brand.Cyan))),
+        modifier.size(size).clip(CircleShape).background(Brush.linearGradient(listOf(Brand.Blue, Color(0xFF0B6FB8)))),
         contentAlignment = Alignment.Center,
     ) {
         if (image != null) {
@@ -134,7 +138,7 @@ fun SiteIcon(host: String, name: String, server: String, enabled: Boolean, icons
     val bitmap by produceState<ImageBitmap?>(icons.cached(server, host), host, server, enabled) {
         if (enabled && host.isNotEmpty() && server.isNotEmpty()) value = icons.load(server, host)
     }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(Radius.control)
     Box(
         Modifier.size(size).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
@@ -154,12 +158,13 @@ fun SiteIcon(host: String, name: String, server: String, enabled: Boolean, icons
     }
 }
 
-/** Countdown for a verification code, drawn in the PassAuth shield gradient. */
+/** Countdown for a verification code, drawn in the blues of the PassAuth shield. */
 @Composable
 fun TotpRing(remaining: Int, period: Int, size: Dp = 30.dp) {
     val low = remaining <= 5
-    val track = MaterialTheme.colorScheme.outlineVariant
+    val track = PassAuthTheme.colors.line
     val lowColor = MaterialTheme.colorScheme.error
+    val ring = PassAuthTheme.colors.ring
     Box(Modifier.size(size).semantics { contentDescription = "$remaining seconds left" }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(size)) {
             val stroke = 3.dp.toPx()
@@ -171,7 +176,7 @@ fun TotpRing(remaining: Int, period: Int, size: Dp = 30.dp) {
             if (low) {
                 drawArc(lowColor, -90f, sweep, false, topLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
             } else {
-                drawArc(Brand.ringBrush, -90f, sweep, false, topLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+                drawArc(Brush.linearGradient(ring), -90f, sweep, false, topLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
             }
         }
         Text("$remaining", fontSize = fixedSp(11.dp), lineHeight = fixedSp(12.dp), color = if (low) lowColor else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -243,13 +248,18 @@ fun TextInput(
     onImeAction: (() -> Unit)? = null,
     /** What's wrong with this field, marked and said under it. */
     problem: String? = null,
+    /** A search box on the page itself, as the vault's: a round panel with [label] inside. */
+    search: Boolean = false,
 ) {
     val typing = LocalOnTyping.current
     OutlinedTextField(
         value = value,
         onValueChange = { typing(); onChange(it) },
-        label = { Text(label) },
-        placeholder = placeholder?.let { { Text(it) } },
+        label = if (search) null else ({ Text(label) }),
+        placeholder = (if (search) label else placeholder)?.let { { Text(it) } },
+        leadingIcon = if (search) ({ Icon(Icons.Outlined.Search, null) }) else null,
+        shape = if (search) CircleShape else OutlinedTextFieldDefaults.shape,
+        colors = if (search) searchBoxColors() else OutlinedTextFieldDefaults.colors(),
         isError = problem != null,
         supportingText = problem?.let { { Text(it) } },
         singleLine = singleLine,
@@ -285,7 +295,7 @@ fun <T> SelectField(
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open) },
             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
         )
-        ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }, border = menuBorder()) {
             options.forEach { (v, text) ->
                 DropdownMenuItem(
                     text = {
@@ -315,14 +325,14 @@ fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, help
             if (help != null) Text(help, style = MaterialTheme.typography.bodySmall, color = PassAuthTheme.colors.muted)
         }
         // The row is the control; the switch keeps the height it has as one of its own.
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp))
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled, colors = switchColors(), modifier = Modifier.heightIn(min = 48.dp))
     }
 }
 
 @Composable
 fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, help: String? = null, enabled: Boolean = true) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.control))
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange).padding(vertical = 4.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -382,10 +392,10 @@ fun CardSection(title: String?, modifier: Modifier = Modifier, content: @Composa
 }
 
 /**
- * One row's part of a grouped card in a lazy list: the card's fill and hairline for this
+ * One row's part of a grouped card in a lazy list: the card's panel and edge for this
  * row (rounded at the first and last row), and the divider above it, inset to the text column.
  */
-fun Modifier.cardSegment(first: Boolean, last: Boolean, fill: Color, line: Color, dividerInset: Dp, radius: Dp = Radius.card): Modifier {
+fun Modifier.cardSegment(first: Boolean, last: Boolean, colors: PassAuthColors, dividerInset: Dp, radius: Dp = Radius.card): Modifier {
     val top = if (first) radius else 0.dp
     val bottom = if (last) radius else 0.dp
     return this
@@ -397,7 +407,7 @@ fun Modifier.cardSegment(first: Boolean, last: Boolean, fill: Color, line: Color
             val half = sw / 2
             val t = top.toPx()
             val b = bottom.toPx()
-            drawRect(fill)
+            drawRect(colors.card)
             val p = androidx.compose.ui.graphics.Path()
             p.moveTo(half, if (last) h - b else h)
             p.lineTo(half, if (first) t else 0f)
@@ -414,8 +424,8 @@ fun Modifier.cardSegment(first: Boolean, last: Boolean, fill: Color, line: Color
                 p.lineTo(b, h - half)
                 p.arcTo(androidx.compose.ui.geometry.Rect(half, h - 2 * b + half, 2 * b - half, h - half), 90f, 90f, false)
             }
-            drawPath(p, line, style = Stroke(sw))
-            if (!first) drawLine(line, androidx.compose.ui.geometry.Offset(dividerInset.toPx(), half), androidx.compose.ui.geometry.Offset(w - sw, half), sw)
+            drawPath(p, colors.edge, style = Stroke(sw))
+            if (!first) drawLine(colors.line, androidx.compose.ui.geometry.Offset(dividerInset.toPx(), half), androidx.compose.ui.geometry.Offset(w - sw, half), sw)
         }
 }
 

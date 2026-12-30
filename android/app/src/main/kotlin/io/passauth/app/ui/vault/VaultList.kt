@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,8 +36,10 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.ui.text.font.FontWeight
+import io.passauth.app.ui.components.DropdownMenu
+import io.passauth.app.ui.components.BarButton
+import io.passauth.app.ui.components.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -44,7 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -87,6 +90,7 @@ import io.passauth.app.ui.components.SiteIcon
 import io.passauth.app.ui.components.cardSegment
 import io.passauth.app.ui.components.pageInsets
 import io.passauth.app.ui.components.pageListPadding
+import io.passauth.app.ui.components.searchBoxColors
 import io.passauth.app.ui.errorMessage
 import io.passauth.app.ui.settings.SystemServices
 import io.passauth.app.ui.theme.PassAuthTheme
@@ -168,7 +172,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, list: LazyListState, setFilt
         topBar = {
             PageBar("Vault", brand = true) {
                 Box {
-                    IconButton(onClick = { newMenu = true }) { Icon(Icons.Outlined.Add, contentDescription = "New item") }
+                    BarButton(Icons.Outlined.Add, "New item", { newMenu = true })
                     DropdownMenu(expanded = newMenu, onDismissRequest = { newMenu = false }) {
                         ItemKind.entries.forEach { k ->
                             DropdownMenuItem(text = { Text(k.label) }, onClick = { newMenu = false; ctx.go(Route.New(k)) })
@@ -211,6 +215,8 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, list: LazyListState, setFilt
                                 }
                             },
                             singleLine = true,
+                            shape = CircleShape,
+                            colors = searchBoxColors(),
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = { showFilter = !showFilter }) {
@@ -275,7 +281,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, list: LazyListState, setFilt
                     val decide = v.changes.changes.firstOrNull { it.state == io.passauth.app.data.ChangeState.Conflict }
                     item(key = "offline-changes") {
                         Surface(
-                            color = if (decide != null) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            color = if (decide != null) MaterialTheme.colorScheme.errorContainer else PassAuthTheme.colors.card,
                             contentColor = if (decide != null) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(io.passauth.app.ui.theme.Radius.control),
                             modifier = Modifier.padding(top = 8.dp).fillMaxWidth(),
@@ -447,7 +453,7 @@ fun VaultListScreen(ctx: UiCtx, filter: ListFilter, list: LazyListState, setFilt
 private fun LazyListScope.section(ctx: UiCtx, v: VaultData, title: String, items: List<ItemSummary>, empty: (@Composable () -> Unit)? = null) {
     item(key = "h:$title") {
         Row(Modifier.fillMaxWidth().padding(top = Space.l, bottom = Space.s, start = Space.xs, end = Space.xs)) {
-            Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).semantics { heading() })
+            Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).semantics { heading() })
             Text("${items.size}", style = MaterialTheme.typography.labelLarge, color = PassAuthTheme.colors.muted, modifier = Modifier.semantics { contentDescription = if (items.size == 1) "1 item" else "${items.size} items" })
         }
     }
@@ -486,7 +492,7 @@ private fun ItemRow(ctx: UiCtx, s: ItemSummary, shared: String?, canWrite: Boole
     val roomy = LocalDensity.current.fontScale < 1.3f
     Row(
         Modifier.fillMaxWidth()
-            .cardSegment(first, last, MaterialTheme.colorScheme.surfaceContainer, PassAuthTheme.colors.line, dividerInset = Space.l + 40.dp + Space.m)
+            .cardSegment(first, last, PassAuthTheme.colors, dividerInset = Space.l + 40.dp + Space.m)
             .clickable(onClick = open)
             .heightIn(min = 64.dp)
             .padding(start = Space.l, end = Space.xs, top = Space.s, bottom = Space.s),
@@ -586,8 +592,8 @@ private fun QuietCard(
     var busy by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(Radius.card),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, PassAuthTheme.colors.line),
+        color = PassAuthTheme.colors.card,
+        border = BorderStroke(1.dp, PassAuthTheme.colors.edge),
         modifier = Modifier.fillMaxWidth().padding(top = Space.s),
     ) {
         Column(Modifier.padding(start = Space.m, end = Space.m, top = Space.m, bottom = if (action != null) Space.xs else Space.m)) {
@@ -725,8 +731,8 @@ private class NoticeLine(val text: String, val action: String?, val onAction: ()
 private fun NoticeCard(icon: androidx.compose.ui.graphics.vector.ImageVector, lines: List<NoticeLine>, onDismiss: (() -> Unit)?) {
     Surface(
         shape = RoundedCornerShape(Radius.card),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, PassAuthTheme.colors.line),
+        color = PassAuthTheme.colors.card,
+        border = BorderStroke(1.dp, PassAuthTheme.colors.edge),
         modifier = Modifier.fillMaxWidth().padding(top = Space.s),
     ) {
         Row(Modifier.padding(start = Space.l, top = Space.s, end = if (onDismiss == null) Space.l else 0.dp, bottom = Space.xs), verticalAlignment = Alignment.Top) {

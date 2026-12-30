@@ -458,6 +458,7 @@ fn signed_sharing_vectors() {
             paused: false,
             invitation: false,
             bound_wrap: false,
+            roster_by_me: false,
         })
         .unwrap()
         .pins;
@@ -474,6 +475,7 @@ fn signed_sharing_vectors() {
             paused: false,
             invitation: false,
             bound_wrap: false,
+            roster_by_me: false,
         })
         .unwrap()
         .pins;

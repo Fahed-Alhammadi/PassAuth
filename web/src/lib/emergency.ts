@@ -200,7 +200,7 @@ export function grantorStatus(g: Grant, when: (seconds: number) => string): { la
     case "approved":
       return { label: "Has access", text: `${who} can view your personal vaults${g.approvedAt !== null ? ` since ${when(g.approvedAt)}` : ""}.`, tone: "warn" };
     case "rejected":
-      return { label: "Rejected", text: `You rejected ${who}'s last request. They can ask again.`, tone: "info" };
+      return { label: "Rejected", text: `You rejected ${who}'s last request or ended their access. They can ask again.`, tone: "info" };
   }
 }
 

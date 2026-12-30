@@ -17,7 +17,7 @@ struct SiteIcon: View {
         // The user's setting and the server's icon service (`SiteIcons.shown`).
         let iconsOn = s.showSiteIcons
         let enabled = iconsOn && !host.isEmpty
-        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+        RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
             // Site icons are drawn for light backgrounds: keep their tile light in dark mode too.
             .fill(enabled && image != nil ? Color.paIconTile : Color.paSurface2)
             .frame(width: size, height: size)
@@ -29,7 +29,7 @@ struct SiteIcon: View {
                 } else if kind == .login {
                     Text(String(name.trimmingCharacters(in: .whitespaces).first ?? "?").uppercased())
                         .font(.system(size: size * 0.42, weight: .semibold))
-                        .foregroundStyle(Color.paAccent)
+                        .foregroundStyle(Color.paInk2)
                 } else {
                     Image(systemName: kind.symbol).font(.system(size: size * 0.42)).foregroundStyle(Color.paAccent)
                 }

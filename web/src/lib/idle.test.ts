@@ -48,6 +48,16 @@ describe("the web vault's idle lock", () => {
     expect(lock).toHaveBeenCalledTimes(1);
   });
 
+  it("a clock set back doesn't add the difference to the time", () => {
+    vi.setSystemTime(Date.now() - 2 * 60 * MINUTE);
+    // Seen when the page comes back: the time goes on from the new clock.
+    win.dispatchEvent(new Event("focus"));
+    expect(lock).not.toHaveBeenCalled();
+    sleep(20 * MINUTE);
+    win.dispatchEvent(new Event("pointerdown"));
+    expect(lock).toHaveBeenCalledTimes(1);
+  });
+
   it("does nothing once stopped", () => {
     stop();
     sleep(60 * MINUTE);

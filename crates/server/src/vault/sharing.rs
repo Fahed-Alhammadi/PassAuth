@@ -21,10 +21,11 @@ use sqlx::AnyConnection;
 use super::items::ItemBody;
 use super::{
     INVITED, MAX_META, MAX_OLD_META, Need, Role, VaultWrite, at_least, check_id, check_meta,
-    check_size, check_vault_key, membership, require,
+    check_size, check_vault_key, item_bytes, membership, require,
 };
 use crate::auth::{AuthUser, NewVault};
 use crate::db::{now, now_ms};
+use crate::disk::ensure_room;
 use crate::email_change::statement_json;
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::Event;
@@ -413,6 +414,16 @@ pub(super) async fn add_member(
             "cannot grant a role above your own".into(),
         ));
     }
+    // Only the owner makes admins. In a vault with a member roster its chain says the same
+    // (`store_roster`, 403 `roster_unauthorized`).
+    if role == Role::Admin
+        && mine != Role::Owner
+        && super::signed::roster_seq(w.conn(), &id).await? == 0
+    {
+        return Err(ApiError::Forbidden(
+            "only the vault's owner can make someone an admin".into(),
+        ));
+    }
     let current = membership(w.conn(), &b.user_id, &id).await?;
     if let Some((current, _)) = current
         && (current == Role::Owner || current >= mine)
@@ -662,14 +673,7 @@ async fn send_invitation(state: &AppState, by: &AuthUser, to: String) -> ApiResu
 /// The invitation email: names the sharer and links to the web vault's
 /// "Vaults & sharing" page, where invitations are accepted or declined.
 pub(crate) fn invitation_email(domain: &str, name: &str, email: &str) -> Email {
-    // The name is the sharer's own text: one short line, nothing to dress up as.
-    let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-    let name = name.trim();
-    let sharer = if name.is_empty() {
-        email.to_owned()
-    } else {
-        format!("{name} ({email})")
-    };
+    let sharer = crate::auth::person(name, email);
     Email {
         subject: "You've been invited to a shared vault".into(),
         heading: "You've been invited to a shared vault".into(),
@@ -879,7 +883,7 @@ pub(super) async fn rotate_vault(
     // Invitations carry the sealed key and the encrypted name: both change.
     w.tell_invitees(&id);
     let seq = w.seq(&id);
-    let (key_epoch, roster_seq) = apply_rotation(&mut w, &id, &head, &items, seq).await?;
+    let (key_epoch, roster_seq) = apply_rotation(&state, &mut w, &id, &head, &items, seq).await?;
     // Counted only once every check passed (review round 5 L), before the commit: a
     // refused request costs nothing, an over-limit one rolls back.
     limit_key_replacements(&state, &id)?;
@@ -911,7 +915,7 @@ pub(super) async fn remove_member_and_rotate(
     w.bump().await?;
     remove_membership(&mut w, &id, &member, removal).await?;
     let seq = w.seq(&id);
-    let (key_epoch, roster_seq) = apply_rotation(&mut w, &id, &head, &items, seq).await?;
+    let (key_epoch, roster_seq) = apply_rotation(&state, &mut w, &id, &head, &items, seq).await?;
     limit_key_replacements(&state, &id)?;
     let manifest = (w.manifest_seq(&id), w.manifest_link(&id));
     let revision = w.commit(&state).await?;
@@ -1100,6 +1104,7 @@ fn check_name_and_manifests(b: &RotationHead) -> ApiResult<()> {
 /// roster's version. The caller tells the invitees (their invitation's key and name
 /// change).
 async fn apply_rotation(
+    state: &AppState,
     w: &mut VaultWrite,
     id: &str,
     b: &RotationHead,
@@ -1111,15 +1116,23 @@ async fn apply_rotation(
         super::signed::signer_for_change(w.conn(), id, &caller, b.roster.is_some()).await?;
     let new_epoch = w.locked(id).key_epoch + 1;
     let members = exact_members(w.conn(), id, b).await?;
-    let item_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE vault_id = $1")
-        .bind(id)
-        .fetch_one(w.conn())
-        .await?;
-    if items.len() as i64 != item_count {
+    let held = super::rekey::Held::of(w.conn(), id).await?;
+    if items.len() as i64 != held.items {
         return Err(ApiError::bad(
             "every item in the vault must be re-encrypted exactly once",
         ));
     }
+    let bytes = items_bytes(items);
+    if bytes > held.max_bytes() {
+        return Err(super::rekey::much_larger());
+    }
+    let new_data = held.new_data(w.conn(), id, bytes).await?;
+    if new_data > 0 {
+        // Only for what is new: the disk's reserve must never keep a member in, or a vault on
+        // a key that someone who left knows.
+        ensure_room(state, new_data as u64).await?;
+    }
+    w.charge(id, 0, new_data);
     write_keys(w.conn(), id, b, &members, signer.as_ref(), new_epoch).await?;
     write_items(w.conn(), id, items, seq).await?;
     if let Some(meta) = &b.meta {
@@ -1224,6 +1237,10 @@ pub(super) async fn write_keys(
         .await?;
     }
     Ok(())
+}
+
+fn items_bytes(items: &[ItemBody]) -> i64 {
+    items.iter().map(|i| item_bytes(&i.key, &i.data)).sum()
 }
 
 /// The re-encrypted items of a one-request rotation, each from the revision it names.

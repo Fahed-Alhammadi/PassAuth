@@ -571,7 +571,7 @@ onTwoStepRequired(() => enterTwoStepGate());
 // Explicit locks and sign-outs apply to every open tab.
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("passauth") : null;
 channel?.addEventListener("message", (e: MessageEvent<{ type?: string }>) => {
-  if (e.data?.type === "lock" && canLock()) lock(false);
+  if (e.data?.type === "lock" && (canLock() || pending || approved)) lock(false);
 });
 
 const store = localSet;
@@ -696,7 +696,16 @@ export const WRONG_CHANGE_NUMBER = "Your server answered with a change number th
 const EMAIL_SEQ_STEP = 1000;
 
 /** `account_exists` here is about the new address, not about signing up. */
-function addressTaken(e: unknown): never {
+/**
+ * An address at a domain the server doesn't take, let in by its invitation only: without email that needs the secret in
+ * the invitation's link, which is for making an account. Withdrawing the invitation doesn't help (the domain would be
+ * refused then); what does is the admin's list of email domains.
+ */
+export const ADDRESS_BY_INVITATION =
+  "On this server, this address can only be used for a new account, with its invitation. To change to it, ask the server's admin to allow email addresses at its domain first.";
+
+function changeRefused(e: unknown): never {
+  if (hasErrorCode(e, "invite_link_needed")) throw new Error(ADDRESS_BY_INVITATION);
   if (hasErrorCode(e, "account_exists")) throw new Error("Another account on this server uses that address, or used it before.");
   throw e;
 }
@@ -717,7 +726,7 @@ export async function startEmailChange(email: string, password: string, secretKe
   const token = await reauth(password, secretKey);
   // The server goes on from here if it counted less (its database was restored from a backup).
   const last = signed.ownEmailSeq();
-  const a = await api<Record<string, unknown> | null>("/account/email/start", { body: { email: email.trim(), last_seq: last }, headers: { "x-reauth-token": token } }).catch(addressTaken);
+  const a = await api<Record<string, unknown> | null>("/account/email/start", { body: { email: email.trim(), last_seq: last }, headers: { "x-reauth-token": token } }).catch(changeRefused);
   if (!a || typeof a.email !== "string" || !Number.isSafeInteger(a.seq) || typeof a.code_required !== "boolean") throw new Error(UNEXPECTED_RESPONSE);
   if (core.normalizeEmail(a.email) !== core.normalizeEmail(email)) throw new Error(OTHER_ADDRESS);
   if ((a.seq as number) <= last || (a.seq as number) > last + EMAIL_SEQ_STEP) throw new Error(WRONG_CHANGE_NUMBER);
@@ -739,7 +748,7 @@ export async function confirmEmailChange(change: EmailChange, code: string | nul
   try {
     await api("/account/email/confirm", { body: { code: change.codeRequired ? (code ?? "").trim() : null, statement } });
   } catch (e) {
-    if (!(e instanceof UnreachableError) && !hasErrorCode(e, "expired")) return addressTaken(e);
+    if (!(e instanceof UnreachableError) && !hasErrorCode(e, "expired")) return changeRefused(e);
     await sync().catch(() => {});
     if (syncedEmail() !== change.email) throw e;
     return;
@@ -955,7 +964,11 @@ interface Asked {
   signOuts: number;
 }
 
-/** Run a sign-in or unlock, counted from when it was asked for: a lock that comes before it is done wins (`canLock`). */
+/**
+ * Run a sign-in or unlock, counted from when it was asked for: a lock that comes before it is done wins (`canLock`).
+ * When it ends with a sign-in still waiting for the user (a wrong code, or the password step before the second one),
+ * that is dropped, whatever the answer was.
+ */
 async function asOpening<T>(run: (asked: Asked) => Promise<T>): Promise<T> {
   const asked = { locks, signOuts };
   openings++;
@@ -963,12 +976,15 @@ async function asOpening<T>(run: (asked: Asked) => Promise<T>): Promise<T> {
   try {
     return await run(asked);
   } finally {
+    const dropped = (locks !== asked.locks || signOuts !== asked.signOuts) && dropWaiting();
     if (--openings === 0) {
       set({ opening: false });
       const waiting = openedWaiters;
       openedWaiters = [];
       waiting.forEach((fn) => fn());
     }
+    // In place of the answer: there is no second step to go on with, and no code to try again.
+    if (dropped) throw new Error(SIGN_IN_DROPPED);
   }
 }
 
@@ -1071,10 +1087,11 @@ export const KEY_OFF_UNCONFIRMED =
 /** The server itself said no, so nothing was changed. Anything else (no answer, a proxy's, one that can't be read) may follow a change that was made. */
 const refusedByServer = (e: unknown): boolean => e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408;
 
-export async function register(email: string, name: string, password: string, withSecretKey: boolean): Promise<RegisterResult> {
+/** `inviteToken`: the secret in an invitation's link, on servers that put one there. */
+export async function register(email: string, name: string, password: string, withSecretKey: boolean, inviteToken: string | null = null): Promise<RegisterResult> {
   await requireCurrentServer();
   const kdf = await kdfMinimums();
-  const init = expectStrings(await api("/auth/register/init", { body: { email }, auth: false }), "account_id", "registration_id");
+  const init = expectStrings(await api("/auth/register/init", { body: { email, ...(inviteToken ? { invite_token: inviteToken } : {}) }, auth: false }), "account_id", "registration_id");
   const created = core.createAccountWithKdf(init.account_id, password, withSecretKey, kdf.memory, kdf.iterations);
   const master = created.takeMaster();
   const acct = created.takeAccount();
@@ -1130,14 +1147,6 @@ function holdPending(next: PendingSignIn | null) {
   if (old && old !== next) (old.kind === "password" ? old.master : old.key).free();
 }
 
-/** The sign-in waiting for its two-step login, taken over by the caller (who frees it). */
-function takePending(): PendingSignIn {
-  const p = pending;
-  pending = null;
-  if (!p) throw new Error("Sign-in expired, start again.");
-  return p;
-}
-
 /**
  * An approved sign-in request needs two-step login first: keep its key until the two-step answer brings the session.
  * `email` is the address typed on this device.
@@ -1153,6 +1162,26 @@ export function holdDeviceSignIn(key: core.LoginRequestKey, requestId: string, e
 export function cancelPendingSignIn() {
   holdPending(null);
   dropApproval(true);
+}
+
+/** A lock (or a sign-out) ended a sign-in on its way or waiting for the user: said by the sign-in page. */
+export const SIGN_IN_DROPPED = "PassAuth locked before you finished signing in. Sign in again.";
+
+const droppedSubs = new Set<() => void>();
+/** Called when a lock dropped the sign-in that was waiting (the sign-in page starts again then). */
+export function onSignInDropped(fn: () => void): () => void {
+  droppedSubs.add(fn);
+  return () => {
+    droppedSubs.delete(fn);
+  };
+}
+
+/** A lock: drop the sign-in waiting for the user (its second step, the approving app's code), which holds keys too. False: none was. */
+function dropWaiting(): boolean {
+  if (!pending && !approved) return false;
+  cancelPendingSignIn();
+  droppedSubs.forEach((fn) => fn());
+  return true;
 }
 
 /** Thrown when the master password or Secret Key is wrong. */
@@ -1262,11 +1291,19 @@ export function verifyTwoFactor(token: string, provider: string, code: string, r
 /** The two-step answer's session: finish the sign-in that was waiting for it, by password or by another device's approval. */
 async function finishPending(body: unknown, asked: Asked): Promise<TwoStepOutcome> {
   const result = loginAnswer(body, "session");
-  const p = takePending();
+  const p = pending;
+  // Dropped meanwhile: nothing is opened, and the session is nobody's.
+  if (!p) {
+    endSession(result.access_token);
+    throw new Error("Sign-in expired, start again.");
+  }
+  // Taken over: freed by what follows.
+  pending = null;
   if (p.kind === "password") {
     await finishLogin(p.master, result, asked);
     return "done";
   }
+  // Locked or signed out while the server answered: dropped again at the end, with its session (`asOpening`).
   openDeviceApproval(p.key, p.requestId, result, p.email);
   return "confirm";
 }
@@ -1602,6 +1639,8 @@ export async function reauth(password: string, secretKey: string | null = null):
 export function lock(everywhere = true) {
   locks++;
   if (everywhere) channel?.postMessage({ type: "lock" });
+  // While a request is on its way, its end decides (`asOpening`): a right code still ends signed in, and locked.
+  if (openings === 0) dropWaiting();
   // Nothing to lock yet: a sign-in that is waiting for the server ends locked (`finishLogin`).
   if (state.status === "logged-out" && !account) return;
   const unkept = dropKeys();
@@ -1625,6 +1664,7 @@ let signingOut: Promise<void> | null = null;
 
 async function signOutHere() {
   signOuts++;
+  cancelPendingSignIn();
   const tokens = getTokens();
   // Said before the lock: "locked" alone would bring up the unlock page, and the desktop app would open the vault again
   // with the keys it keeps for "never".
@@ -4632,6 +4672,8 @@ async function signedShare(vaultId: string, recipient: PublicIdentity & { email:
       if (again.keyEpoch !== v.epoch || now.epoch !== v.epoch || again.rosterSeq !== answer.rosterSeq) throw new RaceError();
       const roster = signed.signRosterFor(now.key, vaultId, plan, v.epoch, rowsOf(again.members, change));
       signed.rememberGiven(vaultId, now.key);
+      // Before the request: a lock or a sync while it runs frees the key.
+      const current = now.key.epochPin(vaultId, v.epoch);
       let r: { status?: unknown; rotation_pending?: unknown } | null;
       try {
         r = await api<{ status?: unknown; rotation_pending?: unknown } | null>(`/vaults/${vaultId}/members`, {
@@ -4642,6 +4684,8 @@ async function signedShare(vaultId: string, recipient: PublicIdentity & { email:
         throw e;
       }
       signed.rememberSigned(vaultId, roster);
+      // At the current key: this device knows its own signature at once, not only after the next sync.
+      signed.recordOwnKey(vaultId, now.kind, current, roster);
       void signed.flushPins().catch(() => {});
       return r;
     } catch (e) {
@@ -5230,6 +5274,8 @@ export async function resignVault(vaultId: string, opts: ChangeOptions = {}) {
       signed.pinReviewed(plan);
       const body = signed.resignBody(v.key, vaultId, answer.members, plan, v.epoch);
       if (answer.members.length > 1) signed.rememberGiven(vaultId, v.key);
+      // Before the request: a lock or a sync while it runs frees the key.
+      const current = v.key.epochPin(vaultId, v.epoch);
       try {
         await api(`/vaults/${vaultId}/resign`, { body });
       } catch (e) {
@@ -5238,7 +5284,7 @@ export async function resignVault(vaultId: string, opts: ChangeOptions = {}) {
       }
       signed.rememberSigned(vaultId, body.roster);
       // Re-signed at the current key: this device doesn't then see its own signature as `first_signed`.
-      signed.recordOwnKey(vaultId, v.kind, v.key.epochPin(vaultId, v.epoch), body.roster);
+      signed.recordOwnKey(vaultId, v.kind, current, body.roster);
       void signed.flushPins().catch(() => {});
       await sync();
       return;

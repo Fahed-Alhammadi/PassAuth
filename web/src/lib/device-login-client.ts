@@ -328,6 +328,8 @@ export async function answerSignInRequest(req: SignInRequest, chosen: string | n
   } catch (e) {
     const ended = e instanceof ApiError ? answerErrorOutcome(e.status, e.code) : null;
     if (!ended) {
+      // Not answered here after all, as far as anyone knows: another app's answer is news again.
+      answeredHere.delete(req.id);
       // The words didn't match but the denial didn't get through: say so anyway, and keep it out of the way.
       if (mismatch) {
         apply({

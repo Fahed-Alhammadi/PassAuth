@@ -25,6 +25,7 @@ import io.passauth.core.rosterHash
 import io.passauth.core.rosterHead
 import io.passauth.core.rosterMemberRole
 import io.passauth.core.rosterReview
+import io.passauth.core.rosterSignedBy
 import io.passauth.core.rosterSignerRole
 import io.passauth.core.verifyIdentity
 import io.passauth.core.verifyRosterChain
@@ -314,7 +315,12 @@ data class MemberReview(
     val digest: String,
     /** Stop: a key changed, or the server lists another identity than the trusted roster's (never signed). */
     val blocked: Boolean = false,
+    /** This account's own vault, whose list somebody else signed and it never confirmed. */
+    val unconfirmed: Boolean = false,
 ) {
+    /** Every member is shown and compared before this account signs. */
+    val full: Boolean get() = first || unconfirmed
+
     /** The emails shown for the people this review pins (new or upgraded keys), by user id: kept with the approval. */
     fun emailsToPin(): Map<String, String> =
         members.filter { !it.isSelf && (it.pin == PinState.New || it.pin == PinState.Upgraded) && it.pinEmail.isNotEmpty() }.associate { it.userId to it.pinEmail }
@@ -434,6 +440,7 @@ object SignedSharing {
     const val CHANGED_JUST_NOW = "The vault's members changed just now. Sync and try again."
     const val TOO_MANY_CHANGES = "This shared vault has too many member changes to check here, so it isn't used."
     const val FIRST_TIME = "First time this vault is signed: compare these fingerprints with the people."
+    const val OTHERS_SIGNED = "Somebody else signed this vault's member list and you haven't confirmed it yet: compare these fingerprints with the people."
     const val NEEDS_REVISIONS = "Your server didn't send every item's revision, so PassAuth didn't replace this vault's key. Update your server and try again."
     const val NOT_SIGNED_HERE = "Your signing key isn't set up on this phone yet. Sync and try again."
     const val CONSENT = "Your server added this vault to your account. Accept only if you expected it."
@@ -757,6 +764,7 @@ object SignedSharing {
             // A blocked review has no usable digest (nothing may be signed from it).
             text(o, "digest") ?: if (flag(o, "blocked")) "" else throw CoreException.Invalid("review"),
             flag(o, "blocked"),
+            flag(o, "unconfirmed"),
         )
     }
 }
@@ -1810,7 +1818,9 @@ class SharingSession(
             val current = key.epochPinJson(v.id, epoch.toULong())
             // An own vault opened from a v2 (epoch-bound) wrap: the pins remember it (`bound_since`), so a v1 wrap at that epoch is refused later.
             val bound = !sealed && accountWrapIsBound(v.wrappedKey)
-            val observation = observation(v.id, if (sealed) "sealed" else "account", current, rosterVersion, roster, trusted.chain, signer != null, boundWrap = bound).toString()
+            // An own vault's list with somebody else's signature vouches for no key they seal to this account later, until it signs or agrees.
+            val byMe = !sealed && !paused && roster != null && rosterSignedBy(roster, myIdentityJson)
+            val observation = observation(v.id, if (sealed) "sealed" else "account", current, rosterVersion, roster, trusted.chain, signer != null, boundWrap = bound, rosterByMe = byMe).toString()
             // The core's admission, with what it says to pin (`pin`: key, signed history, roster version and hash) applied.
             val observed = SignedSharing.obj(pinsObserve(pins, observation)) ?: return refused(SignedSharing.REFUSED)
             val admission = observed["admission"] as? JsonObject ?: return refused(SignedSharing.REFUSED)
@@ -1822,7 +1832,9 @@ class SharingSession(
                 "ok" -> {
                     // Every check of the row passed: only now its pins and the roster are remembered.
                     // Nothing is written to pins that were never loaded (they'd replace the account's).
-                    if (pinsLoaded) signer?.let { s -> if (s.userId != me && (s.view.pin == PinState.New || s.view.pin == PinState.Upgraded)) pin(s.json, s.pinEmail, s.pinVerified) }
+                    // Not somebody new who signed this account's own vault's list without its OK: the question about their first new key says so.
+                    val hold = SignedSharing.flag(admission, "hold_signer")
+                    if (pinsLoaded) signer?.let { s -> if (s.userId != me && ((s.view.pin == PinState.New && !hold) || s.view.pin == PinState.Upgraded)) pin(s.json, s.pinEmail, s.pinVerified) }
                     if (pinsLoaded && SignedSharing.flag(observed, "changed")) {
                         // Applied to the pins as they are now (with the signer pinned just now).
                         pins = (SignedSharing.obj(pinsObserve(pins, observation))?.get("pins") as? JsonObject)?.toString() ?: return refused(SignedSharing.REFUSED)
@@ -1875,7 +1887,7 @@ class SharingSession(
      * round 4), `roster_hash` exactly with `roster_version`, `chain_hashes` whenever a chain was
      * fetched ([chain]), `invitation: true` for an invitation ([invitation]).
      */
-    private fun observation(vaultId: String, kind: String, current: String, rosterVersion: Long?, roster: String?, chain: Map<String, String>?, signedShare: Boolean, invitation: Boolean = false, boundWrap: Boolean = false): JsonObject = buildJsonObject {
+    private fun observation(vaultId: String, kind: String, current: String, rosterVersion: Long?, roster: String?, chain: Map<String, String>?, signedShare: Boolean, invitation: Boolean = false, boundWrap: Boolean = false, rosterByMe: Boolean = false): JsonObject = buildJsonObject {
         put("vault_id", vaultId)
         put("key_kind", kind)
         put("key", AppJson.parseToJsonElement(current))
@@ -1888,6 +1900,7 @@ class SharingSession(
         if (invitation) put("invitation", true)
         // Only for `account` rows (the core refuses it on a sealed one).
         if (boundWrap) put("bound_wrap", true)
+        if (rosterByMe) put("roster_by_me", true)
     }
 
     /** The key pins with [observation] accepted (`pins_accept`); what the core refuses is said in words. */
@@ -2139,7 +2152,7 @@ class SharingSession(
             val bad = review.members.filter { it.change != "same" }
             if (bad.isNotEmpty()) throw UserException(SignedSharing.membersDiffer(bad.map { it.email }))
         }
-        if (review.first || review.missing.isNotEmpty()) {
+        if (review.full || review.missing.isNotEmpty()) {
             val ok = approval != null && approval.digest == review.digest && approval.missing.containsAll(review.missing.map { it.userId })
             if (!ok) return RotationPlan.NeedsReview(review)
         }

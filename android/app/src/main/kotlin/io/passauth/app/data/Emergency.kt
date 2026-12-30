@@ -260,7 +260,7 @@ object Emergency {
                 Tone.Warn,
             )
             GrantStatus.Approved -> StatusText("Has access", "$who can view your personal vaults${g.approvedAt?.let { " since ${whenText(it)}" }.orEmpty()}.", Tone.Warn)
-            GrantStatus.Rejected -> StatusText("Rejected", "You rejected $who's last request. They can ask again.", Tone.Info)
+            GrantStatus.Rejected -> StatusText("Rejected", "You rejected $who's last request or ended their access. They can ask again.", Tone.Info)
         }
     }
 

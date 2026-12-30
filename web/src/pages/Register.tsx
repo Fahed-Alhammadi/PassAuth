@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { LogoMark } from "../components/Logo";
 import { KitActions } from "../components/KitActions";
@@ -8,12 +8,40 @@ import { MIN_MASTER_PASSWORD, minPasswordLength, readPolicies } from "../lib/pol
 import { SIGN_IN_PATH } from "../lib/routes";
 import { estimateBits, login, register, secretKeySaved } from "../lib/vault";
 
+/** The secret of the invitation whose link opened this page (memory only). */
+let invitation: string | null = null;
+
+/**
+ * The invitation's secret (the link's `#invite=…`, which no request carries), taken out of the address bar and this
+ * tab's history entry as soon as it is read. Kept while the app is open: the way to the sign-in page and back doesn't
+ * lose it.
+ */
+function takeInvitation(): string | null {
+  const token = new URLSearchParams(location.hash.slice(1)).get("invite");
+  if (token === null) return invitation;
+  invitation = token || null;
+  try {
+    // The router's own state is kept; only the address changes.
+    history.replaceState(history.state, "", `${location.pathname}${location.search}`);
+  } catch {
+    /* the address stays as it is */
+  }
+  return invitation;
+}
+
 export function RegisterPage() {
   const nav = useNavigate();
   const [params] = useSearchParams();
   const config = usePublicConfig();
+  const [invite, setInvite] = useState(takeInvitation);
+  // The whole link pasted over an address that lacked its end: only the fragment changes, without a page load.
+  useEffect(() => {
+    const changed = () => setInvite(takeInvitation());
+    addEventListener("hashchange", changed);
+    return () => removeEventListener("hashchange", changed);
+  }, []);
   // Invitation links carry ?email=; the server accepts invited addresses even when sign-ups are closed.
-  const closed = config?.signups_allowed === false && !params.get("email");
+  const closed = config?.signups_allowed === false && !params.get("email") && !invite;
   // The server's policies: a longer master password, a Secret Key for every account.
   const policies = readPolicies(config);
   const minLength = minPasswordLength(policies);
@@ -41,7 +69,8 @@ export function RegisterPage() {
     }
     setBusy(true);
     try {
-      const r = await register(email, name, password, withSecretKey || skRequired);
+      const r = await register(email, name, password, withSecretKey || skRequired, invite);
+      invitation = null;
       setDone({ secretKey: r.secretKey, verify: r.emailVerificationRequired });
     } catch (err) {
       setError(friendlyError(err));

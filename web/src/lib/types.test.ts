@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   UNEXPECTED_RESPONSE,
   expectStrings,
+  grantable,
   isSyncResponse,
   isTrashed,
   readFoundUser,
@@ -112,4 +113,12 @@ describe("the trash state (core M2 / R6)", () => {
       });
     expect(hits).toEqual([]);
   });
+});
+
+
+it("only the owner can make someone an admin", () => {
+  expect(grantable("owner")).toEqual(["read", "write", "admin"]);
+  expect(grantable("admin")).toEqual(["read", "write"]);
+  expect(grantable("write")).toEqual([]);
+  expect(grantable("read")).toEqual([]);
 });

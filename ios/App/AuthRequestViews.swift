@@ -91,9 +91,9 @@ struct AuthRequestSheet: View {
                     .accessibilityHint("Denies the sign-in.")
                     .accessibilityIdentifier("authRequest.none")
                 } header: {
-                    Text(DeviceApprovals.question)
+                    Text(DeviceApprovals.question).paNote()
                 } footer: {
-                    Text(DeviceApprovals.questionFooter)
+                    Text(DeviceApprovals.questionFooter).paNote()
                 }
             }
             Section {
@@ -109,7 +109,7 @@ struct AuthRequestSheet: View {
                     DetailRow(label: "Requested", value: DeviceApprovals.requested(createdAt: r.createdAt, now: context.date.timeIntervalSince1970))
                 }
             } header: {
-                Text(DeviceApprovals.aboutRequest)
+                Text(DeviceApprovals.aboutRequest).paNote()
             }
             // What a device claims about itself never draws outside its rows.
             .clipped()

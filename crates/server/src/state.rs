@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -151,6 +151,8 @@ impl AdminLogin {
 pub struct PendingRegistration {
     pub email: String,
     pub account_id: String,
+    /// The token of the invitation link it began with, checked again at the end.
+    pub invite_token: Option<String>,
 }
 
 pub struct PendingLogin {
@@ -425,9 +427,12 @@ impl App {
 
     /// Whether an account with this `email_verified` has to confirm its address before
     /// it may sign in: only while the server can send the confirmation email, so
-    /// turning email off locks nobody out. The address itself stays unconfirmed.
-    pub fn must_confirm_email(&self, email_verified: i64) -> bool {
-        email_verified == 0 && self.signups_verify() && self.mailer.enabled()
+    /// turning email off locks nobody out. The address itself stays unconfirmed. With
+    /// `invite_unproven` whatever the settings are: only the confirmation shows that the
+    /// account is the invited person's (`invites.rs`).
+    pub fn must_confirm_email(&self, email_verified: i64, invite_unproven: i64) -> bool {
+        email_verified == 0
+            && (invite_unproven != 0 || (self.signups_verify() && self.mailer.enabled()))
     }
 
     /// The current value of an admin setting.
@@ -659,6 +664,10 @@ pub struct RateLimiter {
     pub login_email: SlotCounter,
     /// Sign-in requests per email that reach the account's devices (`auth_requests.rs`).
     pub auth_request_shown: SlotCounter,
+    /// Confirmation emails asked for again per address (`auth.rs`).
+    pub resend_email: SlotCounter,
+    /// Held while one request makes room in `addresses`.
+    making_room: Mutex<()>,
 }
 
 struct Window {
@@ -683,6 +692,8 @@ impl Default for RateLimiter {
                 crate::auth_requests::SHOWN_PER_EMAIL as u32,
                 crate::auth_requests::TTL,
             ),
+            resend_email: SlotCounter::new(1 << 14, crate::auth::RESENDS_PER_EMAIL, 3600),
+            making_room: Mutex::new(()),
         }
     }
 }
@@ -741,15 +752,36 @@ impl RateLimiter {
     /// zero, which beats refusing everyone or running out of memory. Only address
     /// keys go: [`Class::Target`] counters and the [`SlotCounter`]s stay.
     fn make_room(&self, t: i64) {
+        // One at a time: whoever waited finds room.
+        let _one = self
+            .making_room
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let map = &self.addresses;
+        let capacity = self.capacity.load(Ordering::Relaxed);
+        if map.len() < capacity {
+            return;
+        }
         map.retain(|_, w| t - w.start < w.secs);
-        if map.len() < self.capacity.load(Ordering::Relaxed) {
+        if map.len() < capacity {
             return;
         }
         let mut starts: Vec<i64> = map.iter().map(|e| e.start).collect();
         starts.sort_unstable();
-        let cutoff = starts[starts.len() / 10];
-        map.retain(|_, w| w.start > cutoff);
+        let Some(&cutoff) = starts.get(starts.len() / 10) else {
+            return;
+        };
+        // Of those that began in the same second as the last to go, only as many as needed:
+        // in a burst that can be all of them.
+        let older = starts.partition_point(|s| *s < cutoff);
+        let mut same = starts.len() / 10 + 1 - older;
+        map.retain(|_, w| {
+            let goes = w.start < cutoff || (w.start == cutoff && same > 0);
+            if goes && w.start == cutoff {
+                same -= 1;
+            }
+            !goes
+        });
         tracing::warn!(
             kept = map.len(),
             "rate limiter full; dropped the oldest address entries"
@@ -778,6 +810,7 @@ impl RateLimiter {
         self.targets.clear();
         self.login_email.clear();
         self.auth_request_shown.clear();
+        self.resend_email.clear();
     }
 }
 

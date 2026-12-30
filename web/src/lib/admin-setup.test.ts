@@ -32,6 +32,14 @@ describe("the link of an invitation", () => {
     expect(link(DEFAULT)).toBe(`${PAGE}/register?email=a%2Bb%40example.com`);
     expect(link(DEFAULT, false, "http://localhost:9000")).toBe("http://localhost:9000/register?email=a%2Bb%40example.com");
   });
+  it("keeps the invitation's secret, whichever address it gets", () => {
+    const secret = (domain: string, origin = PAGE) =>
+      inviteLink(`${domain}/register?email=a%2Bb%40example.com#invite=tok-1`, "a+b@example.com", { domain, domain_set: true }, origin);
+    expect(secret(PAGE)).toBe(`${PAGE}/register?email=a%2Bb%40example.com#invite=tok-1`);
+    expect(secret(DEFAULT)).toBe(`${PAGE}/register?email=a%2Bb%40example.com#invite=tok-1`);
+    // A DOMAIN without https:// makes a link that is no address.
+    expect(secret("vault.example.com")).toBe(`${PAGE}/register?email=a%2Bb%40example.com#invite=tok-1`);
+  });
 });
 
 describe("the setup list", () => {

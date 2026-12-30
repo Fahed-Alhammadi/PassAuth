@@ -56,7 +56,7 @@ pub(super) async fn signer(conn: &mut AnyConnection, user_id: &str) -> ApiResult
 }
 
 /// The vault's member roster version (0: none yet).
-async fn roster_seq(conn: &mut AnyConnection, vault: &str) -> ApiResult<i64> {
+pub(super) async fn roster_seq(conn: &mut AnyConnection, vault: &str) -> ApiResult<i64> {
     Ok(
         sqlx::query_scalar("SELECT member_roster_seq FROM vaults WHERE id = $1")
             .bind(vault)

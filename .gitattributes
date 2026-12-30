@@ -1,0 +1,2 @@
+# Its checksum is tested, so Windows must not change the line ends.
+*.dat text eol=lf

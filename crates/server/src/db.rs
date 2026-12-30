@@ -179,6 +179,7 @@ const MIGRATIONS: &[(i64, &[&str])] = &[
     (21, SCHEMA_V21),
     (22, SCHEMA_V22),
     (23, SCHEMA_V23),
+    (24, SCHEMA_V24),
 ];
 
 /// Server-wide settings the admin can change at runtime (override the env defaults).
@@ -608,6 +609,17 @@ const SCHEMA_V23: &[&str] = &[
         created_at BIGINT NOT NULL,
         used_at BIGINT)",
     "CREATE INDEX IF NOT EXISTS pin_unlocks_user ON pin_unlocks (user_id)",
+];
+
+/// Invitations carry a secret (`invites.rs`): the SHA-256 of the token in the link (NULL =
+/// made before; good for its address alone until it expires). `users.invite_unproven`: 1 for
+/// an account made through an invitation without its token, whose address isn't confirmed
+/// yet. `vaults.rekey_growth`: how many bytes per item, on average, key replacements have
+/// added so far without counting toward the owner's storage (`vault/rekey.rs`).
+const SCHEMA_V24: &[&str] = &[
+    "ALTER TABLE invites ADD COLUMN token_hash TEXT",
+    "ALTER TABLE users ADD COLUMN invite_unproven BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE vaults ADD COLUMN rekey_growth BIGINT NOT NULL DEFAULT 0",
 ];
 
 /// Migration 12: the ids of vaults deleted before it, as far as the database still

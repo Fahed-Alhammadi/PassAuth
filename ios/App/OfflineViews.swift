@@ -177,7 +177,7 @@ struct OfflineConflictSheet: View {
             if let change = model.repo.offlineChanges.first(where: { $0.id == changeId }) {
                 content(change)
             } else {
-                Color.paBackground.onAppear { dismiss() }
+                PaGround().onAppear { dismiss() }
             }
         }
         .interactiveDismissDisabled(busy)
@@ -230,9 +230,9 @@ struct OfflineConflictSheet: View {
                 Section {
                     ForEach(fields) { f in fieldRow(f, kind: kind) }
                 } header: {
-                    Text(kind == .deleted || kind == .trashed ? "Your version" : kind == .trash ? "The other device's version" : "This device · Other device")
+                    Text(kind == .deleted || kind == .trashed ? "Your version" : kind == .trash ? "The other device's version" : "This device · Other device").paNote()
                 } footer: {
-                    if !differing.isEmpty && differing.count < all.count { Text("Only the fields that differ are shown.") }
+                    if !differing.isEmpty && differing.count < all.count { Text("Only the fields that differ are shown.").paNote() }
                 }
                 .paRow()
             }
@@ -242,7 +242,7 @@ struct OfflineConflictSheet: View {
                         .accessibilityIdentifier("offline.choice.\(ch.rawValue)")
                 }
             } footer: {
-                if leavesFiles { Text(kind == .deleted ? OfflineText.filesGone : OfflineText.filesStay) }
+                if leavesFiles { Text(kind == .deleted ? OfflineText.filesGone : OfflineText.filesStay).paNote() }
             }
             .paRow()
         } actions: {

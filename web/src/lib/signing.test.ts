@@ -151,6 +151,9 @@ describe("device memory", () => {
     expect(isTrustMemoryKey(memoryKey(scope))).toBe(true);
     expect(isTrustMemoryKey(pinsKey(scope))).toBe(true);
     expect(isTrustMemoryKey("pa.rotate.u1")).toBe(false);
+    // The newest list of emergency contacts seen here, and its sealed copy (`roster-memory.ts`).
+    expect(isTrustMemoryKey("pa.emergency-roster.https://vault.example|u1")).toBe(true);
+    expect(isTrustMemoryKey("pa.emergency-roster-copy.https://vault.example|u1")).toBe(true);
   });
 
   it("merges writes: rosters only go up, marks only turn on, the own identity is kept", () => {

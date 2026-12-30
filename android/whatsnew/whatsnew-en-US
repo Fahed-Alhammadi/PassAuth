@@ -1,6 +1,4 @@
-• An emergency contact's request for access now shows in your vault.
-• Filter by vault, share Send links and copy notes.
-• Unsaved items and Sends ask before you leave them.
-• On a web page inside another app, PassAuth goes by the page's website. If a login is missing there, add that website to it.
-• The notification card is gone: turn on sign-in request notifications in Settings, Account security.
+• PassAuth has a new look: clear panels on a soft field of colour, in light and dark.
+• If someone else was the first to sign the member list of a vault you own, PassAuth shows you every member to check before you sign.
+• When you confirm an emergency contact, the fingerprint to compare comes first.
 Bug fixes and performance improvements.

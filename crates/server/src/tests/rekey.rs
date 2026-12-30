@@ -1636,3 +1636,186 @@ async fn commits_crossing_other_writes_never_fail_half_way() {
         std::sync::Arc::into_inner(s).unwrap().done();
     }
 }
+
+/// Re-encrypting makes items hardly longer. Both ways to replace a key keep the disk
+/// reserve, refuse much more than the vault holds, and count what goes beyond toward the
+/// owner's storage; a full vault still gets its key.
+#[tokio::test]
+async fn a_replacement_brings_in_no_new_data() {
+    let s = scene().await;
+    let key = SymmetricKey::generate().unwrap();
+    let rotate = format!("/api/vaults/{}/rotate", s.vault());
+    let send = async |path: &str, epoch: i64, members: &[&str], items: &[Value]| {
+        let mut b = body(epoch, members, items);
+        b["items"] = json!(items);
+        call(&s.app, Method::POST, path, Some(&s.ta), b).await
+    };
+    let filled = |items: &[Value], len: usize| {
+        let mut items = items.to_vec();
+        items[0]["data"] = "x".repeat(len).into();
+        items
+    };
+    let before = s.sync().await;
+    let items = reencrypted(&before, s.vault(), &key);
+
+    // The disk is down to the reserve: nothing larger comes in.
+    s.state.disk.pretend_free(Some(1024 * MB));
+    let remove = format!("/api/vaults/{}/members/{}/remove", s.vault(), s.b);
+    let full = is(507, "insufficient_storage");
+    let larger = filled(&items, 500_000);
+    assert_eq!(
+        refused(send(&rotate, 0, &s.everyone(), &larger).await),
+        full
+    );
+    assert_eq!(
+        refused(send(&remove, 0, &[&s.a, &s.c, &s.d], &larger).await),
+        full
+    );
+    s.state.disk.pretend_free(Some(1 << 50));
+
+    // Far more than the vault holds.
+    let huge = filled(&items, 3 * MB as usize);
+    assert_eq!(
+        refused(send(&rotate, 0, &s.everyone(), &huge).await),
+        is(413, "too_large")
+    );
+
+    // Within that, but the owner's storage is full: only what re-encrypting can add.
+    use crate::settings::Num;
+    s.state.numbers.set(Num::MaxStorageMbPerUser, 1);
+    let send_row = "INSERT INTO sends (id, user_id, kind, name, data, owner_key, delete_at, created_at, updated_at)
+         VALUES ('fill', $1, 'text', '', $2, '', 9999999999, 1, 1)";
+    sqlx::query(send_row)
+        .bind(&s.a)
+        .bind("x".repeat(2 * MB as usize))
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    let grown = filled(&items, 500_000);
+    let quota = is(403, "quota_exceeded");
+    assert_eq!(
+        refused(send(&rotate, 0, &s.everyone(), &grown).await),
+        quota
+    );
+    let id = stage(&s.app, &s.ta, s.vault(), 0).await;
+    let (st, v) = part(&s.app, &s.ta, s.vault(), &id, &grown).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let b = body(0, &s.everyone(), &grown);
+    assert_eq!(
+        refused(commit(&s.app, &s.ta, s.vault(), &id, &b).await),
+        quota
+    );
+    s.untouched(&before).await;
+    let longer = filled(&items, 3000);
+    let (st, v) = send(&rotate, 0, &s.everyone(), &longer).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let items = reencrypted_as(&s.sync().await, s.vault(), 1500);
+    let id = stage(&s.app, &s.ta, s.vault(), 1).await;
+    part(&s.app, &s.ta, s.vault(), &id, &items).await;
+    let b = body(1, &s.everyone(), &items);
+    let (st, v) = commit(&s.app, &s.ta, s.vault(), &id, &b).await;
+    assert_eq!((st, v), (StatusCode::OK, json!({ "key_epoch": 2 })));
+
+    // With room in the owner's storage the rest passes and is counted.
+    s.state.numbers.set(Num::MaxStorageMbPerUser, 100);
+    let items = reencrypted_as(&s.sync().await, s.vault(), 200_000);
+    let (st, v) = send(&rotate, 2, &s.everyone(), &items).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    s.done();
+}
+
+/// At the free-disk reserve someone can still be removed, and a vault still gets its key.
+#[tokio::test]
+async fn a_full_disk_never_keeps_a_member_in() {
+    let s = scene().await;
+    s.state.disk.pretend_free(Some(1024 * MB));
+    for (epoch, path, members) in [
+        (0, format!("members/{}/remove", s.b), vec![&s.a, &s.c, &s.d]),
+        (1, "rotate".into(), vec![&s.a, &s.c, &s.d]),
+    ] {
+        let key = SymmetricKey::generate().unwrap();
+        let items = reencrypted(&s.sync().await, s.vault(), &key);
+        let members: Vec<&str> = members.into_iter().map(String::as_str).collect();
+        let mut b = body(epoch, &members, &items);
+        b["items"] = json!(items);
+        let path = format!("/api/vaults/{}/{path}", s.vault());
+        ok(&s.app, Method::POST, &path, &s.ta, b).await;
+    }
+    s.done();
+}
+
+/// What re-encrypting may add for free is given once, not with every replacement: an owner
+/// at the limit can't grow a vault round by round, and still replaces its key.
+#[tokio::test]
+async fn free_growth_is_not_given_again_with_every_replacement() {
+    let s = scene().await;
+    s.state
+        .numbers
+        .set(crate::settings::Num::MaxStorageMbPerUser, 1);
+    sqlx::query(
+        "INSERT INTO sends (id, user_id, kind, name, data, owner_key, delete_at, created_at, updated_at)
+         VALUES ('fill', $1, 'text', '', $2, '', 9999999999, 1, 1)",
+    )
+    .bind(&s.a)
+    .bind("x".repeat(2 * MB as usize))
+    .execute(&s.state.db)
+    .await
+    .unwrap();
+    let held = "SELECT CAST(SUM(octet_length(item_key) + octet_length(data)) AS BIGINT) FROM items";
+    let begun = s.count(held).await;
+    let mut epoch = 0;
+    // Both ways in turn; `len` characters in every item.
+    let replace = async |epoch: i64, len: usize| -> (StatusCode, Value) {
+        let items = reencrypted_as(&s.sync().await, s.vault(), len);
+        let mut b = body(epoch, &s.everyone(), &items);
+        if epoch % 2 == 0 {
+            b["items"] = json!(items);
+            let path = format!("/api/vaults/{}/rotate", s.vault());
+            return call(&s.app, Method::POST, &path, Some(&s.ta), b).await;
+        }
+        let id = stage(&s.app, &s.ta, s.vault(), epoch).await;
+        part(&s.app, &s.ta, s.vault(), &id, &items).await;
+        commit(&s.app, &s.ta, s.vault(), &id, &b).await
+    };
+    let mut refusals = 0;
+    for round in 1..=12 {
+        let (st, v) = replace(epoch, 700 * round).await;
+        if st == StatusCode::OK {
+            epoch += 1;
+        } else {
+            assert_eq!(refused((st, v)), is(403, "quota_exceeded"), "{round}");
+            refusals += 1;
+        }
+    }
+    let grown = s.count(held).await - begun;
+    assert!((1..=3 * 2048).contains(&grown), "{grown}");
+    assert!(refusals >= 8, "{refusals}");
+
+    // The usual few bytes always pass, also once most of the items are gone.
+    sqlx::query("DELETE FROM items WHERE id <> $1")
+        .bind(&s.items[1])
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    let now = s
+        .count("SELECT CAST(MAX(octet_length(data)) AS BIGINT) FROM items")
+        .await;
+    for more in 1..=6 {
+        let (st, v) = replace(epoch, (now + 4 * more) as usize).await;
+        assert_eq!(st, StatusCode::OK, "{more}: {v}");
+        epoch += 1;
+    }
+    s.done();
+}
+
+/// Every item of the vault with `len` characters of data, whatever it held.
+fn reencrypted_as(sync: &Value, vault: &str, len: usize) -> Vec<Value> {
+    let items = sync["items"].as_array().unwrap().iter();
+    items
+        .filter(|i| i["vault_id"] == vault)
+        .map(|i| {
+            json!({ "id": i["id"], "vault_id": vault, "key": "a2V5",
+                    "data": "x".repeat(len), "revision": i["revision"] })
+        })
+        .collect()
+}

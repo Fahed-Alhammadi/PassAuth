@@ -66,12 +66,12 @@ struct TileLabel<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            let side = 29 * min(scale, 1.5)
+            let side = 31 * min(scale, 1.5)
             Image(systemName: symbol)
                 .font(.system(size: side * 0.5, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: side, height: side)
-                .background(RoundedRectangle(cornerRadius: side * 0.24, style: .continuous).fill(tint))
+                .background(RoundedRectangle(cornerRadius: side * 0.28, style: .continuous).fill(tint))
                 .accessibilityHidden(true)
             Text(title).foregroundStyle(Color.paInk)
             Spacer(minLength: 8)
@@ -206,7 +206,7 @@ struct SettingsTab: View {
                 Section {
                     pageLink(.about)
                 } footer: {
-                    Text("Version \(AppVersion.current.name)")
+                    Text("Version \(AppVersion.current.name)").paNote()
                         .frame(maxWidth: .infinity)
                         .padding(.top, PA.Space.s)
                 }
@@ -215,11 +215,7 @@ struct SettingsTab: View {
             .listStyle(.insetGrouped)
             .paList()
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { LogoMark(height: 26) }
-            }
+            .tabTitle()
             .navigationDestination(for: SettingsPage.self) { p in
                 SettingsPageView(page: p)
             }
@@ -276,7 +272,6 @@ struct SettingsPageView: View {
         .paList()
         .navigationTitle(page.title)
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
     }
 }
 
@@ -319,7 +314,7 @@ private struct AccountPage: View {
             Button { editingName = true } label: {
                 LabeledContent {
                     HStack(spacing: 6) {
-                        Text(s.name.isEmpty ? "Add your name" : s.name).lineLimit(2)
+                        Text(s.name.isEmpty ? "Add your name" : s.name).paNote().lineLimit(2)
                         Image(systemName: "pencil").imageScale(.small).foregroundStyle(Color.paAccent).accessibilityHidden(true)
                     }
                 } label: {
@@ -330,9 +325,9 @@ private struct AccountPage: View {
             .accessibilityIdentifier("account.name")
             .sheet(isPresented: $editingName) { ProfileNameSheet(name: s.name) }
             VStack(alignment: .leading, spacing: 4) {
-                LabeledContent("Email") { Text(s.email).textSelection(.enabled) }
+                LabeledContent("Email") { Text(s.email).textSelection(.enabled).paNote() }
                 Button { model.openWebVault("/settings/account") } label: {
-                    Text(AccountText.changeEmail).font(.footnote).foregroundStyle(Color.paAccent).multilineTextAlignment(.leading)
+                    Text(AccountText.changeEmail).font(.footnote).foregroundStyle(Color.paAccentInk).multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -340,9 +335,9 @@ private struct AccountPage: View {
                 .accessibilityAddTraits(.isLink)
                 .accessibilityIdentifier("account.changeEmail")
             }
-            LabeledContent("Server") { Text(s.server).textSelection(.enabled).lineLimit(2) }
+            LabeledContent("Server") { Text(s.server).textSelection(.enabled).paNote().lineLimit(2) }
         } footer: {
-            Text("To use another PassAuth server, add an account or sign out and choose \"Change server\" on the sign-in screen.")
+            Text("To use another PassAuth server, add an account or sign out and choose \"Change server\" on the sign-in screen.").paNote()
         }
         .paRow()
         SigningIdentitySection()
@@ -363,9 +358,9 @@ private struct AccountPage: View {
                     .accessibilityIdentifier("account.add")
             }
         } header: {
-            Text("Accounts on this device")
+            Text("Accounts on this device").paNote()
         } footer: {
-            Text("Up to \(maxAccounts) accounts, on the same or different PassAuth servers. Tap one to switch.")
+            Text("Up to \(maxAccounts) accounts, on the same or different PassAuth servers. Tap one to switch.").paNote()
         }
         .paRow()
         Section {
@@ -375,7 +370,7 @@ private struct AccountPage: View {
                 .accessibilityIdentifier("logout")
                 .sheet(isPresented: $confirmLogout) { SignOutQuestion() }
         } footer: {
-            Text("Locking keeps the encrypted vault on this device. Signing out removes it.")
+            Text("Locking keeps the encrypted vault on this device. Signing out removes it.").paNote()
         }
         .paRow()
         Section {
@@ -386,7 +381,7 @@ private struct AccountPage: View {
             }
             .accessibilityIdentifier("deleteAccount")
         } footer: {
-            Text("Permanently deletes \(s.email) from \(hostOf(s.server)), with every vault you own and every item in them.")
+            Text("Permanently deletes \(s.email) from \(hostOf(s.server)), with every vault you own and every item in them.").paNote()
         }
         .paRow()
     }
@@ -414,9 +409,9 @@ private struct StorageSection: View {
                 Text("Loading…").foregroundStyle(Color.paMuted)
             }
         } header: {
-            Text("Storage")
+            Text("Storage").paNote()
         } footer: {
-            if usage?.limited == true { Text("Limits set by your server's admin. Items in the vaults you own count, including the trash.") }
+            if usage?.limited == true { Text("Limits set by your server's admin. Items in the vaults you own count, including the trash.").paNote() }
         }
         .paRow()
         .task(id: model.state.activeId) { await load() }
@@ -429,7 +424,7 @@ private struct StorageSection: View {
 
     private func row(_ title: String, _ value: String, _ used: Double) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            LabeledContent(title, value: value)
+            LabeledContent(title) { Text(value).paNote() }
             ProgressView(value: used).tint(used >= 1 ? Color.paDanger : Color.paAccent)
         }
         .accessibilityElement(children: .combine)
@@ -470,9 +465,9 @@ private struct SecurityPage: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(s.timeoutAction == .lock
                      ? "Locking keeps your encrypted vault here; unlock with your master password or \(bio.available ? bio.name : "biometrics")."
-                     : "Signing out removes the vault from this device; sign in again (with two-step login) to use it.")
+                     : "Signing out removes the vault from this device; sign in again (with two-step login) to use it.").paNote()
                 if limit > 0 {
-                    Text(PolicyRules.timeoutLimitNote(limit) + (s.vaultTimeoutLowered ? " " + PolicyRules.timeoutLoweredNote(s.vaultTimeout) : ""))
+                    Text(PolicyRules.timeoutLimitNote(limit) + (s.vaultTimeoutLowered ? " " + PolicyRules.timeoutLoweredNote(s.vaultTimeout) : "")).paNote()
                         .accessibilityIdentifier("vaultTimeout.limit")
                 }
             }
@@ -493,7 +488,7 @@ private struct SecurityPage: View {
         } footer: {
             Text(bio.available
                  ? "Unlock this account with \(bio.name). It turns off by itself if the \(bio.name) set-up on this device changes."
-                 : denied.map(BiometryKind.deniedNote) ?? "Set up Face ID or Touch ID in the Settings app to use this.")
+                 : denied.map(BiometryKind.deniedNote) ?? "Set up Face ID or Touch ID in the Settings app to use this.").paNote()
         }
         .paRow()
         PushSettingsSection()
@@ -515,7 +510,7 @@ private struct SecurityPage: View {
             }
             .accessibilityIdentifier("settings.sessions")
         } header: {
-            Text("Master password and sign-in")
+            Text("Master password and sign-in").paNote()
         }
         .paRow()
         StorageSection()
@@ -619,10 +614,10 @@ private struct AutofillPage: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 if model.state.accounts.count > 1 {
-                    Text("AutoFill uses the logins of \(model.state.email), the account that is active in this app. Switch accounts to fill from another one.")
+                    Text("AutoFill uses the logins of \(model.state.email), the account that is active in this app. Switch accounts to fill from another one.").paNote()
                         .accessibilityIdentifier("autofill.account")
                 }
-                Text("iOS learns the website, user name, item name and passkey ID of your logins for its suggestions, never passwords or codes.")
+                Text("iOS learns the website, user name, item name and passkey ID of your logins for its suggestions, never passwords or codes.").paNote()
             }
         }
         .paRow()
@@ -636,7 +631,7 @@ private struct AutofillPage: View {
                 }
                 .accessibilityIdentifier("autofill.security")
             } footer: {
-                Text("iOS gives AutoFill too little memory to unlock with your master password.")
+                Text("iOS gives AutoFill too little memory to unlock with your master password.").paNote()
             }
             .paRow()
         }
@@ -646,7 +641,7 @@ private struct AutofillPage: View {
             }
             .accessibilityIdentifier("settings.askToSave")
         } footer: {
-            Text("When you sign up or change a password in Safari or an app, PassAuth offers to save the login or update its password (iOS 26.2 or later).")
+            Text("When you sign up or change a password in Safari or an app, PassAuth offers to save the login or update its password (iOS 26.2 or later).").paNote()
         }
         .paRow()
         Section {
@@ -666,9 +661,9 @@ private struct AutofillPage: View {
                 .accessibilityIdentifier("neverSave-\(site)")
             }
         } header: {
-            Text("Never save on")
+            Text("Never save on").paNote()
         } footer: {
-            if !s.neverSave.isEmpty { Text("PassAuth doesn't offer to save logins on these sites and their subdomains.") }
+            if !s.neverSave.isEmpty { Text("PassAuth doesn't offer to save logins on these sites and their subdomains.").paNote() }
         }
         .paRow()
         Section {
@@ -676,7 +671,7 @@ private struct AutofillPage: View {
                 ForEach(MatchNames.choices, id: \.self) { Text(MatchNames.label($0)).tag($0) }
             }
         } footer: {
-            Text("Decides on which pages PassAuth suggests a login. \(MatchNames.help(s.defaultMatch)) Applies to websites set to \"Default\" in an item.")
+            Text("Decides on which pages PassAuth suggests a login. \(MatchNames.help(s.defaultMatch)) Applies to websites set to \"Default\" in an item.").paNote()
         }
         .paRow()
         Section {
@@ -684,7 +679,7 @@ private struct AutofillPage: View {
                 Text("Copy verification code after filling")
             }
         } footer: {
-            Text("After filling a login that has a setup key, the current code is copied so you can paste it.")
+            Text("After filling a login that has a setup key, the current code is copied so you can paste it.").paNote()
         }
         .paRow()
         Section {
@@ -693,7 +688,7 @@ private struct AutofillPage: View {
                 ForEach([10, 20, 30, 60, 120, 300], id: \.self) { Text("After \(secondsLabel($0))").tag($0) }
             }
         } footer: {
-            Text("Applies to everything PassAuth copies: passwords, usernames and verification codes. Copies stay on this device (no Universal Clipboard).")
+            Text("Applies to everything PassAuth copies: passwords, usernames and verification codes. Copies stay on this device (no Universal Clipboard).").paNote()
         }
         .paRow()
     }
@@ -738,7 +733,7 @@ private struct VaultOptionsPage: View {
             }
             .disabled(syncing)
         } footer: {
-            Text("Last sync: \(lastSyncText(model.state.lastSync))" + (model.repo.offlineUnreadable ? ". " + OfflineText.cantOpen : OfflineText.status(model.repo.offlineChanges).map { ". " + $0 + "." } ?? ""))
+            Text("Last sync: \(lastSyncText(model.state.lastSync))" + (model.repo.offlineUnreadable ? ". " + OfflineText.cantOpen : OfflineText.status(model.repo.offlineChanges).map { ". " + $0 + "." } ?? "")).paNote()
         }
         .paRow()
         Section {
@@ -747,7 +742,7 @@ private struct VaultOptionsPage: View {
             }
             .accessibilityIdentifier("backgroundSync")
         } footer: {
-            Text("Keeps your offline copy up to date while the app is in the background. iOS decides when it runs.")
+            Text("Keeps your offline copy up to date while the app is in the background. iOS decides when it runs.").paNote()
         }
         .paRow()
         if PolicyRules.exportAllowed(model.state.policies) {
@@ -757,7 +752,7 @@ private struct VaultOptionsPage: View {
                 }
                 .accessibilityIdentifier("settings.export")
             } footer: {
-                Text("Save a copy of your items as a file, encrypted or not.")
+                Text("Save a copy of your items as a file, encrypted or not.").paNote()
             }
             .paRow()
         } else {
@@ -765,11 +760,11 @@ private struct VaultOptionsPage: View {
                 Label { Text("Export vault").foregroundStyle(Color.paMuted) } icon: { Image(systemName: "square.and.arrow.up").foregroundStyle(Color.paMuted) }
                     .accessibilityIdentifier("settings.exportOff")
             } footer: {
-                Text(PolicyRules.exportDisabledFooter)
+                Text(PolicyRules.exportDisabledFooter).paNote()
             }
             .paRow()
         }
-        Section("In the web vault") {
+        TitledSection("In the web vault") {
             WebLink(title: "Vaults", help: "Create vaults and share them with others.", path: "/settings/vaults")
             WebLink(title: "Import items", help: "From another password manager or a PassAuth export.", path: "/import")
             WebLink(title: "Open web vault", help: "Everything else, in the browser.", path: "/vault")
@@ -793,14 +788,14 @@ private struct AppearancePage: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
-        } header: { Text("Theme") }
+        } header: { Text("Theme").paNote() }
         .paRow()
         Section {
             Toggle("Show website icons", isOn: Binding(get: { s.showIcons }, set: { v in update(model) { $0.showIcons = v } }))
         } footer: {
             // On, but the server's icon service is off (API 2 servers list it as a feature).
             Text("Icons are fetched by your PassAuth server, which learns the website addresses but never your vault contents."
-                 + (s.showIcons && !model.state.showSiteIcons ? " Your server doesn't offer website icons right now." : ""))
+                 + (s.showIcons && !model.state.showSiteIcons ? " Your server doesn't offer website icons right now." : "")).paNote()
         }
         .paRow()
     }
@@ -847,7 +842,7 @@ private struct AboutPage: View {
         Section {
             Link(destination: AboutLinks.help) { AboutRow(title: "Help and documentation", icon: "questionmark.circle") }
             Link(destination: AboutLinks.feedback) { AboutRow(title: "Send feedback", icon: "bubble.left") }
-        } header: { Text("Support") }
+        } header: { Text("Support").paNote() }
         .paRow()
         Section {
             Link(destination: AboutLinks.website) { AboutRow(title: "Official website", icon: "globe") }
@@ -857,7 +852,7 @@ private struct AboutPage: View {
                               text: AboutTexts.whatsNew, monospaced: false)
             } label: { AboutRow(title: "What's new", icon: "sparkles", opensBrowser: false) }
             .accessibilityIdentifier("about.whatsNew")
-        } header: { Text("Project") }
+        } header: { Text("Project").paNote() }
         .paRow()
         Section {
             Link(destination: AboutLinks.privacy) { AboutRow(title: "Privacy policy", icon: "hand.raised") }
@@ -869,8 +864,8 @@ private struct AboutPage: View {
                 AboutTextPage(title: "Third-party licenses", text: AboutTexts.thirdParty, monospaced: true)
             } label: { AboutRow(title: "Third-party licenses", icon: "doc.on.doc", opensBrowser: false) }
             .accessibilityIdentifier("about.thirdParty")
-        } header: { Text("Legal") } footer: {
-            Text(verbatim: "© \(copyrightYear()) Fahed Alhammadi")
+        } header: { Text("Legal").paNote() } footer: {
+            Text(verbatim: "© \(copyrightYear()) Fahed Alhammadi").paNote()
                 .font(.footnote)
                 .foregroundStyle(Color.paMuted)
                 .frame(maxWidth: .infinity)
@@ -981,12 +976,13 @@ private struct AboutTextPage: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: 640, alignment: .leading)
                 .padding(PA.Space.l)
+                .paPanel()
+                .padding(PA.Space.l)
                 .frame(maxWidth: .infinity)
         }
-        .background(Color.paBackground)
+        .background { PaGround() }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
     }
 }
 
@@ -1021,7 +1017,7 @@ struct DeleteAccountPage: View {
                     LabeledInput(label: "Secret Key", text: $secretKey, mono: true, autocap: .characters)
                 }
             } footer: {
-                Text("Your server checks the master password before it deletes anything.")
+                Text("Your server checks the master password before it deletes anything.").paNote()
             }
             .paRow()
         } actions: {
@@ -1030,7 +1026,6 @@ struct DeleteAccountPage: View {
         }
             .navigationTitle("Delete account")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .navigationBarBackButtonHidden(busy)
     }
 

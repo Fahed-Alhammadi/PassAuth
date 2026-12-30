@@ -4,7 +4,11 @@
  * frame has one size whatever it shows: the list scrolls and messages wrap inside it. In a low window the frame is
  * lower: the list gives way, the brand line and the footer stay.
  */
-:root { --radius-s: 8px; --radius-m: 12px; }
+:root { --radius-s: 11px; --radius-m: 16px; }
+/* Over somebody else's page: solid, without the field of colour. */
+:root { --surface: var(--solid); }
+html { background: transparent; }
+body::before { content: none; }
 html, body { margin: 0; height: 100%; background: transparent; }
 body { font-size: 15px; line-height: 1.4; }
 main { position: relative; height: 100%; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-m); overflow: hidden; }
@@ -44,5 +48,5 @@ main { position: relative; height: 100%; display: flex; flex-direction: column; 
 .menuitem { all: unset; box-sizing: border-box; display: block; width: 100%; height: 36px; padding: 0 12px; border-radius: 6px; font-size: 14px; line-height: 36px; cursor: pointer; }
 .menuitem:hover { background: var(--surface-2); }
 .menuitem:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.hint { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); margin: 0; padding: 4px 12px; border-radius: 999px; background: var(--ink); color: var(--surface); font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 120ms; }
+.hint { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); margin: 0; padding: 4px 12px; border-radius: 999px; background: var(--ink); color: var(--paper); font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 120ms; }
 .hint.show { opacity: 1; }

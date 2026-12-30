@@ -10,7 +10,7 @@ struct PassAuthApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .tint(Color.paAccent)
+                .tint(Color.paAccentInk)
         }
     }
 }
@@ -43,7 +43,7 @@ struct RootView: View {
     var body: some View {
         let state = model.state
         ZStack {
-            Color.paBackground.ignoresSafeArea()
+            PaGround()
             if !state.loaded {
                 ProgressView()
             } else {
@@ -151,7 +151,7 @@ struct RootView: View {
 struct PrivacyCover: View {
     var body: some View {
         ZStack {
-            Color.paBackground.ignoresSafeArea()
+            PaGround()
             VStack(spacing: 14) {
                 LogoMark(height: 72)
                 Wordmark(size: 24)

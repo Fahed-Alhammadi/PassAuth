@@ -349,6 +349,22 @@ pub async fn upsert(
     Ok(())
 }
 
+/// Keep the secret of an authenticator being set up, in place of an earlier setup's. False,
+/// with nothing changed, when an authenticator is on.
+pub async fn begin_totp(conn: &mut AnyConnection, user_id: &str, data: &str) -> ApiResult<bool> {
+    let done = sqlx::query(
+        "INSERT INTO two_factor (user_id, provider, data, enabled, last_used) VALUES ($1, $2, $3, 0, 0)
+         ON CONFLICT (user_id, provider) DO UPDATE SET data = excluded.data, last_used = 0
+         WHERE two_factor.enabled = 0",
+    )
+    .bind(user_id)
+    .bind(TOTP)
+    .bind(data)
+    .execute(&mut *conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// Seconds left while two-step sign-in is paused for this account after wrong codes.
 pub async fn lockout_left(db: &Db, user_id: &str) -> ApiResult<Option<u64>> {
     let until: Option<i64> =

@@ -266,10 +266,10 @@ struct AttachmentsSection: View {
             }
             ErrorText(text: error)
         } header: {
-            Text(files.isEmpty ? "Attachments" : "Attachments (\(files.count))")
+            Text(files.isEmpty ? "Attachments" : "Attachments (\(files.count))").paNote()
         } footer: {
             if canAttach && files.isEmpty && uploads.isEmpty {
-                Text("Add scans, documents or keys. Each file is encrypted on this device before it's uploaded\(config?.limitMb.map { ", up to \($0) MB each" } ?? "").")
+                Text("Add scans, documents or keys. Each file is encrypted on this device before it's uploaded\(config?.limitMb.map { ", up to \($0) MB each" } ?? "").").paNote()
             }
         }
         .paRow()

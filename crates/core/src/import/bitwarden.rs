@@ -330,7 +330,14 @@ fn identity(i: &Value) -> Identity {
 
 fn decrypt_protected(v: &Value, password: &str) -> Result<String> {
     let salt = s(&v["salt"]);
-    let iterations = v["kdfIterations"].as_u64().unwrap_or(0) as u32;
+    // A number too large for the range checks below becomes 0, which they refuse.
+    let number = |key: &str| {
+        v[key]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0)
+    };
+    let iterations = number("kdfIterations");
     let mut key = [0u8; 32];
     match v["kdfType"].as_i64() {
         Some(0) => {
@@ -345,8 +352,8 @@ fn decrypt_protected(v: &Value, password: &str) -> Result<String> {
             );
         }
         Some(1) => {
-            let memory = v["kdfMemory"].as_u64().unwrap_or(0) as u32;
-            let parallelism = v["kdfParallelism"].as_u64().unwrap_or(0) as u32;
+            let memory = number("kdfMemory");
+            let parallelism = number("kdfParallelism");
             if !(2..=10).contains(&iterations)
                 || !(16..=1024).contains(&memory)
                 || !(1..=16).contains(&parallelism)
@@ -626,5 +633,20 @@ mod tests {
         let r = parse_json(&json, None).unwrap();
         assert_eq!(r.items.len(), 2);
         assert!(r.items.iter().all(|i| i.folder == Some("é".repeat(500))));
+    }
+
+    /// A number that only fits after losing its top half isn't taken for a small one.
+    #[test]
+    fn oversized_kdf_numbers_are_refused() {
+        const WRAP: u64 = 1 << 32;
+        for kdf in [
+            serde_json::json!({ "kdfType": 0, "kdfIterations": WRAP + 5_000 }),
+            serde_json::json!({ "kdfType": 1, "kdfIterations": WRAP + 3, "kdfMemory": 64, "kdfParallelism": 1 }),
+            serde_json::json!({ "kdfType": 1, "kdfIterations": 3, "kdfMemory": WRAP + 64, "kdfParallelism": 1 }),
+            serde_json::json!({ "kdfType": 1, "kdfIterations": 3, "kdfMemory": 64, "kdfParallelism": WRAP + 1 }),
+        ] {
+            let e = decrypt_protected(&kdf, "pw").unwrap_err();
+            assert!(e.to_string().contains("out-of-range"), "{e}");
+        }
     }
 }

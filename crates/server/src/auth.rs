@@ -28,6 +28,7 @@ use crate::db::{now, now_ms};
 use crate::email_change::{self, former_owner, sign_in_email};
 use crate::error::{ApiError, ApiResult, code};
 use crate::events::Event;
+use crate::invites::{self, Entry};
 use crate::mail::Email;
 use crate::passkeys;
 use crate::policies;
@@ -354,6 +355,9 @@ pub(crate) fn limit_account(state: &AppState, key: String, n: u32, window: i64) 
 /// or not, the same way, and no flood of other emails resets it.
 pub const LOGIN_PER_EMAIL: u32 = 100;
 pub const LOGIN_PER_EMAIL_WINDOW: i64 = 300;
+/// Confirmation emails anyone may ask for again per address and hour, from every address
+/// together.
+pub const RESENDS_PER_EMAIL: u32 = 5;
 
 // ---------------------------------------------------------------- prelogin
 
@@ -431,10 +435,33 @@ fn fake_prelogin(state: &AppState, email: &str) -> Prelogin {
 
 // ------------------------------------------------------------ registration
 
+#[derive(Deserialize)]
+struct RegisterInit {
+    email: String,
+    /// The token of the invitation link (`invite=`), when the visitor came with one. Apps
+    /// from before it don't send it.
+    #[serde(default)]
+    invite_token: Option<String>,
+}
+
+/// Whether `email` (normalized) can be the address of a new account: one `@` with text on
+/// both sides, and nothing invisible or blank that could make it pass for another address
+/// or break the lines of an email. Unlike a changed address (`is_statement_email`) it may
+/// have letters outside ASCII.
+pub(crate) fn is_email(email: &str) -> bool {
+    email.len() <= 254
+        && !email
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || is_format(c))
+        && email
+            .split_once('@')
+            .is_some_and(|(l, d)| !l.is_empty() && !d.is_empty() && !d.contains('@'))
+}
+
 async fn register_init(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(b): Json<EmailBody>,
+    Json(b): Json<RegisterInit>,
 ) -> ApiResult<Json<Value>> {
     limit(
         &state,
@@ -443,38 +470,26 @@ async fn register_init(
         3600,
     )?;
     let email = normalize_email(&b.email);
-    if !email.contains('@') || email.len() > 254 {
+    if !is_email(&email) {
         return Err(ApiError::bad("invalid email address"));
     }
-    let invited: bool = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM invites WHERE email = $1 AND expires_at > $2",
-    )
-    .bind(&email)
-    .bind(now())
-    .fetch_one(&state.db)
-    .await?
-        > 0;
-    let permitted = state
-        .signups
-        .read()
-        .expect("signup policy lock")
-        .permits(&email);
-    if !invited && !permitted {
-        return Err(ApiError::coded(
-            StatusCode::FORBIDDEN,
-            code::SIGNUPS_CLOSED,
-            "registration is closed on this server",
-        ));
-    }
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = $1")
-        .bind(&email)
-        .fetch_one(&state.db)
-        .await?;
-    let reserved = {
+    let token = b.invite_token.as_deref();
+    let taken = {
         let mut conn = state.db.acquire().await?;
-        former_owner(&mut conn, &email).await?.is_some()
+        invites::may_register(&mut conn, &state, &email, token).await?;
+        let there: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = $1")
+            .bind(&email)
+            .fetch_one(&mut *conn)
+            .await?;
+        // The invited person, with the link, may take the place of an account made without it.
+        (there > 0
+            && !(invites::unproven_account(&mut conn, &email)
+                .await?
+                .is_some()
+                && invites::opened(&mut conn, &email, token).await?))
+            || former_owner(&mut conn, &email).await?.is_some()
     };
-    if exists > 0 || reserved {
+    if taken {
         return Err(email_change::taken());
     }
     let account_id = uuid::Uuid::new_v4().to_string();
@@ -482,6 +497,7 @@ async fn register_init(
         PendingRegistration {
             email,
             account_id: account_id.clone(),
+            invite_token: b.invite_token,
         },
         15 * 60,
     );
@@ -532,6 +548,29 @@ struct RegisterFinish {
     vault: NewVault,
 }
 
+/// "Name (email)" for an email to someone else, or the email alone. The name is that
+/// person's own text: one short line, nothing to dress up as.
+pub(crate) fn person(name: &str, email: &str) -> String {
+    let (name, email) = (display_text(name, 64), display_text(email, 254));
+    if name.is_empty() {
+        email
+    } else {
+        format!("{name} ({email})")
+    }
+}
+
+/// Take the account's row for the rest of the transaction, its first write. PostgreSQL runs
+/// requests of one account side by side: what depends on its other two-step methods or
+/// security keys then sees them as the request before left them. (An update, so SQLite
+/// never has to upgrade a read transaction.)
+pub(crate) async fn lock_account(conn: &mut sqlx::AnyConnection, user_id: &str) -> ApiResult<()> {
+    sqlx::query("UPDATE users SET updated_at = updated_at WHERE id = $1")
+        .bind(user_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// A person's name as stored: trimmed, at most 100 characters (not bytes: letters
 /// outside the Latin alphabet take two or more).
 pub(crate) fn account_name(name: &str) -> ApiResult<&str> {
@@ -562,7 +601,10 @@ async fn register_finish(
     let record = b64(&ServerRegistration::<Suite>::finish(upload).serialize());
     let t = now();
     let verified = !state.mailer.enabled();
+    let token = pending.invite_token.as_deref();
     let mut tx = state.db.begin().await?;
+    invites::hold(&mut tx, &pending.email).await?;
+    let replaced = invites::replace_unproven(&mut tx, &state, &pending.email, token).await?;
     sqlx::query(
         "INSERT INTO users (id, email, name, email_verified, disabled, opaque_record, bundle, public_key, revision, created_at, updated_at)
          VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8, $9, $9)",
@@ -592,8 +634,17 @@ async fn register_finish(
     if former_owner(&mut tx, &pending.email).await?.is_some() {
         return Err(email_change::taken());
     }
+    // Up to 15 minutes after the first request: the invitation may be gone, or sign-ups closed.
+    let entry = invites::may_register(&mut tx, &state, &pending.email, token).await?;
+    let unproven = i64::from(entry == Entry::Unproven);
     crate::vault::insert_vault(&mut tx, &pending.account_id, &b.vault, "owner", "account").await?;
-    sqlx::query("DELETE FROM invites WHERE email = $1")
+    let stmt = if entry == Entry::Unproven {
+        // The invitation stays for whoever it was sent to.
+        "UPDATE users SET invite_unproven = 1 WHERE email = $1"
+    } else {
+        "DELETE FROM invites WHERE email = $1"
+    };
+    sqlx::query(stmt)
         .bind(&pending.email)
         .execute(&mut *tx)
         .await?;
@@ -609,13 +660,16 @@ async fn register_finish(
             .await?;
     }
     tx.commit().await?;
+    if let Some(replaced) = replaced {
+        replaced.settle(&state).await;
+    }
 
     if !verified {
         send_verification(&state, &pending.account_id, &pending.email).await?;
     }
     tracing::info!(user = %pending.account_id, "account registered");
     // Only when the sign-in would be refused: otherwise the apps open the new vault at once.
-    let required = state.must_confirm_email(verified as i64);
+    let required = state.must_confirm_email(verified as i64, unproven);
     Ok(Json(
         json!({ "user_id": pending.account_id, "email_verification_required": required }),
     ))
@@ -646,24 +700,32 @@ pub(crate) async fn verification_email(state: &AppState, user_id: &str) -> ApiRe
     Ok(Email {
         subject: "Verify your PassAuth email".into(),
         heading: "Confirm your email address".into(),
-        body: "Welcome to PassAuth! Confirm this address to finish setting up your account. The link expires in 48 hours.".into(),
+        body: "Welcome to PassAuth! Confirm this address to finish setting up your account. The link expires in 48 hours.\nIf you didn't create this account, don't confirm it.".into(),
         action: Some(("Verify email".into(), format!("{}/verify-email?token={token}", state.config.domain))),
         code: None,
     })
 }
 
 /// Mark the account's address confirmed inside the caller's transaction; its
-/// confirmation links stop working. Returns the new sync revision for
-/// `notify_sync` (`/sync` reports `email_verified`).
+/// confirmation links stop working, and an invitation for the address is used up. Returns
+/// the new sync revision for `notify_sync` (`/sync` reports `email_verified`); `None` when
+/// the account is gone.
 pub(crate) async fn confirm_email(
     tx: &mut sqlx::AnyConnection,
     user_id: &str,
 ) -> ApiResult<Option<i64>> {
-    sqlx::query("UPDATE users SET email_verified = 1, updated_at = $1 WHERE id = $2")
-        .bind(now())
+    // The invitation first, as in `register_finish`, or the two could wait for each other.
+    sqlx::query("DELETE FROM invites WHERE email = (SELECT email FROM users WHERE id = $1)")
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query(
+        "UPDATE users SET email_verified = 1, invite_unproven = 0, updated_at = $1 WHERE id = $2",
+    )
+    .bind(now())
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'verify'")
         .bind(user_id)
         .execute(&mut *tx)
@@ -690,11 +752,12 @@ async fn verify_email(
     let user_id = user_id.ok_or(ApiError::expired("invalid or expired link"))?;
     let mut tx = state.db.begin().await?;
     // `/sync` reports `email_verified`: signed-in devices pick the change up.
-    let revision = confirm_email(&mut tx, &user_id).await?;
+    let Some(revision) = confirm_email(&mut tx, &user_id).await? else {
+        // Deleted or replaced (`invites.rs`) since the read above.
+        return Err(ApiError::expired("invalid or expired link"));
+    };
     tx.commit().await?;
-    if let Some(revision) = revision {
-        state.notify_sync(vec![(user_id, SyncNotice::new(revision, None))]);
-    }
+    state.notify_sync(vec![(user_id, SyncNotice::new(revision, None))]);
     Ok(Json(json!({ "verified": true })))
 }
 
@@ -710,6 +773,9 @@ async fn resend_verification(
         3600,
     )?;
     let email = normalize_email(&b.email);
+    // Whether or not it has an account, so the answer doesn't tell. The link sent last keeps
+    // working, so nobody can keep someone from confirming their address either.
+    state.limiter.resend_email.limit(&email)?;
     let row: Option<(String, i64)> =
         sqlx::query_as("SELECT id, email_verified FROM users WHERE email = $1")
             .bind(&email)
@@ -934,8 +1000,8 @@ async fn login_finish(
         return Ok(Json(json!({ "reauth_token": token })));
     }
 
-    let (disabled, verified): (i64, i64) =
-        sqlx::query_as("SELECT disabled, email_verified FROM users WHERE id = $1")
+    let (disabled, verified, unproven): (i64, i64, i64) =
+        sqlx::query_as("SELECT disabled, email_verified, invite_unproven FROM users WHERE id = $1")
             .bind(&user_id)
             .fetch_one(&state.db)
             .await?;
@@ -947,7 +1013,7 @@ async fn login_finish(
             "this account is disabled",
         ));
     }
-    if state.must_confirm_email(verified) {
+    if state.must_confirm_email(verified, unproven) {
         failed(&state, &headers, &user_id, "email_not_verified");
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,

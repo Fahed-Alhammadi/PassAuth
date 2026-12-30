@@ -70,7 +70,7 @@ struct SendsPage: View {
                     }
                     .paRow()
                 } else {
-                    Section("Your Sends") {
+                    TitledSection("Your Sends") {
                         ForEach(sends) { s in
                             Button { acting = s } label: { SendRow(send: s, name: names[s.id] ?? nil) }
                                 .accessibilityIdentifier("send.row")
@@ -99,7 +99,6 @@ struct SendsPage: View {
         .paList()
         .navigationTitle("Send")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .toolbar {
             // Always shown; off while the server has Send turned off (the notice above says why).
             ToolbarItem(placement: .topBarTrailing) {
@@ -279,7 +278,6 @@ private struct SendEditor: View {
             }
             .navigationTitle(isNew ? "New Send" : "Edit Send")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { if changed { confirmDiscard = true } else { dismiss() } }
@@ -308,7 +306,7 @@ private struct SendEditor: View {
                 LabeledInput(label: "Name", text: $name, identifier: "send.name")
                     .onChange(of: name) { _, v in if v.count > SendRules.nameMax { name = String(v.prefix(SendRules.nameMax)) } }
             } footer: {
-                Text("Shown to the people who open it, after any password.")
+                Text("Shown to the people who open it, after any password.").paNote()
             }
             .paRow()
             Section {
@@ -320,7 +318,7 @@ private struct SendEditor: View {
                     .accessibilityLabel("Text")
                     .accessibilityIdentifier("send.text")
             } header: {
-                Text("Text")
+                Text("Text").paNote()
             } footer: {
                 let bytes = SendRules.utf8Length(text)
                 if bytes * 10 > maxText * 8 {
@@ -341,7 +339,7 @@ private struct SendEditor: View {
                     SecretInput(label: send?.hasPassword == true ? "New password" : "Password (optional)", text: $password, mono: false, content: .newPassword, identifier: "send.password")
                 }
             } footer: {
-                Text("People need it, as well as the link, to open the Send. Tell it to them another way than the link.")
+                Text("People need it, as well as the link, to open the Send. Tell it to them another way than the link.").paNote()
             }
             .paRow()
             Section {
@@ -364,14 +362,14 @@ private struct SendEditor: View {
                 }
                 LabeledInput(label: "Maximum views (optional)", text: $views, keyboard: .numberPad, identifier: "send.views")
             } footer: {
-                Text("A Send is deleted on its date. An expired or used-up link stops working before that.")
+                Text("A Send is deleted on its date. An expired or used-up link stops working before that.").paNote()
             }
             .paRow()
             Section {
                 Toggle("Hide my email address", isOn: $hideEmail)
                 if !isNew { Toggle("Turn off the link", isOn: $disabled) }
             } footer: {
-                Text("People who open it see your email address unless you hide it.")
+                Text("People who open it see your email address unless you hide it.").paNote()
             }
             .paRow()
         } actions: {
@@ -504,7 +502,7 @@ private struct SendCreatedSheet: View {
                         .accessibilityIdentifier("send.link")
                     Button(show ? "Hide the key" : "Show the key") { show.toggle() }
                 } footer: {
-                    Text("Anyone with this link can open the Send. Share it only with the people it's for.")
+                    Text("Anyone with this link can open the Send. Share it only with the people it's for.").paNote()
                 }
                 .paRow()
             } actions: {
@@ -517,7 +515,6 @@ private struct SendCreatedSheet: View {
             }
             .navigationTitle("Send")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
         }
     }
 }
@@ -558,7 +555,6 @@ private struct DeleteSendSheet: View {
             }
             .navigationTitle("Delete Send")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) } }
         }
         .presentationDetents([.medium, .large])

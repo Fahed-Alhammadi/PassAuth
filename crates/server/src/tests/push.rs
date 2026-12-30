@@ -523,3 +523,35 @@ async fn the_admin_switch_and_relay_address() {
         Some(relay.url.as_str())
     );
 }
+
+/// The admin shortened `session_days`: a session past it gets no more notifications, though
+/// its refresh token hasn't expired.
+#[tokio::test]
+async fn sessions_past_a_shortened_lifetime_get_no_notifications() {
+    let relay = FakeRelay::start().await;
+    let (app, state) = app_with_relay(&relay).await;
+    let (email, pw) = ("push-old@example.com", "pw-push-old");
+    register(&app, email, pw).await;
+    for n in [1, 2] {
+        let (_, l) = login(&app, email, pw, &format!("phone-{n}")).await;
+        let t = l["access_token"].as_str().unwrap();
+        let (s, v) = put_push(&app, t, registration(&device_token(n))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        if n == 1 {
+            sqlx::query("UPDATE sessions SET created_at = created_at - 31 * 86400")
+                .execute(&state.db)
+                .await
+                .unwrap();
+        }
+    }
+    ask(&app, email).await;
+    relay.wait_for(2).await;
+    state.numbers.set(crate::settings::Num::SessionDays, 30);
+    relay.received.lock().unwrap().clear();
+    ask(&app, email).await;
+    relay.wait_for(1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let received = relay.received.lock().unwrap();
+    let to: Vec<_> = received.iter().map(|r| r.2["token"].clone()).collect();
+    assert_eq!(to, [json!(device_token(2).to_lowercase())]);
+}

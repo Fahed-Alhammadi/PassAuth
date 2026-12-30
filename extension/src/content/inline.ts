@@ -254,7 +254,7 @@ async function openMenu(focus: boolean) {
     const nonce = await callContent("page:inlineOpen", openRequest(target, kind)).catch(() => null);
     if (typeof nonce !== "string" || field !== target || menu || (!focus && typingInto(target))) return;
     const { el, shadow } = shadowHost(
-      `iframe { border: 0; width: 100%; height: 100%; display: block; border-radius: 12px; color-scheme: normal;
+      `iframe { border: 0; width: 100%; height: 100%; display: block; border-radius: 16px; color-scheme: normal;
                 box-shadow: ${panelShadow}; background: transparent; }`,
     );
     const iframe = document.createElement("iframe");

@@ -25,11 +25,12 @@ import "./inline.css";
 import { cardSvg, keySvg, logoSvg, moreSvg, personSvg, plusSvg } from "../content/brand";
 import { againHint, clickGate, inputKind } from "../content/guard";
 import { onFocusRequest, receiveNonce, reportTouch } from "../shared/dom/frame-channel";
+import { codeOf, EXPIRED, NOT_ALLOWED } from "../shared/errors";
 import { callInline, type InlineFrameApi } from "../shared/protocol";
 import type { InlineItems, InlineKind, ItemSummary } from "../shared/types";
 import { siteIcon } from "./site-icon";
 
-/** Set once the content script that placed this frame has handed it over (frame-channel.ts). */
+/** Set once the content script that placed this frame has handed it over and the worker knew it (frame-channel.ts). */
 let nonce = "";
 let data: InlineItems | null = null;
 /** The content script asked for the focus (↓ in the field) before the rows were there. */
@@ -289,7 +290,7 @@ function focusFirst() {
 
 // The content script gave this frame the focus (↓ or Alt+↓ in the field), asking with the nonce: keys count from now
 // until the frame loses the focus.
-onFocusRequest(
+const focusAsked = onFocusRequest(
   () => nonce,
   () => {
     gate.armKeys();
@@ -363,9 +364,23 @@ document.addEventListener("keydown", (e) => {
 
 // Only as a frame inside a page (where the content script put it); nothing is asked before the nonce arrives.
 if (window.top !== window) {
-  void receiveNonce().then((n) => {
+  const mine = (n: string) => {
     nonce = n;
     if (touchPending) sendTouch();
-    return callInline("inline:items", { nonce }).then(render, showError);
+    focusAsked();
+  };
+  receiveNonce(async (n) => {
+    try {
+      const items = await callInline("inline:items", { nonce: n });
+      mine(n);
+      render(items);
+    } catch (e) {
+      const unknown = codeOf(e) === EXPIRED || codeOf(e) === NOT_ALLOWED;
+      if (!unknown) mine(n);
+      showError(e);
+      // The menu closed meanwhile, or the website made this nonce up: the real one may still come.
+      return !unknown;
+    }
+    return true;
   });
 }

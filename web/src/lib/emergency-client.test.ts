@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readGrant, readRoster, rosterJson, sha256b64, type Roster, type RosterEntry } from "./emergency";
+import { adoptOldRosters } from "./roster-memory";
 
 type Json = Record<string, unknown>;
 
@@ -176,8 +177,10 @@ const entry = async (id: string, name?: string, grantorKey = `gk:${id}:100`): Pr
   ...(name ? { email: `${id}@example.com`, name } : {}),
 });
 
+const store = new Map<string, string>();
 beforeEach(() => {
-  const store = new Map<string, string>();
+  store.clear();
+  vi.stubGlobal("location", new URL("https://vault.example.test/"));
   vi.stubGlobal("localStorage", {
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => void store.set(k, v),
@@ -453,5 +456,66 @@ describe("the roster, between the app and the server", () => {
     const state = await rosterState();
     expect(state.problem).toBeNull();
     expect([state.confirmAgain.has("g1"), state.removed.has("g0"), state.confirmAgain.has("g0")]).toEqual([true, true, false]);
+  });
+});
+
+describe("the newest list this device saw", () => {
+  const SEEN = "pa.emergency-roster.https://vault.example.test|me";
+  const COPY = "pa.emergency-roster-copy.https://vault.example.test|me";
+  const serve = (version: number) => {
+    h.server.roster = sealRoster({ version, accesses: [] });
+    h.server.rosterSeq = version;
+  };
+
+  it("is kept per server and account", async () => {
+    serve(3);
+    expect((await rosterState()).problem).toBeNull();
+    expect([...store.keys()].sort()).toEqual([COPY, SEEN]);
+    expect(store.get(SEEN)).toBe("3");
+    serve(2);
+    expect((await rosterState()).problem).toBe("older");
+    // Another server's account with the same id starts from nothing.
+    vi.stubGlobal("location", new URL("https://other.example.test/"));
+    expect((await rosterState()).problem).toBeNull();
+  });
+
+  it("takes over what was remembered without the server, and never goes down", async () => {
+    store.set("pa.roster.me", "5");
+    store.set("pa.roster-trusted.me", "R:old");
+    serve(4);
+    expect((await rosterState()).problem).toBe("older");
+    expect(Object.fromEntries(store)).toEqual({ [SEEN]: "5", [COPY]: "R:old" });
+    // An older app in another tab wrote its own again: the higher one counts.
+    store.set("pa.roster.me", "2");
+    expect((await rosterState()).problem).toBe("older");
+    expect(Object.fromEntries(store)).toEqual({ [SEEN]: "5", [COPY]: "R:old" });
+  });
+
+  it("still counts what can't be stored under the new name", async () => {
+    store.set("pa.roster.me", "5");
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: () => {
+        throw new Error("full");
+      },
+      removeItem: (k: string) => void store.delete(k),
+    });
+    serve(4);
+    expect((await rosterState()).problem).toBe("older");
+    expect(store.get("pa.roster.me")).toBe("5");
+  });
+
+  it("the desktop app takes over every account's before it leaves the server", () => {
+    store.set("pa.roster.me", "5");
+    store.set("pa.roster.you", "7");
+    store.set("pa.roster-trusted.you", "R:you");
+    store.set("pa.theme", "dark");
+    adoptOldRosters("https://vault.example.test", [...store.keys()]);
+    expect(Object.fromEntries(store)).toEqual({
+      [SEEN]: "5",
+      "pa.emergency-roster.https://vault.example.test|you": "7",
+      "pa.emergency-roster-copy.https://vault.example.test|you": "R:you",
+      "pa.theme": "dark",
+    });
   });
 });

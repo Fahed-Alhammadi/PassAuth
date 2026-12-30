@@ -33,6 +33,11 @@ await Promise.all(
       for (const i of document.images) i.loading = "eager";
       await Promise.all([document.fonts.ready, ...[...document.images].map((i) => i.decode())]);
     });
+    // The colour field stays still behind the page: make the window as tall as the page, or it ends after the first screen.
+    if (fullPage) {
+      const height = await page.evaluate(() => document.documentElement.scrollHeight);
+      await page.setViewportSize({ width: device.viewport.width, height });
+    }
     const path = join(out, `screenshots/web/${name}.png`);
     await mkdir(join(path, ".."), { recursive: true });
     await page.screenshot({ path, fullPage });

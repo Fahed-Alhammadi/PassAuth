@@ -656,6 +656,94 @@ async fn open_sockets_follow_a_two_step_policy_turned_on_later() {
     assert_eq!(msg["type"], "sync", "{msg}");
 }
 
+/// The admin shortened `session_days`: a socket of a session past it closes as signed out.
+#[tokio::test]
+async fn open_sockets_follow_a_session_lifetime_shortened_later() {
+    use crate::settings::Num;
+    let (app, state) = app_with_state().await;
+    register(&app, "ws-c@example.com", "pw-carol-123").await;
+    let old = token(&app, "ws-c@example.com", "pw-carol-123").await;
+    sqlx::query("UPDATE sessions SET created_at = created_at - 31 * 86400")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let new = token(&app, "ws-c@example.com", "pw-carol-123").await;
+    state.numbers.set(Num::WebsocketPingSeconds, 1);
+    let addr = serve(state.clone()).await;
+    let mut old = socket(addr, &old).await;
+    let mut new = socket(addr, &new).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    state.numbers.set(Num::SessionDays, 30);
+    let told = tokio::time::timeout(Duration::from_secs(5), next_message(&mut old)).await;
+    assert_eq!(told.expect("closed"), Some(json!({ "type": "logout" })));
+    assert_eq!(next_message(&mut old).await, None);
+    let open = tokio::time::timeout(Duration::from_millis(1500), next_message(&mut new)).await;
+    assert!(open.is_err(), "{open:?}");
+}
+
+/// A stranger who knows an item's id learns nothing from it: the same 404 as for none.
+#[tokio::test]
+async fn an_items_id_tells_a_stranger_nothing() {
+    let app = app().await;
+    let a = register(&app, "id-a@example.com", "pw-alice-123").await;
+    register(&app, "id-b@example.com", "pw-bobby-123").await;
+    let ta = token(&app, "id-a@example.com", "pw-alice-123").await;
+    let tb = token(&app, "id-b@example.com", "pw-bobby-123").await;
+    let (id, body) = new_item((&a.vault_id, &a.vault_key), "mine");
+    ok(&app, Method::POST, "/api/items", &ta, body).await;
+    for id in [id, uuid::Uuid::new_v4().to_string()] {
+        for (method, path) in [
+            (Method::DELETE, format!("/api/items/{id}?manifest_seq=1")),
+            (
+                Method::POST,
+                format!("/api/items/{id}/restore?manifest_seq=1"),
+            ),
+            (
+                Method::DELETE,
+                format!("/api/items/{id}/permanent?manifest_seq=1"),
+            ),
+        ] {
+            let (s, v) = call(&app, method, &path, Some(&tb), json!(null)).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{path}: {v}");
+        }
+    }
+}
+
+/// Security keys set up side by side: the limit is checked again when one is stored.
+#[tokio::test]
+async fn an_account_never_gets_more_security_keys_than_allowed() {
+    let (app, state) = app_with_state().await;
+    let (email, pw) = ("keys@example.com", "pw-keys-1234");
+    register(&app, email, pw).await;
+    let t = token(&app, email, pw).await;
+    let id = user_id(&app, &t).await;
+    let reauth = reauth_token(&app, email, pw, &t).await;
+    let headers = [("x-reauth-token", reauth.as_str())];
+    let path = "/api/account/2fa/passkey/register/start";
+    let (s, start) = call_with(&app, Method::POST, path, Some(&t), &headers, json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{start}");
+    for n in 0..crate::passkeys::MAX_PER_USER {
+        sqlx::query(
+            "INSERT INTO passkey_credentials (id, user_id, name, credential, created_at)
+             VALUES ($1, $2, 'Key', '{}', 1)",
+        )
+        .bind(n.to_string())
+        .bind(&id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    }
+    let (_, credential) = SoftKey::create(&start["options"]);
+    let body = json!({ "registration_id": start["registration_id"], "name": "Key", "credential": credential });
+    let path = "/api/account/2fa/passkey/register/finish";
+    let (s, v) = call(&app, Method::POST, path, Some(&t), body).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(
+        v["message"], "you can register at most 10 security keys",
+        "{v}"
+    );
+}
+
 /// PostgreSQL runs vault writes and Sends of one owner side by side: the owner's row
 /// is locked before the quota check, so writes at once can't each pass alone and
 /// together go over (SQLite's writers take turns anyway).

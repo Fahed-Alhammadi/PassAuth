@@ -322,7 +322,7 @@ struct DeviceLoginView: View {
                     .padding(PA.Space.l)
                     .frame(maxWidth: .infinity)
                     .background(Color.paSurface2, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous).stroke(Color.paLine))
+                    .overlay(RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous).stroke(Color.paStroke))
                     .accessibilityIdentifier("deviceLogin.phrase")
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(DeviceLogin.expiresIn(expiresAt: r.expiresAt, now: context.date.timeIntervalSince1970))
@@ -673,7 +673,7 @@ struct RegisterView: View {
                         .padding(14)
                         .frame(maxWidth: .infinity)
                         .background(Color.paSurface2, in: RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous).stroke(Color.paLine))
+                        .overlay(RoundedRectangle(cornerRadius: PA.Radius.control, style: .continuous).stroke(Color.paStroke))
                         .accessibilityIdentifier("secretKey")
                     QuietActions {
                         QuietButton(title: "Save Emergency Kit", symbol: "square.and.arrow.down") { exporting = true }

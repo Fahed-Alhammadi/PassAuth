@@ -189,15 +189,13 @@ pub fn downgrade(page: &str, url: &str, match_type: UrlMatch, default_match: Url
     let pattern = resolve_match(url, match_type, default_match) == UrlMatch::Regex;
     if pattern && (match_type == UrlMatch::Regex || !names_a_plain_host(url)) {
         let url = url.trim();
-        let page_lower = page.to_ascii_lowercase();
-        let local = ["http://localhost", "https://localhost"].iter().any(|p| {
-            page_lower
-                .strip_prefix(p)
-                .is_some_and(|rest| rest.starts_with([':', '/']))
-        });
+        // As parsed: a user name can look like a host ("http://localhost:x@evil.com").
+        let plain = match parse_page(page) {
+            Some(p) => p.scheme() == "http" && p.host_str() != Some("localhost"),
+            None => page.trim().to_ascii_lowercase().starts_with("http:"),
+        };
         let pattern = url.strip_prefix('^').unwrap_or(url);
-        return page_lower.starts_with("http:")
-            && !local
+        return plain
             && pattern
                 .get(..6)
                 .is_some_and(|s| s.eq_ignore_ascii_case("https:"));
@@ -542,10 +540,7 @@ fn pins_its_site(alt: &[Piece]) -> Result<(), &'static str> {
     let name = match name.strip_prefix('.') {
         Some(name) => name,
         None => match host[..run].last() {
-            Some(Piece {
-                node: Node::Group(alts),
-                ..
-            }) if alts.iter().all(|a| a.last().is_none_or(|p| is_lit(p, '.'))) => name.as_str(),
+            Some(_) if label_starts_after(&host[..run], true) => name.as_str(),
             _ => return Err(HOST_NOT_PINNED),
         },
     };
@@ -553,6 +548,22 @@ fn pins_its_site(alt: &[Piece]) -> Result<(), &'static str> {
         return Err(HOST_NOT_PINNED);
     }
     Ok(())
+}
+
+/// Does a label start right after these pieces, whatever they match, when one starts before
+/// them (`at`)? Yes after a dot, or after a group that ends with one; what may match nothing
+/// changes nothing (`[a-z]+(?:\.)?example.com` also matches `evilexample.com`). One pass: a
+/// shared login's pattern may have many such parts.
+fn label_starts_after(pieces: &[Piece], mut at: bool) -> bool {
+    for p in pieces {
+        let after = match &p.node {
+            Node::Lit('.') => true,
+            Node::Group(alts) => alts.iter().all(|a| label_starts_after(a, at)),
+            _ => false,
+        };
+        at = after && (p.repeat != Some(true) || at);
+    }
+    at
 }
 
 /// `http` and an optional `s` (`s`, `s?`, `(s)?`, `(?:s)?`); what follows it.
@@ -1179,5 +1190,71 @@ mod tests {
         assert_eq!(r("https://bank.com", Exact, Regex), Exact);
         assert_eq!(r("https://bank.com", Never, Regex), Never);
         assert_eq!(r("androidapp://com.bank", Default, Regex), Domain);
+    }
+
+    /// Outside review M3: a user name that looks like this computer isn't the host.
+    #[test]
+    fn a_page_posing_as_localhost_is_no_local_page() {
+        for page in [
+            "http://localhost:x@attacker.com/https://bank.com",
+            "http://localhost:80@attacker.com/",
+        ] {
+            assert!(downgrade(page, r"^https://.*bank\.com", Regex), "{page}");
+        }
+        for page in [
+            "http://localhost/",
+            "http://localhost:8080/a",
+            "HTTP://LOCALHOST:1/",
+        ] {
+            assert!(!downgrade(page, r"^https://bank\.com", Regex), "{page}");
+        }
+    }
+
+    /// Outside review M4: a dot that may be missing doesn't start a label.
+    #[test]
+    fn an_optional_dot_does_not_pin_the_site() {
+        for loose in [
+            r"^https://[a-z]+(?:\.)?example\.com/",
+            r"^https://[a-z]+(?:\.|)example\.com/",
+            r"^https://[a-z]+(?:[a-z]+\.)?example\.com/",
+            r"^https://[a-z]+(?:\.)*example\.com/",
+        ] {
+            assert!(regex_warning(loose).is_some(), "{loose}");
+        }
+        for pinned in [
+            r"^https://(?:[a-z]+\.)?example\.com/",
+            r"^https://(?:[a-z]+\.)*example\.com/",
+            r"^https://(?:www\.|)example\.com/",
+            r"^https://[a-z]+(?:\.)example\.com/",
+            r"^https://[a-z]+\.(?:[a-z]+\.)?example\.com/",
+            r"^https://(?:[a-z]+\.)?(?:[a-z]+\.)?example\.com/",
+        ] {
+            assert_eq!(regex_warning(pinned), None, "{pinned}");
+        }
+    }
+
+    /// Review of M4: the answer comes at once, whatever a shared login's pattern looks like.
+    #[test]
+    fn a_pattern_of_many_empty_groups_is_answered_at_once() {
+        for part in ["()?", "(|)", "(?:a\\.)?", "(?:a\\.|)"] {
+            let pattern = format!("^https://{}example\\.com/", part.repeat(40));
+            let start = std::time::Instant::now();
+            assert_eq!(regex_warning(&pattern), None, "{part}");
+            assert!(start.elapsed().as_millis() < 200, "{part}");
+        }
+        assert!(regex_warning(r"^https://[a-z]+\.?example\.com/").is_some());
+        assert_eq!(
+            regex_warning(r"^https://(?:(?:www\.))(?:x\.)?example\.com/"),
+            None
+        );
+    }
+
+    /// Review of M3: the page is judged as it is parsed, not by its raw text.
+    #[test]
+    fn a_page_with_space_around_it_is_judged_the_same() {
+        assert!(downgrade(" http://evil.example/", r"^https://.*", Regex));
+        assert!(!downgrade(" https://bank.com/", r"^https://.*", Regex));
+        assert!(!downgrade("http://localhost", r"^https://.*", Regex));
+        assert!(downgrade("http://127.0.0.1/", r"^https://.*", Regex));
     }
 }

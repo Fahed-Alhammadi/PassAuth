@@ -109,7 +109,6 @@ struct EmergencyPage: View {
         .paList()
         .navigationTitle("Emergency access")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .task { await load() }
         // A request that arrives, or is answered on another device, while the page is open.
         .onChange(of: model.repo.emergencyRequests) { _, n in
@@ -218,7 +217,7 @@ struct EmergencyPage: View {
                         .accessibilityIdentifier("emergency.rotate")
                 }
             } footer: {
-                Text("Every item in those vaults is encrypted again with a new key. Earlier versions kept of their items are deleted.")
+                Text("Every item in those vaults is encrypted again with a new key. Earlier versions kept of their items are deleted.").paNote()
             }
             .paRow()
         }
@@ -238,7 +237,7 @@ struct EmergencyPage: View {
                 .disabled(!(enabled && config?.keys == true))
                 .accessibilityIdentifier("emergency.add")
         } header: {
-            Text("Your trusted contacts")
+            Text("Your trusted contacts").paNote()
         }
         .paRow()
     }
@@ -290,9 +289,9 @@ struct EmergencyPage: View {
                 FingerprintRow(label: "Your key fingerprint", fingerprint: fp)
             }
         } header: {
-            Text("People who trust you")
+            Text("People who trust you").paNote()
         } footer: {
-            Text("Someone who names you checks this fingerprint with you before confirming you. Read it to them in person or on a call.")
+            Text("Someone who names you checks this fingerprint with you before confirming you. Read it to them in person or on a call.").paNote()
         }
         .paRow()
     }
@@ -470,7 +469,6 @@ private struct EmergencySheet: View {
             }
             .navigationTitle("Emergency access")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) } }
         }
         .interactiveDismissDisabled(busy || !password.isEmpty)
@@ -498,7 +496,7 @@ private struct EmergencySheet: View {
                 }
                 .accessibilityIdentifier("emergency.days")
             } footer: {
-                Text("They need an account on this server. They accept, then you confirm them by checking their fingerprint together.")
+                Text("They need an account on this server. They accept, then you confirm them by checking their fingerprint together.").paNote()
             }
             .paRow()
             Section { Notice(text: Emergency.confirmMeaning("your contact")) }.promptPlainRow()
@@ -514,8 +512,7 @@ private struct EmergencySheet: View {
                     .foregroundStyle(Color.paInk).fixedSize(horizontal: false, vertical: true)
             }
             .paRow()
-            if !again { Section { Notice(text: Emergency.confirmMeaning(who, v1Exposed: g.v1Exposed), kind: .error) }.promptPlainRow() }
-            noEmailWarning
+            // Before the warnings: on a small screen they would push it out of sight, above the button.
             Section {
                 if let fp = safeFingerprint(g.grantee.publicKey) {
                     FingerprintRow(label: "\(who)'s key fingerprint", fingerprint: fp)
@@ -523,9 +520,11 @@ private struct EmergencySheet: View {
                     WarningNote(text: "PassAuth can't show \(who)'s fingerprint, so their account can't be checked and they can't be confirmed. Remove them, then add them again.")
                 }
             } footer: {
-                Text("Ask \(who) to read you their key fingerprint, in person or on a call. PassAuth shows it under Emergency access. Confirm only if it matches exactly.")
+                Text("Ask \(who) to read you their key fingerprint, in person or on a call. PassAuth shows it under Emergency access. Confirm only if it matches exactly.").paNote()
             }
             .paRow()
+            if !again { Section { Notice(text: Emergency.confirmMeaning(who, v1Exposed: g.v1Exposed), kind: .error) }.promptPlainRow() }
+            noEmailWarning
         case .approve(let g):
             let who = Emergency.personName(g.grantee)
             header("Give \(who) access now?", g.grantee.email)
@@ -552,7 +551,7 @@ private struct EmergencySheet: View {
                 }
                 .accessibilityIdentifier("emergency.days")
             } footer: {
-                Text("From \(Emergency.minWaitDays) to \(Emergency.maxWaitDays) days.\(g.status == .requested ? " A request already waiting follows the new period, counted from when they asked." : "")")
+                Text("From \(Emergency.minWaitDays) to \(Emergency.maxWaitDays) days.\(g.status == .requested ? " A request already waiting follows the new period, counted from when they asked." : "")").paNote()
             }
             .paRow()
             if days < g.waitDays { passwordSection }
@@ -607,7 +606,7 @@ private struct EmergencySheet: View {
                     }
                 }
             } header: {
-                Text("Contacts on the server's list")
+                Text("Contacts on the server's list").paNote()
             }
             .paRow()
             passwordSection
@@ -641,7 +640,7 @@ private struct EmergencySheet: View {
                 LabeledInput(label: "Secret Key", text: $typedKey, mono: true, autocap: .characters, identifier: "emergency.secretKey")
             }
         } footer: {
-            Text("Your server checks your master password first.")
+            Text("Your server checks your master password first.").paNote()
         }
         .paRow()
     }
@@ -816,7 +815,7 @@ private struct GrantorVaultPage: View {
                 let q = query.trimmingCharacters(in: .whitespaces).lowercased()
                 ForEach(o.vaults, id: \.id) { v in
                     let items = ItemSearch.search(o.items.filter { $0.vaultId == v.id && $0.deletedAt == nil }, q, item: \.item)
-                    Section(v.name) {
+                    TitledSection(v.name) {
                         if items.isEmpty { Text(q.isEmpty ? "No items." : "No matching items.").foregroundStyle(Color.paMuted) }
                         ForEach(items) { e in
                             NavigationLink {
@@ -853,7 +852,6 @@ private struct GrantorVaultPage: View {
         .searchable(text: $query, prompt: "Search \(who)'s items")
         .navigationTitle("\(who)'s vaults")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .task { await open() }
         .onChange(of: model.repo.vault == nil) { _, locked in if locked { opened = nil } }
         .onDisappear { opened = nil }
@@ -892,14 +890,14 @@ private struct ReadOnlyItemPage: View {
             }
             .paRow()
             if let l = i.login {
-                Section("Login credentials") {
+                TitledSection("Login credentials") {
                     if !l.username.isEmpty { FieldRow(label: "Username", value: l.username) }
                     if !l.password.isEmpty { FieldRow(label: "Password", value: l.password, mono: true, secret: true) }
                     if let t = l.totp, !t.isEmpty { FieldRow(label: "Setup key", value: t, mono: true, secret: true) }
                 }
                 let urls = l.urls.filter { !$0.url.isEmpty }
                 if !urls.isEmpty {
-                    Section("Websites") {
+                    TitledSection("Websites") {
                         ForEach(Array(urls.enumerated()), id: \.offset) { n, u in
                             FieldRow(label: urls.count > 1 ? "Website \(n + 1)" : "Website", value: u.url, copyLabel: "Website", lines: 1)
                         }
@@ -907,7 +905,7 @@ private struct ReadOnlyItemPage: View {
                 }
             }
             if let c = i.card {
-                Section("Card details") {
+                TitledSection("Card details") {
                     if !c.cardholderName.isEmpty { FieldRow(label: "Cardholder name", value: c.cardholderName) }
                     if !c.number.isEmpty { FieldRow(label: "Number", value: c.number, mono: true, secret: true) }
                     if !c.expMonth.isEmpty || !c.expYear.isEmpty { FieldRow(label: "Expires", value: "\(c.expMonth)/\(c.expYear)", copyable: false) }
@@ -921,7 +919,7 @@ private struct ReadOnlyItemPage: View {
                     ("Address", [idn.address1, idn.address2, idn.city, idn.state, idn.postalCode, idn.country].filter { !$0.isEmpty }.joined(separator: ", ")),
                 ].filter { !$0.1.isEmpty }
                 if !rows.isEmpty || !idn.ssn.isEmpty || !idn.passportNumber.isEmpty {
-                    Section("Personal details") {
+                    TitledSection("Personal details") {
                         ForEach(rows, id: \.0) { FieldRow(label: $0.0, value: $0.1) }
                         if !idn.passportNumber.isEmpty { FieldRow(label: "Passport number", value: idn.passportNumber, mono: true, secret: true) }
                         if !idn.ssn.isEmpty { FieldRow(label: "National ID number", value: idn.ssn, mono: true, secret: true) }
@@ -929,13 +927,13 @@ private struct ReadOnlyItemPage: View {
                 }
             }
             if let k = i.sshKey, !k.privateKey.isEmpty || !k.publicKey.isEmpty {
-                Section("SSH key") {
+                TitledSection("SSH key") {
                     if !k.publicKey.isEmpty { FieldRow(label: "Public key", value: k.publicKey, mono: true, lines: 3) }
                     if !k.privateKey.isEmpty { FieldRow(label: "Private key", value: k.privateKey, mono: true, secret: true, lines: 4) }
                 }
             }
             if !i.fields.isEmpty {
-                Section("Custom fields") {
+                TitledSection("Custom fields") {
                     ForEach(Array(i.fields.enumerated()), id: \.offset) { _, f in
                         FieldRow(label: f.name.isEmpty ? "Field" : f.name, value: f.type == .boolean ? (f.value == "true" ? "Yes" : "No") : f.value,
                                  mono: f.type == .hidden, secret: f.type == .hidden, copyable: f.type != .boolean && !f.value.isEmpty)
@@ -943,12 +941,12 @@ private struct ReadOnlyItemPage: View {
                 }
             }
             if !i.notes.isEmpty {
-                Section("Notes") { Text(i.notes).textSelection(.enabled).foregroundStyle(Color.paInk) }
+                TitledSection("Notes") { Text(i.notes).textSelection(.enabled).foregroundStyle(Color.paInk) }
                     .paRow()
             }
             let files = AttachmentList.read(i)
             if !files.isEmpty {
-                Section("Attachments (\(files.count))") {
+                TitledSection("Attachments (\(files.count))") {
                     ForEach(files) { f in
                         FileRow(file: f, busy: downloading == f.id, view: { open(f, .view) }, share: { open(f, .share) })
                     }
@@ -961,7 +959,6 @@ private struct ReadOnlyItemPage: View {
         .paList()
         .navigationTitle("View item")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
     }
 
     private func open(_ f: Attachment, _ use: AttachmentDownloads.Use) {

@@ -896,8 +896,8 @@ async fn public_access(
         ACCESS_PER_MINUTE,
         60,
     )?;
+    let t = now();
     if let Some(expected) = &s.access_verifier {
-        let t = now();
         // While the hour's wrong passwords are used up, every password gets this answer and
         // none is compared: neither the answer nor its time tells a guesser which was right.
         if let Some(wait) = locked_for(s.wrong_passwords, s.wrong_since, t) {
@@ -911,30 +911,39 @@ async fn public_access(
         }
     }
     let mut tx = state.db.begin().await?;
-    // Still available, still the password that was checked, and a view left:
-    // all in the statement that counts the view.
-    let counted: Option<(String, String)> = sqlx::query_as(
+    // Still available, still the password that was checked, guesses left in the hour (others
+    // may have used them up since `s` was read: of many sent at once, a right one after that
+    // is worth no more than a wrong one) and a view left: all in the statement that counts
+    // the view. The name comes from it too, so it belongs to the text.
+    let counted: Option<(String, String, String)> = sqlx::query_as(
         "UPDATE sends SET views = views + 1
          WHERE id = $1 AND disabled = 0 AND delete_at > $2
            AND (expires_at IS NULL OR expires_at > $2)
            AND (max_views IS NULL OR views < max_views)
            AND COALESCE(access_verifier, '') = $3
+           AND (access_verifier IS NULL OR wrong_since <= $4 OR wrong_passwords < $5)
            AND user_id IN (SELECT id FROM users WHERE disabled = 0)
-         RETURNING data, user_id",
+         RETURNING name, data, user_id",
     )
     .bind(&id)
-    .bind(now())
+    .bind(t)
     .bind(s.access_verifier.as_deref().unwrap_or_default())
+    .bind(t - WRONG_PASSWORDS_WINDOW)
+    .bind(WRONG_PASSWORDS_PER_HOUR)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((data, owner)) = counted else {
-        return Err(ApiError::NotFound);
+    let Some((name, data, owner)) = counted else {
+        drop(tx);
+        // The same answer as for a wrong password then.
+        let used_up = open_send(&state, &id)
+            .await?
+            .filter(|s| s.access_verifier.is_some())
+            .and_then(|s| locked_for(s.wrong_passwords, s.wrong_since, t));
+        return Err(used_up.map_or(ApiError::NotFound, ApiError::TooManyRequests));
     };
     events::count_send_access(&mut tx, &owner, &id).await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({ "kind": s.kind, "name": s.name, "data": data }),
-    ))
+    Ok(Json(json!({ "kind": s.kind, "name": name, "data": data })))
 }
 
 #[cfg(test)]

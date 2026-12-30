@@ -46,7 +46,6 @@ struct SignOutQuestion: View {
             }
             .navigationTitle("Sign out")
             .navigationBarTitleDisplayMode(.inline)
-            .paNavBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }

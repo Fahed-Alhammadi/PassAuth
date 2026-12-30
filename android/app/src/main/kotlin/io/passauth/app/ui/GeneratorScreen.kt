@@ -5,7 +5,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SliderDefaults
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -38,6 +39,7 @@ import io.passauth.app.ui.components.PageColumn
 import io.passauth.app.ui.components.PrimaryButton
 import io.passauth.app.ui.components.QuietActions
 import io.passauth.app.ui.components.QuietButton
+import io.passauth.app.ui.theme.PassAuthTheme
 import io.passauth.app.ui.theme.Space
 import io.passauth.app.ui.components.AccountMenu
 import io.passauth.app.ui.components.CardSection
@@ -132,9 +134,10 @@ fun GeneratorSheet(ctx: UiCtx, close: () -> Unit, use: (String) -> Unit) {
 @Composable
 private fun GeneratorKind(ui: GeneratorUi) {
     val passphrase = ui.options.passphrase
+    val colors = SegmentedButtonDefaults.colors(inactiveContainerColor = PassAuthTheme.colors.card)
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        SegmentedButton(!passphrase, { ui.options = ui.options.copy(passphrase = false) }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Password") }
-        SegmentedButton(passphrase, { ui.options = ui.options.copy(passphrase = true) }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Passphrase") }
+        SegmentedButton(!passphrase, { ui.options = ui.options.copy(passphrase = false) }, SegmentedButtonDefaults.itemShape(0, 2), colors = colors) { Text("Password") }
+        SegmentedButton(passphrase, { ui.options = ui.options.copy(passphrase = true) }, SegmentedButtonDefaults.itemShape(1, 2), colors = colors) { Text("Passphrase") }
     }
 }
 
@@ -183,6 +186,7 @@ private fun GeneratorOptionsCard(ui: GeneratorUi) {
 @Composable
 private fun CountSlider(label: String, value: Int, range: IntRange, onChange: (Int) -> Unit) = Slider(
     value.toFloat(), { v -> v.roundToInt().let { if (it != value) onChange(it) } },
+    colors = SliderDefaults.colors(thumbColor = PassAuthTheme.colors.fill, activeTrackColor = PassAuthTheme.colors.fill),
     valueRange = range.first.toFloat()..range.last.toFloat(),
     modifier = Modifier.semantics { contentDescription = label; stateDescription = "$value" },
 )

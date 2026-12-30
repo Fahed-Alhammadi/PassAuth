@@ -4,7 +4,8 @@
 //! check off). So a full disk never takes the server down: signing in, syncing,
 //! reading and deleting go on, and SQLite keeps room to commit them. Checked
 //! before new or changed items, imports, attachments (their declared size, plus
-//! the uploads running at that moment) and Sends.
+//! the uploads running at that moment), Sends, key replacements in parts (in one request
+//! only what they add) and cached icons (kept in memory then).
 //!
 //! With PostgreSQL only the attachments folder is checked (the database's disk is
 //! the database server's). The space is measured with `statvfs` (space available

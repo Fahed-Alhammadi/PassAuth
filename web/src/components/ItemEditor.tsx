@@ -58,7 +58,7 @@ export function ItemEditor({
   totpTools?: (set: (key: string) => void) => ReactNode;
   /** One line that names the vault the item is saved in ("Saves to Family, shared with others."). Left out: nothing is shown. */
   vaultNote?: (vaultId: string) => string | null;
-  /** `initial` already holds something unsaved (a password from the generator, a code from a link). */
+  /** There is something unsaved besides the edits: in `initial` (a password from the generator, a code from a link) or in `extra`. */
   startsDirty?: boolean;
   /** Put the focus in Name when the form opens. */
   focusName?: boolean;
@@ -69,7 +69,11 @@ export function ItemEditor({
   dirtyRef.current = onDirtyChange;
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
-  useEffect(() => dirtyRef.current?.(startsDirty || item !== initial), [item, initial, startsDirty]);
+  // No vault list = editing an existing item without a vault picker: it stays in its own vault.
+  const [vaultId, setVaultId] = useState(vaults.length === 0 || vaults.some((v) => v.id === defaultVault) ? defaultVault : "");
+  const [firstVault] = useState(vaultId);
+  const dirty = startsDirty || item !== initial || vaultId !== firstVault;
+  useEffect(() => dirtyRef.current?.(dirty), [dirty]);
   useEffect(() => () => dirtyRef.current?.(false), []);
   // Every edit makes a new draft object; the first render's is `initial` itself. Only edits run this (not a new
   // `initial` from the caller), so a caller that stores the draft and re-renders can't loop.
@@ -80,8 +84,6 @@ export function ItemEditor({
   useEffect(() => {
     if (focusName) form.current?.querySelector<HTMLInputElement>("input")?.focus();
   }, []);
-  // No vault list = editing an existing item without a vault picker: it stays in its own vault.
-  const [vaultId, setVaultId] = useState(vaults.length === 0 || vaults.some((v) => v.id === defaultVault) ? defaultVault : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const writable = vaults;

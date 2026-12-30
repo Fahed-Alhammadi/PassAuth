@@ -20,10 +20,12 @@ use crate::state::{App, AppState};
 mod admin_email;
 mod attachments;
 mod busy;
+mod cut_in;
 mod device_login;
 mod email_change;
 mod emergency;
 mod hardening;
+mod invites;
 mod manifest;
 mod pin_unlock;
 mod push;
@@ -33,11 +35,15 @@ mod sign_in;
 mod signing;
 mod vault_limits;
 
-/// Undoes migrations 23 (PIN unlock), 22 (key replacements in parts), 21 (email change), 20 (refresh
+/// Undoes migrations 24 (secrets of invitations), 23 (PIN unlock), 22 (key replacements in parts), 21 (email change), 20 (refresh
 /// retries), 19 (first sign-in), 18 (push tokens), 17 (vault
 /// manifests), 16 (Send v2), 15 (profile pictures) and 14 (signed sharing), for tests that
 /// go back to an older schema.
 const UNDO_MIGRATION_14: &[&str] = &[
+    "ALTER TABLE vaults DROP COLUMN rekey_growth",
+    "ALTER TABLE users DROP COLUMN invite_unproven",
+    "ALTER TABLE invites DROP COLUMN token_hash",
+    "DELETE FROM schema_version WHERE version = 24",
     "DROP TABLE pin_unlocks",
     "DELETE FROM schema_version WHERE version = 23",
     "DROP TABLE vault_rekey_items",
@@ -1308,8 +1314,8 @@ async fn icons_serve_cached_entries() {
         bytes: png.clone().into(),
         kind: ImageKind::Png,
     };
-    state.icons.store("example.com", Some(&icon)).await;
-    state.icons.store("example.org", None).await;
+    state.icons.store(&state, "example.com", Some(&icon)).await;
+    state.icons.store(&state, "example.org", None).await;
     let app = crate::router(state);
 
     let resp = get_raw(&app, "/api/icons/Example.COM").await;
@@ -1325,6 +1331,53 @@ async fn icons_serve_cached_entries() {
     let resp = get_raw(&app, "/api/icons/example.org").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(resp.headers()["cache-control"], "public, max-age=86400");
+}
+
+/// The icon cache grows by anyone's requests: it stops at the free-disk reserve, and is
+/// cleaned up before the hour is over when much was added.
+#[tokio::test]
+async fn the_icon_cache_leaves_room_on_the_disk() {
+    use crate::icons::{EARLY_SWEEP, Icon, ImageKind};
+    let mut config = test_config().await;
+    let dir =
+        std::env::temp_dir().join(format!("passauth-icons-{}", uuid::Uuid::new_v4().simple()));
+    config.icon_cache_dir = Some(dir.display().to_string());
+    let state = App::new(config).await.unwrap();
+    let icon = Icon {
+        bytes: b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec().into(),
+        kind: ImageKind::Png,
+    };
+    state.disk.pretend_free(Some(1024 * 1024 * 1024));
+    state.icons.store(&state, "full.example", Some(&icon)).await;
+    state.icons.store(&state, "none.example", None).await;
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    // Found once, not looked for again with every request.
+    let app = crate::router(state.clone());
+    for (host, status) in [("full.example", 200), ("none.example", 404)] {
+        let resp = get_raw(&app, &format!("/api/icons/{host}")).await;
+        assert_eq!(resp.status().as_u16(), status, "{host}");
+        assert_eq!(state.limiter.key_count(crate::state::Class::Address), 0);
+    }
+    state.disk.pretend_free(Some(1 << 50));
+    state.icons.store(&state, "full.example", Some(&icon)).await;
+    assert!(dir.join("full.example").exists());
+
+    state.icons.sweep().await;
+    let old = dir.join("old.example");
+    let file = std::fs::File::create(&old).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400))
+        .unwrap();
+    state.icons.sweep().await;
+    assert!(old.exists(), "at most once an hour");
+    for i in 0..EARLY_SWEEP {
+        state
+            .icons
+            .store(&state, &format!("n{i}.example"), None)
+            .await;
+    }
+    state.icons.sweep().await;
+    assert!(!old.exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A site that can't be reached (here: its name doesn't exist) is asked again a few
@@ -1347,7 +1400,7 @@ async fn icons_of_unreachable_sites_are_forgotten_soon() {
         }
         assert!(!dir.join(host).exists(), "no miss for a day on disk");
         // Reached later: the answer replaces it.
-        state.icons.store(host, None).await;
+        state.icons.store(&state, host, None).await;
         let resp = get_raw(&app, &format!("/api/icons/{host}")).await;
         assert_eq!(resp.headers()["cache-control"], "public, max-age=86400");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2434,7 +2487,7 @@ async fn passkey_challenges_are_rate_limited() {
 
 #[tokio::test]
 async fn admin_resets_two_step_login() {
-    let app = app().await;
+    let (app, state) = app_with_state().await;
     register(&app, "lost@example.com", "pw-lost-123").await;
     let t = token(&app, "lost@example.com", "pw-lost-123").await;
     let (_, setup) = call(
@@ -2459,6 +2512,13 @@ async fn admin_resets_two_step_login() {
     assert_eq!(s, StatusCode::OK);
     let (_, l) = login(&app, "lost@example.com", "pw-lost-123", "new-phone").await;
     assert_eq!(l["two_factor_required"], true);
+    let waiting = l["two_factor_token"].as_str().unwrap().to_owned();
+    let id = user_id(&app, &t).await;
+    for purpose in ["2fa", "2fa-setup"] {
+        crate::twofactor::issue_email_code(&state.db, &id, purpose)
+            .await
+            .unwrap();
+    }
 
     let (_, users) = call(
         &app,
@@ -2496,6 +2556,12 @@ async fn admin_resets_two_step_login() {
     assert_eq!(s, StatusCode::NOT_FOUND);
 
     // Signing in now needs only the master password, and nothing is left behind.
+    assert!(state.two_factor.peek(&waiting, |_| ()).is_none());
+    let codes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM email_tokens")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(codes, 0);
     let (s, l) = login(&app, "lost@example.com", "pw-lost-123", "new-phone-2").await;
     assert_eq!(s, StatusCode::OK);
     assert!(l["access_token"].is_string(), "{l}");
@@ -3266,6 +3332,32 @@ fn rate_limiter_stays_bounded_and_floods_never_reset_target_counters() {
     }
     let wait = limiter.hit(Class::Address, "busy", 5, 60).unwrap_err();
     assert!((1..=60).contains(&wait), "{wait}");
+}
+
+/// Keys that all came within one second: a tenth goes, not all of them.
+#[test]
+fn a_full_rate_limiter_forgets_a_tenth_even_after_a_burst() {
+    use crate::state::{Class, RateLimiter};
+    let limiter = RateLimiter::default();
+    limiter.set_capacity(1000);
+    for i in 0..=1000 {
+        let _ = limiter.hit(Class::Address, &format!("burst:{i}"), 5, 60);
+    }
+    let kept = limiter.key_count(Class::Address);
+    assert!((850..=1000).contains(&kept), "{kept}");
+    // A tiny map, and many at once: never more than fits by much, and no panic.
+    limiter.set_capacity(1);
+    std::thread::scope(|s| {
+        for t in 0..8 {
+            let limiter = &limiter;
+            s.spawn(move || {
+                for i in 0..2000 {
+                    let _ = limiter.hit(Class::Address, &format!("many:{t}:{i}"), 5, 60);
+                }
+            });
+        }
+    });
+    assert!(limiter.key_count(Class::Address) <= 16);
 }
 
 #[test]
@@ -6463,7 +6555,9 @@ fn the_invitation_email_names_the_sharer_and_opens_the_vaults_page() {
         e.action.unwrap().1,
         "https://vault.example.com/settings/vaults"
     );
-    // The sharer's name can't add lines of its own.
+    // The sharer's name can't add lines of its own, nor turn the text around.
+    let e = crate::vault::invitation_email("https://v.example", "Eve\u{202e}", "e\u{202e}@x.org");
+    assert!(e.body.starts_with("Eve (e@x.org) invited"), "{}", e.body);
     let e = crate::vault::invitation_email(
         "https://v.example",
         "Eve\n\nYour account is locked",

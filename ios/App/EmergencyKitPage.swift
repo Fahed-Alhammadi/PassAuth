@@ -49,7 +49,7 @@ struct EmergencyKitPage: View {
                     .disabled(busy || password.isEmpty)
                     .accessibilityIdentifier("kit.show")
                 } footer: {
-                    Text("Your master password is checked on this device.")
+                    Text("Your master password is checked on this device.").paNote()
                 }
                 .paRow()
             }
@@ -57,7 +57,6 @@ struct EmergencyKitPage: View {
         .paList()
         .navigationTitle("Emergency Kit")
         .navigationBarTitleDisplayMode(.inline)
-        .paNavBar()
         .onAppear { left = false }
         .onDisappear {
             left = true
@@ -98,7 +97,7 @@ struct SecretKeySection: View {
     let kit: EmergencyKitPDF?
 
     var body: some View {
-        Section("Secret Key") {
+        TitledSection("Secret Key") {
             Text(secretKey)
                 .font(.body.monospaced())
                 .foregroundStyle(Color.paInk)

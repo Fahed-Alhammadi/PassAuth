@@ -49,6 +49,8 @@ struct ExportPage: View {
                 ForEach(ExportFormat.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.navigationLink)
+            // The chosen value: the system's grey is too pale on a clear panel.
+            .foregroundStyle(Color.paInk, Color.paMuted)
             .accessibilityIdentifier("export.format")
         }
         .paRow()
@@ -58,7 +60,7 @@ struct ExportPage: View {
                 SecretInput(label: "Export password", text: $exportPassword, mono: false, content: .newPassword, identifier: "export.password")
                 SecretInput(label: "Confirm password", text: $confirm, mono: false, content: .newPassword, identifier: "export.confirm")
             } footer: {
-                Text("The file is encrypted with an export password. You need that password to import it again; it isn't your master password. At least \(VaultExport.minPassword) characters.")
+                Text("The file is encrypted with an export password. You need that password to import it again; it isn't your master password. At least \(VaultExport.minPassword) characters.").paNote()
             }
             .paRow()
         } else {
@@ -78,7 +80,7 @@ struct ExportPage: View {
                 LabeledInput(label: "Secret Key", text: $secretKey, mono: true, autocap: .characters, identifier: "export.secretKey")
             }
         } footer: {
-            Text("Confirm it's you before your vault leaves PassAuth.")
+            Text("Confirm it's you before your vault leaves PassAuth.").paNote()
         }
         .paRow()
         Section {

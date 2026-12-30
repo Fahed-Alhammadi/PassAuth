@@ -10,8 +10,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
+import io.passauth.app.ui.components.OutlinedButton
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -294,7 +294,7 @@ private fun pinLabel(p: ReviewPerson): String = when {
 internal fun MemberReviewSheet(ctx: UiCtx, reviews: List<MemberReview>, close: () -> Unit, run: suspend (Map<String, ReviewApproval>) -> Unit) {
     var compared by remember(reviews) { mutableStateOf(false) }
     var dropped by remember(reviews) { mutableStateOf(setOf<String>()) }
-    val first = reviews.any { it.first }
+    val first = reviews.any { it.full }
     val allMissing = reviews.flatMap { r -> r.missing.map { r.vaultId + "|" + it.userId } }.toSet()
     val ready = (!first || compared) && dropped.containsAll(allMissing)
     var busy by remember { mutableStateOf(false) }
@@ -329,8 +329,9 @@ internal fun MemberReviewSheet(ctx: UiCtx, reviews: List<MemberReview>, close: (
         },
     ) {
         reviews.forEach { r ->
-            Text(r.vaultName, style = MaterialTheme.typography.titleSmall)
-            if (r.first) WarningNote(SignedSharing.FIRST_TIME)
+            // One vault: the line under the title names it already.
+            if (reviews.size > 1) Text(r.vaultName, style = MaterialTheme.typography.titleSmall)
+            if (r.full) WarningNote(if (r.first) SignedSharing.FIRST_TIME else SignedSharing.OTHERS_SIGNED)
             r.members.forEach { p ->
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

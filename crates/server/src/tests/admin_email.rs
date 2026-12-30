@@ -89,9 +89,19 @@ async fn invite(app: &Router, email: &str) -> (StatusCode, Value) {
 #[tokio::test]
 async fn an_invitation_says_whether_its_email_went_out() {
     let (app, state) = app_with_state().await;
-    let link = "http://localhost/register?email=new%2Bme%40example.com";
+    let address = "http://localhost/register?email=new%2Bme%40example.com";
+    // The address, and a secret of its own each time.
+    let mut links = Vec::new();
+    let mut link_of = |v: &Value| {
+        let link = v["link"].as_str().unwrap().to_owned();
+        assert!(link.starts_with(&format!("{address}#invite=")), "{link}");
+        assert!(!links.contains(&link), "{link}");
+        links.push(link.clone());
+        link
+    };
     let (s, v) = invite(&app, "New+Me@example.com").await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    let link = link_of(&v);
     assert_eq!(
         v,
         json!({ "invited": "new+me@example.com", "email_sent": false, "email_error": null, "link": link })
@@ -107,7 +117,7 @@ async fn an_invitation_says_whether_its_email_went_out() {
         1,
         "said once: {v}"
     );
-    assert_eq!(v["link"], link);
+    link_of(&v);
 
     let (port, inbox) = mail_server(false).await;
     email_on(&state, port);
@@ -117,9 +127,12 @@ async fn an_invitation_says_whether_its_email_went_out() {
         (&json!(true), &json!(null))
     );
     assert_eq!(inbox.lock().unwrap().len(), 1);
+    let link = link_of(&v);
+    let secret = link.split_once("#invite=").unwrap().1.to_owned();
+    assert!(inbox.lock().unwrap()[0].contains(&secret), "in the email");
     let list = ok(&app, Method::GET, "/api/admin/invites", ADMIN, json!(null)).await;
     assert_eq!(list["invites"].as_array().unwrap().len(), 1);
-    assert_eq!(list["invites"][0]["link"], link);
+    assert_eq!(list["invites"][0]["link"], address);
 
     register(&app, "has@example.com", "pw-has-1234").await;
     let sent = inbox.lock().unwrap().len();

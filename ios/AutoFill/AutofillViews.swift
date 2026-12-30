@@ -13,7 +13,7 @@ struct AutofillRoot: View {
                     if model.screen == .configured { model.finishConfiguration() } else { model.cancel() }
                 }
         }
-        .tint(Color.paAccent)
+        .tint(Color.paAccentInk)
         #if DEBUG
         // Memory measured around unlocking, read by the UI tests (debug builds only).
         .overlay(alignment: .topLeading) {
@@ -26,7 +26,7 @@ struct AutofillRoot: View {
     @ViewBuilder private var content: some View {
         switch model.screen {
         case .loading:
-            ZStack { Color.paBackground.ignoresSafeArea(); ProgressView().accessibilityLabel("Opening your vault") }
+            ZStack { PaGround(); ProgressView().accessibilityLabel("Opening your vault") }
         case .signedOut:
             InfoView(symbol: "person.crop.circle.badge.questionmark", title: "Sign in to PassAuth",
                      text: "Open the PassAuth app and sign in to your account. Then your logins and passkeys are available here.") { model.cancel() }
@@ -67,14 +67,14 @@ private struct InfoView: View {
         ContentUnavailableView {
             Label(title, systemImage: symbol)
         } description: {
-            Text(text).accessibilityIdentifier("autofillMessage")
+            Text(text).paNote().accessibilityIdentifier("autofillMessage")
         } actions: {
             if let close {
                 Button("Close", action: close).buttonStyle(.bordered).controlSize(.large)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.paBackground.ignoresSafeArea())
+        .background { PaGround() }
     }
 }
 
@@ -105,7 +105,7 @@ private struct UnlockScreen: View {
                     SecretInput(label: "Master password", text: $password, mono: false, submit: { if !needKey || state.secretKeyKept { submit() } }, focus: $passwordFocused)
                     if needKey { SecretInput(label: "Secret Key", text: $secretKey, content: nil, submit: submit) }
                 } footer: {
-                    Text("Your vault is locked. Enter the master password for \(state.email).")
+                    Text("Your vault is locked. Enter the master password for \(state.email).").paNote()
                 }
                 .paRow()
             } else {
@@ -166,7 +166,7 @@ private struct ListScreen: View {
     var body: some View {
         Group {
             if !loaded {
-                Color.paBackground.ignoresSafeArea()
+                PaGround()
             } else if passkeyPrompt && !passkeys.isEmpty {
                 PasskeySignIn(model: model, passkeys: passkeys) { passkeyPrompt = false }
             } else {
@@ -197,11 +197,11 @@ private struct ListScreen: View {
                                  title: model.onlyCodes ? "Choose a verification code" : "Choose a login", subtitle: host)
                         .promptPlainRow()
                 } footer: {
-                    if let note = model.accountNote { Text(note).accessibilityIdentifier("autofillAccount") }
+                    if let note = model.accountNote { Text(note).paNote().accessibilityIdentifier("autofillAccount") }
                 }
             }
             if !searching && !passkeys.isEmpty {
-                Section("Passkeys") {
+                TitledSection("Passkeys") {
                     ForEach(passkeys, id: \.1.credentialId) { e, p in
                         Button { model.pickPasskey(e, p) } label: {
                             Row(title: p.userName.isEmpty ? e.item.name : p.userName, subtitle: passkeyDetail(e, p), symbol: "person.badge.key")
@@ -227,7 +227,7 @@ private struct ListScreen: View {
                         .accessibilityIdentifier("addSite")
                     }
                 } header: {
-                    Text("For this site")
+                    Text("For this site").paNote()
                 }
                 .paRow()
             }
@@ -235,7 +235,7 @@ private struct ListScreen: View {
             let shown = Set(suggestions.map(\.id))
             let results = model.searchResults(query).filter { searching || !shown.contains($0.id) }
             if searching || !results.isEmpty {
-                Section(searching ? "Results" : model.pages.isEmpty ? "All logins" : "Other logins") {
+                TitledSection(searching ? "Results" : model.pages.isEmpty ? "All logins" : "Other logins") {
                     if results.isEmpty { Text("No login matches “\(query.trimmingCharacters(in: .whitespaces))”.").foregroundStyle(Color.paMuted) }
                     ForEach(results) { e in entryRow(e) }
                 }
@@ -278,7 +278,8 @@ private struct ListScreen: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, PA.Space.l)
             .padding(.vertical, PA.Space.s)
-            .background(Color.paBackground)
+            // Solid: logins scroll behind it.
+            .background(Color.paSolid)
         }
     }
 
@@ -318,11 +319,11 @@ private struct PasskeySignIn: View {
                         .accessibilityIdentifier("passkey-\(p.userName)")
                 }
             } header: {
-                if passkeys.count > 1 { Text("Choose an account") }
+                if passkeys.count > 1 { Text("Choose an account").paNote() }
             } footer: {
                 VStack(alignment: .leading, spacing: PA.Space.s) {
                     if let warning = model.repo.vault?.fillWarning { WarningNote(text: warning, identifier: "passkeyVaultWarning") }
-                    if let note = model.accountNote { Text(note).accessibilityIdentifier("autofillAccount") }
+                    if let note = model.accountNote { Text(note).paNote().accessibilityIdentifier("autofillAccount") }
                 }
             }
             .paRow()
@@ -410,7 +411,7 @@ private struct PasskeyScreen: View {
             Section {
                 DetailRow(label: "Passkey for", value: (r?.user ?? "").isEmpty ? rp : r?.user ?? "", identifier: "passkeyUser")
             } footer: {
-                if model.passkeyTargets.isEmpty { Text("Saved as a new login for \(rp) in your vault (\(model.state.email)).") }
+                if model.passkeyTargets.isEmpty { Text("Saved as a new login for \(rp) in your vault (\(model.state.email)).").paNote() }
             }
             .paRow()
             if !model.passkeyTargets.isEmpty {
@@ -428,13 +429,13 @@ private struct PasskeyScreen: View {
                     }
                     .accessibilityIdentifier("saveInNew")
                 } header: {
-                    Text("Save in")
+                    Text("Save in").paNote()
                 } footer: {
                     // A login in a shared vault is never preselected: only a deliberate pick, with this warning.
                     if let warning = model.passkeyWarning {
                         WarningNote(text: warning, identifier: "passkeyWarning")
                     } else {
-                        Text(passkeyFooter)
+                        Text(passkeyFooter).paNote()
                     }
                 }
                 .paRow()
@@ -479,7 +480,7 @@ private struct AddSitePicker: View {
                 Section {
                     PromptHeader(site: host, title: "Add this site to a login", subtitle: host).promptPlainRow()
                 } footer: {
-                    Text("Pick the login you use on \(host). PassAuth adds this site to it, so it is suggested here from now on.")
+                    Text("Pick the login you use on \(host). PassAuth adds this site to it, so it is suggested here from now on.").paNote()
                 }
             }
             Section {
@@ -495,7 +496,7 @@ private struct AddSitePicker: View {
                     .accessibilityIdentifier("addSite-\(e.item.name)")
                 }
             } header: {
-                Text(q.isEmpty ? "Your logins" : "Results")
+                Text(q.isEmpty ? "Your logins" : "Results").paNote()
             }
             .paRow()
         } actions: {
@@ -609,13 +610,13 @@ private struct SaveScreen: View {
                     }
                     .accessibilityIdentifier("saveInNew")
                 } header: {
-                    Text("Save in")
+                    Text("Save in").paNote()
                 } footer: {
                     VStack(alignment: .leading, spacing: PA.Space.s) {
                         // A login in a shared vault is never preselected: only a deliberate pick, with this warning.
                         if let addTo {
                             WarningNote(text: AddSite.warning(addTo, host: model.saveHost), identifier: "addSiteWarning")
-                            Text(AddSite.describe(addTo, host: model.saveHost)).accessibilityIdentifier("saveSummary")
+                            Text(AddSite.describe(addTo, host: model.saveHost)).paNote().accessibilityIdentifier("saveSummary")
                         } else {
                             if let warning = model.saveWarning { WarningNote(text: warning, identifier: "saveWarning") }
                             summary(update, user: user, password: password)
@@ -640,6 +641,7 @@ private struct SaveScreen: View {
 
     private func summary(_ update: Entry?, user: String, password: String) -> some View {
         Text(SaveSummary.text(update: update?.item, user: user, password: password, host: model.saveHost, account: model.state.email))
+            .paNote()
             .accessibilityIdentifier("saveSummary")
     }
 }
@@ -705,7 +707,7 @@ private struct GenerateScreen: View {
                     .accessibilityIdentifier("generatedPassword")
                 StrengthMeter(password: current?.value ?? "")
             } footer: {
-                if let note { Text(note).accessibilityIdentifier("generateNote") }
+                if let note { Text(note).paNote().accessibilityIdentifier("generateNote") }
             }
             .paRow()
         } actions: {

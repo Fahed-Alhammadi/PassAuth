@@ -370,6 +370,14 @@ pub fn roster_signer_role(roster_json: String, signer_json: String) -> R<Option<
     Ok(roster(&roster_json)?.signer_role(&signer)?)
 }
 
+/// Whether the identity (this account's own, opened on this device) signed a trusted
+/// roster: `roster_by_me` of an own vault's observation. False for a legacy identity.
+#[uniffi::export]
+pub fn roster_signed_by(roster_json: String, identity_json: String) -> R<bool> {
+    let identity: PublicIdentity = json_in(&identity_json)?;
+    Ok(roster(&roster_json)?.signed_by(&identity)?)
+}
+
 /// The review (JSON `{vault_id, version, first, blocked, members, missing, digest}`) of
 /// the next roster of `vault_id` that `signer_json` (this account's public identity)
 /// would sign for `members_json` after `previous` (the trusted roster's JSON text, or

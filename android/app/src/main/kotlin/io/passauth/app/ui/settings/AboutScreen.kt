@@ -34,7 +34,8 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import io.passauth.app.ui.components.LocalUnderBar
+import io.passauth.app.ui.components.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -89,7 +90,7 @@ fun AboutScreen(ctx: UiCtx) {
     Scaffold(topBar = { PageBar("About PassAuth", onBack = { ctx.go(Route.Settings()) }) }) { padding ->
         Box(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
             Column(
-                Modifier.widthIn(max = MAX_WIDTH).fillMaxWidth().padding(16.dp),
+                Modifier.widthIn(max = MAX_WIDTH).fillMaxWidth().padding(16.dp).padding(bottom = LocalUnderBar.current),
                 verticalArrangement = Arrangement.spacedBy(Space.xl),
             ) {
                 BrandPanel()
@@ -237,7 +238,7 @@ fun AboutTextScreen(ctx: UiCtx, section: String) {
     }
     Scaffold(topBar = { PageBar(title, onBack = { ctx.go(Route.Settings("about")) }) }) { padding ->
         Box(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
-            SelectionContainer(Modifier.widthIn(max = MAX_WIDTH).fillMaxWidth().padding(horizontal = Space.l, vertical = Space.l)) {
+            SelectionContainer(Modifier.widthIn(max = MAX_WIDTH).fillMaxWidth().padding(Space.l).padding(bottom = LocalUnderBar.current)) {
                 Text(
                     text ?: "This text isn't available in this build.",
                     style = MaterialTheme.typography.bodyMedium,

@@ -1,5 +1,5 @@
 import { ManifestNotices } from "./Shell";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { setLockMinutes, setShowIcons, setTheme, useLockMinutes, useShowIcons, useTheme, type Theme } from "../lib/prefs";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import type { VaultSettingsState } from "../lib/routes";
@@ -19,7 +19,7 @@ import { clientName, getDesktop, isDesktop, reloadText, type DesktopAppHook, typ
 import { askEnd } from "../lib/leave-guard";
 import { MIN_MASTER_PASSWORD, clampTimeout, minPasswordLength, minutesLabel, newKeysMeetKdf, timeoutOptions, webLockMinutes, webLockOptions } from "../lib/policies";
 import { server } from "../lib/server";
-import { UNEXPECTED_RESPONSE, isTrashed, readRecoveryCodes, type Role } from "../lib/types";
+import { UNEXPECTED_RESPONSE, grantable, isTrashed, readRecoveryCodes, type Role } from "../lib/types";
 import {
   ASK_OWNER_TO_SIGN,
   NOT_NOW_HINT,
@@ -164,8 +164,6 @@ const GROUPS = ["You", "Security", "Sharing", "About"] as const;
 const UNTITLED_GROUPS: readonly string[] = ["About"];
 type TabKey = (typeof TABS)[number]["key"];
 
-/** The access people can be given (a vault keeps its one owner). */
-const GRANTABLE: Role[] = ["read", "write", "admin"];
 const ROLE_LABEL: Record<Role, string> = { owner: "Owner", admin: "Admin", write: "Can edit", read: "Can view" };
 
 // ---------------------------------------------------------------- helpers
@@ -220,6 +218,12 @@ export function SettingsPage() {
   useEffect(() => {
     reload();
   }, [reload]);
+
+  // Every section starts at its top. Before the section's own effects, which may move to a field further down.
+  const page = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (page.current) page.current.scrollTop = 0;
+  }, [tab]);
 
   // `/settings` alone: the section list on phones, Account beside it on wider screens (CSS `.is-index`).
   if (tab !== undefined && !TABS.some((t) => t.key === tab)) return <Navigate to="/settings/account" replace />;
@@ -287,7 +291,7 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="page sections-host">
+    <div ref={page} className="page sections-host">
       <div className={`sections${tab === undefined ? " is-index" : ""}`}>
         <nav className="sections-rail" aria-label="Settings sections">
           <h1 className="sections-rail-title">Settings</h1>
@@ -2372,7 +2376,7 @@ function VaultManager({ vault, count }: { vault: Vault; count: number }) {
                       title={trouble ? "Their keys changed. Compare and trust them first." : undefined}
                       onChange={(e) => setChanging({ member: m, role: e.target.value as Role })}
                     >
-                      {GRANTABLE.map((r) => (
+                      {grantable(vault.role).map((r) => (
                         <option key={r} value={r}>
                           {ROLE_LABEL[r]}
                         </option>
@@ -2733,7 +2737,7 @@ function AddMember({ vault, members, onAdded }: { vault: Vault; members: Member[
           <label className="field">
             <span>Access</span>
             <select className="select" value={role} onChange={(e) => setRole(e.target.value as Role)}>
-              {GRANTABLE.map((r) => (
+              {grantable(vault.role).map((r) => (
                 <option key={r} value={r}>
                   {r === "read" ? "Can view" : r === "write" ? "Can edit" : "Admin (can edit and share)"}
                 </option>

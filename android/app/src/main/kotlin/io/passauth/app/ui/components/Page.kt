@@ -38,7 +38,7 @@ fun Modifier.pageWidth(): Modifier = fillMaxWidth().wrapContentWidth().widthIn(m
 @Composable
 fun PageColumn(padding: PaddingValues, spacing: Dp = 16.dp, scroll: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.pageInsets(padding).fillMaxSize().verticalScroll(scroll).pageWidth().padding(16.dp),
+        Modifier.pageInsets(padding).fillMaxSize().verticalScroll(scroll).pageWidth().padding(16.dp).padding(bottom = LocalUnderBar.current),
         verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
     )
@@ -48,5 +48,5 @@ fun PageColumn(padding: PaddingValues, spacing: Dp = 16.dp, scroll: ScrollState 
 @Composable
 fun pageListPadding(): PaddingValues {
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
-    return PaddingValues(horizontal = pageSide(width), vertical = Space.l)
+    return pageSide(width).let { PaddingValues(start = it, end = it, top = Space.l, bottom = Space.l + LocalUnderBar.current) }
 }

@@ -106,9 +106,9 @@ try {
       `<div id="c" style="border-radius:14px"><img src="${url(shot)}" style="position:absolute;left:${-x}px;top:${-y}px"></div>`,
       scale,
     );
-  await cut("fill.png", "website/assets/page-inline.png", 400, 560, 1200, 652, 1);
-  await cut("vault.png", "screenshots/macos/vault.png", 220, 33, 880, 516, 1.35);
-  await cut("health.png", "screenshots/macos/password-health.png", 280, 48, 760, 476, 1.5);
+  await cut("fill.png", "website/assets/page-inline.png", 400, 560, 1200, 690, 1);
+  await cut("vault.png", "screenshots/macos/vault.png", 232, 36, 864, 520, 1.35);
+  await cut("health.png", "screenshots/macos/password-health.png", 284, 62, 760, 480, 1.5);
 
   // Phone screens at reading size (shown about 260 px wide).
   // All are cut to the same height, so that they stand in one row.

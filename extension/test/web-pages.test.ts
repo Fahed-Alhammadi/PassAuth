@@ -36,6 +36,10 @@ const h = vi.hoisted(() => {
     emailProblem: undefined as string | null | undefined,
     change: null as unknown,
     confirm: null as unknown,
+    /** The sign-in page's listeners for a dropped sign-in. */
+    dropped: new Set<() => void>(),
+    register: null as unknown,
+    grantors: {} as Record<string, Promise<unknown>>,
   };
 });
 
@@ -61,7 +65,18 @@ vi.mock("@web/lib/vault", async (importOriginal) => {
       ),
     onVaultChange: subscribe,
     sync: async () => {},
-    lock: () => h.calls.push("lock"),
+    lock: () => {
+      h.calls.push("lock");
+      if (h.state.status === "logged-out") for (const fn of h.dropped) fn();
+    },
+    onSignInDropped: (fn: () => void) => {
+      h.dropped.add(fn);
+      return () => h.dropped.delete(fn);
+    },
+    register: (...args: unknown[]) => {
+      const [email, , , , invite] = args;
+      return failing(`register ${email} ${invite}`, h.register);
+    },
     getAccount: () => ({ fingerprint: () => "own-key-fingerprint" }),
     fingerprint: (key: string) => `fp-${key}`,
     identityFingerprint: () => "identity-fingerprint",
@@ -110,13 +125,14 @@ vi.mock("@web/lib/api", async (importOriginal) => ({
     return a ?? (path === "/account" ? ACCOUNT : {});
   },
 }));
+vi.mock("@web/lib/emergency-client", async (importOriginal) => ({ ...(await importOriginal<object>()), openGrantorVault: (id: string) => h.grantors[id] }));
 const ACCOUNT = { user_id: "u", email: "sam@example.test", name: "Sam", email_verified: true, two_factor: [], passkeys: [] };
 
-const { routes } = await import("@web/App");
+const { App, IdleLock, routes } = await import("@web/App");
 const { createMemoryRouter, RouterProvider } = await import("@web-router");
 const { initSync } = await import("@web/wasm/passauth_core");
 const { ApiError } = await import("@web/lib/api");
-const { WRONG_CREDENTIALS } = await import("@web/lib/vault");
+const { SIGN_IN_DROPPED, WRONG_CREDENTIALS } = await import("@web/lib/vault");
 const { REKEY_BUSY, REKEY_CANCELLED, REKEY_LOCKED, RekeyStopped } = await import("@web/lib/rekey");
 
 let root: Root;
@@ -138,7 +154,10 @@ beforeEach(() => {
     change: null,
     confirm: null,
     login: () => ({ done: true }),
+    register: null,
+    grantors: {},
   });
+  h.dropped.clear();
   h.config = { features: ["signed_sharing", "emergency_access"], email_enabled: true, signups_allowed: true };
   h.state = {
     status: "unlocked",
@@ -181,7 +200,7 @@ afterEach(async () => {
 async function open(path: string) {
   await act(async () => root.render(null));
   const router = createMemoryRouter(routes, { initialEntries: [path] });
-  await act(async () => root.render(createElement(Fragment, null, createElement(RouterProvider, { router }), createElement(ToastHost))));
+  await act(async () => root.render(createElement(Fragment, null, createElement(RouterProvider, { router }), createElement(IdleLock), createElement(ToastHost))));
   await act(async () => {});
 }
 const all = <T extends HTMLElement = HTMLElement>(selector: string) => [...document.querySelectorAll<T>(selector)];
@@ -308,6 +327,129 @@ test("an email asked for by a sign-in that was left doesn't count for the next o
   expect(text()).toContain("We sent a code");
 });
 
+const WAIT = { done: false, twoFactorToken: "tok", providers: ["totp", "recovery"] };
+/** The clock goes on by `minutes`, as while the computer slept, and the page comes back. */
+const later = (minutes: number) =>
+  act(async () => {
+    vi.setSystemTime(Date.now() + minutes * 60_000);
+    window.dispatchEvent(new Event("focus"));
+  });
+
+test("a sign-in left at its second step is dropped after the lock time, never within five minutes, and the page starts again", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  h.login = () => WAIT;
+  localStorage.setItem("passauth.lockMinutes", "1");
+  await signIn();
+  await put(field("#two-step-code"), "12");
+  // The code has to be fetched from somewhere: the shortest lock time doesn't cut that off.
+  await later(4);
+  expect(h.calls).not.toContain("lock");
+  expect(field("#two-step-code")).not.toBeNull();
+  await later(1);
+  expect(h.calls).toContain("lock");
+  expect(field("#two-step-code")).toBeNull();
+  expect(text(".alert-error")).toBe("PassAuth locked before you finished signing in. Sign in again.");
+  expect((field("input[type=password]") as HTMLInputElement).value).toBe("");
+  expect((field("input[type=email]") as HTMLInputElement).value).toBe("sam@example.test");
+  h.login = () => WAIT;
+  localStorage.setItem("passauth.lockMinutes", "15");
+  await put(field("input[type=password]"), "again");
+  await click("Sign in");
+  h.calls = [];
+  await later(14);
+  expect(h.calls).toEqual([]);
+  expect(field("#two-step-code")).not.toBeNull();
+});
+
+test("the vault locks after the lock time on pages outside it too", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  // The whole app, as the browser starts it: the lock is no part of the routes.
+  history.replaceState(null, "", "/admin/users");
+  await admin("/admin/users", {}, () => act(async () => root.render(createElement(App))));
+  expect(text()).toContain("ann@example.test");
+  await later(14);
+  expect(h.calls).not.toContain("lock");
+  await later(1);
+  expect(h.calls).toContain("lock");
+});
+
+// ---------------------------------------------------------------- sign-up
+
+test("an invitation's secret leaves the address bar at once and goes with the sign-up, also after a look at the sign-in page", async () => {
+  h.state = { ...h.state, status: "logged-out" };
+  h.config = { ...h.config, signups_allowed: false };
+  const address = "/register?email=kim%2Bx%40example.test#invite=tok-1";
+  history.replaceState({ kept: 1 }, "", address);
+  await open(address);
+  expect(location.pathname + location.search + location.hash).toBe("/register?email=kim%2Bx%40example.test");
+  expect(history.state).toEqual({ kept: 1 });
+  await click("Sign in to an existing account");
+  await open("/register");
+  expect(text()).not.toContain("Sign-ups are closed");
+  const fill = async () => {
+    await put(field("input[type=email]"), "kim+x@example.test");
+    for (const f of all("input[type=password]")) await put(f, "correct horse battery staple 42");
+    await click("Create account");
+  };
+  h.register = new ApiError(403, "invite_link_needed", "x");
+  await fill();
+  expect(h.calls).toEqual(["register kim+x@example.test tok-1"]);
+  expect(text(".alert-error")).toBe("Open the link from your invitation to create this account. If you don't have it, ask the server's admin for it.");
+  expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain("tok-1");
+});
+
+test("the whole invitation link pasted over an address without its secret: only the fragment changes, and it counts", async () => {
+  h.state = { ...h.state, status: "logged-out" };
+  history.replaceState(null, "", "/register?email=kim%40example.test");
+  await open("/register?email=kim%40example.test");
+  await act(async () => {
+    location.hash = "#invite=tok-9";
+    await new Promise((r) => setTimeout(r, 5));
+  });
+  expect(location.hash).toBe("");
+  for (const f of all("input[type=password]")) await put(f, "correct horse battery staple 42");
+  await click("Create account");
+  expect(h.calls).toEqual(["register kim@example.test tok-9"]);
+});
+
+test("the old hash addresses (#/admin) leave an invitation's fragment alone", async () => {
+  vi.resetModules();
+  history.replaceState(null, "", "/register?email=kim%40example.test#invite=tok-1");
+  await import("@web/App");
+  expect(location.hash).toBe("#invite=tok-1");
+  vi.resetModules();
+  history.replaceState(null, "", "/#/admin");
+  await import("@web/App");
+  expect(location.pathname + location.hash).toBe("/admin");
+});
+
+test("a lock during the password step: the page asks for the password again", async () => {
+  h.login = () => new Error(SIGN_IN_DROPPED);
+  await signIn();
+  expect(text(".alert-error")).toBe("PassAuth locked before you finished signing in. Sign in again.");
+  expect((field("input[type=password]") as HTMLInputElement).value).toBe("");
+});
+
+test("printing the Emergency Kit leaves nothing in the page once the vault locks", async () => {
+  const { printEmergencyKit } = await import("@web/lib/kit");
+  // The printed page isn't loaded here.
+  vi.spyOn(HTMLIFrameElement.prototype, "srcdoc", "set").mockImplementation(() => {});
+  await printEmergencyKit({ email: "sam@example.test", secretKey: "PA1-TEST" });
+  expect(all("iframe")).toHaveLength(1);
+  h.state = { ...h.state, revision: 2 };
+  for (const fn of h.subs) fn();
+  expect(all("iframe")).toHaveLength(1);
+  h.state = { ...h.state, status: "locked" };
+  for (const fn of h.subs) fn();
+  expect(all("iframe")).toHaveLength(0);
+  // Signing up: the vault opens for the first time while the print dialog may still be up.
+  h.state = { ...h.state, status: "logged-out" };
+  await printEmergencyKit({ email: "sam@example.test", secretKey: "PA1-TEST" });
+  h.state = { ...h.state, status: "unlocked" };
+  for (const fn of h.subs) fn();
+  expect(all("iframe")).toHaveLength(1);
+});
+
 // ------------------------------------------------------- emergency access
 
 const person = (id: string) => ({ id, email: `${id}@example.test`, name: "", public_key: `key-${id}` });
@@ -381,6 +523,24 @@ test("the fingerprint to read out is on the page the dialog names, and matches w
   expect(text("dialog")).toContain("fp-key-bob");
   expect(text("dialog")).toContain("open Emergency access");
   expect(text("dialog")).not.toContain("doesn't send email");
+});
+
+test("going from one person's vaults straight to another's never shows the first one's items there", async () => {
+  const { emptyItem } = await import("@web/lib/types");
+  const vaultsOf = (id: string) => ({
+    grant: { ...grant("approved"), grantor: { ...person(id), publicKey: "" } },
+    vaults: [{ id: "v", name: "Personal" }],
+    items: [{ id: `i-${id}`, vaultId: "v", item: { ...emptyItem("login"), name: `Login of ${id}` }, deletedAt: null }],
+    failed: 0,
+  });
+  h.grantors = { one: Promise.resolve(vaultsOf("ann")), two: new Promise(() => {}) };
+  await act(async () => root.render(null));
+  const router = createMemoryRouter(routes, { initialEntries: ["/emergency/one"] });
+  await act(async () => root.render(createElement(RouterProvider, { router })));
+  expect(text()).toContain("Login of ann");
+  await act(async () => void router.navigate("/emergency/two"));
+  expect(text()).not.toContain("Login of ann");
+  expect(text()).toContain("Opening…");
 });
 
 test("without email the owner is warned, and the contact isn't told that they were emailed", async () => {
@@ -608,10 +768,12 @@ interface AdminWorld {
   users?: unknown[];
   invites?: unknown[];
   twoStep?: boolean;
+  unconfirmed?: number;
+  smtp?: unknown;
   answers?: Record<string, [number, unknown]>;
 }
 /** The admin page at `path`, signed in, with a server of its own; returns the requests it got. */
-async function admin(path: string, w: AdminWorld = {}) {
+async function admin(path: string, w: AdminWorld = {}, start = open) {
   sessionStorage.setItem("pa.admin", "session");
   const overview = {
     version: "1",
@@ -619,7 +781,7 @@ async function admin(path: string, w: AdminWorld = {}) {
     vaults: 1,
     items: 1,
     disk_free_bytes: null,
-    users_unconfirmed: 0,
+    users_unconfirmed: w.unconfirmed ?? 0,
     config: {
       domain: location.origin,
       domain_set: true,
@@ -642,7 +804,7 @@ async function admin(path: string, w: AdminWorld = {}) {
     log_levels: ["info", "debug"],
     icons: true,
     signups_verify: true,
-    smtp: null,
+    smtp: w.smtp ?? null,
     breach_check: true,
     push_enabled: true,
     push_relay_url: "https://push.example.com",
@@ -667,7 +829,7 @@ async function admin(path: string, w: AdminWorld = {}) {
     const [status, body] = w.answers?.[`${init.method} ${p}`] ?? [200, answers[`${init.method} ${p}`] ?? { ok: true }];
     return new Response(JSON.stringify(body), { status });
   });
-  await open(path);
+  await start(path);
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   return sent;
 }
@@ -696,7 +858,7 @@ test("Features: one save button sends every change of the page at once", async (
 });
 
 test("Invitations: the link is always there, and a failed email is said with its reason", async () => {
-  const link = `${location.origin}/register?email=kim%40example.test`;
+  const link = `${location.origin}/register?email=kim%40example.test#invite=tok-1`;
   const sent = await admin("/admin/invitations", {
     invites: [{ email: "lee@example.test", created_at: 1, expires_at: 9e9, link: `${location.origin}/register?email=lee%40example.test` }],
     answers: { "POST /invites": [200, { invited: "kim@example.test", email_sent: false, email_error: "the mail server refused the address", link }] },
@@ -711,6 +873,25 @@ test("Invitations: the link is always there, and a failed email is said with its
   expect(copied).toEqual([`${location.origin}/register?email=lee%40example.test`]);
   await click("Send again: invitation for lee@example.test");
   expect(sent.map((c) => c.body)).toEqual([{ email: "kim@example.test" }, { email: "lee@example.test" }]);
+});
+
+test("Invitations without email: a link with a secret is shown once, and the list offers a new one instead of half of it", async () => {
+  const invites = [
+    { email: "lee@example.test", created_at: 1, expires_at: 9e9, link: `${location.origin}/register?email=lee%40example.test`, link_complete: false },
+    { email: "old@example.test", created_at: 1, expires_at: 9e9, link: `${location.origin}/register?email=old%40example.test`, link_complete: true },
+  ];
+  const link = `${location.origin}/register?email=lee%40example.test#invite=tok-2`;
+  const sent = await admin("/admin/invitations", {
+    config: { smtp_enabled: false },
+    invites,
+    answers: { "POST /invites": [200, { invited: "lee@example.test", email_sent: false, email_error: null, link }] },
+  });
+  expect(all("[aria-label^='Copy link']").map((b) => b.getAttribute("aria-label"))).toEqual(["Copy link for old@example.test"]);
+  expect(text("[aria-label='Open invitations']")).toContain("Its link was shown when it was made.");
+  await click("New link: invitation for lee@example.test");
+  expect(sent.map((c) => c.body)).toEqual([{ email: "lee@example.test" }]);
+  expect(text("[role=status].alert-ok")).toContain("It isn't shown again, so send it to them now:");
+  expect(text("[role=status].alert-ok code")).toBe(link);
 });
 
 test("DOMAIN left at its default is said on Overview, Email delivery and Invitations, and links use this page's address", async () => {
@@ -778,6 +959,31 @@ test("Users: search and filters, and what helps an account that never confirmed 
   expect(sent.map((c) => c.path)).toEqual(["/users/kim/email/resend"]);
   await click("Mark as confirmed");
   expect(sent.map((c) => c.path)).toEqual(["/users/kim/email/resend", "/users/kim/email/confirm"]);
+});
+
+test("accounts made through an invitation without its link: said to need the confirmation, whatever the settings are", async () => {
+  const kim = user("kim", { email_verified: 0, invite_unproven: 1 });
+  // An older server leaves the field out.
+  const lee = user("lee", { email_verified: 0 });
+  const note = async (id: string, smtp: boolean) => {
+    await admin("/admin/users", { users: [kim, lee], config: { smtp_enabled: smtp } });
+    await click(`Manage ${id}@example.test`);
+    return all(".users-table p.small").map((p) => p.textContent);
+  };
+  expect(await note("kim", false)).toEqual(["Made through an invitation without its link: this account can't sign in until you mark its email as confirmed."]);
+  expect(await note("kim", true)).toEqual(["Made through an invitation without its link: this account can't sign in until its address is confirmed, by the emailed link or by you."]);
+  expect(await note("lee", false)).toEqual(["Email is off, so no confirmation link can be sent. The account can sign in without it."]);
+  expect(await note("lee", true)).toEqual([]);
+
+  const unproven = "1 account made through an invitation without its link can't sign in until its address is confirmed, whatever the settings are.";
+  await admin("/admin/signups", { users: [kim, lee], unconfirmed: 2, config: { smtp_enabled: false } });
+  expect(text("[role=note].alert-info.small")).toBe(`1 account hasn't confirmed its address. While email is off, that doesn't stop anyone from signing in. ${unproven}`);
+  await admin("/admin/signups", { users: [kim], unconfirmed: 1, config: { smtp_enabled: false } });
+  expect(text("[role=note].alert-info.small")).toBe(unproven);
+  await admin("/admin/email", { users: [kim, lee], unconfirmed: 2, smtp: { host: "mail.example.test", port: 587, security: "starttls", username: "", from: "a@example.test", password_set: false } });
+  await click("Turn off email");
+  expect(text("dialog")).toContain("1 account hasn't confirmed its address. It can sign in without it while email is off");
+  expect(text("dialog")).toContain(unproven);
 });
 
 test("Users: an account's former addresses are listed, and released after a warning", async () => {

@@ -1062,14 +1062,22 @@ enum SignedSharing {
         // An own wrap that is epoch-bound (v2) is recorded (`bound_since`): a v1 wrap of this
         // vault at or below that epoch is then refused.
         let boundWrap = kind == VaultInfo.accountKeyKind && accountWrapIsBound(wrapped: v.wrappedKey)
+        // An own vault's list with somebody else's signature vouches for no key they seal to this
+        // account later, until it signs one itself or agrees.
+        let rosterByMe = kind == VaultInfo.accountKeyKind && !me.paused
+            && trusted.map { (try? rosterSignedBy(rosterJson: $0, identityJson: me.identity)) ?? false } ?? false
         guard trusted == nil || hash != nil,
               let observed = observe(pins, vaultId: v.id, kind: kind, epochPin: epochPin, rosterVersion: version, rosterHash: hash,
-                                     chainHashes: chain, signedShare: signedShare, paused: me.paused, boundWrap: boundWrap),
+                                     chainHashes: chain, signedShare: signedShare, paused: me.paused, boundWrap: boundWrap,
+                                     rosterByMe: rosterByMe),
               let verdict = observed.admission else { return .refused(.unverified) }
         switch verdict.str("status") {
         case "ok":
             var p = observed.pins
-            if let s = signer, s.needsPin {
+            // Not somebody new who signed this account's own vault's list without its OK: the question
+            // about their first new key says so.
+            let hold = verdict["hold_signer"]?.bool ?? false
+            if let s = signer, s.needsPin, !(hold && s.pin == .new) {
                 guard let next = try? pinSet(pinsJson: p, identityJson: s.identity, email: s.pinEmailToWrite, verified: s.pinVerifiedToWrite,
                                              now: now) else {
                     return .refused(.unverified)
@@ -1099,11 +1107,12 @@ enum SignedSharing {
     /// and `paused` always (required since round 4), `chain_hashes` whenever a chain was fetched.
     static func observation(vaultId: String, kind: String, epochPin: String?, rosterVersion: UInt64?, rosterHash: String? = nil,
                             chainHashes: [String: String]? = nil, signedShare: Bool, paused: Bool, invitation: Bool = false,
-                            boundWrap: Bool = false) -> String {
+                            boundWrap: Bool = false, rosterByMe: Bool = false) -> String {
         var o: [String: JSON] = ["vault_id": .string(vaultId), "key_kind": .string(kind), "signed_share": .bool(signedShare),
                                  "paused": .bool(paused)]
         // Only when true, and only for an `account` row (a sealed one with it is malformed).
         if boundWrap { o["bound_wrap"] = .bool(true) }
+        if rosterByMe { o["roster_by_me"] = .bool(true) }
         o["key"] = epochPin.flatMap { try? JSON.parse($0) } ?? .null
         o["roster_version"] = rosterVersion.map { .int(Int64($0)) } ?? .null
         if let rosterHash { o["roster_hash"] = .string(rosterHash) }
@@ -1116,9 +1125,10 @@ enum SignedSharing {
     /// `pins_observe` for a row: the verdict and the key pins with what it says to pin.
     static func observe(_ pins: String?, vaultId: String, kind: String, epochPin: String?, rosterVersion: UInt64?, rosterHash: String?,
                         chainHashes: [String: String]? = nil, signedShare: Bool, paused: Bool,
-                        boundWrap: Bool = false) -> (admission: JSON?, pins: String?)? {
+                        boundWrap: Bool = false, rosterByMe: Bool = false) -> (admission: JSON?, pins: String?)? {
         let o = observation(vaultId: vaultId, kind: kind, epochPin: epochPin, rosterVersion: rosterVersion, rosterHash: rosterHash,
-                            chainHashes: chainHashes, signedShare: signedShare, paused: paused, boundWrap: boundWrap)
+                            chainHashes: chainHashes, signedShare: signedShare, paused: paused, boundWrap: boundWrap,
+                            rosterByMe: rosterByMe)
         guard let text = try? pinsObserve(pinsJson: pins, observationJson: o), let j = try? JSON.parse(text) else { return nil }
         let changed = j["changed"]?.bool ?? false
         return (j["admission"], changed ? j["pins"].map(\.text) : pins)
@@ -1267,7 +1277,11 @@ public struct MemberReview: Equatable, Sendable {
     public let vaultId: String
     public let version: UInt64
     public let first: Bool
+    /// This account's own vault, whose list somebody else signed and it never confirmed.
+    public let unconfirmed: Bool
     public let blocked: Bool
+    /// Every member is shown and compared before this account signs.
+    public var full: Bool { first || unconfirmed }
     public let members: [ReviewPerson]
     /// Members of the trusted roster the server doesn't list.
     public let missing: [MissingPerson]
@@ -1289,6 +1303,7 @@ public struct MemberReview: Equatable, Sendable {
         }
         let missing = (j["missing"]?.array ?? []).map { MissingPerson(userId: $0.str("user_id"), email: clean($0["pinned_email"])) }
         return MemberReview(vaultId: j.str("vault_id"), version: UInt64(max(0, version)), first: j["first"]?.bool ?? false,
+                            unconfirmed: j["unconfirmed"]?.bool ?? false,
                             blocked: j["blocked"]?.bool ?? false, members: members, missing: missing, digest: digest)
     }
 
@@ -1544,5 +1559,9 @@ public enum SharingText {
     public static let needsIdentity = "This vault's members are signed, and this device can't sign yet. Unlock PassAuth while it can reach your server, then try again."
     public static let reviewTitle = "Check the members"
     public static let reviewFirst = "First time this vault is signed: compare these fingerprints with the people. PassAuth seals the new key only to the members you confirm here."
+    public static let reviewUnconfirmed = "Somebody else signed this vault's member list and you haven't confirmed it yet: compare these fingerprints with the people. PassAuth seals the new key only to the members you confirm here."
+    public static func reviewMissing(_ names: [String]) -> String {
+        "The signed member list also names \(names.joined(separator: ", ")), but your server no longer lists them (they left, declined or were removed). They don't get the new key."
+    }
     public static let reviewConfirm = "I compared them: replace the key"
 }

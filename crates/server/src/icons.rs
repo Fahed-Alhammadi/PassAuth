@@ -16,7 +16,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -37,7 +37,8 @@ use url::Url;
 use crate::auth::client_ip;
 use crate::config::Config;
 use crate::db::now;
-use crate::state::{AppState, Class};
+use crate::disk;
+use crate::state::{App, AppState, Class};
 
 const USER_AGENT: &str = "PassAuth-Icons/1.0";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -58,6 +59,9 @@ const MAX_CONCURRENT: usize = 8;
 const RATE_LIMIT: u32 = 60;
 const MEM_ENTRIES: usize = 1000;
 const DISK_ENTRIES: usize = 20_000;
+/// New files that bring the next cleanup of the disk cache forward: anyone can ask for
+/// icons, so [`DISK_ENTRIES`] must not be passed by much between two of them.
+pub(crate) const EARLY_SWEEP: usize = 1000;
 
 const HIT_CACHE: &str = "public, max-age=604800";
 const MISS_CACHE: &str = "public, max-age=86400";
@@ -89,7 +93,7 @@ async fn icon(
                     .insert(header::RETRY_AFTER, HeaderValue::from(retry));
                 return resp;
             }
-            icons.fetch_coalesced(&host).await
+            icons.fetch_coalesced(&state, &host).await
         }
     };
     match lookup {
@@ -161,12 +165,14 @@ enum Lookup {
 pub struct IconService {
     enabled: AtomicBool,
     disk: Option<PathBuf>,
-    /// Every result without a disk cache; with one, only [`Lookup::Unreachable`].
+    /// Every result without a disk cache or room on the disk; else only [`Lookup::Unreachable`].
     mem: DashMap<String, (i64, Lookup)>,
     inflight: DashMap<String, Arc<OnceCell<Lookup>>>,
     permits: Semaphore,
     tls: tokio_rustls::TlsConnector,
     last_disk_sweep: AtomicI64,
+    /// Files written since then.
+    written: AtomicUsize,
 }
 
 impl IconService {
@@ -189,6 +195,7 @@ impl IconService {
             permits: Semaphore::new(MAX_CONCURRENT),
             tls: tls_connector(),
             last_disk_sweep: AtomicI64::new(0),
+            written: AtomicUsize::new(0),
         }
     }
 
@@ -230,9 +237,16 @@ impl IconService {
         }))
     }
 
-    /// Stores a hit (`Some`) or a miss (`None`). On disk a miss is an empty file.
-    pub async fn store(&self, host: &str, icon: Option<&Icon>) {
+    /// Stores a hit (`Some`) or a miss (`None`). On disk a miss is an empty file. Down to the
+    /// admin's free-space reserve it is remembered in memory instead.
+    pub async fn store(&self, state: &App, host: &str, icon: Option<&Icon>) {
         if let Some(dir) = &self.disk {
+            let room = disk::room(state).await;
+            if room.is_some_and(|r| r < ICON_LIMIT as u64) {
+                self.remember_result(host, icon);
+                return;
+            }
+            self.written.fetch_add(1, Ordering::Relaxed);
             let tmp = dir.join(format!(".{host}.{}.tmp", uuid::Uuid::new_v4().simple()));
             let data: &[u8] = icon.map(|i| i.bytes.as_ref()).unwrap_or_default();
             let written = match tokio::fs::write(&tmp, data).await {
@@ -246,6 +260,10 @@ impl IconService {
             self.mem.remove(host);
             return;
         }
+        self.remember_result(host, icon);
+    }
+
+    fn remember_result(&self, host: &str, icon: Option<&Icon>) {
         match icon {
             Some(icon) => self.remember(host, HIT_TTL, Lookup::Hit(icon.clone())),
             None => self.remember(host, MISS_TTL, Lookup::Miss),
@@ -269,17 +287,17 @@ impl IconService {
     }
 
     /// Concurrent requests for the same host share one fetch.
-    async fn fetch_coalesced(&self, host: &str) -> Lookup {
+    async fn fetch_coalesced(&self, state: &App, host: &str) -> Lookup {
         let cell = Arc::clone(&self.inflight.entry(host.to_owned()).or_default());
         let lookup = cell
-            .get_or_init(|| self.fetch_and_store(host))
+            .get_or_init(|| self.fetch_and_store(state, host))
             .await
             .clone();
         self.inflight.remove_if(host, |_, c| Arc::ptr_eq(c, &cell));
         lookup
     }
 
-    async fn fetch_and_store(&self, host: &str) -> Lookup {
+    async fn fetch_and_store(&self, state: &App, host: &str) -> Lookup {
         let Ok(Ok(_permit)) = tokio::time::timeout(FETCH_TIMEOUT, self.permits.acquire()).await
         else {
             return Lookup::Busy;
@@ -288,23 +306,27 @@ impl IconService {
             .await
             .unwrap_or(Lookup::Unreachable);
         match &lookup {
-            Lookup::Hit(icon) => self.store(host, Some(icon)).await,
-            Lookup::Miss => self.store(host, None).await,
+            Lookup::Hit(icon) => self.store(state, host, Some(icon)).await,
+            Lookup::Miss => self.store(state, host, None).await,
             Lookup::Unreachable => self.store_unreachable(host),
             Lookup::Busy => {}
         }
         lookup
     }
 
-    /// Expires memory entries; prunes the disk cache at most hourly.
+    /// Expires memory entries; prunes the disk cache hourly, or once [`EARLY_SWEEP`] files
+    /// were added.
     pub async fn sweep(&self) {
         let t = now();
         self.mem.retain(|_, (expires, _)| *expires > t);
         self.inflight.retain(|_, cell| Arc::strong_count(cell) > 1);
         let Some(dir) = self.disk.clone() else { return };
-        if t - self.last_disk_sweep.load(Ordering::Relaxed) < 3600 {
+        if t - self.last_disk_sweep.load(Ordering::Relaxed) < 3600
+            && self.written.load(Ordering::Relaxed) < EARLY_SWEEP
+        {
             return;
         }
+        self.written.store(0, Ordering::Relaxed);
         self.last_disk_sweep.store(t, Ordering::Relaxed);
         if let Ok(Err(e)) = tokio::task::spawn_blocking(move || sweep_dir(&dir)).await {
             tracing::warn!(error = %e, "pruning icon cache failed");

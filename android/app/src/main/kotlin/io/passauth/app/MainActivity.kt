@@ -22,6 +22,8 @@ class MainActivity : SecureActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // The page or its bar runs on under the three navigation buttons, without Android's grey strip.
+        window.isNavigationBarContrastEnforced = false
         if (savedInstanceState == null) handle(intent)
         // Live sync only while PassAuth is on screen (and unlocked: see LiveSync).
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { graph.live.run() } }

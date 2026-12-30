@@ -210,7 +210,7 @@ public enum Emergency {
         case .approved:
             return ("Has access", "\(who) can view your personal vaults\(g.approvedAt.map { " since \(when($0))" } ?? "").", .warn)
         case .rejected:
-            return ("Rejected", "You rejected \(who)'s last request. They can ask again.", .info)
+            return ("Rejected", "You rejected \(who)'s last request or ended their access. They can ask again.", .info)
         }
     }
 

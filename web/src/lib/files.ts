@@ -632,8 +632,9 @@ async function runUpload(key: string, file: File) {
 }
 
 // Locked or signed out: nothing can be saved into an item any more, so running uploads stop (and delete their file).
+// The names of files that couldn't be attached go too.
 onVaultChange(() => {
-  if (getState().status === "unlocked" || controllers.size === 0) return;
+  if (getState().status === "unlocked" || tasks.every((t) => t.state === "saving")) return;
   for (const [key, ctrl] of controllers) {
     if (tasks.find((t) => t.key === key)?.state !== "saving") ctrl.abort();
   }

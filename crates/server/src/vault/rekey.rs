@@ -16,7 +16,8 @@
 //! A user has one stage at a time; beginning another replaces it. That, its limit
 //! (`max_bytes`, from the vault's own size), [`BEGINS_PER_HOUR`] and [`OPEN_TTL`] bound
 //! what someone can store here, because staged bytes don't count toward the storage
-//! limits: a vault must always be able to get a new key. Several admins may have a stage
+//! limits: a vault must always be able to get a new key. Items that come back larger than
+//! re-encrypting makes them do count ([`Held::new_data`]), at the commit. Several admins may have a stage
 //! for one vault, so none can hold off their own removal; the first commit wins.
 //!
 //! The commit runs detached from its connection. The app sends it again when the answer
@@ -135,6 +136,75 @@ impl Drop for Running {
     }
 }
 
+/// What a vault holds before its key is replaced: the measure for what comes back.
+pub(super) struct Held {
+    pub items: i64,
+    bytes: i64,
+    /// Bytes per item that earlier replacements added for free (`vaults.rekey_growth`).
+    /// Kept per item, so a vault that lost most of its items has its share left.
+    grown: i64,
+}
+
+/// What re-encrypting may add to an item over all key replacements together: a newer app
+/// writes a few more fields, and the encryption's own part can grow.
+const ITEM_GROWTH: i64 = 2048;
+
+impl Held {
+    pub async fn of(conn: &mut AnyConnection, vault: &str) -> ApiResult<Self> {
+        let (items, bytes, grown) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM items i WHERE i.vault_id = v.id),
+                    (SELECT CAST(COALESCE(SUM(octet_length(i.item_key) + octet_length(i.data)), 0) AS BIGINT)
+                     FROM items i WHERE i.vault_id = v.id),
+                    v.rekey_growth
+             FROM vaults v WHERE v.id = $1",
+        )
+        .bind(vault)
+        .fetch_optional(conn)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+        Ok(Self {
+            items,
+            bytes,
+            grown,
+        })
+    }
+
+    /// The most the re-encrypted items may have together.
+    pub fn max_bytes(&self) -> i64 {
+        self.bytes + self.bytes / 2 + ITEM_GROWTH * self.items + 1024 * 1024
+    }
+
+    /// The items come back with `bytes`: how many of them re-encrypting doesn't explain.
+    /// Only these count toward the owner's storage limit: a full vault must always be able
+    /// to get a new key. The rest is noted, so it isn't given again with every replacement.
+    pub async fn new_data(
+        &self,
+        conn: &mut AnyConnection,
+        vault: &str,
+        bytes: i64,
+    ) -> ApiResult<i64> {
+        let more = (bytes - self.bytes).max(0);
+        let free = more.min((ITEM_GROWTH - self.grown).max(0) * self.items);
+        if free > 0 {
+            sqlx::query("UPDATE vaults SET rekey_growth = $1 WHERE id = $2")
+                .bind(self.grown + (free + self.items - 1) / self.items)
+                .bind(vault)
+                .execute(conn)
+                .await?;
+        }
+        Ok(more - free)
+    }
+}
+
+/// 413: more than [`Held::max_bytes`].
+pub(super) fn much_larger() -> ApiError {
+    ApiError::coded(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        code::TOO_LARGE,
+        "these items are much larger than the vault they come from",
+    )
+}
+
 fn rekey_gone() -> ApiError {
     ApiError::coded(
         StatusCode::CONFLICT,
@@ -170,17 +240,11 @@ pub(super) async fn begin(
     Json(b): Json<Begin>,
 ) -> ApiResult<Json<Value>> {
     require(&state, &user.user_id, &vault, Role::Admin).await?;
-    let (key_epoch, items, size): (i64, i64, i64) = sqlx::query_as(
-        "SELECT v.key_epoch,
-                (SELECT COUNT(*) FROM items i WHERE i.vault_id = v.id),
-                (SELECT CAST(COALESCE(SUM(octet_length(i.item_key) + octet_length(i.data)), 0) AS BIGINT)
-                 FROM items i WHERE i.vault_id = v.id)
-         FROM vaults v WHERE v.id = $1",
-    )
-    .bind(&vault)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or(ApiError::NotFound)?;
+    let key_epoch: i64 = sqlx::query_scalar("SELECT key_epoch FROM vaults WHERE id = $1")
+        .bind(&vault)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     if key_epoch != b.key_epoch {
         return Err(ApiError::vault_key_changed());
     }
@@ -190,8 +254,12 @@ pub(super) async fn begin(
         BEGINS_PER_HOUR,
         3600,
     )?;
-    let max_bytes = size + size / 2 + 2048 * items + 1024 * 1024;
-    ensure_room(&state, (max_bytes + size) as u64).await?;
+    let held = {
+        let mut conn = state.db.acquire().await?;
+        Held::of(&mut conn, &vault).await?
+    };
+    let max_bytes = held.max_bytes();
+    ensure_room(&state, (max_bytes + held.bytes) as u64).await?;
 
     let id = uuid::Uuid::new_v4().to_string();
     let place = state.rekeys.gate.read().await;
@@ -338,11 +406,7 @@ pub(super) async fn put_items(
         let size = item_bytes(&i.key, &i.data);
         bytes += size - staged.insert(i.id.clone(), size).unwrap_or(0);
         if bytes > max_bytes {
-            return Err(ApiError::coded(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                code::TOO_LARGE,
-                "these items are much larger than the vault they come from",
-            ));
+            return Err(much_larger());
         }
         sqlx::query(
             "INSERT INTO vault_rekey_items (rekey_id, item_id, revision, bytes, digest, item_key, data)
@@ -640,6 +704,10 @@ async fn replace(
 
     #[cfg(test)]
     let _held = state.rekeys.hold.read().await;
+    let held = Held::of(w.conn(), vault).await?;
+    let bytes = items.iter().map(|(_, bytes)| bytes).sum();
+    let new_data = held.new_data(w.conn(), vault, bytes).await?;
+    w.charge(vault, 0, new_data);
     let seq = w.seq(vault);
     copy(&mut w, vault, rekey, seq, &items).await?;
     let key_epoch = sharing::finish_rotation(w.conn(), vault).await?;

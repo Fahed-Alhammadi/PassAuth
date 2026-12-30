@@ -30,7 +30,7 @@ const { PersonTrust, SignerTrust, runReviewed } = await import("@web/components/
 const { KitActions } = await import("@web/components/KitActions");
 const { UnsavedSecretKey } = await import("@web/components/NewSecretKey");
 const { ConflictSheet } = await import("@web/components/OfflineChanges");
-const { ConfirmDialog } = await import("@web/components/ui");
+const { ConfirmDialog, copySecret } = await import("@web/components/ui");
 
 let root: Root;
 let page: HTMLElement;
@@ -144,4 +144,33 @@ test("an edit of an item in the trash: says so, offers a new item or discarding,
   expect(page.textContent).not.toContain("Keep mine");
   expect(page.textContent).toContain("The attached files stay with the original item.");
   expect(button("Save mine as a new item")).toBeDefined();
+});
+
+test("a secret copied again keeps its own 30 seconds in the clipboard", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let held = "";
+  const clipboard = {
+    writeText: async (t: string) => {
+      held = t;
+    },
+    readText: async () => held,
+  };
+  vi.stubGlobal("navigator", { clipboard });
+  // The hash is made outside the timers.
+  const settle = () => vi.waitFor(async () => new Promise((r) => setImmediate(r)));
+  const copy = async (value: string) => {
+    const timers = vi.getTimerCount();
+    await copySecret(value);
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(timers));
+  };
+  await copy("pw-1");
+  await vi.advanceTimersByTimeAsync(20_000);
+  await copy("pw-1");
+  await vi.advanceTimersByTimeAsync(11_000);
+  for (let i = 0; i < 20; i++) await settle();
+  expect(held).toBe("pw-1");
+  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.waitFor(() => expect(held).toBe(""));
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
 });

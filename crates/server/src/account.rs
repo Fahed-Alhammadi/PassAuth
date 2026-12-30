@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth::{
-    AuthUser, REAUTH_FIRST, account_name, check_reauth, limit_account, require_reauth,
-    require_reauth_or,
+    AuthUser, REAUTH_FIRST, account_name, check_reauth, limit_account, lock_account,
+    require_reauth, require_reauth_or,
 };
 use crate::db::now;
 use crate::error::{ApiError, ApiResult, code};
@@ -364,6 +364,14 @@ async fn keys_finish(
 
 // --------------------------------------------------------------------- 2FA
 
+fn already_enabled() -> ApiError {
+    ApiError::coded(
+        StatusCode::CONFLICT,
+        code::ALREADY_ENABLED,
+        "authenticator app already enabled; disable it first",
+    )
+}
+
 async fn totp_setup(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
     let secret = twofactor::new_totp_secret();
     let data = serde_json::to_string(&TotpData {
@@ -375,15 +383,15 @@ async fn totp_setup(State(state): State<AppState>, user: AuthUser) -> ApiResult<
         .iter()
         .any(|p| p == twofactor::TOTP);
     if enabled {
-        return Err(ApiError::coded(
-            StatusCode::CONFLICT,
-            code::ALREADY_ENABLED,
-            "authenticator app already enabled; disable it first",
-        ));
+        return Err(already_enabled());
     }
     let mut conn = state.db.writer().await?;
-    twofactor::upsert(&mut conn, &user.user_id, twofactor::TOTP, &data, false).await?;
+    // Not over one turned on since the check.
+    let begun = twofactor::begin_totp(&mut conn, &user.user_id, &data).await?;
     drop(conn);
+    if !begun {
+        return Err(already_enabled());
+    }
     let label = urlencode(&format!("PassAuth:{}", user.email));
     Ok(Json(json!({
         "secret": secret,
@@ -425,17 +433,25 @@ async fn totp_enable(
     .bind(&user.user_id)
     .fetch_optional(&state.db)
     .await?;
-    let data: TotpData =
-        serde_json::from_str(&data.ok_or_else(|| ApiError::expired("start setup first"))?)
-            .map_err(anyhow::Error::from)?;
+    let raw = data.ok_or_else(|| ApiError::expired("start setup first"))?;
+    let data: TotpData = serde_json::from_str(&raw).map_err(anyhow::Error::from)?;
     let step = twofactor::check_totp(&data.secret, b.code.trim(), 0)
         .ok_or_else(|| ApiError::invalid_code("invalid code"))?;
     let mut tx = state.db.begin().await?;
-    sqlx::query("UPDATE two_factor SET enabled = 1, last_used = $1 WHERE user_id = $2 AND provider = 'totp'")
-        .bind(step)
-        .bind(&user.user_id)
-        .execute(&mut *tx)
-        .await?;
+    lock_account(&mut tx, &user.user_id).await?;
+    // Only with the secret the code was checked with: another setup may have begun since.
+    let on = sqlx::query(
+        "UPDATE two_factor SET enabled = 1, last_used = $1
+         WHERE user_id = $2 AND provider = 'totp' AND enabled = 0 AND data = $3",
+    )
+    .bind(step)
+    .bind(&user.user_id)
+    .bind(&raw)
+    .execute(&mut *tx)
+    .await?;
+    if on.rows_affected() != 1 {
+        return Err(ApiError::expired("start setup first"));
+    }
     let codes = first_recovery_codes(&mut tx, &user).await?;
     two_step_enabled(&mut tx, &state, &user, twofactor::TOTP, codes.is_some()).await?;
     require_reauth_or(&state, &user, reauth, REAUTH_FIRST)?;
@@ -542,6 +558,7 @@ async fn email_enable(
         return Err(ApiError::invalid_code("invalid code"));
     };
     let mut tx = state.db.begin().await?;
+    lock_account(&mut tx, &user.user_id).await?;
     if !proof.spend(&mut tx, &user.user_id).await? {
         return Err(ApiError::invalid_code("invalid code"));
     }
@@ -580,13 +597,14 @@ async fn recovery_regenerate(
     user: AuthUser,
 ) -> ApiResult<Json<Value>> {
     require_reauth(&state, &user, reauth_header(&headers))?;
-    if twofactor::enabled_providers(&state.db, &user.user_id)
+    let mut tx = state.db.begin().await?;
+    lock_account(&mut tx, &user.user_id).await?;
+    if twofactor::enabled_providers(&mut *tx, &user.user_id)
         .await?
         .is_empty()
     {
         return Err(ApiError::bad("enable two-step login first"));
     }
-    let mut tx = state.db.begin().await?;
     let codes = twofactor::regenerate_recovery_codes(&mut tx, &user.user_id).await?;
     Event::new("account.recovery_codes_created")
         .by(&user)
@@ -608,6 +626,7 @@ async fn two_factor_disable(
         return Err(ApiError::bad("unknown provider"));
     }
     let mut tx = state.db.begin().await?;
+    lock_account(&mut tx, &user.user_id).await?;
     let done = sqlx::query("DELETE FROM two_factor WHERE user_id = $1 AND provider = $2")
         .bind(&user.user_id)
         .bind(&provider)
@@ -657,9 +676,7 @@ async fn passkey_register_start(
     require_reauth(&state, &user, reauth_header(&headers))?;
     let webauthn = passkeys::relying_party(&state)?;
     let existing = passkeys::list(&state.db, &user.user_id).await?;
-    if existing.len() as i64 >= passkeys::MAX_PER_USER {
-        return Err(ApiError::bad("you can register at most 10 security keys"));
-    }
+    passkeys::check_room(existing.len() as i64)?;
     let (name, _): (String, i64) =
         sqlx::query_as("SELECT name, created_at FROM users WHERE id = $1")
             .bind(&user.user_id)
@@ -717,6 +734,14 @@ async fn passkey_register_finish(
             ApiError::bad("the security key's response couldn't be verified; try again")
         })?;
     let mut tx = state.db.begin().await?;
+    lock_account(&mut tx, &user.user_id).await?;
+    // Again: other keys may have been set up at the same time.
+    let keys: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM passkey_credentials WHERE user_id = $1")
+            .bind(&user.user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    passkeys::check_room(keys)?;
     let id = passkeys::insert(&mut tx, &user.user_id, &name, &key).await?;
     let codes = first_recovery_codes(&mut tx, &user).await?;
     Event::new("account.security_key_added")
@@ -737,6 +762,7 @@ async fn passkey_remove(
 ) -> ApiResult<Json<Value>> {
     require_reauth(&state, &user, reauth_header(&headers))?;
     let mut tx = state.db.begin().await?;
+    lock_account(&mut tx, &user.user_id).await?;
     if !passkeys::remove(&mut tx, &user.user_id, &id).await? {
         return Err(ApiError::NotFound);
     }
@@ -903,20 +929,57 @@ async fn delete_account(
 /// vaults of people who named them, wrapped for them, are marked for a key
 /// replacement too) and their sign-in requests.
 pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiResult<()> {
+    let vaults = {
+        let mut conn = state.db.acquire().await?;
+        vaults_of(&mut conn, user_id).await?
+    };
+    let mut tx = state.db.begin().await?;
+    let deleted = delete_user_in(&mut tx, state, user_id, vaults, event).await?;
+    tx.commit().await?;
+    deleted.settle(state).await;
+    Ok(())
+}
+
+/// The vaults [`delete_user_in`] changes, in id order: the account's own, and its grantors'
+/// whose keys it may have (locked and their owners told too).
+pub async fn vaults_of(conn: &mut sqlx::AnyConnection, user_id: &str) -> ApiResult<Vec<String>> {
     let mut vaults: Vec<String> = sqlx::query_scalar(
         "SELECT vault_id FROM vault_members WHERE user_id = $1 ORDER BY vault_id",
     )
     .bind(user_id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *conn)
     .await?;
-    // Their grantors' vaults whose keys they may have: locked and their owners told too.
-    {
-        let mut conn = state.db.acquire().await?;
-        vaults.extend(crate::emergency::vaults_wrapped_for_contact(&mut conn, user_id).await?);
-    }
+    vaults.extend(crate::emergency::vaults_wrapped_for_contact(conn, user_id).await?);
     vaults.sort_unstable();
     vaults.dedup();
-    let mut tx = state.db.begin().await?;
+    Ok(vaults)
+}
+
+/// What is left to do once the deletion of an account is committed.
+#[must_use]
+pub struct Deleted {
+    user_id: String,
+    files: Vec<String>,
+    notices: Vec<(String, SyncNotice)>,
+}
+
+impl Deleted {
+    pub async fn settle(self, state: &AppState) {
+        state.forget_pending_sign_ins(&self.user_id);
+        crate::vault::remove_files(state, &self.files).await;
+        state.notify_sync(self.notices);
+        tracing::info!(user = %self.user_id, "account deleted");
+    }
+}
+
+/// [`delete_user`] inside the caller's transaction; `vaults`: its [`vaults_of`].
+pub async fn delete_user_in(
+    tx: &mut sqlx::AnyConnection,
+    state: &AppState,
+    user_id: &str,
+    mut vaults: Vec<String>,
+    event: Event,
+) -> ApiResult<Deleted> {
     // A write first (SQLite then never has to upgrade a read transaction).
     sqlx::query("DELETE FROM sessions WHERE user_id = $1")
         .bind(user_id)
@@ -928,20 +991,20 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
         .await?;
     // Like every vault write: lock the vaults (in id order) before changing them.
     for v in &vaults {
-        crate::vault::lock_vault(&mut tx, v).await?;
+        crate::vault::lock_vault(&mut *tx, v).await?;
     }
     // A vault wrapped for them after the read above: locked now, late but before the
     // accesses, and its owner told like the others.
-    for v in crate::emergency::vaults_wrapped_for_contact(&mut tx, user_id).await? {
+    for v in crate::emergency::vaults_wrapped_for_contact(&mut *tx, user_id).await? {
         if !vaults.contains(&v) {
-            crate::vault::lock_vault(&mut tx, &v).await?;
+            crate::vault::lock_vault(&mut *tx, &v).await?;
             vaults.push(v);
         }
     }
     // Their emergency accesses are locked before anyone's user row, as in every change
     // of an access; the owners of requests they made see one less waiting.
     let postgres = crate::db::is_postgres(&state.config.database_url);
-    let asked = crate::emergency::lock_accesses_of(&mut tx, postgres, user_id).await?;
+    let asked = crate::emergency::lock_accesses_of(&mut *tx, postgres, user_id).await?;
     let owned: Vec<String> = sqlx::query_scalar(
         "SELECT m.vault_id FROM vault_members m WHERE m.user_id = $1 AND m.role = 'owner'
          AND NOT EXISTS (SELECT 1 FROM vault_members o WHERE o.vault_id = m.vault_id
@@ -953,7 +1016,7 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
     // Everyone who shared a vault with them re-syncs, and the invitees of the
     // vaults that go with them lose their invitation.
     let notices: Vec<(String, SyncNotice)> =
-        crate::vault::bump_members(&mut tx, postgres, &vaults, &owned, &asked)
+        crate::vault::bump_members(&mut *tx, postgres, &vaults, &owned, &asked)
             .await?
             .into_iter()
             .filter(|(u, _)| u != user_id)
@@ -961,8 +1024,8 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
             .collect();
     let mut files = Vec::new();
     for v in &owned {
-        files.extend(crate::vault::detach_vault(&mut tx, v).await?);
-        crate::emergency::forget_vault_keys(&mut tx, v).await?;
+        files.extend(crate::vault::detach_vault(&mut *tx, v).await?);
+        crate::emergency::forget_vault_keys(&mut *tx, v).await?;
         for stmt in [
             "DELETE FROM items WHERE vault_id = $1",
             "DELETE FROM item_versions WHERE vault_id = $1",
@@ -978,14 +1041,14 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
     }
     // Emergency access both ways; vaults wrapped for them as a contact get new keys,
     // and the owners of any not told above learn it too.
-    let flagged = crate::emergency::end_accesses_of(&mut tx, user_id).await?;
+    let flagged = crate::emergency::end_accesses_of(&mut *tx, user_id).await?;
     let unseen: Vec<String> = flagged
         .into_iter()
         .filter(|v| !vaults.contains(v))
         .collect();
     let mut notices = notices;
     notices.extend(
-        crate::vault::bump_members(&mut tx, postgres, &unseen, &[], &[])
+        crate::vault::bump_members(&mut *tx, postgres, &unseen, &[], &[])
             .await?
             .into_iter()
             .filter(|(u, _)| u != user_id)
@@ -1026,12 +1089,11 @@ pub async fn delete_user(state: &AppState, user_id: &str, event: Event) -> ApiRe
         .execute(&mut *tx)
         .await?;
     if gone.rows_affected() > 0 {
-        event.record(&mut tx, state).await?;
+        event.record(&mut *tx, state).await?;
     }
-    tx.commit().await?;
-    state.forget_pending_sign_ins(user_id);
-    crate::vault::remove_files(state, &files).await;
-    state.notify_sync(notices);
-    tracing::info!(user = %user_id, "account deleted");
-    Ok(())
+    Ok(Deleted {
+        user_id: user_id.to_owned(),
+        files,
+        notices,
+    })
 }
