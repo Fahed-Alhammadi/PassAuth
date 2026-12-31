@@ -172,6 +172,23 @@ describe("release gates", () => {
     });
   }
 
+  // scripts/ci-tested.sh reads the paths of the push. Git leaves an excluded path out wherever it stands in the list.
+  for (const file of [...products, "core.yml", "web.yml"]) {
+    it(`${file}: skips tests on main only for its own run and its own files`, () => {
+      const text = read(file);
+      assert.deepEqual([...text.matchAll(/once\.yml\n {4}with:\n {6}workflow: (\S+)/g)].map((m) => m[1]), [file]);
+      const lists = [...text.matchAll(/^ {4}paths:\n((?: {6}.*\n)+)/gm)].map((m) => [...m[1].matchAll(/- "([^"]+)"/g)].map((p) => p[1]));
+      assert.equal(lists.length, 2);
+      assert.deepEqual(lists[1], lists[0], "a pull request and a push start for the same files");
+      assert.ok(lists[0].includes(`.github/workflows/${file}`));
+      for (const [i, path] of lists[0].entries()) {
+        if (!path.startsWith("!")) continue;
+        const folder = path.slice(1).replace(/\*\*$/, "");
+        assert.ok(!lists[0].slice(i + 1).some((p) => p.startsWith(folder)), `${path} is taken back further down`);
+      }
+    });
+  }
+
   it("the server's own code starts no other product", () => {
     for (const file of [...products.slice(1), "core.yml", "web.yml"])
       for (const path of triggers(file).flat()) assert.ok(path !== "crates" && !path.startsWith("crates/server"), `${file}: ${path}`);

@@ -1,5 +1,5 @@
 # Asked by the workflows of the products on a push to main: did WORKFLOW already pass for a pull request with exactly
-# these files (scripts/ci-tested.sh)? Then its tests are skipped. When unsure, the answer is no.
+# these files of its product (scripts/ci-tested.sh)? Then its tests are skipped. When unsure, the answer is no.
 name: Already tested
 
 on:
@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # to look at every commit in between
       - id: ask
         env:
           GH_TOKEN: ${{ github.token }}
