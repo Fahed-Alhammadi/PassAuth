@@ -661,4 +661,36 @@ mod tests {
         let b = uuid::Uuid::now_v7().to_string();
         assert!(a < b);
     }
+
+    /// Here and not with the web vault's tests: both the server's code and `web/` start the server's checks.
+    #[test]
+    fn the_web_vault_has_words_for_every_event() {
+        fn collect(dir: &std::path::Path, written: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.file_stem().is_some_and(|name| name == "tests") {
+                    continue;
+                }
+                if path.is_dir() {
+                    collect(&path, written);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    for call in source.split(concat!("Event::new", "(")).skip(1) {
+                        if let Some(text) = call.trim_start().strip_prefix('"') {
+                            written.push(text.split('"').next().unwrap().to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut written = Vec::new();
+        collect(&here.join("src"), &mut written);
+        assert!(written.len() > 40, "{}", written.len());
+        let words = std::fs::read_to_string(here.join("../../web/src/lib/activity.ts")).unwrap();
+        let (_, known) = words.split_once("export const EVENT_TYPES").unwrap();
+        for event in written {
+            assert!(known.contains(&format!("[\"{event}\", ")), "{event}");
+        }
+    }
 }

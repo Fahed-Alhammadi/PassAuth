@@ -26,6 +26,7 @@ on:
       - ".cargo/**"
       - "scripts/build-wasm.sh"
       - "testdata/**"
+      - ".gitignore" # Biome leaves out what it names
       - ".github/workflows/extension.yml"
   pull_request:
     branches: [main]
@@ -41,6 +42,7 @@ on:
       - ".cargo/**"
       - "scripts/build-wasm.sh"
       - "testdata/**"
+      - ".gitignore" # Biome leaves out what it names
       - ".github/workflows/extension.yml"
   workflow_dispatch:
     inputs:
@@ -160,10 +162,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo testdata
+          scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo .gitattributes testdata
           scripts/ci-proof.sh web.yml LICENSE THIRD_PARTY_NOTICES.txt web extension/test/web-vault-page.test.ts \
+            extension/pnpm-lock.yaml extension/vitest.config.ts extension/test/setup.ts \
+            extension/test/chrome.ts extension/test/fake-idb.ts extension/test/fake-socket.ts \
             crates/core crates/core-wasm Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
-          scripts/ci-proof.sh extension.yml LICENSE THIRD_PARTY_NOTICES.txt web extension \
+          scripts/ci-proof.sh extension.yml LICENSE THIRD_PARTY_NOTICES.txt web extension .gitignore \
             crates/core crates/core-wasm Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
 
   build:
