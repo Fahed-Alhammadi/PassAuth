@@ -13,8 +13,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@fontsource/ibm-plex-mono": "^5.3.2",
-    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^6.0.2",
+    "@fontsource/ibm-plex-sans": "^6.0.2",
     "qr": "^0.7.2",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
