@@ -215,6 +215,14 @@ tasks.withType<Test>().configureEach {
             "The unit tests need the core built for this computer: run scripts/build-android-core.sh from the repository root first."
         }
     }
+    // The tests' temporary folders (every TestPhone makes one) go under build/ and not into the computer's /tmp,
+    // where they piled up by the thousand. Emptied before a run, deleted after it, also when tests failed.
+    val testTemp = temporaryDir.resolve("files")
+    systemProperty("java.io.tmpdir", testTemp.absolutePath)
+    doFirst {
+        testTemp.deleteRecursively()
+        testTemp.mkdirs()
+    }
     testLogging {
         events("failed", "skipped")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
@@ -222,6 +230,7 @@ tasks.withType<Test>().configureEach {
     afterSuite(KotlinClosure2<TestDescriptor, TestResult, Unit>({ desc, result ->
         if (desc.parent == null) {
             println("Unit tests: ${result.testCount} run, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped")
+            testTemp.deleteRecursively()
         }
     }))
 }
