@@ -12,6 +12,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - ".gitattributes" # line ends of the public suffix list
       - "testdata/**"
       - ".github/workflows/core.yml"
   pull_request:
@@ -23,6 +24,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - ".gitattributes" # line ends of the public suffix list
       - "testdata/**"
       - ".github/workflows/core.yml"
   workflow_dispatch:

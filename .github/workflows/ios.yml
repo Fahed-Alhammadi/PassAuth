@@ -141,7 +141,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo testdata
+          scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo .gitattributes testdata
           scripts/ci-proof.sh ios.yml LICENSE THIRD_PARTY_NOTICES.txt ios ':!ios/VERSION' testdata \
             crates/core crates/core-ffi Cargo.toml Cargo.lock .cargo scripts/build-ios-core.sh
 

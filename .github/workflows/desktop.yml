@@ -52,6 +52,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - ".gitattributes" # line ends of the public suffix list
       - "scripts/build-wasm.sh"
       - "scripts/build-macos-core.sh"
       - "scripts/tauri-update-key.mjs"
@@ -77,6 +78,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - ".gitattributes" # line ends of the public suffix list
       - "scripts/build-wasm.sh"
       - "scripts/build-macos-core.sh"
       - "scripts/tauri-update-key.mjs"
@@ -291,11 +293,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo testdata
+          scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo .gitattributes testdata
           scripts/ci-proof.sh web.yml LICENSE THIRD_PARTY_NOTICES.txt web extension/test/web-vault-page.test.ts \
+            extension/pnpm-lock.yaml extension/vitest.config.ts extension/test/setup.ts \
+            extension/test/chrome.ts extension/test/fake-idb.ts extension/test/fake-socket.ts \
             crates/core crates/core-wasm Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
           scripts/ci-proof.sh desktop.yml LICENSE THIRD_PARTY_NOTICES.txt desktop testdata web extension ':!extension/test' \
-            crates/core crates/core-wasm crates/core-ffi Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh \
+            crates/core crates/core-wasm crates/core-ffi Cargo.toml Cargo.lock .cargo .gitattributes scripts/build-wasm.sh \
             scripts/build-macos-core.sh scripts/tauri-update-key.mjs scripts/update-key.test.mjs \
             ios/Shared ios/AutoFill ios/UI/Theme.swift ios/Tests
 

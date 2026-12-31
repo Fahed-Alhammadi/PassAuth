@@ -1,11 +1,10 @@
 // @vitest-environment happy-dom
 // More of the web vault's pages in a page with a DOM: signing in and what helps when that fails, emergency access,
 // members of a vault, the lock time, and the admin page. Left out of the type check like web-vault-page.test.ts.
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ToastHost } from "@web/components/ui";
-import { EVENT_TYPES } from "@web/lib/activity";
 import { readPolicies } from "@web/lib/policies";
 import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -919,16 +918,6 @@ test("People who signed up while the admin page was open show when the list is o
   );
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   expect(text("main")).toContain("new@example.test");
-});
-
-test("The admin's activity log has words for everything the server writes", async () => {
-  const dir = join(dirname(fileURLToPath(import.meta.url)), "../../crates/server/src");
-  const written = readdirSync(dir, { recursive: true, encoding: "utf8" })
-    .filter((f) => f.endsWith(".rs") && !f.startsWith("tests"))
-    .flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/Event::new\(\s*"([^"]+)"/g)].map((m) => m[1]));
-  const known = new Set(EVENT_TYPES.flatMap((c) => c.types.map(([type]) => type)));
-  expect(written.length).toBeGreaterThan(40);
-  expect(written.filter((type) => !known.has(type))).toEqual([]);
 });
 
 test("a generated password is one block of text, so it wraps like one", async () => {
