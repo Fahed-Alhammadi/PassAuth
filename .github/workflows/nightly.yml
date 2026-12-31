@@ -1,0 +1,322 @@
+# All products together, every night: the one test that no product's workflow has. It holds up no product and no release.
+# Two pairs, because users never update everything on the same day:
+# - the server from main with the released apps: a change in the server that breaks the apps people have;
+# - the apps from main with the released server: an app that no longer talks to the servers people have.
+# An account made in the web vault must open, with its login in it, in the browser extension and in the Android app. The
+# iPhone app's data layer signs up, saves and signs in again on both servers (ios/Tests/NightlyServerTests.swift).
+# The desktop app shows the web vault's code and is not started here.
+# A night on which nothing changed since the last good run does nothing.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "10 1 * * *"
+  workflow_dispatch:
+  # Only a change of this test itself.
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/nightly-browser.mjs"
+      - "scripts/nightly-android.sh"
+      - "ios/Tests/NightlyServerTests.swift"
+      - ".github/workflows/nightly.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASED: ghcr.io/fahed-alhammadi/passauth:latest
+  # A made-up account on a throwaway server.
+  EMAIL: nightly@example.com
+  PASSWORD: harbor-violet-tandem-ladder-7
+
+jobs:
+  plan:
+    name: anything new?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      server: ${{ steps.plan.outputs.server }}
+      extension: ${{ steps.plan.outputs.extension }}
+      android: ${{ steps.plan.outputs.android }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the tags
+      # Every release is a commit on main too, so the same commit means the same released versions.
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            good="$(gh run list --workflow nightly.yml --branch main --status success --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq length)" || good=0
+            [ "$good" = 0 ] || run=false
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+          for part in server extension android; do
+            tag="$(git tag --list "$part-[0-9]*" --sort=-v:refname | grep -E "^$part-[0-9]+\.[0-9]+\.[0-9]+$" | sed -n 1p)"
+            [ -n "$tag" ] || { echo "::error::no release of $part"; exit 1; }
+            echo "$part=$tag" | tee -a "$GITHUB_OUTPUT"
+          done
+
+  server:
+    name: server from main
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          tags: passauth:main
+          outputs: type=docker,dest=${{ runner.temp }}/server.tar
+          # The layers server.yml left; nothing here is published.
+          cache-from: type=gha
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server
+          path: ${{ runner.temp }}/server.tar
+          retention-days: 1
+
+  extension:
+    name: extension (${{ matrix.apps }}) with the server (${{ matrix.server }})
+    needs: [plan, server]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { apps: released, server: main }
+          - { apps: main, server: released }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: app
+          ref: ${{ matrix.apps == 'released' && needs.plan.outputs.extension || github.sha }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Build the extension
+        working-directory: app
+        run: |
+          v="$(awk '$0 == "name = \"wasm-bindgen\"" { f = 1; next } f && /^version/ { gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
+          cargo install wasm-bindgen-cli --version "$v" --locked
+          scripts/build-wasm.sh web/src/wasm extension/src/wasm
+          (cd web && pnpm install --frozen-lockfile)
+          cd extension && pnpm install --frozen-lockfile && node build.mjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.server == 'main'
+        with:
+          name: server
+      - name: Start the server
+        env:
+          IMAGE: ${{ matrix.server == 'main' && 'passauth:main' || env.RELEASED }}
+        run: |
+          [ ! -f server.tar ] || docker load --input server.tar
+          docker run -d --name server -p 127.0.0.1:8091:8080 "$IMAGE"
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8091/api/health
+      - name: One account in the web vault and the extension
+        run: |
+          mkdir "$RUNNER_TEMP/playwright" "$RUNNER_TEMP/shots"
+          (cd "$RUNNER_TEMP/playwright" && npm init -y >/dev/null && npm install --no-audit --no-fund playwright@1.66.1 && npx playwright install --with-deps chromium)
+          WORK="$RUNNER_TEMP/playwright" SHOTS="$RUNNER_TEMP/shots" node scripts/nightly-browser.mjs app/extension/dist
+      - name: What the server said
+        if: failure()
+        run: docker logs server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: extension-${{ matrix.apps }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  android:
+    name: Android (${{ matrix.apps }}) with the server (${{ matrix.server }})
+    needs: [plan, server]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { apps: released, server: main }
+          - { apps: main, server: released }
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: app
+          ref: ${{ matrix.apps == 'released' && needs.plan.outputs.android || github.sha }}
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools platforms;android-37.1
+      - name: Install NDK
+        run: sdkmanager --install "ndk;29.0.14206865" >/dev/null && echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-ndk
+          fallback: cargo-install
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Build the app (debug)
+        working-directory: app
+        run: |
+          PROFILE=debug scripts/build-android-core.sh
+          cd android && ./gradlew --no-daemon :app:assembleDebug
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.server == 'main'
+        with:
+          name: server
+      - name: Start the server
+        env:
+          IMAGE: ${{ matrix.server == 'main' && 'passauth:main' || env.RELEASED }}
+        run: |
+          [ ! -f server.tar ] || docker load --input server.tar
+          docker run -d --name server -p 127.0.0.1:8091:8080 "$IMAGE"
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8091/api/health
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: An account in the web vault
+        run: |
+          mkdir "$RUNNER_TEMP/playwright" "$RUNNER_TEMP/shots"
+          (cd "$RUNNER_TEMP/playwright" && npm init -y >/dev/null && npm install --no-audit --no-fund playwright@1.66.1 && npx playwright install --with-deps chromium)
+          WORK="$RUNNER_TEMP/playwright" SHOTS="$RUNNER_TEMP/shots" node scripts/nightly-browser.mjs
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: The same account in the app
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          # Without a profile the screen is 320 x 640, and the keyboard covers half of it.
+          profile: pixel_6
+          enable-hw-keyboard: true
+          disable-animations: true
+          script: scripts/nightly-android.sh app/android/app/build/outputs/apk/debug/app-debug.apk
+      - name: What the server said
+        if: failure()
+        run: docker logs server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: android-${{ matrix.apps }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # A Mac has no Docker, so both servers are built here; and only one app, because Mac time is scarce.
+  ios:
+    name: iPhone app (main) with both servers
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: released
+          ref: ${{ needs.plan.outputs.server }}
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: '^27.0'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            released
+      - name: Build both servers and the app
+        run: |
+          (cd released && cargo build --locked -p passauth-server)
+          cargo build --locked -p passauth-server
+          brew install xcodegen
+          scripts/build-ios-core.sh
+          cd ios && xcodegen generate
+          runtime=$(xcrun simctl list runtimes available -j | jq -r '[.runtimes[] | select(.platform == "iOS")] | last | .identifier')
+          device=$(xcrun simctl list runtimes available -j | jq -r --arg r "$runtime" \
+            '.runtimes[] | select(.identifier == $r) | [.supportedDeviceTypes[] | select(.productFamily == "iPhone") | .identifier]
+             | (map(select(endswith("iPhone-17-Pro"))) | first) // last')
+          echo "UDID=$(xcrun simctl create "PassAuth CI" "$device" "$runtime")" >> "$GITHUB_ENV"
+          xcodebuild build-for-testing -project PassAuth.xcodeproj -scheme PassAuth -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/dd" ARCHS=arm64 CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            PROVISIONING_PROFILE_SPECIFIER= -quiet
+      - name: An account and a login on each server
+        run: |
+          failed=0
+          for which in main released; do
+            data="$RUNNER_TEMP/data-$which"; mkdir "$data"
+            folder=.; [ "$which" = main ] || folder=released
+            BIND=127.0.0.1:8091 DATABASE_URL="sqlite://$data/passauth.db?mode=rwc" "$folder/target/debug/passauth-server" serve > "$RUNNER_TEMP/server-$which.log" 2>&1 &
+            pid=$!
+            curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8091/api/health
+            # Passed, not skipped: without its server address the test does nothing.
+            if TEST_RUNNER_PA_SERVER=http://127.0.0.1:8091 xcodebuild test-without-building -project ios/PassAuth.xcodeproj -scheme PassAuth \
+              -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO \
+              -only-testing:PassAuthTests/NightlyServerTests -quiet -resultBundlePath "$RUNNER_TEMP/$which.xcresult" &&
+              [ "$(xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/$which.xcresult" | jq .passedTests)" = 1 ]; then
+              echo "iPhone app with the server ($which): passed"
+            else
+              failed=1
+              tail -n 40 "$RUNNER_TEMP/server-$which.log"
+              xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/$which.xcresult" \
+                | jq -r --arg w "$which" '.testFailures[]? | "::error title=server (\($w))::\(.failureText)"'
+            fi
+            kill "$pid"; wait "$pid" || true
+          done
+          exit "$failed"
