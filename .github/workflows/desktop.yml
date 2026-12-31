@@ -61,6 +61,7 @@ on:
       - "ios/UI/Theme.swift"
       - "ios/Tests/**"
       - "extension/**"
+      - "!extension/test/**" # the Safari build has none of them; extension.yml runs them
       - ".github/workflows/desktop.yml"
   pull_request:
     branches: [main]
@@ -85,6 +86,7 @@ on:
       - "ios/UI/Theme.swift"
       - "ios/Tests/**"
       - "extension/**"
+      - "!extension/test/**" # the Safari build has none of them; extension.yml runs them
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
     inputs:
@@ -292,13 +294,13 @@ jobs:
           scripts/ci-proof.sh core.yml crates/core crates/core-ffi crates/core-wasm Cargo.toml Cargo.lock .cargo testdata
           scripts/ci-proof.sh web.yml LICENSE THIRD_PARTY_NOTICES.txt web extension/test/web-vault-page.test.ts \
             crates/core crates/core-wasm Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh testdata
-          scripts/ci-proof.sh desktop.yml LICENSE THIRD_PARTY_NOTICES.txt desktop testdata web extension \
+          scripts/ci-proof.sh desktop.yml LICENSE THIRD_PARTY_NOTICES.txt desktop testdata web extension ':!extension/test' \
             crates/core crates/core-wasm crates/core-ffi Cargo.toml Cargo.lock .cargo scripts/build-wasm.sh \
             scripts/build-macos-core.sh scripts/tauri-update-key.mjs scripts/update-key.test.mjs \
             ios/Shared ios/AutoFill ios/UI/Theme.swift ios/Tests
 
   # Tag push: checks the versions and creates the release as a draft with the notes, once, before the systems are
-  # built (two jobs looking for a release at the same time could each create one). `fixed-names` publishes it.
+  # built (two jobs looking for a release at the same time could each create one).
   release:
     name: Draft release
     needs: tested
