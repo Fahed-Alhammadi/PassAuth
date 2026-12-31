@@ -39,9 +39,11 @@ tap() { # TEXT
 fill() { # LABEL TEXT
   tap "$1"
   adb shell input text "$2"
+  # A keyboard on the screen would cover the buttons.
+  case "$(adb shell dumpsys input_method)" in *mInputShown=true*) adb shell input keyevent BACK ;; esac
+  sleep 1
 }
 
-# The emulator has a hardware keyboard: the one on the screen would only cover the buttons.
 adb shell settings put secure show_ime_with_hard_keyboard 0
 adb uninstall "$app" >/dev/null 2>&1 || true
 adb install -r "$apk"
