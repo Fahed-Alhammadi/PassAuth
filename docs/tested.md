@@ -30,6 +30,13 @@ The finished files are built once, checked, and only then published:
 
 ## By hand
 
+For desktop 0.23.1, which brings a security fix on Linux, on the release files themselves (2027-01-01), with a test server:
+
+- **Linux:** the AppImage and the `.deb` on KDE (Wayland) and GNOME (X11): signing up, the tray icon and its panel or menu, starting PassAuth
+  a second time, and the lock when the screen locks
+- **Windows:** installed over 0.23.0, with the login saved before still there, saving another one, and the update from 0.23.0 by itself
+- **Not by hand:** the signed Mac app was only installed and opened by GitHub's own check, and the `.rpm` only installed
+
 For server 0.25.0, extension 0.23.0, desktop 0.23.0, iPhone and iPad 0.20.0 and Android 0.19.0, a release with a new look on every
 screen, on builds made just before it (2026-12-29 and 30), with test servers:
 
