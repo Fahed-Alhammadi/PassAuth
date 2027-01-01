@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the desktop installers of a release on this clean computer and opens the app: the version before first, then
 # the new one over it. The app must start, show its window and still be running after a while, and its data folder must
-# survive the update. For CI only: it installs PassAuth itself, with its real name and data folder.
+# survive the update. On Windows it is uninstalled at the end and must leave only that folder.
+# For CI only: it installs PassAuth itself, with its real name and data folder.
 #   scripts/desktop-check.sh <folder with the new files> <X.Y.Z> [<folder with the files of the version before>]
 set -euo pipefail
 
@@ -109,6 +110,20 @@ SWIFT
       marker "$(cygpath -u "$LOCALAPPDATA")/io.passauth.desktop"
       taskkill //F //IM passauth-desktop.exe >/dev/null
       sleep 2
+    }
+    installer_key() { # the installer's note of its folder and language
+      powershell -NoProfile -Command "if (Test-Path HKCU:\\Software\\passauth$1) { exit 0 } else { exit 1 }"
+    }
+    uninstall() { # without "Delete the application data", as a silent uninstall is
+      local dir; dir="$(cygpath -u "$LOCALAPPDATA")/PassAuth"
+      # If the key had another name, the check after the uninstall would pass without looking at anything.
+      installer_key '\PassAuth' || fail "the installer's registry key has another name now: change it here"
+      # A copy with _?= (always last) does the work itself; the original starts one of its own and returns at once.
+      cp "$dir/uninstall.exe" "$TEMP/passauth-uninstall.exe"
+      MSYS_NO_PATHCONV=1 "$TEMP/passauth-uninstall.exe" /S "_?=$(cygpath -w "$dir")" || fail "the uninstaller ended with $?"
+      [ ! -e "$dir" ] || fail "the uninstaller left $dir"
+      ! installer_key '' || fail "the uninstaller left the installer's registry key HKCU\\Software\\passauth"
+      [ -f "$(cygpath -u "$LOCALAPPDATA")/io.passauth.desktop/check-marker" ] || fail "the uninstaller took the application data, which nobody asked for"
     } ;;
   *) fail "unknown system" ;;
 esac
@@ -120,4 +135,8 @@ if [ -n "$old" ]; then
 fi
 check "$new"
 [ "$shown" = "$version" ] || fail "installed $shown, expected $version"
+if declare -F uninstall >/dev/null; then
+  uninstall
+  echo "the uninstaller leaves only the application data"
+fi
 echo "OK: $shown installs${old:+ over the version before} and opens"
