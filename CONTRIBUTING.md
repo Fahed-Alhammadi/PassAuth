@@ -61,7 +61,7 @@ node --test scripts/release.test.mjs scripts/links.test.mjs  # release scripts, 
 python3 scripts/testflight_notes_test.py
 ```
 
-CI starts only the checks of the parts a change can break. It also runs actionlint on the workflows and shellcheck on the shell scripts. The iPhone and iPad tests run in Xcode, in the simulator.
+CI starts only the checks of the parts a change can break. Together they give one answer, "CI passed", which a pull request needs before it can be merged. It also runs actionlint on the workflows and shellcheck on the shell scripts. The iPhone and iPad tests run in Xcode, in the simulator.
 
 ## What a good pull request looks like
 
