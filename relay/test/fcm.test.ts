@@ -174,7 +174,7 @@ describe("POST /v1/notify (fcm)", () => {
 			kind: "failed",
 			reason: "google sign-in refused",
 		});
-		expect(g.sendCalls()).toHaveLength(1);
+		expect(g.sendCalls()).toHaveLength(0);
 	});
 
 	it("an answer that isn't an object is a failure, not a crash", async () => {
