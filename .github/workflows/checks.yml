@@ -67,7 +67,7 @@ jobs:
       - name: Lint the scripts (shellcheck)
         run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
       - name: Release scripts and links
-        run: node --test scripts/release.test.mjs scripts/links.test.mjs
+        run: node --test scripts/release.test.mjs scripts/links.test.mjs scripts/audit-rust.test.mjs
       - name: What a release asks of the checks
         run: scripts/ci-proof-test.sh
       - name: What is not tested twice
