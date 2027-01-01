@@ -167,6 +167,16 @@ describe("POST /v1/notify (fcm)", () => {
 		expect(g.sendCalls()).toHaveLength(2);
 	});
 
+	it("a refused Google sign-in sends nothing", async () => {
+		const { sa } = await account();
+		const g = google([{ status: 200 }], { status: 400 });
+		expect(await sendFcm(sa, new AccessTokenCache(), FCM, g.f)).toEqual({
+			kind: "failed",
+			reason: "google sign-in refused",
+		});
+		expect(g.sendCalls()).toHaveLength(0);
+	});
+
 	it("an answer that isn't an object is a failure, not a crash", async () => {
 		const f = (async (url: string) =>
 			url.includes("oauth2")
@@ -177,7 +187,7 @@ describe("POST /v1/notify (fcm)", () => {
 		expect((await sendFcm(sa, new AccessTokenCache(), FCM, f)).kind).toBe("failed");
 	});
 
-	it("Google busy → 429; no account, refused sign-in or outage → 502", async () => {
+	it("Google busy → 429; no account or outage → 502", async () => {
 		expect(
 			(
 				await handle(
