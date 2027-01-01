@@ -20,19 +20,10 @@ on:
       - "screenshots/**"
       - "relay/README.md"
       - "*.md"
+  # Every pull request, whatever it changes: main asks for "CI passed", and a change that starts nothing else gets its
+  # answer from here (ci-passed.yml).
   pull_request:
     branches: [main]
-    paths:
-      - ".github/**"
-      - "scripts/**"
-      - "**/*.sh"
-      - "extension/firefox-manifest.mjs"
-      - "website/**"
-      - "docs/**"
-      # The README and the guides show these.
-      - "screenshots/**"
-      - "relay/README.md"
-      - "*.md"
 
 permissions:
   contents: read
@@ -67,7 +58,7 @@ jobs:
       - name: Lint the scripts (shellcheck)
         run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
       - name: Release scripts and links
-        run: node --test scripts/release.test.mjs scripts/links.test.mjs scripts/audit-rust.test.mjs
+        run: node --test scripts/release.test.mjs scripts/links.test.mjs scripts/audit-rust.test.mjs scripts/ci-passed.test.mjs
       - name: What a release asks of the checks
         run: scripts/ci-proof-test.sh
       - name: What is not tested twice

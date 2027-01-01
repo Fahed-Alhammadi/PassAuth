@@ -1,0 +1,51 @@
+# The one check that main asks for before a merge: the status "CI passed" on a pull request's last commit. A change starts
+# only the workflows of the products it touches, so main can't ask for any of them by name. Each time one of them ends,
+# scripts/ci-passed.sh looks at all that ran for the commit. checks.yml starts on every pull request, so there is always an
+# answer.
+#
+# A workflow_run always uses this file and the script as they are on main, never the pull request's own, and nothing of the
+# pull request is checked out or run: this job may write a status.
+name: CI passed
+
+on:
+  workflow_run:
+    # Every workflow that starts on a pull request (scripts/ci-passed.test.mjs compares).
+    workflows:
+      - Android
+      - Core
+      - Dependency audit
+      - Desktop
+      - Extension
+      - iOS
+      - Nightly
+      - Relay
+      - Repository checks
+      - Server
+      - Web vault
+    types: [completed]
+
+permissions: {}
+
+# One after the other for a commit. Of several that wait GitHub keeps the newest, and that one sees them all.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  status:
+    name: look at every check of the pull request
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          ENDED: ${{ github.event.workflow_run.id }}
+        run: scripts/ci-passed.sh "$COMMIT" "$ENDED"

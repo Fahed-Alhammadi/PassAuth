@@ -11,7 +11,9 @@
 # ios/whatsnew/en-US.txt (TestFlight "What to Test", ≤4000 chars) and
 # android/whatsnew/whatsnew-en-US (Play release notes, ≤500 chars).
 #
-# Then: git push origin main, git push origin <tag> (the release waits for this part's checks on main). Extension,
+# Then push the commit in a pull request, because main takes only commits with the status "CI passed"; when it has that,
+# push the same commit to main (not GitHub's merge button: the tag must be on main), then the tag (the release waits for
+# this part's checks on main). The commands are printed at the end. Extension,
 # android and desktop stop with finished files that nobody gets yet: check them, then scripts/publish.sh <part> X.Y.Z.
 # The new version must be higher than the current one (stores reject lower build numbers).
 # Runs on main only: the tag must be a commit that main gets. If a step fails or you stop it, the
@@ -157,5 +159,6 @@ if [ "$part" = server ]; then
   git tag -f "$tag" >/dev/null
 fi
 echo "Committed and tagged $tag ($part $current -> $version)."
-echo "Next: git push origin main, then: git push origin $tag"
+echo "Next: git push origin main:refs/heads/release && gh pr create --head release --base main --title 'Release $part $version' --body ''"
+echo "When it says \"CI passed\": git push origin main && git push origin --delete release, then: git push origin $tag"
 case "$part" in extension | android | desktop) echo "When its run is green and the files are checked: scripts/publish.sh $part $version" ;; esac
