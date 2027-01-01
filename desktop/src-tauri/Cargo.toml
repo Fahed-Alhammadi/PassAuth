@@ -58,7 +58,7 @@ tokio = { version = "1", features = ["sync", "time"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # The checksum root compares before it installs an .rpm (src/rpm_update.rs). Already in the tree.
 sha2 = "0.11"
-zbus = { version = "6.11.1", default-features = false, features = ["default-rt", "proxy", "service"] }
+zbus = { version = "6.12.0", default-features = false, features = ["default-rt", "proxy", "service"] }
 # The tray icon on KDE and GNOME (src/linux_tray.rs) waits for the desktop's tray. Already in the tree.
 futures-util = { version = "0.3", default-features = false }
 # The programs that can open a link (src/links.rs). Already in the tree, through the opener plugin.
