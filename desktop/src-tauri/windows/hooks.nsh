@@ -15,4 +15,14 @@
   ${AndIf} $UpdateMode <> 1
     ExecWait '"$PLUGINSDIR\forget.exe" --forget-sign-in'
   ${EndIf}
+
+  ; The installer notes its folder and language in HKCU\Software\passauth\PassAuth. Tauri's uninstaller removes that only
+  ; together with the application data, so every other uninstall left it behind. An update keeps it: it tells the new version
+  ; where to install. A key goes only when nothing else is in it.
+  ${If} $UpdateMode <> 1
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" ""
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+  ${EndIf}
 !macroend
