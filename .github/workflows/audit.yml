@@ -1,6 +1,6 @@
 # Dependency audit of every product: the Rust lockfiles (workspace and desktop app; any vulnerability) and the JavaScript
 # folders (high and critical advisories). Runs when dependencies change, and weekly for new advisories; the weekly run
-# opens one issue when it finds one. It never holds up a product's workflow: look at it before a release.
+# opens an issue for an advisory or a withdrawn Rust crate. It never holds up a product's workflow: look at it before a release.
 name: Dependency audit
 
 on:
@@ -86,35 +86,52 @@ jobs:
     name: audit Rust
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      vulnerable: ${{ steps.workspace.outputs.vulnerable || steps.desktop.outputs.vulnerable }}
+      withdrawn: ${{ steps.workspace.outputs.withdrawn }} ${{ steps.desktop.outputs.withdrawn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Plain cargo-audit, not rustsec/audit-check: that action's own check run failed whenever there were warnings.
-      # Fails on vulnerabilities, and when it couldn't look for withdrawn crates; ignores come from .cargo/audit.toml.
+      # Fails on vulnerabilities, and when it couldn't look; a withdrawn crate is a warning. Ignores: .cargo/audit.toml.
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-audit
-      - run: scripts/audit-rust.sh
-      - if: ${{ !cancelled() }}
+      - id: workspace
+        run: scripts/audit-rust.sh
+      - id: desktop
+        if: ${{ !cancelled() }}
         run: scripts/audit-rust.sh --file desktop/src-tauri/Cargo.lock
 
-  # One open issue at a time: a later weekly failure with the issue still open adds nothing.
+  # One open issue of each kind: a later weekly run with it still open adds nothing. Not for a Rust audit that couldn't
+  # read crates.io: that is no finding, and the run is red.
   report:
     needs: [audit, rust]
-    if: failure() && github.event_name == 'schedule'
+    if: >-
+      !cancelled() && github.event_name == 'schedule' &&
+      (needs.audit.result == 'failure' || needs.rust.outputs.vulnerable == 'true' || needs.rust.outputs.withdrawn != ' ')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
     steps:
-      - name: Open an issue for the advisory
+      - name: Open an issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VULNERABLE: ${{ needs.audit.result == 'failure' || needs.rust.outputs.vulnerable == 'true' }}
+          WITHDRAWN: ${{ needs.rust.outputs.withdrawn }}
         run: |
-          title="Security audit: vulnerable dependency"
-          open="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq 'length')"
-          if [ "$open" != "0" ]; then echo "An audit issue is already open"; exit 0; fi
-          gh issue create --title "$title" --body "The weekly dependency audit is red. It found an advisory, or crates.io couldn't be read (then run the job again): $RUN_URL"
+          issue() { # TITLE TEXT
+            open="$(gh issue list --state open --search "\"$1\" in:title" --json number --jq 'length')"
+            if [ "$open" != "0" ]; then echo "Already open: $1"; return; fi
+            gh issue create --title "$1" --body "$2"
+          }
+          if [ "$VULNERABLE" = true ]; then
+            issue "Security audit: vulnerable dependency" "The weekly dependency audit found an advisory. If only an npm or pnpm audit is red, look at its log first: it may just have failed to read the registry. $RUN_URL"
+          fi
+          if [ -n "${WITHDRAWN// /}" ]; then
+            issue "Dependency audit: withdrawn library version" "Taken back by the author, no security problem by itself: $WITHDRAWN. Move to the next version: $RUN_URL"
+          fi
