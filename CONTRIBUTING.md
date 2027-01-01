@@ -57,7 +57,7 @@ node testdata/generate-vectors.mjs --check                   # the test values a
 (cd desktop/src-tauri && cargo test)                         # desktop app, after pnpm build in desktop/
 (cd android && ./gradlew :app:testDebugUnitTest)             # Android
 (cd relay && npm ci && npm run typecheck && npx vp check --no-fmt && npm test)   # push relay
-node --test scripts/release.test.mjs scripts/links.test.mjs  # release scripts, links of the website and guides
+node --test scripts/*.test.mjs  # release and CI scripts, links of the website and guides
 python3 scripts/testflight_notes_test.py
 ```
 
